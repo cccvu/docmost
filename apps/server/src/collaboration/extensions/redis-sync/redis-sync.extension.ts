@@ -9,7 +9,11 @@ import {
   WebSocketLike,
 } from '@hocuspocus/server';
 import { ConnectionTimeout, Unauthorized } from '@hocuspocus/common';
-import { HttpException, Logger } from '@nestjs/common';
+import {
+  HttpException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import RedisClient from 'ioredis';
 import { CollabProxySocket } from './collab-proxy-socket';
 import {
@@ -241,7 +245,7 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
         const { error } = msg;
         pending.reject(
           'status' in error
-            ? new HttpException(error.response, error.status)
+            ? rebuildHttpError(error.response, error.status)
             : new Error(error.message),
         );
       }
@@ -463,4 +467,17 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     this.pub.disconnect(false);
     this.sub.disconnect(false);
   }
+}
+
+/**
+ * wiki-v2 #650: the owner's HttpException, rebuilt on the caller. A 503 comes back as a `ServiceUnavailableException`
+ * (an owner's `CollabQuiescedException`/`PageCompactingException`), because the fork's `RetryAfterFilter` matches that
+ * class: a plain `HttpException(…, 503)` would leave without the `Retry-After` every engine 503 carries. Only an
+ * object body is rebuilt that way (Nest keeps an object body as is, but wraps a string one), so the body is always the
+ * owner's, byte for byte.
+ */
+function rebuildHttpError(response: string | object, status: number) {
+  return status === 503 && typeof response === 'object' && response !== null
+    ? new ServiceUnavailableException(response)
+    : new HttpException(response, status);
 }

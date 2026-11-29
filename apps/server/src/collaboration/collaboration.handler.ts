@@ -245,8 +245,8 @@ export class CollaborationHandler {
       // re-tested here, because a document that was resident at settle time and unloaded since is exactly
       // the concurrent-edit race this must catch, not an excuse to skip the check.
       //
-      // Returns an outcome and NEVER throws: cross-node, a throwing handler never publishes its RedisSync
-      // reply and hangs the caller until the custom-event TTL.
+      // Returns an outcome and NEVER throws: callers read it to tell "not applied" from "may have applied". A
+      // throw would reach them as a rejection instead (cross-node, RedisSync's customEventError since wiki-v2 #650).
       conditionalUpdatePageContent: async (
         documentName: string,
         payload: {

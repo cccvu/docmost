@@ -19,7 +19,7 @@ jest.mock('../../common/helpers', () => ({
 
 import * as Y from 'yjs';
 import { pack, unpack } from 'msgpackr';
-import { HttpException, Logger } from '@nestjs/common';
+import { HttpException, Logger, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
 import { authFrame, DOC_NAME, FakeSocket, MSG, readServerFrame, RemoteClient, step1Frame, syncFrame } from './collab-ingress.testkit';
 import { authReplyOf } from './bounded-socket';
@@ -118,6 +118,9 @@ function node(bus: FakeRedisBus, name: string) {
         },
         boom: async () => {
           throw new Error(`owner ${name} failed`);
+        },
+        refused: async () => {
+          throw new UnprocessableEntityException({ message: 'refused', code: 'content_too_complex' });
         },
       }),
     } as never,
@@ -311,12 +314,21 @@ describe('#810 T1 RedisSync between two collab nodes', () => {
     };
     const busy = settle('busy');
     const boom = settle('boom');
+    const refused = settle('refused');
     await advance(); // no clock movement: the reply is the only way either settles
     expect(busy.outcome).toBe('rejected');
-    expect(busy.value).toBeInstanceOf(HttpException);
+    // A ServiceUnavailableException, not a bare HttpException(…, 503): the fork's RetryAfterFilter matches that class,
+    // so a cross-node 503 leaves with `Retry-After` like a same-node one.
+    expect(busy.value).toBeInstanceOf(ServiceUnavailableException);
     const http = busy.value as HttpException;
     expect(http.getStatus()).toBe(503);
     expect(http.getResponse()).toEqual(new CollabQuiescedException().getResponse()); // code engine_busy survives the hop
+    // Any other status keeps the plain HttpException with its status and body.
+    expect(refused.outcome).toBe('rejected');
+    expect(refused.value).toBeInstanceOf(HttpException);
+    expect(refused.value).not.toBeInstanceOf(ServiceUnavailableException);
+    expect((refused.value as HttpException).getStatus()).toBe(422);
+    expect((refused.value as HttpException).getResponse()).toEqual({ message: 'refused', code: 'content_too_complex' });
     expect(boom.outcome).toBe('rejected');
     expect(boom.value).toBeInstanceOf(Error);
     expect(boom.value).not.toBeInstanceOf(HttpException);
