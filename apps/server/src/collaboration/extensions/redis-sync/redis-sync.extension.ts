@@ -9,6 +9,7 @@ import {
   WebSocketLike,
 } from '@hocuspocus/server';
 import { ConnectionTimeout, Unauthorized } from '@hocuspocus/common';
+import { HttpException, Logger } from '@nestjs/common';
 import RedisClient from 'ioredis';
 import { CollabProxySocket } from './collab-proxy-socket';
 import {
@@ -20,6 +21,7 @@ import {
   RSAMessageClose,
   RSAMessageCloseProxy,
   RSAMessageCustomEventComplete,
+  RSAMessageCustomEventError,
   RSAMessageCustomEventStart,
   RSAMessageProxy,
   RSAMessageUnload,
@@ -35,9 +37,14 @@ export type { Pack, SerializedHTTPRequest } from './redis-sync.types';
 type ServerId = string;
 type DocumentName = string;
 type SocketId = string;
+type PendingReply = {
+  resolve: (payload: any) => void;
+  reject: (err: Error) => void;
+};
 
 export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
   priority = 1000;
+  private readonly logger = new Logger(RedisSyncExtension.name);
   private readonly pub: RedisClient;
   private sub: RedisClient;
   private readonly pack: Pack;
@@ -55,9 +62,7 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
   private instance!: Hocuspocus;
   private readonly customEvents: TCE;
   private replyIdCounter: number = 0;
-  // @ts-ignore
-  private pendingReplies: Record<number, PromiseWithResolvers<any>['resolve']> =
-    {};
+  private readonly pendingReplies = new Map<number, PendingReply>();
   private deriveContext: (
     serializedHTTPRequest: SerializedHTTPRequest,
   ) => Record<string, any>;
@@ -203,25 +208,43 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     }
     if (type === 'customEventStart') {
       const { documentName, eventName, payload, replyTo, replyId } = msg;
-      const res = await this.handleEventLocally(
-        eventName as Extract<keyof TCE, string>,
-        documentName,
-        payload,
-      );
-      const reply: RSAMessageCustomEventComplete = {
-        type: 'customEventComplete',
-        replyId,
-        payload: res,
-      };
+      let reply: RSAMessageCustomEventComplete | RSAMessageCustomEventError;
+      try {
+        const result = await this.handleEventLocally(
+          eventName as Extract<keyof TCE, string>,
+          documentName,
+          payload,
+        );
+        reply = { type: 'customEventComplete', replyId, payload: result };
+      } catch (err) {
+        let error: RSAMessageCustomEventError['error'];
+        if (err instanceof HttpException) {
+          error = { status: err.getStatus(), response: err.getResponse() };
+        } else {
+          this.logger.error(
+            { err, eventName, documentName },
+            'Collaboration operation failed on owner',
+          );
+          error = { message: err instanceof Error ? err.message : String(err) };
+        }
+        reply = { type: 'customEventError', replyId, error };
+      }
       this.pub.publish(`${replyTo}`, this.pack(reply));
       return;
     }
-    if (type === 'customEventComplete') {
-      const { replyId, payload } = msg;
-      const resolveFn = this.pendingReplies[replyId];
-      if (!resolveFn) return;
-      delete this.pendingReplies[replyId];
-      resolveFn(payload);
+    if (type === 'customEventComplete' || type === 'customEventError') {
+      const pending = this.pendingReplies.get(msg.replyId);
+      if (!pending) return;
+      if (type === 'customEventComplete') {
+        pending.resolve(msg.payload);
+      } else {
+        const { error } = msg;
+        pending.reject(
+          'status' in error
+            ? new HttpException(error.response, error.status)
+            : new Error(error.message),
+        );
+      }
       return;
     }
     const { socketId } = msg;
@@ -288,8 +311,7 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     }
 
     if (proxyTo && proxyTo !== this.serverId) {
-      ++this.replyIdCounter; // bug in biome thinks this.replyIdCounter is not used if written on the line below
-      const replyId = this.replyIdCounter;
+      const replyId = ++this.replyIdCounter;
       // another server owns the doc
       const proxyMessage: RSAMessageCustomEventStart = {
         eventName,
@@ -299,16 +321,21 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
         replyId,
         type: 'customEventStart',
       };
-      const msg = this.pack(proxyMessage);
-      this.pub.publish(`${this.msgChannel}:${proxyTo}`, msg);
-      // @ts-ignore
-      const { promise, resolve, reject } = Promise.withResolvers();
-      this.pendingReplies[replyId] = resolve;
-      setTimeout(() => {
-        delete this.pendingReplies[replyId];
-        reject(new Error('TIMEOUT'));
-      }, this.customEventTTL);
-      return promise as Promise<ReturnType<TCE[TName]>>;
+      let timeout: NodeJS.Timeout;
+      try {
+        return await new Promise<Awaited<ReturnType<TCE[TName]>>>(
+          (resolve, reject) => {
+            this.pendingReplies.set(replyId, { resolve, reject });
+            timeout = setTimeout(() => reject(new Error('TIMEOUT')), this.customEventTTL);
+            this.pub
+              .publish(`${this.msgChannel}:${proxyTo}`, this.pack(proxyMessage))
+              .catch(reject);
+          },
+        );
+      } finally {
+        clearTimeout(timeout);
+        this.pendingReplies.delete(replyId);
+      }
     }
     // This server owns the document, but hocuspocus hasn't loaded it yet
     return this.handleEventLocally(eventName, documentName, payload);
@@ -430,7 +457,9 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
   }
 
   async onDestroy() {
-    this.pendingReplies = {};
+    for (const reply of this.pendingReplies.values()) {
+      reply.reject(new Error('Collaboration relay stopped'));
+    }
     this.pub.disconnect(false);
     this.sub.disconnect(false);
   }

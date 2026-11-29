@@ -19,7 +19,7 @@ jest.mock('../../common/helpers', () => ({
 
 import * as Y from 'yjs';
 import { pack, unpack } from 'msgpackr';
-import { Logger } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
 import { authFrame, DOC_NAME, FakeSocket, MSG, readServerFrame, RemoteClient, step1Frame, syncFrame } from './collab-ingress.testkit';
 import { authReplyOf } from './bounded-socket';
@@ -29,6 +29,7 @@ import { CollabUpdateGuardExtension } from './collab-update-guard.extension';
 import { CollabProxySocket } from '../../collaboration/extensions/redis-sync/collab-proxy-socket';
 import * as registry from '../page-write/compaction-registry';
 import { SocketLimitLog } from './socket-limit-log';
+import { CollabQuiescedException } from './collab-quiesce';
 
 /**
  * #810 T1 (and N3, the drain across nodes, F3): RedisSync between two collab nodes, which no spec ran before. CI boots no
@@ -41,7 +42,9 @@ import { SocketLimitLog } from './socket-limit-log';
  * - closes are relayed: B's socket close ends A's proxied connection; A's document close reaches B's client;
  * - N3: the Authenticated reply relayed from A frees B's pre-auth slot (B's gateway hands RedisSync the bounded socket);
  *   a relayed PermissionDenied closes B's socket 4401;
- * - a custom event to an owner whose subscription is gone rejects TIMEOUT at 30 s and leaves no pending reply;
+ * - a custom event to an owner whose subscription is gone rejects TIMEOUT at 30 s and leaves no pending reply; one whose
+ *   owner handler throws rejects at once with the owner's error (an HttpException keeps its status and body; #650,
+ *   the backport of upstream 0556f504), never TIMEOUT;
  * - the drain: during A's drain a B socket for A's document is closed 1013; after A unloads, B claims the lock and
  *   authenticates locally; no `collabLock:*` key is left once A's destroy resolves. The proxied reload case (a proxied
  *   Auth that completes after A's destroy resolved) leaves no lock either: see its case;
@@ -106,12 +109,23 @@ function node(bus: FakeRedisBus, name: string) {
     persistence as never,
     {} as never,
     { getRedisUrl: () => 'redis://h:6379', isCollabDisableRedis: () => false } as never,
-    { getHandlers: () => ({ ping: async (_doc: string, payload: unknown) => ({ pong: payload, from: name }) }) } as never,
+    {
+      getHandlers: () => ({
+        ping: async (_doc: string, payload: unknown) => ({ pong: payload, from: name }),
+        // #650: the owner's handler refuses (a real 503 the deploy overlap's quiesce throws) or fails outright.
+        busy: async () => {
+          throw new CollabQuiescedException();
+        },
+        boom: async () => {
+          throw new Error(`owner ${name} failed`);
+        },
+      }),
+    } as never,
     bounds,
   );
   const internals = gateway as unknown as {
     hocuspocus: { documents: Map<string, Y.Doc>; getDocumentsCount(): number; getConnectionsCount(): number; closeConnections(): void };
-    redisSync: { serverId: string; sub: { disconnect(): void }; pendingReplies: Record<number, unknown> };
+    redisSync: { serverId: string; sub: { disconnect(): void }; pendingReplies: Map<number, unknown> };
   };
   const connect = (token: string, opts: { holdSlot?: boolean; sock?: FakeSocket } = {}) => {
     const sock = opts.sock ?? new FakeSocket();
@@ -281,7 +295,43 @@ describe('#810 T1 RedisSync between two collab nodes', () => {
     expect(outcome).toBe('pending');
     await advance(1_000);
     expect(outcome).toBe('TIMEOUT');
-    expect(b.sync.pendingReplies).toEqual({});
+    expect(b.sync.pendingReplies.size).toBe(0);
+  });
+
+  it('#650: an owner handler that throws answers the caller at once with its error, never TIMEOUT', async () => {
+    const { b } = await owned();
+    const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const settle = (eventName: string) => {
+      const box: { outcome: 'pending' | 'resolved' | 'rejected'; value?: unknown } = { outcome: 'pending' };
+      b.gateway.handleYjsEvent(eventName as never, DOC_NAME, 1 as never)!.then(
+        (value) => Object.assign(box, { outcome: 'resolved', value }),
+        (value: unknown) => Object.assign(box, { outcome: 'rejected', value }),
+      );
+      return box;
+    };
+    const busy = settle('busy');
+    const boom = settle('boom');
+    await advance(); // no clock movement: the reply is the only way either settles
+    expect(busy.outcome).toBe('rejected');
+    expect(busy.value).toBeInstanceOf(HttpException);
+    const http = busy.value as HttpException;
+    expect(http.getStatus()).toBe(503);
+    expect(http.getResponse()).toEqual(new CollabQuiescedException().getResponse()); // code engine_busy survives the hop
+    expect(boom.outcome).toBe('rejected');
+    expect(boom.value).toBeInstanceOf(Error);
+    expect(boom.value).not.toBeInstanceOf(HttpException);
+    expect((boom.value as Error).message).toBe('owner A failed');
+    expect(b.sync.pendingReplies.size).toBe(0);
+    // The owner logs the non-HTTP failure (once, named); an HttpException is a refusal, answered without a log line.
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith(
+      expect.objectContaining({ eventName: 'boom', documentName: DOC_NAME }),
+      'Collaboration operation failed on owner',
+    );
+    // A late timer finds nothing: the settled calls cleared theirs.
+    await advance(30_000);
+    expect(busy.outcome).toBe('rejected');
+    expect((boom.value as Error).message).toBe('owner A failed');
   });
 
   it('the drain: a B socket for A\'s document is closed 1013 during A\'s drain; after A unloads B authenticates locally; no lock is left', async () => {
