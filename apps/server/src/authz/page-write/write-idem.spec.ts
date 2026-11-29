@@ -1,7 +1,9 @@
 import * as Y from 'yjs';
 import {
   WRITE_IDEM_MAP,
+  carryLedgerOver,
   isDuplicateWriteKey,
+  ledgerOfDoc,
   recordWriteKey,
   scopedWriteKey,
 } from './write-idem';
@@ -253,5 +255,44 @@ describe('scopedWriteKey — ledger entries disclose neither the writer nor the 
     expect(holdsRaw('R2')).toBe(true);
     for (const k of ['H1', 'H2']) expect(isDuplicateWriteKey(doc, scopedWriteKey('user-a', k))).toBe(true);
     expect(doc.getMap(WRITE_IDEM_MAP).size).toBe(maxEntries);
+  });
+});
+
+describe('carryLedgerOver (#846): compaction carries only `h1:` entries into the rebuilt lineage', () => {
+  const NOW = 1_700_000_000_000;
+  const source = () => {
+    const doc = new Y.Doc();
+    recordWriteKey(doc, scopedWriteKey('user-a', 'K'), NOW);
+    const map = doc.getMap<number>(WRITE_IDEM_MAP);
+    map.set('user-a\u0000OLD', NOW - 1); // a legacy raw entry: plaintext Docmost user id and caller key
+    // near misses of the `h1:` form are not digests either (wrong length, padding, wrong prefix)
+    map.set('h1:' + 'A'.repeat(42), NOW - 2);
+    map.set('h1:' + 'A'.repeat(43) + '=', NOW - 3);
+    map.set('h2:' + 'A'.repeat(43), NOW - 4);
+    return doc;
+  };
+
+  it('drops raw and malformed entries, keeps the h1 entry verbatim, and it still dedups', () => {
+    const built = new Y.Doc();
+    carryLedgerOver(built, ledgerOfDoc(source()));
+    expect(ledgerOfDoc(built)).toEqual([{ key: scopedWriteKey('user-a', 'K').entry, ts: NOW }]);
+    expect(isDuplicateWriteKey(built, scopedWriteKey('user-a', 'K'))).toBe(true);
+    expect(isDuplicateWriteKey(built, scopedWriteKey('user-a', 'other'))).toBe(false);
+  });
+
+  it('keeps an h1 entry past the retention window (presence, not age, decides dedup)', () => {
+    const doc = new Y.Doc();
+    recordWriteKey(doc, scopedWriteKey('user-a', 'K'), 5);
+    const built = new Y.Doc();
+    carryLedgerOver(built, ledgerOfDoc(doc));
+    expect(ledgerOfDoc(built)).toEqual([{ key: scopedWriteKey('user-a', 'K').entry, ts: 5 }]);
+  });
+
+  it('a ledger of raw entries only creates no ledger root at all', () => {
+    const doc = new Y.Doc();
+    doc.getMap<number>(WRITE_IDEM_MAP).set('user-a\u0000OLD', NOW);
+    const built = new Y.Doc();
+    carryLedgerOver(built, ledgerOfDoc(doc));
+    expect(built.share.has(WRITE_IDEM_MAP)).toBe(false);
   });
 });

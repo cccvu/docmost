@@ -35,12 +35,16 @@
  * who knows a user id AND can guess that user's key (a predictable caller key, `attachment-embed:<id>`) can
  * confirm the pair, which reveals only what page history / `lastUpdatedById` already show that reader; MCP
  * keys are random per call. Timestamps and entry counts are still visible. Historical raw entries recorded
- * before this change stay in `pages.ydoc` and every IndexedDB copy as tombstones: removing them would mean
- * rewriting each doc's Yjs history, which a stale IndexedDB copy would then re-merge.
+ * before this change stay in `pages.ydoc` (until the page is compacted, below) and in every IndexedDB copy
+ * already made, as tombstones: removing them means rewriting the doc's Yjs history, which only compaction does
+ * (its new lineage refuses a stale copy, so nothing re-merges them).
  *
  * Raw `userId NUL key` entries recorded before v0.12.4 (2026-11-11) are no longer read (#845: the one-release
  * legacy dual read is gone; every rollback target below v0.12.4 also crosses #827). They age out at the next
- * record and stay as tombstones.
+ * record and stay as tombstones. Compaction (#827) is the one rewrite that sheds them from the server copy:
+ * `carryLedgerOver` carries only `h1:` entries into the rebuilt lineage, so a live raw entry is not re-created
+ * there and the old lineage's tombstones go with its history (a stale IndexedDB copy of the old lineage is
+ * refused `epoch-stale`, so it cannot merge them back; copies already in browsers keep what they hold).
  */
 import { createHash } from 'node:crypto';
 import * as Y from 'yjs';
@@ -159,7 +163,8 @@ export function recordWriteKey(
 
 declare const storedLedgerKey: unique symbol;
 /** A key exactly as a ledger holds it (an `h1:` digest, or a legacy raw entry a replica before it recorded). Made
- *  only by reading a ledger here, so `carryLedgerOver` can write back nothing a ledger did not already hold. */
+ *  only by reading a ledger here, so `carryLedgerOver` can write back nothing a ledger did not already hold (and it
+ *  writes back only the `h1:` ones). */
 export type StoredLedgerKey = string & { readonly [storedLedgerKey]: true };
 /** One number-valued ledger entry (anything else is corrupt and would be pruned at the next record anyway). */
 export interface LedgerEntry {
@@ -193,13 +198,23 @@ export function ledgerOfDecoded(
   return { ledger, unresolved };
 }
 
+/** The exact form of a `ScopedWriteKey.entry`: `h1:` + a base64url sha256 (43 chars, no padding). */
+const H1_ENTRY = /^h1:[A-Za-z0-9_-]{43}$/;
+
 /**
- * Write `entries` (read from the page by `ledgerOfDoc` / `ledgerOfDecoded`) into a document compaction built, as they
- * were: a write applied before the compaction still dedups after it. Only entries a ledger already held can be
- * passed (`StoredLedgerKey`), so this records no new key and no raw form that was not already there.
+ * Write the `h1:` entries of `entries` (read from the page by `ledgerOfDoc` / `ledgerOfDecoded`) into a document
+ * compaction built, as they were (timestamp kept, expired ones included: presence, not age, decides dedup, and the
+ * next record age-prunes them): a write applied before the compaction still dedups after it. Only entries a ledger
+ * already held can be passed (`StoredLedgerKey`), so this records no new key.
+ *
+ * A legacy raw `userId NUL key` entry (or anything else not in the `h1:` form) is DROPPED (#846): nothing reads it
+ * since #845 (`isDuplicateWriteKey` checks only a `ScopedWriteKey.entry`, always `h1:`), and it holds a plaintext
+ * Docmost user id and caller key that every joiner of the rebuilt lineage would otherwise receive. Neither the
+ * compaction digest check nor the heal image reads this root, so their verification is unchanged.
  */
 export function carryLedgerOver(doc: Y.Doc, entries: readonly LedgerEntry[]): void {
-  if (entries.length === 0) return;
+  const carried = entries.filter(({ key }) => H1_ENTRY.test(key));
+  if (carried.length === 0) return;
   const ledger = doc.getMap<number>(WRITE_IDEM_MAP);
-  for (const { key, ts } of entries) ledger.set(key, ts);
+  for (const { key, ts } of carried) ledger.set(key, ts);
 }

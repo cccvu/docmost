@@ -18,7 +18,7 @@ import { memoryHealStore, NO_TRX } from './heal-image.testkit';
 import { sealLifetimeOf } from './binding-seal';
 import { snapshotForStore } from './persistence-steps';
 import { storeSafeJson } from './store-safe-json';
-import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey } from './write-idem';
+import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey, WRITE_IDEM_MAP } from './write-idem';
 import { repairLegacyValues } from '../collab-ingress/legacy-repair';
 import { coveredRowDigest, markRowCovered, unloadCanCompact } from './reconcile-store';
 import { resetLoadDivergenceLogForTests } from './order-divergence-log';
@@ -564,6 +564,9 @@ describe('loadStableYdoc (#840 review items 1 and 2)', () => {
 describe('#840 heals after the #827 merge: split text runs and the write-idem ledger', () => {
   const USER = '00000000-0000-4000-8000-0000000000aa';
   const KEY = scopedWriteKey(USER, 'heal-key');
+  /** A legacy raw `userId NUL key` entry: the heal's rebuild carries only `h1:` entries (#846). */
+  const RAW = `${USER}\u0000raw-key`;
+  const holdsRaw = (doc: Y.Doc) => doc.share.has(WRITE_IDEM_MAP) && doc.getMap(WRITE_IDEM_MAP).has(RAW);
   const runsOf = (doc: Y.Doc) => compaction.textRunsDigest(storeSafeJson(TiptapTransformer.fromYdoc(doc, 'default')));
 
   /** S1 on a schema page whose first two letters lost a refused link mark to the load repair (a split run). */
@@ -575,6 +578,8 @@ describe('#840 heals after the #827 merge: split text runs and the write-idem le
     expect(repairLegacyValues(live).marks).toBeGreaterThan(0);
     Y.applyUpdate(live, rawUpdate([{ client: start.client + 1, clock: 0, structs: [{ origin: [start.client, start.clock + 5], right: [start.client, start.clock + 3], content: new Y.ContentString('XYZ') }] }]));
     live.transact(() => recordWriteKey(live, KEY, 1234));
+    live.getMap<number>(WRITE_IDEM_MAP).set(RAW, 1200);
+    expect(holdsRaw(live)).toBe(true);
     live.getXmlFragment('default');
     // preconditions: unstable, a split run, and an exact digest no rebuild can reproduce
     expect(isReloadStable(live).stable).toBe(false);
@@ -609,6 +614,10 @@ describe('#840 heals after the #827 merge: split text runs and the write-idem le
     expect(runsOf(doc)).toBe(runsOf(live)); // the same ProseMirror document live showed
     expect(isDuplicateWriteKey(doc, KEY)).toBe(true);
     expect(isDuplicateWriteKey(healedFrom(row.ydoc!), KEY)).toBe(true);
+    expect(isDuplicateWriteKey(doc, scopedWriteKey(USER, 'other'))).toBe(false);
+    // #846: the image carries the `h1:` entry and drops the raw one
+    expect(holdsRaw(doc)).toBe(false);
+    expect(holdsRaw(healedFrom(row.ydoc!))).toBe(false);
   });
 
   it('a heal row with no image over a split-run page heals from content (healed_from_content), ledger read from the raw bytes', async () => {
@@ -634,6 +643,7 @@ describe('#840 heals after the #827 merge: split text runs and the write-idem le
     expect(runsOf(doc)).toBe(runsOf(live));
     expect(lineageEpoch(doc)).toBe(1);
     expect(isDuplicateWriteKey(doc, KEY)).toBe(true);
+    expect(holdsRaw(doc)).toBe(false); // #846: read from the raw bytes, carried without the raw entry
     expect(store.heals.has(PAGE)).toBe(false);
   });
 
