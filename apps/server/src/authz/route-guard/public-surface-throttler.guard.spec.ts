@@ -184,6 +184,15 @@ describe('PublicSurfaceThrottlerGuard — keyed on the trusted-proxy walk once t
     expect((await viaAlb(`198.51.100.62, ${PROXY}`)).statusCode).toBe(HttpStatus.CREATED);
   });
 
+  it('requests the trust cannot key share ONE bucket, whatever X-Real-IP they forge (#834)', async () => {
+    // UNKEYABLE_TRACKER: a refused key (here a hop left of the trusted proxy that is not an IP; two XFF lines are the
+    // other refusal, which app.inject cannot send as two lines) falling through to X-Real-IP / req.ip would mint one
+    // bucket per forged value.
+    expect((await viaAlb(`not-an-ip, ${PROXY}`, { 'x-real-ip': '6.6.6.21' })).statusCode).toBe(HttpStatus.CREATED);
+    expect((await viaAlb(`also-not-an-ip, ${PROXY}`, { 'x-real-ip': '6.6.6.22' })).statusCode).toBe(HttpStatus.CREATED);
+    expect((await viaAlb(`still-not-an-ip, ${PROXY}`, { 'x-real-ip': '6.6.6.23' })).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS); // limit 2
+  });
+
   it('while the trust is unknown it keys as before (X-Real-IP): no guessed key', async () => {
     const unknown = new CollabClientTrust({ fetchTrust: null, limitLog: new SocketLimitLog({ warn: () => undefined }) });
     const other = await boot(undefined, [{ provide: CollabClientTrust, useValue: unknown }]);

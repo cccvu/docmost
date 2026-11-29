@@ -15,8 +15,11 @@ import { InvalidCharactersException } from './storable-text';
  *     input syntax for type json", "Unicode low surrogate must follow a high surrogate").
  * The interceptor refuses every such string it can see before the handler. What reaches this filter is a string the
  * handler decoded itself — a comment's `content` is a JSON string the service parses, so `"\\u0000"` in it becomes NUL
- * only there — or one from a multipart field. Such a write is a single statement that Postgres refused, so nothing of
- * it applied.
+ * only there — or one from a multipart field. Every route that can reach this today refuses in its first (or only,
+ * or transactional) statement, so nothing of the write applied. That is an assumption about the routes, not something
+ * this filter checks: a handler that writes outside a transaction before a statement Postgres refuses would make this
+ * 400 (a deterministic refusal: fix the text and send it again) inaccurate. `PG_INPUT_REFUSED` names the route, so such
+ * a hit is visible (#794).
  *
  * Everything else falls through to Nest's own handling, unchanged (`BaseExceptionFilter`): a 22P02 about a uuid, an
  * integer or an enum (a malformed id: upstream answers it 500 and this issue does not change that), and every other

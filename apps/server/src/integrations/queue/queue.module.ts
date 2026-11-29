@@ -4,6 +4,9 @@ import { EnvironmentService } from '../environment/environment.service';
 import { createRetryStrategy, parseRedisUrl } from '../../common/helpers';
 import { QueueName } from './constants';
 import { GeneralQueueProcessor } from './processors/general-queue.processor';
+// CCC seam (UPSTREAM_MODIFICATIONS.md §117, wiki-v2 #650): {search-queue} and {ai-queue} are bound to inert queues
+// (their consumers are Enterprise, refused at boot by ADR 0035; BullMQ kept every job in Redis forever).
+import { inertQueueProviders } from '../../authz/queue/inert-queue';
 
 @Global()
 @Module({
@@ -59,22 +62,6 @@ import { GeneralQueueProcessor } from './processors/general-queue.processor';
       },
     }),
     BullModule.registerQueue({
-      name: QueueName.SEARCH_QUEUE,
-      defaultJobOptions: {
-        removeOnComplete: true,
-        removeOnFail: true,
-        attempts: 2,
-      },
-    }),
-    BullModule.registerQueue({
-      name: QueueName.AI_QUEUE,
-      defaultJobOptions: {
-        removeOnComplete: true,
-        removeOnFail: true,
-        attempts: 1,
-      },
-    }),
-    BullModule.registerQueue({
       name: QueueName.HISTORY_QUEUE,
       defaultJobOptions: {
         removeOnComplete: true,
@@ -102,7 +89,7 @@ import { GeneralQueueProcessor } from './processors/general-queue.processor';
       },
     }),
   ],
-  exports: [BullModule],
-  providers: [GeneralQueueProcessor],
+  exports: [BullModule, ...inertQueueProviders],
+  providers: [GeneralQueueProcessor, ...inertQueueProviders],
 })
 export class QueueModule {}

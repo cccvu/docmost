@@ -154,6 +154,57 @@ describe('#790 CollabPreAuthSlots', () => {
     expect(s.terminated).toBe(1);
   });
 
+  // #834: a server close shortens the hold, never lengthens it. The grace is clamped to what is left of the deadline
+  // already running, so the "absolute" deadlines (and the per-address hold arithmetic resting on them) stay true.
+  describe('#834 closing never extends the running deadline', () => {
+    const T = { firstAuthMs: 5_000, deadlineMs: 10_000, closeGraceMs: 2_000 };
+
+    it('authenticating: a close 100 ms before the deadline cuts AT the deadline, not 2 s later (logged as the close grace)', () => {
+      jest.useFakeTimers();
+      const warn = jest.fn();
+      const slots = new CollabPreAuthSlots({ cap: 4, ...T, limitLog: new SocketLimitLog({ warn }) });
+      const s = new Sock();
+      slots.hold(s);
+      jest.advanceTimersByTime(1_000);
+      slots.authArrived(s);
+      jest.advanceTimersByTime(T.deadlineMs - 1_000 - 100); // 9 900 ms after the upgrade
+      slots.closing(s);
+      jest.advanceTimersByTime(99);
+      expect(s.terminated).toBe(0);
+      jest.advanceTimersByTime(1); // 10 000 ms after the upgrade, not 11 900
+      expect(s.terminated).toBe(1);
+      expect(warn.mock.calls).toEqual([[`COLLAB_SOCKET_LIMIT {"limit":"preauth_close_grace","deadlineMs":${T.closeGraceMs}}`]]);
+    });
+
+    it('awaiting the first Auth: a close 100 ms before the first-Auth deadline cuts at that deadline', () => {
+      jest.useFakeTimers();
+      const slots = new CollabPreAuthSlots({ cap: 4, ...T, limitLog: quietLog() });
+      const s = new Sock();
+      slots.hold(s);
+      jest.advanceTimersByTime(T.firstAuthMs - 100);
+      slots.closing(s);
+      jest.advanceTimersByTime(99);
+      expect(s.terminated).toBe(0);
+      jest.advanceTimersByTime(1); // 5 000 ms after the upgrade, not 6 900
+      expect(s.terminated).toBe(1);
+    });
+
+    it('control: an early close still gets the full grace', () => {
+      jest.useFakeTimers();
+      const slots = new CollabPreAuthSlots({ cap: 4, ...T, limitLog: quietLog() });
+      const s = new Sock();
+      slots.hold(s);
+      jest.advanceTimersByTime(1_000);
+      slots.authArrived(s);
+      jest.advanceTimersByTime(1_000);
+      slots.closing(s);
+      jest.advanceTimersByTime(T.closeGraceMs - 1);
+      expect(s.terminated).toBe(0);
+      jest.advanceTimersByTime(1);
+      expect(s.terminated).toBe(1);
+    });
+  });
+
   it('the first-Auth deadline is never later than the overall one', () => {
     expect(COLLAB_PREAUTH_AUTH_FRAME_MS).toBeLessThan(COLLAB_PREAUTH_DEADLINE_MS);
     jest.useFakeTimers();

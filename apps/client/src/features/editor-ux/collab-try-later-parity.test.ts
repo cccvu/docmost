@@ -32,6 +32,7 @@ import {
   COLLAB_REFUSAL_RULES,
   collabRefusalCause,
 } from "./collab-refusal-cause";
+import { COLLAB_EPOCH_QUERY } from "./collab-epoch";
 
 const INGRESS = join(__dirname, "../../../../server/src/authz/collab-ingress");
 const FILES = [
@@ -159,6 +160,17 @@ describe("server ↔ client collab reasons (#810)", () => {
     for (const bad of ["", "-1", "01", "1e3", "1 ", "x"]) {
       expect(parseEpochStaleReason(COLLAB_EPOCH_STALE_PREFIX + bad)).toBeNull();
     }
+  });
+
+  // #846: the editor claims its copy's lineage in the socket query, and the server reads an absent claim as epoch 0. A
+  // renamed query on either side would refuse a switched browser epoch-stale with its own epoch, every time.
+  it("the server's update guard reads the epoch claim under the client's query name and pattern", () => {
+    const clientEpoch = source.match(
+      /function clientEpoch\([\s\S]*?params\?\.get\('([^']*)'\)[\s\S]*?return (\/.*\/)\.test\(raw\)/,
+    );
+    expect(clientEpoch).not.toBeNull();
+    expect(clientEpoch?.[1]).toBe(COLLAB_EPOCH_QUERY);
+    expect(clientEpoch?.[2]).toBe(String(COLLAB_EPOCH_PATTERN));
   });
 
   // A NEW server reason must be a decision on the client too (refused, epoch, unresolved, compacting or try later),

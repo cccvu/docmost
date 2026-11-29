@@ -13,8 +13,9 @@
  * sockets are cheap: a refused editor that reconnects in a loop pays the same cost on every new socket. So the buckets
  * are per session and per user, across sockets. Keying the pre-read bucket by session (#810 S3) means a validly signed
  * token whose session was revoked or signed out (a leaked one, kept 24 h) drains only its own bucket, never the user's,
- * so it cannot keep the user's live sessions refused; the user's bucket still bounds what all their live sessions
- * together can make the server read (one a second after the burst), which ADR 0036's per-account bounds rely on.
+ * so it cannot keep the user's live sessions refused. The user's bucket bounds the page, space and PDP reads all their
+ * live sessions together can cause (one a second after the burst), which ADR 0036's per-account bounds rely on; the
+ * user and session lookups before it are bounded per session.
  *
  * One Map per bucket kind per process (the instances `CollabSocketBounds` owns); a bucket that has refilled to full
  * carries no state, so a sweep (at most once a minute) drops those.

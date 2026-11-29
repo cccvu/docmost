@@ -26,6 +26,9 @@
  *     and 24), and a store entered inside would stay current for the caller. The call itself runs in its own async
  *     scope (`AsyncResource.runInAsyncScope`), entered and left outside the timed region, which restores the caller's
  *     context on every exit.
+ *     One documented exception: the bounded load (page-write/compaction.ts `loadStoredYdoc`) applies into a loading
+ *     Hocuspocus `Document`, whose own update listener runs inside the deadline and schedules `setImmediate`
+ *     (broadcast batching); on a cut the document is discarded, so at most a stale immediate fires on it.
  *   - No nesting: a call made while another deadline is running throws, before running anything (fail closed). An outer
  *     timeout firing inside an inner call is exactly the cut-inside-a-scope case above.
  *   - A long native call (a 100 MB `JSON.parse`) cannot be interrupted; the cut then lands when it returns. Yjs and lib0

@@ -82,8 +82,9 @@ export class CollaborationHandler {
       // empty context) throwing a TypeError that persistence.extension's catch swallows, silently dropping
       // the store. It is also the primitive Hocuspocus itself uses on last-client-disconnect.
       //
-      // Never throws: an uncaught rejection here is an unhandled rejection locally and, cross-node, hangs
-      // RedisSync's customEvent reply until its TTL.
+      // Never throws: callers read the outcome (`reason`) to tell "could not settle" from "nothing resident". A
+      // throw would reach them as a rejection instead (cross-node, RedisSync's customEventError since wiki-v2 #650,
+      // the backport of upstream 0556f504: a rebuilt HttpException, else Error(message)).
       flushPageContent: async (
         documentName: string,
         payload?: { withDigest?: boolean },
@@ -244,8 +245,8 @@ export class CollaborationHandler {
       // re-tested here, because a document that was resident at settle time and unloaded since is exactly
       // the concurrent-edit race this must catch, not an excuse to skip the check.
       //
-      // Returns an outcome and NEVER throws: cross-node, a throwing handler never publishes its RedisSync
-      // reply and hangs the caller until the custom-event TTL.
+      // Returns an outcome and NEVER throws: callers read it to tell "not applied" from "may have applied". A
+      // throw would reach them as a rejection instead (cross-node, RedisSync's customEventError since wiki-v2 #650).
       conditionalUpdatePageContent: async (
         documentName: string,
         payload: {

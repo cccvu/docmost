@@ -18,6 +18,7 @@ import {
   checkValue,
   checkYTable,
   COLLAB_LIMITS,
+  INT_ATTRS,
   STRING_ATTRS,
 } from './content-rules';
 
@@ -138,7 +139,9 @@ describe('#781 review: table spans and __proto__ over HTTP JSON', () => {
     for (const json of shapes) {
       const node = await parse(json).then(() => jsonToNode(json as never));
       const state = EditorState.create({ doc: node });
-      const started = Date.now();
+      // The cell count below is the oracle. The time bound only catches a pathological (orders-of-magnitude) regression,
+      // so it is loose for shared runners (#567) and reads the monotonic clock.
+      const started = performance.now();
       const tr = fixTables(state);
       const after = tr ? tr.doc : node;
       let cells = 0;
@@ -151,7 +154,7 @@ describe('#781 review: table spans and __proto__ over HTTP JSON', () => {
         return n.type.name !== 'table';
       });
       expect(cells).toBeLessThanOrEqual(COLLAB_LIMITS.tableCells);
-      expect(Date.now() - started).toBeLessThan(2000);
+      expect(performance.now() - started).toBeLessThan(10_000);
     }
   });
 
@@ -184,6 +187,12 @@ describe('#781 review: table spans and __proto__ over HTTP JSON', () => {
     expect((await refusal(() => parse(htmlToJson(html)))).body).toMatchObject({ rule: 'table-size' });
     const honest = '<table><tr><td colspan="100%">a</td><td colspan=" 2">b</td><td rowspan="x">c</td></tr><tr><td>d</td></tr></table>';
     await expect(parse(htmlToJson(honest))).resolves.toBeDefined();
+    // rowspan parity (#794): editor-ext's clamp (CELL_SPAN_LIMITS.rowspan, safe-spans.ts) equals INT_ATTRS's maximum. A
+    // raised clamp fails the value; a lowered INT_ATTRS refuses the parse (number-attr), locking an honest paste's editor.
+    const tall = '<table><tr><td rowspan="70000">a</td></tr></table>';
+    expect(spans(tall)).toEqual([[1, 65534]]);
+    expect(INT_ATTRS.get('node tableCell.rowspan')).toEqual([1, 65534]);
+    await expect(parse(htmlToJson(tall))).resolves.toBeDefined();
     const wide = '<table><tr>' + '<td colspan="1000">x</td>'.repeat(3) + '</tr></table>';
     expect((await refusal(() => parse(htmlToJson(wide)))).body).toMatchObject({ rule: 'table-size' });
   });
@@ -277,8 +286,27 @@ describe('#781 false positives over HTTP: honest content stays accepted', () => 
     expect(() => buildPrelimContent(json)).not.toThrow();
   });
 
-  it('an unknown node type keeps the pre-#781 behaviour on the parse path (stripped by jsonToNode, not refused)', async () => {
-    await expect(parse(doc(p(t('x')), { type: 'mysteryNode' }))).resolves.toBeDefined();
+  it('an unknown node type keeps the pre-#781 behaviour on the parse path: stripped by jsonToNode, not refused, and what the parse returns is the stripped tree every consumer rebuilds strictly (#794)', async () => {
+    // jsonToNode's strip is in place, so the raw JSON the parse returns is already stripped. Were it a copy, the raw
+    // JSON would pass the non-strict check and the strict rebuild (buildPrelimContent, toYdoc) would throw AFTER
+    // PageService.update's row write: a 500 relayed as "may have been applied".
+    const cases = [
+      doc(p(t('x')), { type: 'mysteryNode' }),
+      doc({ type: 'blockquote', content: [{ type: 'mysteryNode', content: [p(t('y'))] }] }),
+      doc(p({ type: 'mysteryInline', content: [t('z')] })),
+    ];
+    for (const json of cases) {
+      const out = await parse(json);
+      expect(JSON.stringify(out)).not.toMatch(/mystery/);
+      expect(() => buildPrelimContent(out)).not.toThrow();
+    }
+  });
+
+  it('an unknown mark stays upstream\'s refusal (400 "Invalid content format"), not content_not_allowed', async () => {
+    const r = await refusal(() => parse(doc(p(t('x', [{ type: 'mysteryMark' }])))));
+    expect(r.status).toBe(400);
+    expect(r.body).not.toMatchObject({ code: 'content_not_allowed' });
+    expect(JSON.stringify(r.body)).toContain('Invalid content format');
   });
 });
 

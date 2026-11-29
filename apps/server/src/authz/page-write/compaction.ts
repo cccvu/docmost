@@ -264,6 +264,12 @@ export const LOAD_BOUNDS: LoadBounds = Object.freeze({ steps: W_MAX, deadlineMs:
  * hook throws). Any other failure (a malformed row, a meter that failed) is rethrown: the load fails, as before.
  *
  * Nothing listening on `document` may run deadline work: a nested deadline is refused.
+ *
+ * The one exception to deadline.ts's "pure Yjs on a disposable document" rule (#846): the apply runs into the loading
+ * Hocuspocus `Document`, whose own `update` listener therefore runs inside the deadline (its `onUpdate` callback is
+ * unset until the load ends, but its broadcast batching calls `setImmediate`). On a cut the document is discarded,
+ * so at most a stale immediate fires on it; the residual is a cut landing inside `setImmediate`'s own JS, a window of
+ * microseconds at the very end of the apply, on a rare trip.
  */
 export function loadStoredYdoc(
   document: Y.Doc,
@@ -571,8 +577,15 @@ export async function compactFromRow(
  */
 function buildFailed(pageId: string, digest: string, err: unknown): never {
   noteBuildFailed(pageId, digest, isDeadlineExceeded(err));
+  // #846: marked, so the caller's log tells a recorded build failure (`build_error`: the page stays try-later until a
+  // store changes its row, the runbook's stuck-page step) from an unrecorded store error (`error`: retried). A thrown
+  // primitive cannot be marked and logs `error`; the build's own code (Yjs, ProseMirror) throws only Error objects.
+  if (typeof err === 'object' && err !== null) recordedBuildFailures.add(err);
   throw err;
 }
+
+/** The errors `buildFailed` recorded (a WeakSet: an error object is dropped with it). */
+const recordedBuildFailures = new WeakSet<object>();
 
 // --- reading the lineage and the ledger
 
@@ -668,8 +681,9 @@ const toPrelim = (node: TreeNode): Y.XmlElement | Y.XmlText => {
  *   - from the live tree, its ADR 0019 digest to equal `expected.digest` (the live document's): the version a
  *     conditional write holds survives the compaction;
  *   - from `content`, the same document as `expected.content` once both go through the server schema (the conversion
- *     fills in default attributes, so the digest can differ; nobody can hold a live version of a page that cannot
- *     load, and the page ETag reads `content`, which compaction never writes);
+ *     fills in default attributes, so the digest can differ: a version a caller took while the page still loaded
+ *     can differ after a row rebuild, which costs that caller one 412 and a re-read (fails closed); the page ETag
+ *     reads `content`, which compaction never writes);
  *   - its epoch to be `epoch`.
  * Pure Yjs and ProseMirror on documents it made: safe under a deadline.
  */
@@ -862,9 +876,13 @@ export function pageIdOfDocumentName(name: string): string | null {
   return DOCUMENT_NAME.exec(name)?.[1] ?? null;
 }
 
+/** The `why` of a failed compaction that is not a deadline: a digest mismatch and a malformed lineage keep their own
+ *  words; any other build failure (recorded by `buildFailed`) is `build_error`; anything else, a store error around
+ *  the build (reading the row, the compare-and-swap), is `error`, never recorded. */
 function failureWhy(err: unknown): string {
   if (err instanceof CompactionDigestMismatchError) return 'digest_mismatch';
   if (err instanceof MalformedLineageError) return 'malformed_lineage';
+  if (typeof err === 'object' && err !== null && recordedBuildFailures.has(err)) return 'build_error';
   return 'error';
 }
 

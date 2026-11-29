@@ -271,8 +271,8 @@ describe('CollaborationHandler.conditionalUpdatePageContent (#282)', () => {
     });
   });
 
-  // Cross-node, a throwing custom-event handler never publishes its RedisSync reply and hangs the caller
-  // until the custom-event TTL. It must report instead — and "error" must NOT read as applied.
+  // The handler reports an outcome rather than throwing (a throw reaches the caller as a bare rejection,
+  // cross-node through RedisSync's customEventError since wiki-v2 #650) — and "error" must NOT read as applied.
   it('reports an error outcome instead of throwing when the transaction fails', async () => {
     const hocuspocus = {
       // Not resident, so the cheap pre-check waives and we actually reach the connection that throws.

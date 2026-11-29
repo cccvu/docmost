@@ -74,6 +74,7 @@ const SEAM_ALLOWLIST = new Set<string>([
   'collaboration/server/collaboration.controller.ts', // seam #163 — CollabServiceSecretGuard on GET /collab/stats in the separate CollabAppModule process (#80)
   'core/casl/casl.module.ts', // seam #177 — mode-selected WorkspaceAbilityFactory via authz/mode/workspace-ability (remote: users.role confers no workspace authority, #636)
   'core/page/page.module.ts', // seam #183 — mode-selected trash retention via authz/page-delete/trash-retention.provider (remote: the locked, archive-aware RemoteTrashRetentionService, #589)
+  'integrations/queue/queue.module.ts', // seam #117 (wiki-v2 #650) — {ai-queue} and {search-queue} bound to inert queues via authz/queue/inert-queue (their consumers are Enterprise, refused at boot by ADR 0035)
 ]);
 
 const posix = (p: string) => p.split(sep).join('/');

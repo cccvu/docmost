@@ -27,11 +27,13 @@
  * or exports are missing or changed shape refuses to install, and the guard's constructor (so the Nest boot) with it.
  * conflict-scan.spec.ts pins the source of `integrate` and the yjs version: re-diff the replay on any bump.
  *
- * #827: a scan can also be ARMED on one document (`arm`/`disarm`), across awaits, so a load into a live document is
- * counted where no synchronous `metered` callback can wrap it (the guard's load hooks). The wrapper then looks the
- * document up only while something is armed. A scan may carry its own exit value (`ConflictScan.exit`): a load's trip
- * throws `{ reason: 'ccc:collab-page-compacting' }`, an ordinary throw that leaves Yjs clean (its `transact` finally
- * runs) and that Hocuspocus answers as a refused load. The guard's frame scans keep the anonymous BUDGET.
+ * #827: a scan can also be ARMED on one document (`arm`/`disarm`), across awaits, for a load that must be metered where
+ * no synchronous `metered` callback can wrap it. No production code calls them today: the load is metered
+ * synchronously (`metered` in compaction.ts `loadStoredYdoc`). They are kept, spec-covered (conflict-scan.spec.ts), for
+ * such a load. The wrapper looks the document up only while something is armed. A scan may carry its own exit value
+ * (`ConflictScan.exit`): a load's trip throws `{ reason: 'ccc:collab-page-compacting' }`, an ordinary throw that leaves
+ * Yjs clean (its `transact` finally runs) and that Hocuspocus answers as a refused load. The guard's frame scans keep
+ * the anonymous BUDGET.
  */
 import * as Y from 'yjs';
 

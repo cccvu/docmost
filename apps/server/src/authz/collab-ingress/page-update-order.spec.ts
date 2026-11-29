@@ -3,6 +3,7 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
 
 import { HttpException } from '@nestjs/common';
 import { PageService } from '../../core/page/services/page.service';
+import { buildPrelimContent } from '../page-write/prelim-content';
 
 /**
  * #781 (ADR 0036), seam #121: native `/api/pages/update` (which `/v1` PATCH relays to) used to write the page row —
@@ -67,6 +68,16 @@ describe('#781 seam #121: PageService.update refuses invalid content BEFORE the 
       'page.p1',
       expect.objectContaining({ prosemirrorJson: doc([{ type: 'bold' }]), operation: 'replace' }),
     );
+  });
+
+  it('an unknown node type (#794): stripped by the parse, so what the collab event applies after the row write builds strictly (never a 500 relayed as "may have been applied")', async () => {
+    const { s, calls, update } = service();
+    const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x' }] }, { type: 'mysteryNode', content: [{ type: 'paragraph' }] }] };
+    await update({ title: 'Renamed', content, operation: 'replace', format: 'json' });
+    expect(calls).toEqual(['parse', 'updatePage', 'watchers', 'yjs']);
+    const applied = s.collaborationGateway.handleYjsEvent.mock.calls[0][2].prosemirrorJson;
+    expect(JSON.stringify(applied)).not.toMatch(/mysteryNode/);
+    expect(() => buildPrelimContent(applied)).not.toThrow(); // the replace's strict rebuild (replace-update.ts)
   });
 
   it('a metadata-only update parses nothing and still writes the row', async () => {

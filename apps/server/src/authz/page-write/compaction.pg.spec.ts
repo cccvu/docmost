@@ -24,7 +24,7 @@ import {
 } from './compaction-registry';
 import { PageTooLargeException } from './page-size';
 import { liveContentDigest } from './doc-version';
-import { recordWriteKey, scopedWriteKey } from './write-idem';
+import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey, WRITE_IDEM_MAP } from './write-idem';
 import { createHash } from 'node:crypto';
 
 /**
@@ -180,8 +180,11 @@ d('compaction on real Postgres (#827)', () => {
 
   it('an unload compacts a requested page: the row holds the next lineage with the same content and ledger; updated_at stays', async () => {
     const { live: seed, content } = churned(10);
+    // #846: a legacy raw `userId NUL key` entry (plaintext) that compaction must not carry into the new lineage
+    seed.getMap<number>(WRITE_IDEM_MAP).set(`${uuid(900)}\u0000raw-key`, 1200);
     await insert(content, Y.encodeStateAsUpdate(seed));
     const before = await row();
+    expect(readRowLineage(before.ydoc).ledger).toHaveLength(2); // anti-vacuity: the row holds both entries
     const s = stack();
 
     const conn = await s.hocuspocus.openDirectConnection(`page.${pageId}`, { user: USER });
@@ -208,6 +211,8 @@ d('compaction on real Postgres (#827)', () => {
     expect(lineageEpoch(reloaded)).toBe(1);
     expect(liveContentDigest(reloaded)).toBe(digest);
     expect(ledgerOfDoc(reloaded)).toEqual([{ key: scopedWriteKey(uuid(900), 'key-1').entry, ts: 1234 }]);
+    expect(isDuplicateWriteKey(reloaded, scopedWriteKey(uuid(900), 'key-1'))).toBe(true);
+    expect(isDuplicateWriteKey(reloaded, scopedWriteKey(uuid(900), 'other'))).toBe(false);
   });
 
   it('a load that trips answers the API a retryable 503 and compacts the row; the next load waits for it and serves it', async () => {

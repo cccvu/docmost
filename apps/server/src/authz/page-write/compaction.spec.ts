@@ -64,10 +64,12 @@ import { strictOrderDiff } from '../collab-ingress/order-parity';
 import { hasStoreFailure, markStoredAt, storeGenerationOf } from './store-failure-registry';
 import { storeSafeJson } from './store-safe-json';
 import { serverSchema } from './prelim-content';
-import { recordWriteKey, scopedWriteKey, type StoredLedgerKey, WRITE_IDEM_MAP } from './write-idem';
+import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey, type StoredLedgerKey, WRITE_IDEM_MAP } from './write-idem';
 
 /** A ledger key as production records it (PR 91: the map holds its digest, `.entry`). */
 const wk = (user: string, key: string) => scopedWriteKey(user, key);
+/** A legacy raw `userId NUL key` entry, seeded as a replica before v0.12.4 wrote it (compaction drops it, #846). */
+const seedRawEntry = (doc: Y.Doc, ts: number) => doc.getMap<number>(WRITE_IDEM_MAP).set('user\u0000RAW', ts);
 import { PageTooLargeException } from './page-size';
 import { CollabUpdateGuardExtension } from '../collab-ingress/collab-update-guard.extension';
 import { CollabUpdateGuard } from '../collab-ingress/update-guard';
@@ -174,6 +176,8 @@ const logLine = (line: string): Record<string, unknown> => {
   const space = line.indexOf(' ');
   return { token: line.slice(0, space), ...JSON.parse(line.slice(space + 1)) };
 };
+/** The `why` of every COLLAB_COMPACTION_FAILED line logged so far. */
+const failedWhys = () => logged.filter((l) => l.startsWith('COLLAB_COMPACTION_FAILED ')).map((l) => logLine(l).why);
 beforeEach(() => {
   logged = [];
   const capture = (line: unknown) => {
@@ -195,6 +199,8 @@ describe('buildCompacted (#827)', () => {
     const live = churnedPage(30);
     recordWriteKey(live, wk('user', 'key-a'), 1000);
     recordWriteKey(live, wk('user', 'key-b'), 2000);
+    seedRawEntry(live, 1500);
+    expect(ledgerOfDoc(live)).toHaveLength(3); // anti-vacuity: the raw entry is read out of the page
     const before = countStructs(live);
     const expected = digestOf(live);
 
@@ -206,10 +212,13 @@ describe('buildCompacted (#827)', () => {
     expect(built.digest).toBe(expected);
     expect(lineageEpoch(loaded)).toBe(1);
     expect(loaded.getMap(LINEAGE_ROOT).get('at')).toBe(42);
+    // #846: only the `h1:` entries are carried (the raw one is dropped), and a keyed retry still dedups
     expect(ledgerOfDoc(loaded)).toEqual([
       { key: wk('user', 'key-a').entry, ts: 1000 },
       { key: wk('user', 'key-b').entry, ts: 2000 },
     ]);
+    expect(isDuplicateWriteKey(loaded, wk('user', 'key-a'))).toBe(true);
+    expect(isDuplicateWriteKey(loaded, wk('user', 'other'))).toBe(false);
     // the history is gone: one client id for the content and the lineage, far fewer structs
     expect(built.counts).toEqual(countStructs(loaded));
     expect(built.counts.clients).toBe(1);
@@ -252,11 +261,12 @@ describe('buildCompacted (#827)', () => {
 describe('readRowLineage (#827): the ledger and epoch from stored bytes, nothing integrated', () => {
   it('reads what compaction wrote', () => {
     const live = churnedPage(2);
-    const built = buildCompacted({ tree: snapshotTree(live.getXmlFragment('default')) }, [{ key: 'k' as StoredLedgerKey, ts: 7 }], 4, 0, {
+    const k = wk('u', 'k').entry as StoredLedgerKey;
+    const built = buildCompacted({ tree: snapshotTree(live.getXmlFragment('default')) }, [{ key: k, ts: 7 }], 4, 0, {
       digest: digestOf(live),
     });
     const r = readRowLineage(built.update);
-    expect(r).toMatchObject({ epoch: 4, ledger: [{ key: 'k', ts: 7 }], ledgerUnresolved: 0, clients: 1 });
+    expect(r).toMatchObject({ epoch: 4, ledger: [{ key: k, ts: 7 }], ledgerUnresolved: 0, clients: 1 });
   });
 
   it('follows re-set and pruned ledger keys through their origin chains (other clients included), and skips deletions', () => {
@@ -400,6 +410,8 @@ describe('loadStoredYdoc (#827): the bounded load', () => {
       }
     }
     expect(readRowLineage(store.row!.ydoc!).epoch).toBe(1); // the third try compacted the row
+    // #846: an unrecorded store error logs `error`, never the recorded build failure's `build_error`
+    expect(failedWhys()).toEqual(['error', 'error']);
     const next = new Y.Doc();
     loadStoredYdoc(next, pageId, store.row!.ydoc!, store, bounds); // and the page loads again
     expect(loadStatsOf(next)!.steps).toBeLessThan(bounds.steps);
@@ -453,6 +465,38 @@ describe('loadStoredYdoc (#827): the bounded load', () => {
     } finally {
       restore();
     }
+  });
+
+  it('a good load clears the trip memo: two stalls weeks apart, with a good load of the same bytes between, never refuse at once', () => {
+    restoreClock();
+    restoreClock = setCompactionClockForTests({ now: () => now, uptimeMs: () => 0 }); // not armed: nothing compacts
+    const bytes = Y.encodeStateAsUpdate(churnedPage(1));
+    const pageId = nextPageId();
+    const store = memoryStore(null);
+    let calls = 0;
+    let stall = true;
+    const restore = overrideDeadlineForTests((fn, ms) => {
+      calls++;
+      if (stall) throw deadlineExceeded(ms);
+      return fn();
+    });
+    const refused = () =>
+      expect(() => loadStoredYdoc(new Y.Doc(), pageId, bytes, store)).toThrow(
+        expect.objectContaining({ reason: COLLAB_PAGE_COMPACTING_REASON }) as never,
+      );
+    try {
+      refused(); // strike 1: tried, then refused
+      stall = false;
+      loadStoredYdoc(new Y.Doc(), pageId, bytes, store); // the SAME bytes load: the memo is cleared
+      stall = true;
+      refused(); // strike 1 again, not 2: tried
+      expect(calls).toBe(3);
+      refused(); // a fourth load is still TRIED (strike 2), never refused before the apply
+      expect(calls).toBe(4);
+    } finally {
+      restore();
+    }
+    expect(store.calls).toEqual({ read: 0, swap: 0 });
   });
 
   it('any other failure of the load is rethrown as is (a malformed row fails the load, as before)', () => {
@@ -682,6 +726,9 @@ describe('compactOnUnload (#827)', () => {
       await compactOnUnload(doc, store);
       expect(builds).toBe(1);
       expect(isSuperseded(doc)).toBe(false);
+      // #846: the log names a RECORDED build failure (the runbook's stuck page), never the transient `error`
+      expect(buildRefused(pageId, sha(stored))).toBe(true);
+      expect(failedWhys()).toEqual(['build_error']);
       expect(unloadCanCompact(doc, pageId)).toBe(false); // the guard and the load read it as page-full, never drain it
       now += 2 * COMPACTION_MIN_INTERVAL_MS;
       await compactOnUnload(doc, store);
@@ -963,15 +1010,21 @@ describe('compactFromRow (#827): the row content is the source', () => {
   it('rebuilds from content, keeps the ledger read from the bytes, and moves to the next epoch', async () => {
     const live = churnedPage(8);
     recordWriteKey(live, wk('u', 'k'), 9);
+    seedRawEntry(live, 8);
     writeLineage(live, 2, 0);
     const content = storeSafeJson(TiptapTransformer.fromYdoc(live, 'default'));
-    const store = memoryStore({ content, ydoc: Y.encodeStateAsUpdate(live), contentHash: md5(content) });
+    const stored = Y.encodeStateAsUpdate(live);
+    expect(readRowLineage(stored).ledger).toHaveLength(2); // anti-vacuity: the raw entry is read out of the bytes
+    const store = memoryStore({ content, ydoc: stored, contentHash: md5(content) });
     await expect(compactFromRow(store, nextPageId(), 'load_trip')).resolves.toBe('done');
     const loaded = new Y.Doc();
     Y.applyUpdate(loaded, store.row!.ydoc!);
     expect(digestOf(loaded)).toBe(stableHash(content));
     expect(lineageEpoch(loaded)).toBe(3);
+    // #846: the raw entry is dropped, the `h1:` one carried, and a keyed retry still dedups
     expect(ledgerOfDoc(loaded)).toEqual([{ key: wk('u', 'k').entry, ts: 9 }]);
+    expect(isDuplicateWriteKey(loaded, wk('u', 'k'))).toBe(true);
+    expect(isDuplicateWriteKey(loaded, wk('u', 'other'))).toBe(false);
   });
 
   it('content the conversion fills in (default attributes) still compacts: the same document through the schema', async () => {
@@ -1003,9 +1056,13 @@ describe('compactFromRow (#827): the row content is the source', () => {
 
   it('content the schema cannot read aborts: nothing written', async () => {
     const raw = { type: 'doc', content: [{ type: 'noSuchNode' }] };
-    const store = memoryStore({ content: raw, ydoc: Y.encodeStateAsUpdate(churnedPage(1)), contentHash: md5(raw) });
-    await expect(compactFromRow(store, nextPageId(), 'load_trip')).resolves.toBe('failed');
+    const ydoc = Y.encodeStateAsUpdate(churnedPage(1));
+    const store = memoryStore({ content: raw, ydoc, contentHash: md5(raw) });
+    const pageId = nextPageId();
+    await expect(compactFromRow(store, pageId, 'load_trip')).resolves.toBe('failed');
     expect(store.calls.swap).toBe(0);
+    expect(buildRefused(pageId, sha(ydoc))).toBe(true); // recorded: the row path's stuck page
+    expect(failedWhys()).toEqual(['build_error']);
   });
 
   it('a row with no ydoc is skipped; one with no content fails; a content change meanwhile is a CAS miss', async () => {

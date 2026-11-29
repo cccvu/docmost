@@ -291,15 +291,19 @@ export class CollabPreAuthSlots {
 
   /**
    * The server is closing it (a refused authentication, or any close the server started before it authenticated): it
-   * keeps its slot, now for at most COLLAB_PREAUTH_CLOSE_GRACE_MS. Only the first call shortens; a later one changes
-   * nothing, so repeated closes never extend the grace.
+   * keeps its slot, now for at most COLLAB_PREAUTH_CLOSE_GRACE_MS, and never past the deadline already running (the
+   * first-Auth one while no Auth arrived, else COLLAB_PREAUTH_DEADLINE_MS), so a close only shortens the hold (#834).
+   * Only the first call shortens; a later one changes nothing, so repeated closes never extend the grace.
    */
   closing(socket: PreAuthSocket): void {
     const entry = this.held.get(socket);
     if (!entry || entry.phase === 'closing') return;
+    // wiki-v2 #736: what is left of the running deadline on the monotonic clock, read before the phase changes.
+    const bound = entry.phase === 'awaiting_auth' ? this.firstAuthMs : this.deadlineMs;
+    const left = Math.max(0, bound - Math.max(0, performance.now() - entry.openedAt));
     entry.phase = 'closing';
     clearTimeout(entry.timer);
-    entry.timer = this.deadline(socket, this.closeGraceMs, 'preauth_close_grace');
+    entry.timer = this.deadline(socket, Math.min(this.closeGraceMs, left), 'preauth_close_grace', this.closeGraceMs);
   }
 
   /** True while `socket` holds a slot (it has not authenticated yet). */
