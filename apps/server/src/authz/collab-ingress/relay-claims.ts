@@ -42,8 +42,9 @@
  * while its owner's binding and awareness-only state at x hold, and while the guard says the owner may still write
  * (update-guard.ts). Dropped on prove, TTL, or the document's destroy. Decoding is bounded per frame: the relay-side
  * checks and the claim's range run first (no decode), candidates are judged one owner at a time so at most ONE decoded
- * claim is held, and a frame may decode at most CLAIM_DECODE_BYTES_PER_FRAME of claims (one largest frame, what the
- * pre-pass already decodes for the frame itself); past it an id is not compared (`budget`, nothing burned).
+ * claim is held, and a frame may decode at most CLAIM_DECODE_BYTES_PER_FRAME of claims (the frame cap
+ * PAGE_MAX_YDOC_BYTES, what the pre-pass already decodes for the frame itself; every claim comes from a frame under that
+ * cap, #854); past it an id is not compared (`budget`, nothing burned).
  *
  * Pure: no Hocuspocus, no logger, no clock of its own. Never throws: any exception is "no match" (today's `unresolved`).
  */
@@ -196,11 +197,12 @@ export class RelayClaims {
       for (const client of frameClients) if (!ids.has(client)) others.set(client, Number.MAX_SAFE_INTEGER);
       const own = Y.diffUpdate(payload, Y.encodeStateVector(others));
       this.drop(owner);
-      const size = own.buffer.byteLength; // by capacity: what it retains
-      if (!this.ledger.reserve(owner, size)) return 'full';
+      // Parse BEFORE reserving (#854): a throw here must leave nothing reserved, since the catch releases nothing.
       const meta = Y.parseUpdateMeta(own);
       const ranges = new Map<number, readonly [number, number]>();
       for (const [client, from] of meta.from) ranges.set(client, [from, meta.to.get(client) ?? from]);
+      const size = own.buffer.byteLength; // by capacity: what it retains
+      if (!this.ledger.reserve(owner, size)) return 'full';
       const claim: OwnerClaim = { owner, ids: new Set(ids), bytes: own, size, ranges, at: now, burned: new Set(), live: true, home: this };
       this.claims.set(owner, claim);
       this.ledger.enqueue(claim);

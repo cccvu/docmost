@@ -5,7 +5,9 @@ import { awarenessFrame, DOC_NAME, RemoteClient, renderLikeABrowser, SYNC, syncF
 import { blocksOf, encodeStructs, type StructBlock } from './conflict-scan.testkit';
 import { CLAIM_TTL_MS } from './limits';
 import { ClaimLedger, compareRelay, RelayClaims, strictEqual, verifyAttested, type DecodedFrame } from './relay-claims';
-import { COLLAB_REFUSAL_CODE, CollabUpdateGuard, UNRESOLVED_REASON, type CollabGuardMode } from './update-guard';
+import { deadlineExceeded, runWithDeadline, type DeadlineRunner } from './deadline';
+import { SocketLimitLog } from './socket-limit-log';
+import { COLLAB_REFUSAL_CODE, COLLAB_TRY_LATER_CODE, CollabUpdateGuard, UNRESOLVED_REASON, type CollabGuardOptions } from './update-guard';
 
 /**
  * #842 (ADR 0036 §4): owner claims. After a crash lost unsaved edits, co-editors whose Step2s each carry another's
@@ -66,8 +68,8 @@ function lifetime1(script?: (ctx: Ctx) => void, opts: { bUndo?: boolean; aUndo?:
   return { stored, ...ctx };
 }
 
-/** Lifetime 2 under a fresh guard. */
-function lifetime(stored: Uint8Array, opts: { mode?: CollabGuardMode; now?: () => number; ledger?: ClaimLedger } = {}) {
+/** Lifetime 2 under a fresh guard (`caps`, `deadlines`, `runWithDeadline`: the guard's own, for the exits that burn). */
+function lifetime(stored: Uint8Array, opts: Pick<CollabGuardOptions, 'mode' | 'now' | 'caps' | 'deadlines' | 'runWithDeadline'> & { ledger?: ClaimLedger } = {}) {
   const open: Conn[] = [];
   const live = new Y.Doc() as Y.Doc & { name: string; awareness: { meta: Map<number, { clock: number }> }; getConnections: () => Conn[] };
   live.name = DOC_NAME;
@@ -75,7 +77,17 @@ function lifetime(stored: Uint8Array, opts: { mode?: CollabGuardMode; now?: () =
   live.awareness = { meta: new Map() };
   live.getConnections = () => open;
   const logs: string[] = [];
-  const guard = new CollabUpdateGuard({ mode: opts.mode ?? 'enforce', logger: { warn: (m: string) => logs.push(m) }, now: opts.now, claimLedger: opts.ledger });
+  const limitLogs: string[] = [];
+  const guard = new CollabUpdateGuard({
+    mode: opts.mode ?? 'enforce',
+    logger: { warn: (m: string) => logs.push(m) },
+    limitLog: new SocketLimitLog({ warn: (m: string) => limitLogs.push(m) }),
+    now: opts.now,
+    claimLedger: opts.ledger,
+    caps: opts.caps,
+    deadlines: opts.deadlines,
+    runWithDeadline: opts.runWithDeadline,
+  });
   const conn = (id: string, readOnly = false): Conn => {
     const c = { readOnly, webSocket: { close: jest.fn() }, context: { user: { id } } };
     open.push(c);
@@ -85,8 +97,9 @@ function lifetime(stored: Uint8Array, opts: { mode?: CollabGuardMode; now?: () =
     try {
       guard.check({ connection: c, document: live, update: frame, context: c.context });
     } catch (err: any) {
+      open.splice(open.indexOf(c), 1); // Hocuspocus removes a refused session's connection (a 1013 closes the socket)
+      if (err?.code === COLLAB_TRY_LATER_CODE) return `1013:${err.reason}`;
       expect(err).toEqual({ code: COLLAB_REFUSAL_CODE, reason: expect.any(String) });
-      open.splice(open.indexOf(c), 1); // Hocuspocus removes a refused session's connection
       return err.reason;
     }
     if (apply) Y.applyUpdate(live, apply, c);
@@ -103,7 +116,7 @@ function lifetime(stored: Uint8Array, opts: { mode?: CollabGuardMode; now?: () =
   const lastClaim = () => refusals().slice(-1)[0]?.claim;
   const attestedLines = () => logs.filter((l) => l.startsWith('COLLAB_RELAY_ATTESTED')).map((l) => JSON.parse(l.slice(l.indexOf('{'))));
   const state = () => Y.encodeStateAsUpdate(live);
-  return { live, guard, logs, open, conn, deliver, announce, send, step2, refusals, lastClaim, attestedLines, state };
+  return { live, guard, logs, limitLogs, open, conn, deliver, announce, send, step2, refusals, lastClaim, attestedLines, state };
 }
 type Life = ReturnType<typeof lifetime>;
 
@@ -669,6 +682,31 @@ describe('#842 what records a claim, and what keeps one usable', () => {
     expect(ledger.bytes()).toBe(one);
   });
 
+  it('a claim whose parse throws reserves nothing (#854): no bytes leak, and the owner\'s whole budget is still there', () => {
+    const { b, stored } = lifetime1();
+    const own = Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(docOf(stored)));
+    const probe = new ClaimLedger();
+    expect(new RelayClaims(probe).record('B', new Set([B_ID]), own, [B_ID], 0)).toBe('recorded');
+    const one = probe.bytes('B');
+    const ledger = new ClaimLedger(one); // room for exactly one claim of B's: a leaked reservation would leave none
+    const claims = new RelayClaims(ledger);
+    expect(claims.record('B', new Set([B_ID]), own, [B_ID], 0)).toBe('recorded');
+    const parse = jest.spyOn(Y, 'parseUpdateMeta').mockImplementationOnce(() => {
+      throw new Error('parse');
+    });
+    try {
+      expect(claims.record('B', new Set([B_ID]), own, [B_ID], 1)).toBe('none'); // never throws: no match
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+    expect(claims.has('B')).toBe(false); // the earlier claim is gone either way
+    expect(ledger.bytes('B')).toBe(0);
+    expect(ledger.bytes()).toBe(0);
+    expect(claims.record('B', new Set([B_ID]), own, [B_ID], 2)).toBe('recorded'); // the retry still fits
+    expect(ledger.bytes('B')).toBe(one);
+  });
+
   it('the document\'s destroy drops every claim and its bytes', () => {
     const ledger = new ClaimLedger();
     const { s } = claimed(lifetime1(), { ledger });
@@ -821,6 +859,87 @@ describe('#842 the guess budget: every answer the claim decided burns, whatever 
     expect(s.send(s.conn('A'), encodeStructs(blocks.filter((b) => b.client === B_ID), ds))).toBe('applied');
     expect(s.attestedLines()).toHaveLength(1);
   });
+
+  it('a match whose frame is refused `unresolved` for a struct pending on a missing dependency burns (#854: kept on purpose)', () => {
+    // the final pending check answers `unresolved` with no stage: the same wire answer as a miss, but not the
+    // `unproven-owner` exemption, so it burns like every other refusal of a matched relay (logged `matched`)
+    const l1 = lifetime1();
+    const { s } = claimed(l1);
+    const pending = (() => {
+      const other = new RemoteClient(s.live, 5555);
+      firstText(other.doc).insert(0, 'x');
+      const sv = Y.encodeStateVector(other.doc);
+      firstText(other.doc).insert(0, 'y');
+      return Y.encodeStateAsUpdate(other.doc, sv); // clock 1 without clock 0: it would pend
+    })();
+    const before = s.state();
+    expect(s.send(s.conn('A'), Y.mergeUpdates([s.step2(l1.a.doc), pending]))).toBe(UNRESOLVED_REASON);
+    expect(s.refusals().slice(-1)[0]).toMatchObject({ rule: 'unresolved', claim: 'matched' });
+    expect(s.refusals().slice(-1)[0].stage).toBeUndefined();
+    expect(sameBytes(s.state(), before)).toBe(true);
+    expectUnresolved(s, s.conn('A'), s.step2(l1.a.doc), 'burned');
+  });
+
+  it('a match struck for the frame deadline burns (#854): its 1013 is an answer a miss never gives', () => {
+    const FRAME = 1_234; // only the shadow apply runs under the frame deadline
+    let cut = false;
+    const runner: DeadlineRunner = (fn, ms) => {
+      if (cut && ms === FRAME) {
+        cut = false;
+        throw deadlineExceeded(ms);
+      }
+      return runWithDeadline(fn, ms);
+    };
+    const l1 = lifetime1();
+    const { s } = claimed(l1, { deadlines: { frame: FRAME }, runWithDeadline: runner });
+    const before = s.state();
+    cut = true;
+    expect(s.send(s.conn('A'), s.step2(l1.a.doc))).toBe('1013:ccc:collab-try-later');
+    expect(cut).toBe(false); // precondition: the shadow apply of the matched relay was cut
+    expect(s.limitLogs.some((l) => l.includes('"limit":"frame_deadline"'))).toBe(true);
+    expect(sameBytes(s.state(), before)).toBe(true);
+    expectUnresolved(s, s.conn('A'), s.step2(l1.a.doc), 'burned');
+  });
+
+  it('a match refused by a structure cap (page-full) burns (#854): its 4422 is an answer a miss never gives', () => {
+    const l1 = lifetime1();
+    let structs = 0;
+    for (const list of docOf(l1.stored).store.clients.values()) structs += list.length;
+    const { s } = claimed(l1, { caps: { structs } }); // the stored page sits at the cap; any growth passes it
+    const before = s.state();
+    expect(s.send(s.conn('A'), s.step2(l1.a.doc))).toBe(REFUSED('page-full'));
+    expect(s.refusals().slice(-1)[0].claim).toBeUndefined(); // a cap exit burns without a claim word
+    expect(sameBytes(s.state(), before)).toBe(true);
+    expectUnresolved(s, s.conn('A'), s.step2(l1.a.doc), 'burned');
+  });
+
+  it('a gap (a Skip) inside the claim\'s own range: uncovered after the pieces before it matched, and burned (#854)', () => {
+    const decode = (u: Uint8Array) => Y.decodeUpdate(u) as unknown as DecodedFrame;
+    const l1 = lifetime1((c) => relayed(c, c.b, typeAt0('B-lost '), c.a));
+    const base = docOf(l1.stored);
+    const L = Y.getState(base.store, B_ID);
+    const { blocks } = blocksOf(Y.encodeStateAsUpdate(l1.b.doc, Y.encodeStateVector(base)));
+    const it = itemAt(blocks, B_ID);
+    expect(it.length).toBe('B-lost '.length); // precondition: one item
+    const [head, rest] = splitItem(it, 2);
+    const [middle, tail] = splitItem(rest, 2);
+    const claims = new RelayClaims(new ClaimLedger());
+    const claimBytes = encodeStructs([{ client: B_ID, clock: L, structs: [head, new Y.Skip(middle.id, middle.length), tail] }]);
+    expect(claims.record('B', new Set([B_ID]), claimBytes, [B_ID], 0)).toBe('recorded');
+    const q = (structs: Y.Item[]) => ({
+      relayer: 'A',
+      frame: decode(encodeStructs([{ client: B_ID, clock: L, structs }])),
+      candidates: [B_ID],
+      stateOf: (client: number) => Y.getState(base.store, client),
+      ownerOf: () => 'B',
+      isAwarenessOnly: () => true,
+      ownerMayWrite: () => true,
+      now: 0,
+    });
+    expect(claims.attest(q([head])).attested.has(B_ID)).toBe(true); // control: the prefix alone matches (and spends nothing)
+    expect(claims.attest(q([it])).failed.get(B_ID)).toBe('uncovered'); // its first piece matched, then the claim's gap
+    expect(claims.attest(q([head])).failed.get(B_ID)).toBe('burned'); // the gap was an answer: no free prefix confirmation
+  });
 });
 
 describe('#842 attest decodes within bounds: cheap checks first, one owner\'s claim at a time, a per-frame budget', () => {
@@ -927,6 +1046,26 @@ describe('#842 the comparator, unit', () => {
     expect(verifyAttested(doc.store, B_ID, { ...base, deleted: [], evidence: [{ origin: textItem.id, rightOrigin: null, parent: null }] })).toBe('failed');
     doc.transact(() => doc.getXmlFragment('default').delete(0, 1)); // the paragraph goes: its children are not visible
     expect(verifyAttested(doc.store, B_ID, { ...base, deleted: [[s0, e0]], evidence: [{ origin: textItem.id, rightOrigin: null, parent: null }] })).toBe('ok');
+  });
+
+  it('verifyAttested R6: an unknown origin or rightOrigin, or an item at a root, is no evidence (#854)', () => {
+    const doc = new Y.Doc();
+    doc.clientID = B_ID;
+    doc.getXmlFragment('default').insert(0, [new Y.XmlElement('paragraph')]);
+    const para = (doc.getXmlFragment('default').get(0) as any)._item as Y.Item; // live, at the root
+    const base = { owner: 'B', from: para.id.clock, to: para.id.clock + 1, deleted: [] };
+    const unknown = Y.createID(987_654, 0);
+    // control: evidence that holds (the left neighbour is a GC) is accepted
+    const gcDoc = new Y.Doc();
+    Y.applyUpdate(gcDoc, encodeStructs([{ client: 987_654, clock: 0, structs: [new Y.GC(unknown, 1)] }]));
+    Y.applyUpdate(gcDoc, Y.encodeStateAsUpdate(doc));
+    expect(verifyAttested(gcDoc.store, B_ID, { ...base, evidence: [{ origin: unknown, rightOrigin: null, parent: null }] })).toBe('ok');
+    // an id the store does not hold proves nothing (it never resolves to a GC or a hidden parent)
+    expect(verifyAttested(doc.store, B_ID, { ...base, evidence: [{ origin: unknown, rightOrigin: null, parent: null }] })).toBe('failed');
+    expect(verifyAttested(doc.store, B_ID, { ...base, evidence: [{ origin: null, rightOrigin: unknown, parent: null }] })).toBe('failed');
+    // no origins: the parent is the wire's, and a root (or none) is always visible
+    expect(verifyAttested(doc.store, B_ID, { ...base, evidence: [{ origin: null, rightOrigin: null, parent: 'default' }] })).toBe('failed');
+    expect(verifyAttested(doc.store, B_ID, { ...base, evidence: [{ origin: null, rightOrigin: null, parent: null }] })).toBe('failed');
   });
   it('strictEqual: prototype, own-key order and Object.is', () => {
     expect(strictEqual({ a: [1, { b: 'x' }] }, { a: [1, { b: 'x' }] }, 0)).toBe(true);

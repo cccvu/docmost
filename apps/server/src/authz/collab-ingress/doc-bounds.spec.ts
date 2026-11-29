@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PAGE_MAX_YDOC_BYTES, PAGE_MAX_YDOC_BYTES_DEFAULT } from '../page-write/page-size';
 import { CONFLICT_SCAN_STEPS_PER_FRAME } from './conflict-scan';
+import { CLAIM_DECODE_BYTES_PER_FRAME } from './limits';
 import {
   COMPACTION_ARM_DELAY_MS,
   COMPACTION_DEADLINE_MS,
@@ -77,6 +79,11 @@ describe('#827 sizing: the bounds keep their margins over the honest work measur
     const worstStall = GRAVITON2.decodeAtFrameCap + 2 * T_FRAME_MS;
     expect(worstStall).toBeLessThan(4_000);
     expect(worstStall).toBeLessThan(HEALTH_TIMEOUT_MS);
+    // #854: a relay frame also decodes owner claims, synchronously and outside the frame deadline, so their budget is
+    // tied to the frame cap: one more frame-cap decode keeps that stall under the 5 s health check (an 8 MiB budget did not)
+    expect(CLAIM_DECODE_BYTES_PER_FRAME).toBe(PAGE_MAX_YDOC_BYTES);
+    const relayStall = (GRAVITON2.decodeAtFrameCap * (PAGE_MAX_YDOC_BYTES + CLAIM_DECODE_BYTES_PER_FRAME)) / PAGE_MAX_YDOC_BYTES_DEFAULT + 2 * T_FRAME_MS;
+    expect(relayStall).toBeLessThan(HEALTH_TIMEOUT_MS);
     expect(T_FRAME_MS).toBeGreaterThan(100 * GRAVITON2.vmOvershootMax); // the cut is far finer than the bound
     // the hosts disagree by 3.4-5×: why the calibration host is the production class, never the dev box
     expect(GRAVITON2.shadowOffline / X86.shadowOffline).toBeGreaterThan(4);

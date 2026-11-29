@@ -8,7 +8,7 @@
  * #213), and the ws error log (collaboration.module.ts, seam #227).
  */
 import type { ServerOptions } from 'ws';
-import { PAGE_MAX_YDOC_BYTES_CEILING } from '../page-write/page-size';
+import { PAGE_MAX_YDOC_BYTES, PAGE_MAX_YDOC_BYTES_CEILING } from '../page-write/page-size';
 
 /**
  * The largest inbound frame: the API page-size cap's ceiling (8 MiB), ~15x the largest real page (0.52 MB). A transport
@@ -207,15 +207,17 @@ export const COLLAB_REPLICA_LOG_TOTAL_BYTES = 128 * 1024 * 1024;
  * process: 64 MiB of native memory (#679), on top of the three totals above. A claim lives CLAIM_TTL_MS: longer than the
  * editor's bounded `unresolved` retries (about 15.5 s).
  *
- * Heap: a DECODED claim costs many times its bytes (each struct an object), so a frame decodes at most
+ * Heap and time: a DECODED claim costs many times its bytes (each struct an object), so a frame decodes at most
  * CLAIM_DECODE_BYTES_PER_FRAME of claims, holds one decoded claim at a time, and decodes none for a relay its own
- * structs or the claim's range already rule out. So comparing costs at most one largest frame's decode, what the
- * pre-pass already spends on the frame itself, whatever the number of claims on the page.
+ * structs or the claim's range already rule out. That budget is the frame cap (PAGE_MAX_YDOC_BYTES, #854): every claim
+ * comes from a frame the guard admitted under that cap, so one claim always fits, and comparing costs at most one
+ * frame-cap decode, what the pre-pass already spends on the frame itself, whatever the number of claims on the page.
+ * The decode is synchronous and outside the frame deadline, so it counts in the single-stall budget (doc-bounds.spec.ts).
  */
 export const CLAIM_BYTES_PER_USER = PAGE_MAX_YDOC_BYTES_CEILING;
 export const CLAIM_BYTES_TOTAL = 64 * 1024 * 1024;
 export const CLAIM_TTL_MS = 30_000;
-export const CLAIM_DECODE_BYTES_PER_FRAME = PAGE_MAX_YDOC_BYTES_CEILING;
+export const CLAIM_DECODE_BYTES_PER_FRAME = PAGE_MAX_YDOC_BYTES;
 
 /**
  * Authenticated collab connections (one per document per socket) one user may hold in this process
