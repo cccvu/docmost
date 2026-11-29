@@ -408,7 +408,10 @@ function walkJson(json: unknown): Violation | null {
  *
  * `strict` (the preliminary-content build): `Node.fromJSON` exactly as `toYdoc` runs it, its errors (an unknown node or
  * mark type) passed on as they were. Otherwise (the page parse, which has already run upstream's `jsonToNode`): an
- * unknown node type keeps upstream's behaviour, stripped by `jsonToNode` rather than refused.
+ * unknown node type keeps upstream's behaviour, stripped by `jsonToNode` rather than refused. That strip is IN PLACE
+ * (`stripUnknownNodes` reassigns each parent's `content`), so the JSON `parseProsemirrorContent` returns, and every
+ * consumer later rebuilds strictly, is already the stripped tree (#794, pinned in content-rules.spec.ts). Were the strip
+ * ever to copy instead, the raw JSON would pass here and fail the strict rebuild after `PageService.update`'s row write.
  */
 export function assertCollabSafeContent(json: unknown, opts: { strict?: boolean } = {}): PMNode {
   // A page's content is a document. Any other root stores its children at the Yjs root (a paragraph's text becomes a

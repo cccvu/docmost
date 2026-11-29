@@ -6,7 +6,7 @@ import { prosemirrorJSONToYDoc } from '@tiptap/y-tiptap';
 import { serverSchema } from '../page-write/prelim-content';
 import { compactOnUnload, loadStoredYdoc, type CompactableDocument, type CompactionStore } from '../page-write/compaction';
 import { lineageEpoch, liveWedged, resetCompactionGapForTests, setCompactionClockForTests } from '../page-write/compaction-registry';
-import { clearStoreFailure, markStoredAt, recordStoreFailure, storeGenerationOf } from '../page-write/store-failure-registry';
+import { clearStoreFailure, hasStoreFailure, markStoredAt, recordStoreFailure, storeGenerationOf } from '../page-write/store-failure-registry';
 import { markRowCovered, reconcileRowIntoDoc } from '../page-write/reconcile-store';
 import { COMPACTION_ARM_DELAY_MS } from './doc-bounds';
 import { authFrame, DOC_NAME, FakeSocket, MSG, readServerFrame, RemoteClient, syncFrame } from './collab-ingress.testkit';
@@ -69,6 +69,8 @@ const visibleText = (bytes: Uint8Array) => {
   Y.applyUpdate(d, bytes);
   return d.getXmlFragment('default').toString();
 };
+/** Does a stored encoding hold `strand`'s piece (client K's structs)? */
+const holdsStrand = (bytes: Uint8Array) => Y.decodeStateVector(Y.encodeStateVectorFromUpdate(bytes)).has(K);
 const waitFor = async (cond: () => boolean, ms = 3000) => {
   const until = Date.now() + ms;
   while (!cond()) {
@@ -178,7 +180,12 @@ describe('#847 a wedged live document: the acknowledged frames are stored, and t
     const live = hp.documents.get(DOC_NAME)!;
     const edit = (s: string) => new RemoteClient(live).edit(live, (f) => ((f.get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, s));
     const syncStatuses = () => sock.sent.map(readServerFrame).filter((f) => f.type === MSG.SyncStatus).length;
-    return { hp, guard, row, stores, sock, live, edit, syncStatuses, armWedge: () => (wedgeOnNextUpdate = true) };
+    // No store debounced or running (Hocuspocus 4.7.1's debouncer, keyed as storeDocumentHooks keys it). A change
+    // debounces its store synchronously (handleDocumentUpdate → storeDocumentHooks), so idle right after a change
+    // means that change's store has run, never that it is still to come.
+    const storeId = `onStoreDocument-${DOC_NAME}`;
+    const storeIdle = () => !hp.debouncer.isDebounced(storeId) && !hp.debouncer.isCurrentlyExecuting(storeId);
+    return { hp, guard, row, stores, sock, live, edit, syncStatuses, storeIdle, armWedge: () => (wedgeOnNextUpdate = true) };
   }
 
   it('a frame accepted before the wedge and applied after it is acked, stored, and kept by the heal (control: lost without the forced store)', async () => {
@@ -191,9 +198,9 @@ describe('#847 a wedged live document: the acknowledged frames are stored, and t
       await waitFor(() => s.syncStatuses() === 1);
       strand(s.live);
       // their debounced store ran: none is pending when live wedges (one pending would still encode the wedged live)
-      await waitFor(() => s.stores.length === 1);
-      await new Promise((r) => setTimeout(r, 120));
-      expect(s.stores.length).toBe(1);
+      await waitFor(() => s.storeIdle() && s.stores.length >= 1);
+      expect(holdsStrand(s.stores[s.stores.length - 1])).toBe(true); // the last store holds the edit and the piece
+      expect(visibleText(s.stores[s.stores.length - 1])).toContain('before one');
       s.armWedge();
       s.sock.deliver(syncFrame(s.edit('acked ')));
       await waitFor(() => s.syncStatuses() === 2);
@@ -224,12 +231,13 @@ describe('#847 a wedged live document: the acknowledged frames are stored, and t
     s.sock.deliver(syncFrame(s.edit('typed ')));
     await waitFor(() => s.syncStatuses() === 1);
     strand(s.live);
-    await waitFor(() => s.stores.length === 1); // the debounced store ran: the row holds both
-    await new Promise((r) => setTimeout(r, 120));
+    await waitFor(() => s.storeIdle() && s.stores.length >= 1); // the debounced store ran: the row holds both
+    expect(holdsStrand(s.row.ydoc)).toBe(true);
+    const before = s.stores.length;
     wedgeLive(s.live); // server-side, no frame follows
     expect(liveWedged(s.live)).toBe(true);
     await waitFor(() => s.hp.getDocumentsCount() === 0);
-    expect(s.stores.length).toBe(2); // the forced store of the wedged state
+    expect(s.stores.length).toBe(before + 1); // the forced store of the wedged state
     expect(logs.some((l) => l.includes('"event":"done"'))).toBe(true);
     expect(visibleText(s.row.ydoc)).not.toContain('two');
     expect(visibleText(s.row.ydoc)).toContain('typed one');
@@ -250,8 +258,9 @@ describe('#847 a wedged live document: the acknowledged frames are stored, and t
       s.sock.deliver(syncFrame(s.edit('before ')));
       await waitFor(() => s.syncStatuses() === 1);
       strand(s.live);
-      await waitFor(() => s.stores.length === 1);
-      await new Promise((r) => setTimeout(r, 120));
+      await waitFor(() => s.storeIdle() && s.stores.length >= 1);
+      expect(holdsStrand(s.row.ydoc)).toBe(true); // the piece is stored before the wedge
+      const before = s.stores.length;
       s.armWedge();
       s.sock.deliver(syncFrame(s.edit('acked ')));
       await waitFor(() => s.syncStatuses() === 2); // acknowledged, never stored before the wedge
@@ -261,9 +270,9 @@ describe('#847 a wedged live document: the acknowledged frames are stored, and t
       const final = visibleText(s.row.ydoc);
       expect(final).toContain('out of band'); // the other copy's write is never reverted
       if (!refuse) {
-        expect(s.stores.length).toBe(2);
-        expect(visibleText(s.stores[1])).toContain('out of band'); // the forced store wrote the union
-        expect(visibleText(s.stores[1])).toContain('acked before one');
+        expect(s.stores.length).toBe(before + 1);
+        expect(visibleText(s.stores[before])).toContain('out of band'); // the forced store wrote the union
+        expect(visibleText(s.stores[before])).toContain('acked before one');
         expect(logs.some((l) => l.includes('"event":"skipped"'))).toBe(false);
         const healed = new Y.Doc();
         Y.applyUpdate(healed, s.row.ydoc);
@@ -272,7 +281,7 @@ describe('#847 a wedged live document: the acknowledged frames are stored, and t
         expect(final).not.toContain('two'); // the wedging delete is kept too
       } else {
         // control: the refused store is recorded, the heal skips not_stored, and the acked frame is lost at unload
-        expect(s.stores.length).toBe(1);
+        expect(s.stores.length).toBe(before);
         expect(logs.some((l) => l.includes('"event":"skipped"') && l.includes('"why":"not_stored"'))).toBe(true);
         expect(final).not.toContain('acked');
       }
@@ -284,7 +293,7 @@ describe('#847 a wedged live document: the acknowledged frames are stored, and t
     s.sock.deliver(syncFrame(s.edit('typed ')));
     await waitFor(() => s.syncStatuses() === 1);
     strand(s.live);
-    await new Promise((r) => setTimeout(r, 120)); // its (failing) store ran
+    await waitFor(() => s.storeIdle() && hasStoreFailure(s.live)); // its (failing) store ran
     wedgeLive(s.live);
     await waitFor(() => s.hp.getDocumentsCount() === 0);
     expect(logs.some((l) => l.includes('"event":"skipped"') && l.includes('"why":"not_stored"'))).toBe(true);

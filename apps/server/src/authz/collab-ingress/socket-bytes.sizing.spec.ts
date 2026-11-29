@@ -39,6 +39,9 @@ import {
  * on Node 24), and COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 256 a read's 232 B with 10% (4% on Node 24: re-measure on a
  * Node major bump). A Node upgrade re-runs the bench and updates this table, and the assertions below.
  */
+/** What the table above was measured on; the tripwire below goes red when either moves (#834). */
+const MEASURED_WS = '8.21.0';
+const MEASURED_IMAGE_NODE_MAJOR = 22;
 const MEASURED_NODE22 = { frameDistinct: 397.2 + 8.0, frameShared: 309.7 + 7.9, pong: 205.3 + 8.3, read: 231.5 };
 const MEASURED_NODE24 = { frameDistinct: 421.1 + 7.9, frameShared: 325.5 + 7.9, pong: 222.0 + 9.5, read: 245.5 };
 const MiB = 1024 * 1024;
@@ -77,6 +80,22 @@ describe('#810 sizing: the byte accounting overheads cover the measured heap', (
     expect(COLLAB_SOCKET_TOTAL_BYTES).toBe(128 * MiB);
     expect(COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES).toBe((COLLAB_SOCKET_TOTAL_BYTES / 8) * 7);
     expect(COLLAB_SOCKET_TOTAL_BYTES - COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES).toBe(16 * MiB);
+  });
+
+  it('tripwire: the installed ws and the production image\'s Node major are the ones the table was measured on (#834)', () => {
+    const rerun =
+      'Re-run socket-bytes.sizing.bench.cjs (the docker command in this file\'s header) on the new version, then update the ' +
+      'table, MEASURED_NODE22/MEASURED_NODE24, COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES / COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES (limits.ts) ' +
+      'if the margins no longer hold, and MEASURED_WS / MEASURED_IMAGE_NODE_MAJOR here.';
+    const ws = (JSON.parse(readFileSync(require.resolve('ws/package.json'), 'utf8')) as { version: string }).version;
+    if (ws !== MEASURED_WS) throw new Error(`ws is ${ws}, the sizing table was measured on ws ${MEASURED_WS}. ${rerun}`);
+    const dockerfile = readFileSync(join(__dirname, '../../../../../Dockerfile'), 'utf8'); // docmost/Dockerfile, the image CI builds
+    const from = /^FROM\s+node:(\d+)/m.exec(dockerfile);
+    expect(from).not.toBeNull();
+    const major = Number(from![1]);
+    if (major !== MEASURED_IMAGE_NODE_MAJOR) {
+      throw new Error(`docmost/Dockerfile builds on node:${major}, the sizing table was measured on Node ${MEASURED_IMAGE_NODE_MAJOR}. ${rerun}`);
+    }
   });
 
   it('the bench is the one the table names (anti-vacuity: the script is there and measures on a real socket)', () => {

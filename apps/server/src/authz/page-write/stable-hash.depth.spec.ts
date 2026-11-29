@@ -55,3 +55,32 @@ describe('#781 hashing stored content never overflows the stack', () => {
     expect(pageEtagOpaque(material)).toBe(pageEtagOpaque({ ...material, content: row(100_000) }));
   });
 });
+
+/**
+ * #794: the same depth-512 page-ETag digests services/platform/test/page-etag-depth.spec.ts pins (FORK_DIGESTS, the
+ * same `deep(n)` builder and row), here against the fork's own `pageEtagOpaque`. The vector files hold nothing deep,
+ * so without this a change of the fork's bound alone would keep both trees green while every `If-Match` on a deep
+ * legacy page 412'd forever. The platform twin of the bound is `STABLE_STRINGIFY_MAX_DEPTH` (v1/stable-stringify.ts).
+ */
+describe('#794 the page ETag over deep content equals the platform-pinned digests', () => {
+  const nested = (n: number): unknown => {
+    let c: unknown = { text: 'leaf' };
+    for (let i = 0; i < n; i++) c = { type: 'n', content: [c] };
+    return c;
+  };
+  const FORK_DIGESTS: ReadonlyArray<readonly [number, string]> = [
+    [255, '1acc20fd133f7c2375cdfd73afa828d070b86055772385af67e2ab84347177f5'],
+    [256, '7347ee289877bfb3ffa03c9af31d76183650ff032037d3bdc8bc34c5f59f0e27'],
+    [257, '64c9533657079d523991d871787559551ff17886cc19bccb3f32deb9c7ac8cf1'],
+    [600, '64c9533657079d523991d871787559551ff17886cc19bccb3f32deb9c7ac8cf1'],
+    [100_000, '64c9533657079d523991d871787559551ff17886cc19bccb3f32deb9c7ac8cf1'],
+  ];
+
+  it('the bound is 512, equal to the platform twin STABLE_STRINGIFY_MAX_DEPTH (services/platform/src/v1/stable-stringify.ts)', () => {
+    expect(STORE_SAFE_MAX_DEPTH).toBe(512);
+  });
+
+  it.each(FORK_DIGESTS)('%d levels: the digest the platform pins', (n, digest) => {
+    expect(pageEtagOpaque({ updatedAt: new Date('2026-11-09T00:00:00.000Z'), lastUpdatedById: 'u-1', content: nested(n) })).toBe(digest);
+  });
+});

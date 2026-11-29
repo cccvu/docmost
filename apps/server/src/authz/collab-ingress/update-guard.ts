@@ -45,7 +45,7 @@
  * on an established
  * session or a message type 4.7.1's MessageReceiver does not handle (each one is otherwise handled without a limit, an
  * unhandled type with one unrate-limited console.error). The awareness RATE is not here: over-rate awareness frames are
- * dropped at the gateway (frame-address.ts), since a refusal here would end an honest editor's session.
+ * dropped at the gateway (frame-admission.ts, admitCollabFrame), since a refusal here would end an honest editor's session.
  *
  * CPU bounds (#816), in the same check. The shadow apply runs inside the conflict-scan meter (conflict-scan.ts), which
  * replays Yjs's integrate walks before Yjs makes them and refuses the frame `conflict-scan` past a per-item or per-frame
@@ -118,8 +118,8 @@
  * an id whose owner has only announced it so far that no owner claim attests, logged `foreign-client` at stage
  * `unproven-owner` with the claim word). A
  * socket whose sessions are refused SOCKET_REFUSAL_BUDGET times is closed outright. An exhausted (user, document) budget is NOT a refusal: the
- * socket is closed 1013 (`tryLater`), which the editor retries. `COLLAB_UPDATE_GUARD=report` logs instead of either,
- * except for the rules no honest client ever trips and whose apply would outlive the kill switch (`ALWAYS_ENFORCED`),
+ * socket is closed 1013 (`tryLater`), which the editor retries (its try-later backoff paces it). `COLLAB_UPDATE_GUARD=report` logs instead of either,
+ * except for the rules no honest client ever trips (`ALWAYS_ENFORCED`, most of whose apply would outlive the kill switch),
  * #847's throw inside Yjs (`internal`, stage `yjs`), and a malformed lineage root (`internal`, stage `lineage`).
  *
  * Refusal lines (#888). Each `COLLAB_UPDATE_REFUSED` line carries `outcome`, the guard's answer to that frame (`blocked`,
@@ -212,11 +212,16 @@ export type CollabGuardMode = 'enforce' | 'report';
 /** Kill switch, read once at load (like write-idem.ts): anything but `report` enforces. */
 export const COLLAB_UPDATE_GUARD_MODE: CollabGuardMode = process.env.COLLAB_UPDATE_GUARD?.trim() === 'report' ? 'report' : 'enforce';
 /**
- * Rules that refuse in report mode too: no honest client trips them, and an applied frame would outlive the kill switch.
+ * Rules that refuse in report mode too: no honest client trips them, so the kill switch has nothing to lift there.
+ * Every one but `client-blocks` would also leave harm that outlives the kill switch if applied.
  * - `root` (#827): a client write to a server-only root (the lineage epoch, the write ledger), which keep lineages apart
  *   (a forged epoch fails every later connection and compaction).
- * - `zero-length` and `client-blocks` (#842, the pre-pass shape rules): a zero-length GC makes the page unencodable
- *   (never stored or answered again), and a repeated block shows the rules structs Yjs never integrates.
+ * - `zero-length` (#842, a pre-pass shape rule): a zero-length GC makes the page unencodable (never stored or answered
+ *   again).
+ * - `client-blocks` (#842, the other pre-pass shape rule): an applied one leaves no lasting harm (Yjs keeps only a
+ *   repeated client's LAST block, while `Y.decodeUpdate` returns every block, so the decoded view is a superset). It
+ *   stays enforced because no honest encoder writes it, and refusing it keeps the decoded frame every reader judges
+ *   (the pre-pass rules, the claim comparison) equal to what Yjs integrates, in both modes.
  * - `keyed-split` (#847): a later parent delete wedges live's transaction cleanup for good. #847's other crash-class
  *   refusal, an `internal` Yjs threw itself (stage `yjs`), is keyed on its log too (`enforces`).
  */
@@ -1128,7 +1133,9 @@ export class CollabUpdateGuard {
     let othersMs = 0;
     // #842: a relay an owner claim attested, compared and applied to the shadow, whose frame has not landed (yet). Every
     // exit that does not land it burns the relayer on each claim it matched (the guess budget, relay-claims.ts): a
-    // refusal for any other rule, a deadline strike, a cap. Except an `unresolved` at stage `unproven-owner`.
+    // refusal for any other rule (logged `claim: matched`), a deadline strike, a cap. The last two burn without a claim
+    // word: their lines are COLLAB_SOCKET_LIMIT `frame_deadline` or `page_compacting`, or the refusal `apply-deadline` or
+    // `page-full`. Except an `unresolved` at stage `unproven-owner`.
     let unlanded = false;
     let relay: AttestResult | null = null;
     try {
@@ -1912,7 +1919,10 @@ export class CollabUpdateGuard {
     if (doc.overBounds) {
       // The rebuild tripped, so the page waits on a compaction. When its request could not drain then (not armed yet,
       // within the interval, another in flight), ask again: `needsCompaction` upgrades it to a drain once one can start.
-      // Otherwise an idle socket (a reader) would keep the page resident, and its writers waiting, for good.
+      // Otherwise an idle socket (a reader) would keep the page resident, and its writers waiting, for good. That holds
+      // only when its unload could compact (`unloadCanCompact`, `rowCovered`): for bytes that leave structs pending, or a
+      // build that failed for good, no drain comes and the writers keep retrying 1013 until every socket leaves (nothing
+      // is lost; the next load trips or rebuilds).
       if (!isDraining(doc.live)) this.needsCompaction(doc, compactionRequest(doc.live)?.reason ?? 'rebuild_deadline', null, true);
       return 'compacting';
     }

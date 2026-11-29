@@ -219,6 +219,29 @@ describe('#827 (a) formatting cleanup after a remote delete: an 8-byte frame, se
     expect(s.send(s.conn('u'), editAs(s.live, 78, (d) => textOf(d).insert(0, 'k')))).toBe('applied');
     expect(s.send(s.conn('u'), frame)).toBe(TRY_LATER);
   });
+
+  it('report mode (the kill switch): a strike only logs frame_deadline and the frame applies; the repeat logs apply-deadline, outcome applied (#846)', () => {
+    const FRAME = 1_234; // only the shadow apply runs under the frame deadline
+    let cuts = 0;
+    const cutEveryFrame: DeadlineRunner = (fn, bound) => {
+      if (bound !== FRAME) return runWithDeadline(fn, bound);
+      cuts++;
+      throw deadlineExceeded(bound);
+    };
+    const s = setup(paragraphPage(5, 'hello'), { mode: 'report', deadlines: { frame: FRAME }, runWithDeadline: cutEveryFrame });
+    const c = s.conn('u');
+    const refusals = () => s.logs.filter((l) => l.startsWith('COLLAB_UPDATE_REFUSED')).map((l) => JSON.parse(l.slice(l.indexOf('{'))));
+    expect(s.send(c, editAs(s.live, 78, (d) => textOf(d).insert(0, 'k')))).toBe('applied');
+    expect(cuts).toBe(1);
+    expect(s.limitLogs.filter((l) => l.includes('"limit":"frame_deadline"'))).toHaveLength(1);
+    expect(refusals()).toEqual([]); // a strike is not a refusal
+    expect(c.webSocket.close).not.toHaveBeenCalled();
+    expect(s.send(c, editAs(s.live, 78, (d) => textOf(d).insert(0, 'j')))).toBe('applied');
+    expect(cuts).toBe(2);
+    expect(refusals()).toEqual([expect.objectContaining({ rule: 'apply-deadline', mode: 'report', outcome: 'applied' })]);
+    expect(c.webSocket.close).not.toHaveBeenCalled();
+    expect(textOf(s.live).toString()).toMatch(/^jk/); // both applied, with only the pre-pass rules checked
+  });
 });
 
 describe('#827 (b) struct splits: ascending delete ranges each split before thousands of trailing structs', () => {

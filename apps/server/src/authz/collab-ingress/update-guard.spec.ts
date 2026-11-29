@@ -45,7 +45,7 @@ import {
   type Shape,
   type StructBlock,
 } from './conflict-scan.testkit';
-import { INT_ATTRS, STRING_ATTRS } from './content-rules';
+import { checkElement, INT_ATTRS, STRING_ATTRS } from './content-rules';
 import { COLLAB_CONNECTIONS_PER_USER } from './limits';
 import { SocketLimitLog } from './socket-limit-log';
 import {
@@ -2311,6 +2311,17 @@ describe('#842 pre-pass shape rules: no zero-length struct of any kind, one bloc
   ])('%s is refused zero-length', (_n, frame) => {
     const s = setup({ seed: SEED });
     expectRefused(s, s.conn('attacker'), frame(s), REFUSED('zero-length'));
+  });
+
+  it('an attribute on the root `default` fragment (a keyed struct there) is refused attr-kind in the pre-pass, live unchanged (#794)', () => {
+    const s = setup({ seed: SEED });
+    const attr = rawUpdate([{ client: X, clock: 0, structs: [{ origin: null, right: null, parent: 'default', sub: 'x', content: new Y.ContentAny(['y']) }] }]);
+    const control = unguarded(s.live, attr);
+    expect(control.getXmlFragment('default')._map.get('x')?.content).toBeInstanceOf(Y.ContentAny); // control: Yjs keeps it on the root
+    expectRefused(s, s.conn('attacker'), attr, REFUSED('attr-kind'));
+    expect(s.guard.shadowOf(s.live)).toBeNull(); // refused before any shadow work (the pre-pass, not the shadow's twin)
+    // the shadow's own layer refuses the same root on its own (content-rules checkElement)
+    expect(checkElement(control.getXmlFragment('default'))).toMatchObject({ ok: false, violation: { rule: 'attr-kind' } });
   });
   /** An honest character at X, a zero-length Skip, then another character past the gap. */
   function withSkip(s: ReturnType<typeof setup>): Uint8Array {
