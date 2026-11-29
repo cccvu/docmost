@@ -153,6 +153,45 @@ describe("CollabRefusalNotice", () => {
     );
     expect(calls).toEqual(["clear"]);
   });
+
+  // #794: Escape, the X and the overlay close through onClose. Closing mid-clear hid a failed clear's message (it renders
+  // only in the dialog) and left it stale for the next open.
+  it("the confirm cannot be closed while the clear runs, so a failed clear is still shown", async () => {
+    let rejectClear!: (e: Error) => void;
+    const { calls } = setup(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectClear = reject;
+        }),
+    );
+    fireEvent.click(discardButton());
+    const dialog = await screen.findByRole("dialog");
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Discard and reload" }),
+      );
+    });
+    expect(calls).toEqual(["clear"]);
+    fireEvent.keyDown(dialog, { key: "Escape", code: "Escape" });
+    const close = document.querySelector<HTMLButtonElement>(
+      ".mantine-Modal-close",
+    );
+    expect(close).not.toBeNull();
+    fireEvent.click(close!);
+    // Mantine unmounts a closed dialog after its transition: give it the time it would take.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await act(async () => {
+      rejectClear(new Error("blocked"));
+    });
+    await screen.findByText(
+      "This browser's copy could not be cleared. Close the page's other tabs and try again.",
+    );
+    expect(calls).toEqual(["clear"]); // never reloaded
+    // Once the clear settled, the dialog closes again.
+    fireEvent.click(close!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
 });
 
 // cccvu/wiki-v2#810 (review F1) — after a 1009 the oversized change is in this browser's copy, which a reload replays
@@ -214,7 +253,7 @@ describe("CollabRefusalNotice: the #827 kinds", () => {
   it.each([
     ["too-complex", "too complex for the server to apply"],
     ["page-full", "at its size limit"],
-    ["compacted", "cannot be merged"],
+    ["compacted", "if there are any, cannot be merged"],
   ] as [CollabRefusalKind, string][])(
     "%s says why, offers no Reload, and leads with Discard",
     (kind, text) => {
@@ -230,6 +269,35 @@ describe("CollabRefusalNotice: the #827 kinds", () => {
       expect(primary.getAttribute("data-variant")).toBe("filled");
     },
   );
+
+  // #846: a copy from before #827, or one whose replay never settled, counts as dirty without holding a change, so the
+  // compacted notice never claims one was lost; with the server's version on screen, there is nothing to copy from it.
+  it("compacted never says a change was not saved, and follows the view on screen", () => {
+    for (const showsLocalCopy of [true, false]) {
+      const { unmount } = setup(undefined, "compacted", { showsLocalCopy });
+      const text = screen.getByRole("alert").textContent ?? "";
+      expect(text).toContain("This page was optimized on the server");
+      expect(text).toContain("if there are any");
+      expect(text).not.toContain("not saved");
+      if (showsLocalCopy) {
+        expect(text).toContain("Copy anything you need from the page");
+      } else {
+        expect(text).not.toContain("Copy anything you need from the page");
+        expect(text).toContain("not shown here");
+      }
+      unmount();
+    }
+  });
+
+  it("the other Discard-first kinds keep the not-saved title", () => {
+    for (const kind of ["too-big", "too-complex", "page-full"] as const) {
+      const { unmount } = setup(undefined, kind, { showsLocalCopy: false });
+      expect(screen.getByRole("alert").textContent).toContain(
+        "A change from this browser was not saved",
+      );
+      unmount();
+    }
+  });
 
   it("compacted: Open the current version asks first, clears the old copy, THEN opens the current version", async () => {
     const { calls } = setup(undefined, "compacted");
@@ -363,6 +431,9 @@ describe("CollabPageNotices (#827)", () => {
     expect(screen.getByRole("alert").textContent).toContain(
       "cannot be merged",
     );
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Copy anything you need from the page",
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Open the current version" }),
     );
@@ -376,6 +447,15 @@ describe("CollabPageNotices (#827)", () => {
     });
     await waitFor(() => expect(openCurrentVersion).toHaveBeenCalledTimes(1));
     expect(clearLocalCopy).toHaveBeenCalledTimes(1);
+  });
+
+  it("showsLocalCopy reaches the compacted notice", () => {
+    show({ refused: true, refusalKind: "compacted", epochChangedTo: 2 }, 2, {
+      showsLocalCopy: false,
+    });
+    const text = screen.getByRole("alert").textContent ?? "";
+    expect(text).toContain("not shown here");
+    expect(text).not.toContain("Copy anything you need from the page");
   });
 });
 

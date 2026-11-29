@@ -40,7 +40,10 @@ import { collabRefusalCause, type CollabRefusalCause } from "./collab-refusal-ca
  *     edits no longer appear here.
  *   - `showsLocalCopy` false (the page still shows the server's saved version: the refusal came before the first sync,
  *     so this browser's copy was never rendered): the Discard confirm cannot ask the user to copy what they need from
- *     the page, so it says unsent changes are not shown and cannot be recovered after discarding.
+ *     the page, so it says unsent changes are not shown and cannot be recovered after discarding. The `compacted`
+ *     body follows it too.
+ *   - #846: `compacted` has its own title, never "was not saved": a copy from before #827, or one whose replay never
+ *     settled, counts as dirty without holding a change, so its copy says "if there are any".
  *
  * Wired by page-editor.tsx (seam 169) through `CollabPageNotices`.
  */
@@ -114,7 +117,9 @@ export function CollabRefusalNotice({
           )
         }
         title={
-          notSaved
+          kind === "compacted"
+            ? t("This page was optimized on the server")
+            : notSaved
             ? t("A change from this browser was not saved")
             : canEdit
               ? t("Editing is paused on this page")
@@ -123,7 +128,9 @@ export function CollabRefusalNotice({
         mb="md"
       >
         <Stack gap="sm">
-          <Text size="sm">{refusalText(kind, cause, canEdit, t)}</Text>
+          <Text size="sm">
+            {refusalText(kind, cause, canEdit, showsLocalCopy, t)}
+          </Text>
           <Group gap="sm">
             {!discardFirst && (
               <Button size="xs" onClick={() => reload()}>
@@ -145,7 +152,11 @@ export function CollabRefusalNotice({
       </Alert>
       <Modal
         opened={confirmOpen}
-        onClose={() => setConfirmOpen(false)}
+        // Escape, the X and the overlay all close through onClose: ignored while the clear runs, so a failed clear's
+        // message is shown (it renders only in this dialog) and is never left stale for the next open.
+        onClose={() => {
+          if (!discarding) setConfirmOpen(false);
+        }}
         title={t("Discard this browser's copy?")}
         centered
       >
@@ -195,6 +206,7 @@ function refusalText(
   kind: CollabRefusalKind,
   cause: CollabRefusalCause,
   canEdit: boolean,
+  showsLocalCopy: boolean,
   t: (key: string) => string,
 ) {
   switch (kind) {
@@ -211,8 +223,16 @@ function refusalText(
         "This page is at its size limit, so the server could not accept a change from this browser, editing is paused and other people's edits no longer appear here. Reloading would send it again. To continue, discard this browser's copy of the page, and put new content on another page.",
       );
     case "compacted":
+      // #846: this browser's copy may hold nothing unsent (a copy from before #827, or one whose replay never settled,
+      // counts as dirty), so the copy never claims a change was lost. With the server's version on screen, the page
+      // holds nothing of this browser's to copy.
+      if (!showsLocalCopy) {
+        return t(
+          "The server optimized this page after this browser last synced it. Changes made in this browser since it last synced, if there are any, cannot be merged into the new version, and other people's edits no longer appear here. This page shows the version the server saved, so those changes are not shown here. Open the current version to continue.",
+        );
+      }
       return t(
-        "The server optimized this page after this browser last saved it, so the changes made here since then cannot be merged. Copy anything you need from the page, then open the current version.",
+        "The server optimized this page after this browser last synced it. Changes made in this browser since it last synced, if there are any, cannot be merged into the new version, and other people's edits no longer appear here. Copy anything you need from the page, then open the current version.",
       );
   }
   switch (cause) {
