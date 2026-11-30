@@ -23,9 +23,15 @@ import { CollabAccess, decideCollabAccess } from './collab-access.decision';
  * lets straight back in (a close → reconnect → close loop). This drives the SAME facts through BOTH — the real
  * extension over the real PDP-backed repos, and the pure decision — and asserts they agree.
  *
- * The one deliberate difference is a PDP failure: connect fails closed (deny), revalidation answers `unknown`
- * (no action; the revalidator caps consecutive unknowns). That mapping is asserted explicitly below, and so is the
- * same mapping for a failed #524 lineage read.
+ * The deliberate differences are failures, where connect fails closed (deny) and revalidation answers `unknown` (no
+ * action; the revalidator caps consecutive unknowns). Each mapping is asserted explicitly below:
+ *   1. a PDP failure;
+ *   2. a failed #524 lineage read;
+ *   3. wiki-v2 #751: a failed session read: deny at connect, unknown at revalidate (and only where every other fact
+ *      allows: a definite deny from another fact is a deny on both paths).
+ *
+ * wiki-v2 #751: the session is a fact on BOTH paths. Every matrix case also runs with its session revoked (deny on
+ * both) and with its session read failing (the third difference above).
  *
  * #524: each case also fixes the page's lineage in the fork's own rows (`open` = a root with no restriction,
  * `restricted` = a restriction on it). The connect path reads it through the real repo; the decision is handed
@@ -54,13 +60,19 @@ interface Case {
   lineage?: 'open' | 'restricted' | 'error';
   /** #537: the token's session row is gone (signed out / revoked); absent = live. */
   sessionRevoked?: boolean;
+  /** wiki-v2 #751: the session row read fails (the fork DB is down). */
+  sessionReadFails?: boolean;
 }
 
-/** #537: the connect re-reads the collab token's session row. Live unless the case revokes it. */
+const SESSION_DOWN = new Error('session read failed');
+
+/** #537: the connect re-reads the collab token's session row. Live unless the case revokes it or its read fails. */
 function sessionsFor(c: Case) {
   return {
-    findActiveById: async (id: string) =>
-      c.sessionRevoked ? undefined : { id, userId: USER, workspaceId: WS },
+    findActiveById: async (id: string) => {
+      if (c.sessionReadFails) throw SESSION_DOWN;
+      return c.sessionRevoked ? undefined : { id, userId: USER, workspaceId: WS };
+    },
   } as any;
 }
 
@@ -151,6 +163,8 @@ async function connectDecision(c: Case): Promise<CollabAccess> {
       return 'deny';
     // #755: a session no longer live is refused with the quiet `{ reason }` refusal (logged `session_not_live`)
     if (JSON.stringify(e) === JSON.stringify({ reason: COLLAB_INVALID_TOKEN_REASON })) return 'deny';
+    // wiki-v2 #751: a failed session read throws out of isWsConnectionLive, which refuses the connection.
+    if (e === SESSION_DOWN) return 'deny';
     throw e;
   }
   return data.connectionConfig.readOnly ? 'read' : 'write';
@@ -169,6 +183,8 @@ function revalidateDecision(c: Case): CollabAccess {
       : { view: !!g.pageView, edit: !!g.pageEdit, locked: !!g.locked },
     lineageRestricted:
       c.lineage === 'error' ? null : c.lineage === 'restricted',
+    // wiki-v2 #751: what the revalidator's SessionCache answers (`'error'` → null).
+    sessionLive: c.sessionReadFails ? null : !c.sessionRevoked,
   });
 }
 
@@ -257,10 +273,36 @@ cases.push(
   },
 );
 
+// wiki-v2 #751: the whole matrix again with the session revoked (agree: deny on both), and with its read failing.
+const revokedCases: Case[] = cases.map((c) => ({
+  ...c,
+  name: `${c.name}, session revoked`,
+  sessionRevoked: true,
+}));
+const sessionReadFailsCases: Case[] = cases.map((c) => ({
+  ...c,
+  name: `${c.name}, session read fails`,
+  sessionReadFails: true,
+}));
+
 describe('collab access parity: decideCollabAccess ⇔ AuthenticationExtension.onAuthenticate (#501)', () => {
   it.each(cases)('agrees on: $name', async (c) => {
     expect(revalidateDecision(c)).toBe(await connectDecision(c));
   });
+
+  it.each(revokedCases)('wiki-v2 #751 agrees on: $name (deny on both)', async (c) => {
+    expect(await connectDecision(c)).toBe('deny');
+    expect(revalidateDecision(c)).toBe('deny');
+  });
+
+  it.each(sessionReadFailsCases)(
+    'wiki-v2 #751 the third difference on: $name (deny at connect; at revalidate deny where another fact denies, else unknown)',
+    async (c) => {
+      expect(await connectDecision(c)).toBe('deny');
+      const otherwise = revalidateDecision({ ...c, sessionReadFails: false });
+      expect(revalidateDecision(c)).toBe(otherwise === 'deny' ? 'deny' : 'unknown');
+    },
+  );
 
   it.each([
     ['administer only (no view)', { administer: true }, 'deny'],
@@ -278,18 +320,44 @@ describe('collab access parity: decideCollabAccess ⇔ AuthenticationExtension.o
     },
   );
 
-  it('#537 accepted asymmetry: a revoked session is DENY at connect, but the revalidator still ALLOWS the open socket', async () => {
-    // The connect re-checks the collab token's session row; decideCollabAccess has no session fact, so an
-    // already-open collab socket outlives a sign-out until it reconnects (account disable still force-closes it).
-    // This pins the residual so closing it (wiki-v2 issue 751) is a deliberate change to both sides.
+  it('wiki-v2 #751 (was the #537 accepted asymmetry): a revoked session is DENY on BOTH paths', async () => {
+    // The connect re-checks the collab token's session row (#537); since #751 decideCollabAccess takes the same fact,
+    // so an already-open collab socket no longer outlives a sign-out, a revoke or an expiry.
     const c: Case = {
       name: 'revoked session',
       grants: { edit: true, view: true, pageView: true, pageEdit: true },
       sessionRevoked: true,
     };
     expect(await connectDecision(c)).toBe('deny');
-    expect(revalidateDecision(c)).toBe('write');
+    expect(revalidateDecision(c)).toBe('deny');
+    // control: the same facts with a live session write on both paths
     expect(await connectDecision({ ...c, sessionRevoked: false })).toBe('write');
+    expect(revalidateDecision({ ...c, sessionRevoked: false })).toBe('write');
+  });
+
+  it('wiki-v2 #751: a revoked session is DENY on both paths on a trashed page and with the page missing', async () => {
+    const grants = { edit: true, view: true, pageView: true, pageEdit: true };
+    for (const c of [
+      { name: 'revoked, trashed', page: { ...livePage, deletedAt: new Date() }, grants, sessionRevoked: true },
+      { name: 'revoked, page missing', page: null, grants, sessionRevoked: true },
+    ] as Case[]) {
+      expect(await connectDecision(c)).toBe('deny');
+      expect(revalidateDecision(c)).toBe('deny');
+    }
+  });
+
+  it('wiki-v2 #751: a failed session read is DENY at connect (fail closed) but UNKNOWN on revalidation', async () => {
+    const c: Case = {
+      name: 'session read fails',
+      grants: { edit: true, view: true, pageView: true, pageEdit: true },
+      sessionReadFails: true,
+    };
+    expect(await connectDecision(c)).toBe('deny');
+    expect(revalidateDecision(c)).toBe('unknown');
+    // read-only facts too: unknown, never `read` (a `read` would leave a read-only connection open for good)
+    const reader: Case = { ...c, grants: { view: true, pageView: true } };
+    expect(await connectDecision(reader)).toBe('deny');
+    expect(revalidateDecision(reader)).toBe('unknown');
   });
 
   it('a PDP failure is DENY at connect (fail closed) but UNKNOWN on revalidation (no mass eviction)', async () => {

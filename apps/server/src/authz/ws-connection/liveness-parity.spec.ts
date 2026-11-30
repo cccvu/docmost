@@ -9,7 +9,7 @@ import { AuthenticationExtension } from '../../collaboration/extensions/authenti
 import { COLLAB_INVALID_TOKEN_REASON } from '../collab-ingress/auth-refusal';
 import { CollabSocketBounds } from '../collab-ingress/socket-bounds';
 import { JwtPayload } from '../../core/auth/dto/jwt-payload';
-import { isWsConnectionLive } from './ws-connection-live';
+import { isSessionLive, isWsConnectionLive } from './ws-connection-live';
 
 /**
  * CCC authorization fitness test (#455).
@@ -143,6 +143,19 @@ describe('liveness parity: isWsConnectionLive ⇔ jwt.strategy.validate ⇔ coll
     expect(collabVerdict).toBe(jwtVerdict);
   });
 
+  // wiki-v2 #751: the revalidator sweep re-checks open connections with `isSessionLive`, the session half of the same
+  // rule. For a live user it must reach the same verdict as every connect plane.
+  it.each(cases.filter((c) => c.user === liveUser))(
+    'wiki-v2 #751: isSessionLive agrees for a live user on: $name (→ $expected)',
+    async ({ session, payload: over, expected }) => {
+      const p = payload(over);
+      const { userRepo, userSessionRepo, strategy } = build({ user: liveUser, session });
+      await expect(isSessionLive(userSessionRepo, p)).resolves.toBe(expected);
+      await expect(jwtLive(strategy, p)).resolves.toBe(expected);
+      await expect(isWsConnectionLive(userRepo, userSessionRepo, p)).resolves.toBe(expected);
+    },
+  );
+
   it('a failed session read propagates on every plane (never an allow)', async () => {
     const p = payload();
     const boom = new Error('db down');
@@ -155,5 +168,6 @@ describe('liveness parity: isWsConnectionLive ⇔ jwt.strategy.validate ⇔ coll
     await expect(isWsConnectionLive(userRepo, userSessionRepo, p)).rejects.toBe(boom);
     await expect(jwtLive(strategy, p)).rejects.toBe(boom);
     await expect(collabLive(userRepo, userSessionRepo, p)).rejects.toBe(boom);
+    await expect(isSessionLive(userSessionRepo, p)).rejects.toBe(boom); // wiki-v2 #751: the sweep maps it to unknown
   });
 });

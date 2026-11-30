@@ -9,6 +9,7 @@ import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { UserRepo } from '@docmost/db/repos/user/user.repo';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { UserSessionRepo } from '@docmost/db/repos/session/user-session.repo';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
 import { WsGateway } from '../../ws/ws.gateway';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
@@ -23,6 +24,7 @@ import {
   lineageRestricted,
   readPageLineage,
 } from '../../service-bridge/page-lineage';
+import { isSessionLive } from '../ws-connection/ws-connection-live';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (#501).
@@ -50,11 +52,34 @@ import {
  *     edits for the rest of the session.
  *   - socket.io: every joined `space-<id>` room is re-checked for space `view`; `false` leaves the room. A
  *     missing or disabled user is disconnected.
+ *   - wiki-v2 #751, the session: each connection's wiki session (the `sessionId` `onAuthenticate` returns into the
+ *     collab connection context, and `socket.data.sessionId` from `ws.gateway`) is re-read with `isSessionLive`,
+ *     the rule connect uses, once per distinct session per pass. A dead row (signed out, revoked on its device or
+ *     with revoke-all, expired, or another user's or workspace's) closes the collab connection (`sessionLive:
+ *     false` is a deny) and DISCONNECTS the socket: leaving its space rooms would not do, because a socket also
+ *     sits in its `user-`/`workspace-` rooms. A row is revoked monotonically, so any one successful read decides.
+ *     A failed read is unknown, never a deny; for a socket it runs its own per-socket unknown run, which ends in a
+ *     disconnect. So a signed-out session's connections close within one sweep (about 60 s plus one pass) while the
+ *     fork DB answers, and within the unknown cap and grace while it does not. Native mode arms no sweep, so there
+ *     the session is checked at connect only.
  *   - `unknown` (the PDP or the DB failed) does nothing, so a blip never mass-evicts. A connection that stays
  *     unknown for at least UNKNOWN_CAP consecutive passes AND UNKNOWN_GRACE_MS is narrowed anyway (fail closed,
  *     bounded) and `LIVE_ACCESS_REVALIDATE_FAILED` is logged. Both bounds are needed: fast-path passes run
  *     250 ms to 2 s apart during a burst of signals, so a pass count alone would turn a few seconds of PDP
  *     slowness into closing every editor on the node.
+ *   - wiki-v2 #751, the pass deadline: every fork DB read of a pass (user, session, page, lineage) goes through
+ *     `boundedRead`. A read answers 'error' (unknown) after READ_TIMEOUT_MS, and once a PLANE of the pass (collab,
+ *     then socket.io: each has its own budget, so a slow collab plane never starves the sockets) is
+ *     PASS_DEADLINE_MS old, every read it still makes answers 'error' at once. postgres.js sets no query timeout,
+ *     and the sweep re-arms only when a pass ends, so before this one hung (not erroring) query stalled that pass
+ *     and every later sweep, with no bound at all. A timeout is unknown, never a deny. PDP calls are bounded by
+ *     their own client (1.5 s). A read that failed is not cached, so the other plane asks again.
+ *   - wiki-v2 #751, round-robin under the deadline: each plane walks its users in a fixed order (by userId) starting
+ *     at a per-plane cursor, the first user the previous pass's deadline cut into, and wrapping. A pass that
+ *     finishes inside its budget resets the cursor. So on a merely SLOW but healthy DB the cut-off tail is not the
+ *     same users every pass: each user is answered at least every ceil(1/coverage) passes, and that known answer
+ *     ends its unknown run, so the cap and grace never close a healthy connection while a pass covers at least about
+ *     a third of its users. A hung or failing DB still answers unknown for everyone, so the cap-and-grace close holds.
  *
  * It NEVER widens: it never sets `readOnly = false`, never joins a room (a static spec pins both). Only the
  * decision API that reports failure (`tryCheckBulk`) is used; the fail-closed repos would read a PDP error as
@@ -70,7 +95,7 @@ export interface LiveAccessSummary {
   closed: number;
   /** socket.io space rooms left. */
   left: number;
-  /** socket.io sockets disconnected (user missing or disabled). */
+  /** socket.io sockets disconnected (user missing or disabled, session dead, or session unknown past the cap). */
   disconnected: number;
   /** Decisions that came back unknown this pass. */
   unknown: number;
@@ -81,7 +106,11 @@ export interface LiveAccessSummary {
 /** A resident Hocuspocus connection, structurally (keeps this file off the Hocuspocus/lib0 import graph). */
 export interface LiveCollabConnection {
   readonly readOnly: boolean;
-  readonly context?: { user?: { id?: string; workspaceId?: string } };
+  /** `user` and (wiki-v2 #751) `sessionId`: what `AuthenticationExtension.onAuthenticate` returned at connect. */
+  readonly context?: {
+    user?: { id?: string; workspaceId?: string };
+    sessionId?: string;
+  };
   close(): void;
 }
 
@@ -92,7 +121,8 @@ export interface LiveCollabDocument {
 
 /** A local socket.io socket, structurally. */
 export interface LiveSocket {
-  readonly data: { userId?: string; workspaceId?: string };
+  /** Set by `ws.gateway` `handleConnection` once the connect is live (`sessionId` since wiki-v2 #751). */
+  readonly data: { userId?: string; workspaceId?: string; sessionId?: string };
   readonly rooms: Set<string>;
   leave(room: string): unknown;
   disconnect(close?: boolean): unknown;
@@ -107,6 +137,12 @@ export const UNKNOWN_CAP = 3;
 /** ...and for at least this long since its first unknown (a pass count alone collapses to seconds under a
  *  burst of fast-path signals). Two default sweep intervals. */
 export const UNKNOWN_GRACE_MS = 120_000;
+/** wiki-v2 #751: one fork DB read of a pass answers 'error' (unknown) after this long... */
+export const READ_TIMEOUT_MS = 5_000;
+/** ...and once a plane of a pass (collab, then socket.io) is this old, every read it still makes answers 'error' at
+ *  once, so a hung DB ends each plane by here (plus at most one PDP call per user group already in flight) and the
+ *  next sweep still runs. */
+export const PASS_DEADLINE_MS = 20_000;
 /** Minimum gap between two passes; bursts of signals collapse into the one queued pass. */
 const MIN_GAP_MS = 250;
 
@@ -164,12 +200,20 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
     object,
     Map<string, UnknownRun>
   >();
+  /** wiki-v2 #751: a socket's own run of unknown SESSION reads; past the cap it is disconnected, not narrowed by room. */
+  private readonly unknownSessions = new WeakMap<object, UnknownRun>();
+  /** wiki-v2 #751: per plane, the userId the previous pass's deadline cut into (null = that pass finished in time). */
+  private readonly cursors: Record<Plane, string | null> = {
+    collab: null,
+    socket: null,
+  };
 
   constructor(
     private readonly collab: CollaborationGateway,
     private readonly ws: WsGateway,
     private readonly userRepo: UserRepo,
     private readonly pageRepo: PageRepo,
+    private readonly userSessionRepo: UserSessionRepo,
     private readonly authz: HttpAuthzClient,
     @Inject(AUTHZ_MODE) private readonly mode: AuthzMode,
     @InjectKysely() private readonly db: KyselyDB,
@@ -256,9 +300,11 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       unknownClosed: 0,
     };
     try {
+      // wiki-v2 #751: every DB read is bounded by its plane's deadline (forEachUser starts each plane's clock).
       const users = new UserCache(this.userRepo);
-      await this.revalidateCollab(s, users, new LineageCache(this.db));
-      await this.revalidateSockets(s, users);
+      const sessions = new SessionCache(this.userSessionRepo);
+      await this.revalidateCollab(s, users, sessions, new LineageCache(this.db));
+      await this.revalidateSockets(s, users, sessions);
     } catch (e) {
       this.logFailed(
         `source=${source} live connections were not re-checked this pass (the next signal or sweep retries): ${(e as Error).message}`,
@@ -291,6 +337,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
   private async revalidateCollab(
     s: LiveAccessSummary,
     users: UserCache,
+    sessions: SessionCache,
     lineages: LineageCache,
   ): Promise<void> {
     // Snapshot first: closing a connection (or its document unloading) mutates the live maps.
@@ -298,6 +345,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       conn: LiveCollabConnection;
       userId: string;
       workspaceId: string;
+      sessionId: string | undefined;
       pageKey: string;
     }[] = [];
     for (const doc of this.collab.getResidentDocuments() as Iterable<LiveCollabDocument>) {
@@ -307,28 +355,27 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
         const userId = conn.context?.user?.id;
         const workspaceId = conn.context?.user?.workspaceId;
         if (!userId || !workspaceId) continue; // not authenticated yet: onAuthenticate still decides it
-        entries.push({ conn, userId, workspaceId, pageKey });
+        const sessionId = conn.context?.sessionId;
+        entries.push({ conn, userId, workspaceId, sessionId, pageKey });
       }
     }
     if (entries.length === 0) return;
 
-    const byUser = groupBy(entries, (e) => e.userId);
-    await forEachLimited(
-      [...byUser.values()],
-      USER_CONCURRENCY,
-      async (group) => {
+    await this.forEachUser(
+      'collab',
+      groupBy(entries, (e) => e.userId),
+      async (group, read) => {
         const { userId, workspaceId } = group[0];
-        const user = await users.get(userId, workspaceId);
+        const user = await users.get(userId, workspaceId, read);
+        const live = new Map<LiveCollabConnection, boolean | 'error'>();
+        for (const e of group) live.set(e.conn, await sessions.get(e, read));
         const pages = new Map<
           string,
           Awaited<ReturnType<PageRepo['findById']>> | null | 'error'
         >();
         for (const key of new Set(group.map((e) => e.pageKey))) {
-          try {
-            pages.set(key, (await this.pageRepo.findById(key)) ?? null);
-          } catch {
-            pages.set(key, 'error');
-          }
+          const page = await read(() => this.pageRepo.findById(key));
+          pages.set(key, page === 'error' ? 'error' : (page ?? null));
         }
         const checks = new CheckSet();
         for (const p of pages.values()) {
@@ -342,8 +389,13 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
         for (const e of group) {
           s.checked++;
           const page = pages.get(e.pageKey);
+          const sessionLive = live.get(e.conn);
           let decision: CollabAccess;
-          if (user === 'error' || page === 'error') {
+          if (sessionLive === false) {
+            // wiki-v2 #751: a dead session row is final (rows are revoked monotonically), so it closes the connection
+            // even when the user or page read failed this pass.
+            decision = 'deny';
+          } else if (user === 'error' || page === 'error') {
             decision = 'unknown';
           } else {
             const space = page ? spacePerms(results, page.spaceId) : null;
@@ -351,7 +403,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
             // #524: only a page the PDP has not placed needs its lineage (the decision reads it only then).
             const lineage =
               page && pagePerms && !pagePerms.view && !pagePerms.locked
-                ? await lineages.get(page.id)
+                ? await lineages.get(page.id, read)
                 : undefined;
             decision = decideCollabAccess({
               user,
@@ -359,6 +411,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
               space,
               pagePerms,
               lineageRestricted: lineage,
+              sessionLive: sessionLive === 'error' ? null : (sessionLive ?? null),
             });
           }
           this.actOnCollab(e.conn, decision, s);
@@ -392,6 +445,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
   private async revalidateSockets(
     s: LiveAccessSummary,
     users: UserCache,
+    sessions: SessionCache,
   ): Promise<void> {
     const sockets = this.ws.server?.of('/').sockets as
       | Map<string, LiveSocket>
@@ -401,6 +455,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       socket: LiveSocket;
       userId: string;
       workspaceId: string;
+      sessionId: string | undefined;
       spaceIds: string[];
     }[] = [];
     for (const socket of sockets.values()) {
@@ -410,17 +465,17 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       const spaceIds = [...socket.rooms]
         .filter((r) => r.startsWith(SPACE_ROOM_PREFIX))
         .map((r) => r.slice(SPACE_ROOM_PREFIX.length));
-      entries.push({ socket, userId, workspaceId, spaceIds });
+      const sessionId = socket.data?.sessionId;
+      entries.push({ socket, userId, workspaceId, sessionId, spaceIds });
     }
     if (entries.length === 0) return;
 
-    const byUser = groupBy(entries, (e) => e.userId);
-    await forEachLimited(
-      [...byUser.values()],
-      USER_CONCURRENCY,
-      async (group) => {
+    await this.forEachUser(
+      'socket',
+      groupBy(entries, (e) => e.userId),
+      async (group, read) => {
         const { userId, workspaceId } = group[0];
-        const user = await users.get(userId, workspaceId);
+        const user = await users.get(userId, workspaceId, read);
         if (
           user !== 'error' &&
           (!user || user.deactivatedAt || user.deletedAt)
@@ -431,12 +486,18 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
           }
           return;
         }
+        // wiki-v2 #751: the session first; a disconnected socket needs no room checks.
+        const connected: typeof group = [];
+        for (const e of group) {
+          if (this.actOnSocketSession(e.socket, await sessions.get(e, read), s))
+            connected.push(e);
+        }
         const checks = new CheckSet();
-        for (const e of group)
+        for (const e of connected)
           for (const id of e.spaceIds) checks.add('space', id, ['view']);
         const results =
           user === 'error' ? null : await checks.run(this.authz, userId);
-        for (const e of group) {
+        for (const e of connected) {
           for (const spaceId of e.spaceIds) {
             s.checked++;
             const view = results?.get(checkKey('space', spaceId, 'view'));
@@ -445,6 +506,65 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
         }
       },
     );
+  }
+
+  /**
+   * wiki-v2 #751: run one plane's user groups, USER_CONCURRENCY at a time, under that plane's own deadline, starting
+   * at the plane's cursor in a fixed order (by userId) and wrapping, so a deadline cut falls on a different tail each
+   * pass. Groups before the first one that ended at or after the deadline were answered in time; the next pass starts
+   * at that first one (the other groups keep running beside a slow first one, so it does not pin the plane). A plane
+   * that ends inside its budget resets the cursor.
+   */
+  private async forEachUser<T>(
+    plane: Plane,
+    byUser: Map<string, T[]>,
+    fn: (group: T[], read: BoundedRead) => Promise<void>,
+  ): Promise<void> {
+    const start = monotonicNow();
+    const deadline = start + PASS_DEADLINE_MS;
+    const read: BoundedRead = (r) => boundedRead(start, r);
+    const ids = [...byUser.keys()].sort();
+    const cursor = this.cursors[plane];
+    const at = cursor === null ? 0 : ids.findIndex((id) => id >= cursor);
+    const order = at > 0 ? [...ids.slice(at), ...ids.slice(0, at)] : ids;
+    let cut = -1;
+    await forEachLimited(
+      order.map((id, i) => [id, i] as const),
+      USER_CONCURRENCY,
+      async ([id, i]) => {
+        await fn(byUser.get(id)!, read);
+        if (monotonicNow() >= deadline && (cut < 0 || i < cut)) cut = i;
+      },
+    );
+    this.cursors[plane] = cut < 0 ? null : order[cut];
+  }
+
+  /**
+   * wiki-v2 #751: act on a socket's session fact. Returns whether the socket is still connected. A dead session
+   * disconnects it; an unknown one bumps the socket's own run and disconnects it once the run is past the cap and
+   * grace (fail closed, bounded). Disconnecting, not leaving rooms: the socket's `user-`/`workspace-` rooms carry
+   * events too, and a socket in no space room would never be narrowed at all.
+   */
+  private actOnSocketSession(
+    socket: LiveSocket,
+    live: boolean | 'error',
+    s: LiveAccessSummary,
+  ): boolean {
+    if (live === true) {
+      this.unknownSessions.delete(socket);
+      return true;
+    }
+    if (live === 'error') {
+      s.unknown++;
+      const run = bumpUnknown(this.unknownSessions.get(socket));
+      this.unknownSessions.set(socket, run);
+      if (!unknownExpired(run)) return true;
+      s.unknownClosed++;
+    }
+    this.unknownSessions.delete(socket);
+    socket.disconnect(true);
+    s.disconnected++;
+    return false;
   }
 
   private actOnRoom(
@@ -489,40 +609,140 @@ const bumpUnknown = (run: UnknownRun | undefined): UnknownRun =>
 const unknownExpired = (run: UnknownRun): boolean =>
   run.count >= UNKNOWN_CAP && monotonicNow() - run.since >= UNKNOWN_GRACE_MS;
 
+type Plane = 'collab' | 'socket';
+
+/** A plane's bounded DB read: the value, or `'error'` when the read failed, timed out or came after the deadline. */
+type BoundedRead = <T>(read: () => Promise<T>) => Promise<T | 'error'>;
+
+/**
+ * wiki-v2 #751: the ONE way a pass reads the fork DB. Resolves with the read's value, or `'error'` (unknown, never a
+ * deny) when it rejects, throws, or has not settled after READ_TIMEOUT_MS. Once the plane that started at `passStart`
+ * is PASS_DEADLINE_MS old it answers `'error'` without reading, and no read waits past that deadline either. A hung
+ * read is abandoned, not cancelled (postgres.js has no per-query cancel here): its promise settles into nothing.
+ * Monotonic clock (wiki-v2 #736); the timer is unref'd, so it never holds the process open.
+ */
+function boundedRead<T>(
+  passStart: number,
+  read: () => Promise<T>,
+): Promise<T | 'error'> {
+  const left = passStart + PASS_DEADLINE_MS - monotonicNow();
+  if (left <= 0) return Promise.resolve('error');
+  return new Promise<T | 'error'>((resolve) => {
+    const timer = setTimeout(
+      () => resolve('error'),
+      Math.min(READ_TIMEOUT_MS, left),
+    );
+    (timer as unknown as { unref?: () => void }).unref?.();
+    const settle = (v: T | 'error') => {
+      clearTimeout(timer);
+      resolve(v);
+    };
+    try {
+      read().then(settle, () => settle('error'));
+    } catch {
+      settle('error');
+    }
+  });
+}
+
 type UserRow = Awaited<ReturnType<UserRepo['findById']>>;
+
+/**
+ * wiki-v2 #751: a per-pass cache of bounded reads, shared by both planes. A read in flight is shared; a read that
+ * answered `'error'` is dropped once it settles, so a later caller (the other plane, with its own budget) asks again.
+ */
+function cachedRead<V>(
+  rows: Map<string, Promise<V | 'error'>>,
+  key: string,
+  load: () => Promise<V | 'error'>,
+): Promise<V | 'error'> {
+  let p = rows.get(key);
+  if (!p) {
+    const q = load();
+    rows.set(key, q);
+    void q.then((v) => {
+      if (v === 'error' && rows.get(key) === q) rows.delete(key);
+    });
+    p = q;
+  }
+  return p;
+}
 
 /** One user read per pass, shared by both planes. `'error'` = the read failed (unknown, never a deny). */
 class UserCache {
   private readonly rows = new Map<string, Promise<UserRow | null | 'error'>>();
   constructor(private readonly repo: UserRepo) {}
-  get(userId: string, workspaceId: string): Promise<UserRow | null | 'error'> {
-    let p = this.rows.get(userId);
-    if (!p) {
-      p = this.repo.findById(userId, workspaceId).then(
-        (u) => u ?? null,
-        () => 'error' as const,
+  get(
+    userId: string,
+    workspaceId: string,
+    read: BoundedRead,
+  ): Promise<UserRow | null | 'error'> {
+    return cachedRead(this.rows, userId, () =>
+      read(() => this.repo.findById(userId, workspaceId)).then((u) =>
+        u === 'error' ? u : (u ?? null),
+      ),
+    );
+  }
+}
+
+type SessionRow = Awaited<ReturnType<UserSessionRepo['findActiveById']>>;
+
+/**
+ * wiki-v2 #751: the session fact, shared by both planes: `true` (live), `false` (dead), `'error'` (the read failed:
+ * unknown, never a deny). It runs the shared `isSessionLive` rule over ONE row read per distinct sessionId per pass
+ * (a failed read is asked again, see `cachedRead`);
+ * the rule's user and workspace match is applied per connection.
+ */
+class SessionCache {
+  private readonly rows = new Map<string, Promise<SessionRow | 'error'>>();
+  constructor(
+    private readonly repo: Pick<UserSessionRepo, 'findActiveById'>,
+  ) {}
+  async get(
+    claims: {
+      userId: string;
+      workspaceId: string;
+      sessionId: string | undefined;
+    },
+    read: BoundedRead,
+  ): Promise<boolean | 'error'> {
+    try {
+      return await isSessionLive(
+        {
+          findActiveById: async (id: string) => {
+            const row = await cachedRead(this.rows, id, () =>
+              read(() => this.repo.findActiveById(id)),
+            );
+            if (row === 'error') throw new Error('session read failed');
+            return row;
+          },
+        },
+        {
+          sub: claims.userId,
+          workspaceId: claims.workspaceId,
+          sessionId: claims.sessionId,
+        },
       );
-      this.rows.set(userId, p);
+    } catch {
+      return 'error';
     }
-    return p;
   }
 }
 
 /** #524: one lineage read per page per pass (it does not depend on the user). `null` = the read failed (unknown,
  *  never a deny — the connect path denies on it, see collab-access.decision.ts). */
 class LineageCache {
-  private readonly rows = new Map<string, Promise<boolean | null>>();
+  private readonly rows = new Map<string, Promise<boolean | 'error'>>();
   constructor(private readonly db: KyselyDB) {}
-  get(pageId: string): Promise<boolean | null> {
-    let p = this.rows.get(pageId);
-    if (!p) {
-      p = readPageLineage(this.db, pageId, { includeSelf: true }).then(
-        lineageRestricted,
-        () => null,
-      );
-      this.rows.set(pageId, p);
-    }
-    return p;
+  async get(pageId: string, read: BoundedRead): Promise<boolean | null> {
+    const r = await cachedRead(this.rows, pageId, () =>
+      read(async () =>
+        lineageRestricted(
+          await readPageLineage(this.db, pageId, { includeSelf: true }),
+        ),
+      ),
+    );
+    return r === 'error' ? null : r;
   }
 }
 
