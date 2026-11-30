@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { Container, MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
+import type { ReactNode } from "react";
 
 /**
  * Landmark regression for the public shell (GitHub #29) — NOT upstream Docmost code.
@@ -37,6 +38,8 @@ vi.mock("@/features/announcements/announcement-banner.tsx", () => ({
 }));
 
 import { PublicShell } from "./public-shell";
+import { SourceCodeLink } from "./source-code-link";
+import { SOURCE_CODE_URL } from "../source-offer";
 
 beforeAll(() => {
   if (!window.matchMedia) {
@@ -53,19 +56,22 @@ beforeAll(() => {
   }
 });
 
-function renderShell() {
+const DEFAULT_FOOTER = <Container component="footer">© 2026 Wiki</Container>;
+
+// `null` = pass no footer at all (the sign-in pages).
+function renderShell(footer: ReactNode | null = DEFAULT_FOOTER) {
   return render(
     <MantineProvider>
       <MemoryRouter>
-        <PublicShell
-          footer={<Container component="footer">© 2026 Wiki</Container>}
-        >
+        <PublicShell {...(footer === null ? {} : { footer })}>
           <p>body content</p>
         </PublicShell>
       </MemoryRouter>
     </MantineProvider>,
   );
 }
+
+const sourceLinks = () => screen.queryAllByRole("link", { name: /^Source code/ });
 
 describe("PublicShell — footer is a contentinfo landmark (#29)", () => {
   it("exposes the footer slot as a `contentinfo` landmark rendered OUTSIDE <main>", () => {
@@ -76,5 +82,30 @@ describe("PublicShell — footer is a contentinfo landmark (#29)", () => {
     expect(main).not.toBeNull();
     // the landmark must NOT be nested inside <main> (that would demote it to a generic element)
     expect(main?.contains(footer)).toBe(false);
+  });
+});
+
+// wiki-v2 #973: the AGPL §13 source offer on every page that uses the shell (sign-in, verify, request-access).
+describe("PublicShell — the source offer footer (#973)", () => {
+  it("with no footer passed, renders the offer in a `contentinfo` landmark outside <main>", () => {
+    renderShell(null);
+    const footer = screen.getByRole("contentinfo");
+    const links = sourceLinks();
+    expect(links).toHaveLength(1);
+    expect(footer.contains(links[0])).toBe(true);
+    expect(document.querySelector("main")?.contains(footer)).toBe(false);
+    expect(links[0].getAttribute("href")).toBe(SOURCE_CODE_URL);
+    expect(links[0].getAttribute("target")).toBe("_blank");
+    expect(links[0].getAttribute("rel")).toContain("noopener");
+  });
+
+  it("a footer passed in replaces the default, so the offer is never doubled", () => {
+    renderShell(
+      <Container component="footer">
+        <SourceCodeLink />
+      </Container>,
+    );
+    expect(sourceLinks()).toHaveLength(1);
+    expect(screen.getAllByRole("contentinfo")).toHaveLength(1);
   });
 });

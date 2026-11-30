@@ -3,7 +3,8 @@ import { render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
 
-// CCC (wiki-v2 UI cleanup): the AGPL §13 source link and the native-mode request-access gate.
+// CCC (wiki-v2 UI cleanup): the AGPL §13 source link (one label and target since #973) and the native-mode
+// request-access gate.
 const nativeState = vi.hoisted(() => ({ value: false }));
 vi.mock("@/features/auth-native/lib/auth-mode.ts", () => ({
   isNativeAuthEnabled: () => nativeState.value,
@@ -16,6 +17,7 @@ vi.mock("@/features/brand/brand-hooks.ts", () => ({
 }));
 
 import { PublicFooter } from "./public-footer";
+import { SOURCE_CODE_URL } from "../source-offer";
 
 beforeAll(() => {
   if (!window.matchMedia) {
@@ -51,10 +53,12 @@ describe("PublicFooter", () => {
     for (const native of [false, true]) {
       nativeState.value = native;
       const { unmount } = renderFooter();
-      const source = screen.getByRole("link", { name: "Source" });
-      expect(source.getAttribute("href")).toBe(
-        "https://github.com/cccvu/docmost/tree/wiki-v2",
-      );
+      const source = screen.getByRole("link", {
+        name: "Source code (opens in a new tab)",
+      });
+      expect(source.getAttribute("href")).toBe(SOURCE_CODE_URL);
+      expect(source.getAttribute("target")).toBe("_blank");
+      expect(source.getAttribute("rel")).toContain("noopener");
       unmount();
     }
   });

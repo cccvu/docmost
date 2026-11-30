@@ -1457,5 +1457,7 @@
   "{{count}} pages have unsaved changes in this browser_other": "{{count}} pages have changes this browser has not saved to the server yet. Signing out deletes them from this browser.",
   "This browser could not check for unsaved changes. If a page has changes that are not saved to the server yet, signing out deletes them from this browser.": "This browser could not check for unsaved changes. If a page has changes that are not saved to the server yet, signing out deletes them from this browser.",
   "Stay signed in": "Stay signed in",
-  "Sign out anyway": "Sign out anyway"
+  "Sign out anyway": "Sign out anyway",
+  "Source code": "Source code",
+  "(opens in a new tab)": "(opens in a new tab)"
 }

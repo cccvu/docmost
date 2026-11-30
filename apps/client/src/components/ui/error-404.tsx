@@ -4,9 +4,13 @@ import { Link } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import { useTranslation } from "react-i18next";
 import { getAppName } from "@/lib/config.ts";
+import { SourceCodeFooter } from "@/features/public/components/source-code-link.tsx";
+import { useSourceOfferInScope } from "@/features/public/source-offer-scope.ts";
 
 export function Error404() {
   const { t } = useTranslation();
+  // CCC (wiki-v2 #973): a bare 404 carries the AGPL §13 source offer; inside a shell that has it, it does not.
+  const sourceOfferInScope = useSourceOfferInScope();
 
   return (
     <>
@@ -26,6 +30,7 @@ export function Error404() {
           </Button>
         </Group>
       </Container>
+      {!sourceOfferInScope && <SourceCodeFooter />}
     </>
   );
 }

@@ -51,6 +51,10 @@ import ShareBranding from '@/features/share/components/share-branding.tsx';
 import { MAIN_CONTENT_ID, SkipToMain } from "@/components/ui/skip-to-main.tsx";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom.ts";
 import { PublicAuthButtons } from "@/features/public/components/public-auth-buttons.tsx";
+import {
+  SourceCodeFooter,
+  SourceOfferScope,
+} from "@/features/public/components/source-code-link.tsx";
 import { AnnouncementBanner } from "@/features/announcements/announcement-banner.tsx";
 import {
   shellHeaderHeight,
@@ -226,7 +230,10 @@ export default function ShareShell({
       )}
 
       <AppShell.Main id={MAIN_CONTENT_ID} tabIndex={-1}>
-        {children}
+        {/* CCC (wiki-v2 #973): the AGPL §13 source offer, for every reader and never gated on `data`. The scope
+            keeps a nested Error404 from adding a second link; the padding clears the fixed brand pill. */}
+        <SourceOfferScope>{children}</SourceOfferScope>
+        <SourceCodeFooter pb={64} />
 
         {data && shareId && !(data.features?.length > 0) && <ShareBranding />}
       </AppShell.Main>
