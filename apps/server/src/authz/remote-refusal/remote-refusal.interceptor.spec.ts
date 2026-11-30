@@ -1,8 +1,8 @@
-import { CallHandler, ExecutionContext, NotFoundException } from '@nestjs/common';
+import { CallHandler, ExecutionContext, Logger, NotFoundException } from '@nestjs/common';
 import { lastValueFrom, of } from 'rxjs';
 import type { AuditIngestEvent, PlatformAuditClient } from '../audit/platform-audit.client';
 import type { AuthzMode } from '../mode/authz-mode';
-import { RemoteNativeRefusalInterceptor } from './remote-refusal.interceptor';
+import { PRIVILEGED_REFUSAL_LOG, RemoteNativeRefusalInterceptor } from './remote-refusal.interceptor';
 import {
   REMOTE_REFUSAL_FAMILIES,
   REMOTE_REFUSED_ROUTES,
@@ -169,6 +169,79 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       await expect(run(interceptor, context, next)).rejects.toBeInstanceOf(NotFoundException);
       const [[row]] = forward.mock.calls[0] as [AuditIngestEvent[]];
       expect(row.metadata).toEqual({ outcome: 'denied', reason: 'platform_only', route: 'POST /api/groups/create' });
+    });
+  });
+
+  describe('#667 a privileged actor on a write family logs one REMOTE_NATIVE_REFUSED_PRIVILEGED line', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+    afterEach(() => jest.restoreAllMocks());
+    const refuse = async (key: string, entry: RefusedRoute, role: unknown, mode: AuthzMode = 'remote') => {
+      const [className, handlerName] = key.split('.');
+      const { interceptor, next, forward } = setup(mode);
+      const context = ctx(className, handlerName, authedReq(refusedBody(entry), role));
+      if (role === NO_ROLE) delete (context.switchToHttp().getRequest() as Req).user!.user!.role;
+      const outcome = run(interceptor, context, next);
+      if (mode === 'remote') await expect(outcome).rejects.toBeInstanceOf(NotFoundException);
+      else await expect(outcome).resolves.toBe('handled');
+      return forward;
+    };
+    const WRITES = CASES.filter(([, f]) => f.id !== 'directoryRead');
+    const READS = CASES.filter(([, f]) => f.id === 'directoryRead');
+
+    it('the token is the literal the super-repo alarm filter counts, and both case sets are non-empty', () => {
+      expect(PRIVILEGED_REFUSAL_LOG).toBe('REMOTE_NATIVE_REFUSED_PRIVILEGED');
+      expect(WRITES.length).toBeGreaterThanOrEqual(20);
+      expect(READS.length).toBeGreaterThanOrEqual(1);
+    });
+
+    describe.each(WRITES)('%s', (_label, family, key, entry) => {
+      it.each(['owner', 'admin'])('%s: exactly one line, table constant and enum only, under the interceptor context', async (role) => {
+        const forward = await refuse(key, entry, role);
+        expect(forward).toHaveBeenCalledTimes(1); // the audit row is still written
+        expect(warn.mock.calls).toEqual([[`REMOTE_NATIVE_REFUSED_PRIVILEGED family=${family.id} role=${role}`]]);
+        expect((warn.mock.contexts[0] as { context?: string }).context).toBe('RemoteNativeRefusalInterceptor');
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Falcon|falcon@|jest-agent|203\.0\.113\.9/);
+      });
+      it('member: no line', async () => {
+        await refuse(key, entry, 'member');
+        expect(warn).not.toHaveBeenCalled();
+      });
+    });
+
+    describe.each(READS)('%s (directoryRead: the SPA still calls it, so audit-only)', (_label, _family, key, entry) => {
+      it.each(['owner', 'admin'])('%s: no line', async (role) => {
+        const forward = await refuse(key, entry, role);
+        expect(forward).toHaveBeenCalledTimes(1);
+        expect(warn).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each([
+      ['an unknown role string', 'superuser'],
+      ['a role spelled like an enum value but not one', 'Owner'],
+      ['a non-string role', { toString: () => 'owner' }],
+      ['an array role', ['owner']],
+      ['no role', NO_ROLE],
+    ])('a role outside the enum (%s): no line, and the 404 stands', async (_l, role) => {
+      await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')!.entry, role);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('native mode, owner: passes through with no line', async () => {
+      await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')!.entry, 'owner', 'native');
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('a logger that throws still gives the 404 (best-effort, inside the same try)', async () => {
+      warn.mockImplementation(() => {
+        throw new Error('logger down');
+      });
+      const forward = await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')!.entry, 'owner');
+      expect(forward).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
   });
 

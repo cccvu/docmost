@@ -1984,6 +1984,24 @@ describe('#888 the refusal lines the page alarm counts have their own log budget
     // anti-vacuity: every alarm pattern counts some line
     for (const p of ALARM_PATTERNS) expect({ p, counted: lines.some((l) => alarmMatches(p, JSON.stringify({ msg: l }))) }).toEqual({ p, counted: true });
   });
+
+  it('(h) #889: a refusal line cannot be written without its outcome (a type rule, checked by the fork spec typecheck)', () => {
+    const s = setup({ seed: SEED });
+    // Positive controls, through the SAME private access, so the directives below fail only on the overload: a refusal
+    // line with an outcome, and another token without one, both type-check and are written.
+    s.guard['log']('COLLAB_UPDATE_REFUSED', s.live, { rule: 'schema', mode: 'enforce', outcome: 'blocked' });
+    s.guard['log']('COLLAB_RELAY_ATTESTED', s.live, { userId: 'u', ids: 1, clocks: 1 });
+    expect(s.logs.map((l) => l.slice(0, l.indexOf(' ')))).toEqual(['COLLAB_UPDATE_REFUSED', 'COLLAB_RELAY_ATTESTED']);
+    // Never run: type checks only. Without the overload these would compile, and a line without an outcome would share
+    // the budget of lines that do not page (#888). Remove the overload and the unused directives fail typecheck.
+    const forbidden = () => {
+      // @ts-expect-error a COLLAB_UPDATE_REFUSED line must name its outcome
+      s.guard['log']('COLLAB_UPDATE_REFUSED', s.live, { rule: 'schema', mode: 'enforce' });
+      // @ts-expect-error and the outcome must be a RefusalOutcome
+      s.guard['log']('COLLAB_UPDATE_REFUSED', s.live, { rule: 'schema', mode: 'enforce', outcome: 'maybe' });
+    };
+    expect(typeof forbidden).toBe('function');
+  });
 });
 
 describe('#816 conflict scan: a frame whose integrate walks would stall the process is refused before Yjs walks them', () => {
