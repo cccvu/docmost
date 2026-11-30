@@ -1,4 +1,7 @@
-FROM node:22-slim AS base
+# CCC (wiki-v2 #967, UPSTREAM_MODIFICATIONS.md): one Debian 13 base for every stage, so the prod install's native
+# modules match the runtime libc. The runtime stage starts fresh from that base (no pnpm), upgrades its packages and
+# deletes npm, npx, corepack and yarn; code is root-owned and only the boot-rewritten client dist and storage are node's.
+FROM node:22-trixie-slim AS base
 LABEL org.opencontainers.image.source="https://github.com/docmost/docmost"
 
 RUN npm install -g pnpm@10.4.0
@@ -12,11 +15,7 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 RUN pnpm build
 
-FROM base AS installer
-
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends curl bash tini \
-  && rm -rf /var/lib/apt/lists/*
+FROM base AS deps
 
 WORKDIR /app
 
@@ -39,13 +38,26 @@ COPY --from=builder /app/.npmrc /app/.npmrc
 # Copy patches
 COPY --from=builder /app/patches /app/patches
 
-RUN chown -R node:node /app
-
-USER node
-
 RUN pnpm install --frozen-lockfile --prod
 
-RUN mkdir -p /app/data/storage
+FROM node:22-trixie-slim AS installer
+
+RUN apt-get update \
+  && apt-get upgrade -y \
+  && apt-get install -y --no-install-recommends curl bash tini \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v*
+
+RUN for b in npm npx corepack yarn yarnpkg pnpm; do if command -v "$b"; then echo "$b is still in the runtime image" >&2; exit 1; fi; done
+
+COPY --from=deps /app /app
+
+RUN chown -R node:node /app/apps/client/dist \
+  && mkdir -p /app/data/storage \
+  && chown node:node /app/data/storage
+
+USER node
 
 VOLUME ["/app/data/storage"]
 
