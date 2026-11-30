@@ -126,6 +126,15 @@ describe("ShareShell — the source offer (seam §10)", () => {
     expect(screen.queryByTestId("share-branding") !== null).toBe(pill);
   });
 
+  it("the page body reserves the first screen, so the footer starts below the fold and never shifts on load", () => {
+    renderShare(<p>shared page body</p>);
+    const footer = sourceLinks()[0].closest("footer") as HTMLElement;
+    const body = screen.getByText("shared page body").parentElement as HTMLElement;
+    expect(footer.previousElementSibling).toBe(body);
+    expect(body.style.minHeight).toContain("100dvh");
+    expect(body.style.minHeight).toContain("--app-shell-header-offset");
+  });
+
   it("a share 404 inside the shell shows the offer exactly once", () => {
     share.data = { pageTree: [], features: [] };
     renderShare(<Error404 />);
