@@ -11,6 +11,8 @@ import { attrNames, STRING_ATTRS } from './content-rules';
  * #781 drift guards (ADR 0036). The collab update guard and its HTTP twin take the editor schema as the acceptance test,
  * plus a few hand-kept tables. Each table is pinned here so a schema change cannot silently weaken the guard:
  *   - the server's node and mark names equal a committed snapshot (the client parity test holds the editor to it);
+ *   - so does every node and mark attribute name (#889: the super-repo's check-infra-config 14l(5) reads `attrs`, because
+ *     a refusal line logs the attribute as `key`, and a name holding a collab filter word would false-match or mask it);
  *   - every renderer that crashes on a non-string attribute is in STRING_ATTRS (KNOWN_THROWS of the render-gate spec,
  *     and a live sweep of the server renderers), and every STRING_ATTRS entry names a real attribute;
  *   - every mark excludes itself (a hashed `<mark>--<hash>` key is then never honest, so the guard refuses it);
@@ -18,12 +20,18 @@ import { attrNames, STRING_ATTRS } from './content-rules';
  *   - the false-positive fixture holds every node and mark.
  */
 const schema = serverSchema();
-const snapshot: { nodes: string[]; marks: string[] } = JSON.parse(readFileSync(join(__dirname, 'schema-names.snapshot.json'), 'utf8'));
+const snapshot: { nodes: string[]; marks: string[]; attrs: string[] } = JSON.parse(readFileSync(join(__dirname, 'schema-names.snapshot.json'), 'utf8'));
 const names = (o: Record<string, unknown>) => Object.keys(o).sort();
 
 describe('#781 schema names = the committed snapshot', () => {
   it('nodes and marks', () => {
     expect({ nodes: names(schema.nodes), marks: names(schema.marks) }).toEqual({ nodes: snapshot.nodes, marks: snapshot.marks });
+  });
+
+  it('every node and mark attribute name (#889), sorted and unique', () => {
+    const attrs = [...new Set([...Object.values(schema.nodes), ...Object.values(schema.marks)].flatMap(attrNames))].sort();
+    expect(attrs.length).toBeGreaterThanOrEqual(40); // anti-vacuity: the schema really has attributes
+    expect(attrs).toEqual(snapshot.attrs);
   });
 
   it('every mark excludes itself (so no honest client writes a hashed mark key)', () => {

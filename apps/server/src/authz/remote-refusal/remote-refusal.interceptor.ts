@@ -3,6 +3,7 @@ import {
   ExecutionContext,
   Inject,
   Injectable,
+  Logger,
   NestInterceptor,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,6 +17,14 @@ import { buildClientEvidenceFromReq } from '../audit/request-evidence';
 import { REMOTE_REFUSED_ROUTES, RefusalHit, RefusedRoute } from './remote-refusal.table';
 
 const USER_ROLES: ReadonlySet<string> = new Set(Object.values(UserRole));
+const PRIVILEGED_ROLES: ReadonlySet<string> = new Set([UserRole.OWNER, UserRole.ADMIN]);
+
+/**
+ * #667: the warn line for a refusal whose actor's engine role is owner or admin, on a write family. Exported so the
+ * super-repo's log-filter checks (check-infra-config section 14) find the emitter. Format:
+ * `REMOTE_NATIVE_REFUSED_PRIVILEGED family=<family id> role=<owner|admin>`.
+ */
+export const PRIVILEGED_REFUSAL_LOG = 'REMOTE_NATIVE_REFUSED_PRIVILEGED';
 
 const INVALID_ID_FLAG: Record<NonNullable<RefusedRoute['resourceIdField']>, string> = {
   spaceId: 'invalidSpaceId',
@@ -47,10 +56,20 @@ type AuthedRequest = FastifyRequest & {
  * only as one of the known enum values, so an attempt by a leftover privileged session stands out, and a member write
  * that names the caller's own user id is flagged `targetsActor` (the #542 self-grant shape).
  *
+ * #667: the audit row alone is read by nobody automatically, so a refusal whose actor's CURRENT `users.role` is owner
+ * or admin also logs one warn line, `REMOTE_NATIVE_REFUSED_PRIVILEGED family=<id> role=<owner|admin>`, which the
+ * super-repo alarms on. It means an engine row that is still privileged, a script or stale client on the native admin
+ * APIs, or a stolen token probing. Every value in it is a table constant or the enum value, never caller text. The
+ * table decides it per family (`privilegedSignal`): `directoryRead` never logs it, because the SPA still calls those
+ * read routes, so a privileged account browsing would page on noise; that case stays audit-only. The line is written
+ * inside the same best-effort try as the row, so the answer is still always the 404.
+ *
  * Not in AuthzModeModule: the collab app has no PlatformAuditModule, and it serves none of these routes.
  */
 @Injectable()
 export class RemoteNativeRefusalInterceptor implements NestInterceptor {
+  private readonly logger = new Logger(RemoteNativeRefusalInterceptor.name);
+
   constructor(
     @Inject(AUTHZ_MODE) private readonly mode: AuthzMode,
     private readonly audit: PlatformAuditClient,
@@ -78,7 +97,8 @@ export class RemoteNativeRefusalInterceptor implements NestInterceptor {
     const field = entry.resourceIdField;
     const resourceId = field ? attemptedId(req, field) : undefined;
     const targetsActor = entry.targetUserField ? namesUser(req, entry.targetUserField, actorId) : false;
-    const role = req.user?.user?.role;
+    const rawRole = req.user?.user?.role;
+    const role = typeof rawRole === 'string' && USER_ROLES.has(rawRole) ? rawRole : undefined;
     const ua = req.headers?.['user-agent'];
     const row: AuditIngestEvent = {
       event: family.event,
@@ -95,10 +115,15 @@ export class RemoteNativeRefusalInterceptor implements NestInterceptor {
         route: entry.route,
         ...(field && !resourceId ? { [INVALID_ID_FLAG[field]]: true } : {}),
         ...(targetsActor ? { targetsActor: true } : {}),
-        ...(typeof role === 'string' && USER_ROLES.has(role) ? { actorRole: role } : {}),
+        ...(role ? { actorRole: role } : {}),
       },
     };
     void this.audit.forward([row]).catch(() => undefined);
+    // #667. Only where the table says so (`privilegedSignal`): directoryRead's routes are still called by the SPA, so a
+    // privileged account browsing is no signal (audit-only). `family.id` is a table constant and `role` an enum value.
+    if (role && PRIVILEGED_ROLES.has(role) && family.privilegedSignal) {
+      this.logger.warn(`${PRIVILEGED_REFUSAL_LOG} family=${family.id} role=${role}`);
+    }
   }
 }
 

@@ -57,6 +57,13 @@ export interface RefusalFamily {
   readonly event: string;
   readonly resourceType: 'space' | 'workspace' | 'group' | 'user';
   readonly reason: 'archive_only' | 'platform_only' | 'identity_platform_owned' | 'directory_platform_owned';
+  /**
+   * #667: whether an owner or admin `users.role` refused here also logs `REMOTE_NATIVE_REFUSED_PRIVILEGED` (a TICKET
+   * alarm in the super-repo). Required, so every new family decides it: `true` for a write (the native-phase-owner
+   * signal), `false` for a route the SPA still calls on its own (a privileged account browsing is no signal, and would
+   * page). Either way the refusal is audited.
+   */
+  readonly privilegedSignal: boolean;
   /** Keyed `<ControllerClass>.<handler>`. */
   readonly routes: ReadonlyMap<string, RefusedRoute>;
 }
@@ -76,6 +83,7 @@ export const changesEmail = (body: unknown): boolean =>
 export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
   {
     id: 'spaceHardDelete',
+    privilegedSignal: true,
     event: 'space.hard_delete_refused',
     resourceType: 'space',
     reason: 'archive_only',
@@ -83,6 +91,7 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
   },
   {
     id: 'spaceNativeCreate',
+    privilegedSignal: true,
     event: 'space.native_create_refused',
     resourceType: 'space',
     reason: 'platform_only',
@@ -90,6 +99,7 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
   },
   {
     id: 'workspaceAdmin',
+    privilegedSignal: true,
     event: 'workspace.native_admin_refused',
     resourceType: 'workspace',
     reason: 'platform_only',
@@ -107,6 +117,7 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
   },
   {
     id: 'groupAdmin',
+    privilegedSignal: true,
     event: 'group.native_admin_refused',
     resourceType: 'group',
     reason: 'platform_only',
@@ -120,6 +131,7 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
   },
   {
     id: 'spaceMember',
+    privilegedSignal: true,
     event: 'space.native_member_refused',
     resourceType: 'space',
     reason: 'platform_only',
@@ -140,6 +152,7 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
   },
   {
     id: 'userEmail',
+    privilegedSignal: true,
     event: 'user.native_email_change_refused',
     resourceType: 'user',
     reason: 'identity_platform_owned',
@@ -149,6 +162,7 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
     // #797: no `resourceIdField`: the rows' resource is the workspace directory, and a space or group id the caller
     // named is not recorded against a `workspace` resource type.
     id: 'directoryRead',
+    privilegedSignal: false, // the SPA still calls these reads
     event: 'directory.native_read_refused',
     resourceType: 'workspace',
     reason: 'directory_platform_owned',
