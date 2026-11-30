@@ -188,13 +188,18 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       else await expect(outcome).resolves.toBe('handled');
       return forward;
     };
-    const WRITES = CASES.filter(([, f]) => f.id !== 'directoryRead');
-    const READS = CASES.filter(([, f]) => f.id === 'directoryRead');
+    const WRITES = CASES.filter(([, f]) => f.privilegedSignal);
+    const READS = CASES.filter(([, f]) => !f.privilegedSignal);
 
     it('the token is the literal the super-repo alarm filter counts, and both case sets are non-empty', () => {
       expect(PRIVILEGED_REFUSAL_LOG).toBe('REMOTE_NATIVE_REFUSED_PRIVILEGED');
       expect(WRITES.length).toBeGreaterThanOrEqual(20);
       expect(READS.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('the table decides it per family: only directoryRead (the SPA still calls its reads) is audit-only', () => {
+      expect(REMOTE_REFUSAL_FAMILIES.filter((f) => !f.privilegedSignal).map((f) => f.id)).toEqual(['directoryRead']);
+      expect(REMOTE_REFUSAL_FAMILIES.every((f) => typeof f.privilegedSignal === 'boolean')).toBe(true);
     });
 
     describe.each(WRITES)('%s', (_label, family, key, entry) => {
@@ -211,7 +216,7 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       });
     });
 
-    describe.each(READS)('%s (directoryRead: the SPA still calls it, so audit-only)', (_label, _family, key, entry) => {
+    describe.each(READS)('%s (privilegedSignal false: the SPA still calls it, so audit-only)', (_label, _family, key, entry) => {
       it.each(['owner', 'admin'])('%s: no line', async (role) => {
         const forward = await refuse(key, entry, role);
         expect(forward).toHaveBeenCalledTimes(1);

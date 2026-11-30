@@ -1999,6 +1999,9 @@ describe('#888 the refusal lines the page alarm counts have their own log budget
       s.guard['log']('COLLAB_UPDATE_REFUSED', s.live, { rule: 'schema', mode: 'enforce' });
       // @ts-expect-error and the outcome must be a RefusalOutcome
       s.guard['log']('COLLAB_UPDATE_REFUSED', s.live, { rule: 'schema', mode: 'enforce', outcome: 'maybe' });
+      const widened: string = 'COLLAB_UPDATE_REFUSED';
+      // @ts-expect-error a token widened to string could be the refusal token: every call site names a literal
+      s.guard['log'](widened, s.live, { rule: 'schema', mode: 'enforce' });
     };
     expect(typeof forbidden).toBe('function');
   });

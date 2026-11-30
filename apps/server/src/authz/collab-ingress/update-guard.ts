@@ -2454,11 +2454,12 @@ export class CollabUpdateGuard {
    * #889: a refusal line must name its `outcome` (the first overload), because the budget is picked from it: a
    * `COLLAB_UPDATE_REFUSED` line without one would share `logLines` with lines that do not page, and could be
    * suppressed under them (#888 again). The second overload takes every other token; its `T extends typeof
-   * REFUSED_TOKEN ? never` makes a refusal line without `outcome` a type error instead of a match. Types only: the
-   * runtime routing below is unchanged.
+   * REFUSED_TOKEN ? never` makes a refusal line without `outcome` a type error instead of a match, and its `string
+   * extends T ? never` refuses a token widened to `string` (which could hold the refusal token), so every call site
+   * names a literal. Types only: the runtime routing below is unchanged.
    */
   private log(token: typeof REFUSED_TOKEN, live: Y.Doc & { name?: string }, fields: Record<string, unknown> & { outcome: RefusalOutcome }): void;
-  private log<T extends string>(token: T & (T extends typeof REFUSED_TOKEN ? never : unknown), live: Y.Doc & { name?: string }, fields: Record<string, unknown>): void;
+  private log<T extends string>(token: T & (string extends T ? never : T extends typeof REFUSED_TOKEN ? never : unknown), live: Y.Doc & { name?: string }, fields: Record<string, unknown>): void;
   private log(token: string, live: Y.Doc & { name?: string }, fields: Record<string, unknown>): void {
     const line = () => `${token} ${JSON.stringify({ ...fields, pageId: pageIdOf(live) })}`;
     const outcome = fields.outcome as RefusalOutcome | undefined;

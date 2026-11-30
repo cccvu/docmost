@@ -60,9 +60,9 @@ type AuthedRequest = FastifyRequest & {
  * or admin also logs one warn line, `REMOTE_NATIVE_REFUSED_PRIVILEGED family=<id> role=<owner|admin>`, which the
  * super-repo alarms on. It means an engine row that is still privileged, a script or stale client on the native admin
  * APIs, or a stolen token probing. Every value in it is a table constant or the enum value, never caller text. The
- * `directoryRead` family never logs it: the SPA still calls those read routes, so a privileged account browsing would
- * page on noise; that case stays audit-only. The line is written inside the same best-effort try as the row, so the
- * answer is still always the 404.
+ * table decides it per family (`privilegedSignal`): `directoryRead` never logs it, because the SPA still calls those
+ * read routes, so a privileged account browsing would page on noise; that case stays audit-only. The line is written
+ * inside the same best-effort try as the row, so the answer is still always the 404.
  *
  * Not in AuthzModeModule: the collab app has no PlatformAuditModule, and it serves none of these routes.
  */
@@ -119,9 +119,9 @@ export class RemoteNativeRefusalInterceptor implements NestInterceptor {
       },
     };
     void this.audit.forward([row]).catch(() => undefined);
-    // #667. Not for directoryRead: the SPA still calls those read routes, so a privileged account browsing is not a
-    // signal (it stays audit-only). `family.id` is a table constant and `role` an enum value: no caller text.
-    if (role && PRIVILEGED_ROLES.has(role) && family.id !== 'directoryRead') {
+    // #667. Only where the table says so (`privilegedSignal`): directoryRead's routes are still called by the SPA, so a
+    // privileged account browsing is no signal (audit-only). `family.id` is a table constant and `role` an enum value.
+    if (role && PRIVILEGED_ROLES.has(role) && family.privilegedSignal) {
       this.logger.warn(`${PRIVILEGED_REFUSAL_LOG} family=${family.id} role=${role}`);
     }
   }
