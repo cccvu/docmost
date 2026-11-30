@@ -1451,6 +1451,7 @@
   "{{count}} rows deleted_other": "{{count}} rows deleted",
   "{{count}} selected_one": "1 selected",
   "{{count}} selected_other": "{{count}} selected",
+  "Sign out?": "Sign out?",
   "Sign out with unsaved changes?": "Sign out with unsaved changes?",
   "{{count}} pages have unsaved changes in this browser_one": "1 page has changes this browser has not saved to the server yet. Signing out deletes them from this browser.",
   "{{count}} pages have unsaved changes in this browser_other": "{{count}} pages have changes this browser has not saved to the server yet. Signing out deletes them from this browser.",

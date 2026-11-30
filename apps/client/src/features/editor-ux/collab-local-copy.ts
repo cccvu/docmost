@@ -1,7 +1,3 @@
-import { createElement, type ElementType, useEffect, useState } from "react";
-import { Text } from "@mantine/core";
-import { modals } from "@mantine/modals";
-import type { TFunction } from "i18next";
 import {
   COLLAB_UNSYNCED_KEY,
   COPY_REPLAY_WAIT_MS,
@@ -40,10 +36,15 @@ export async function clearLocalCollabCopy(
  *   - sign-out (use-auth.ts, seam §28) counts the signed-in user's unsaved copies and asks before deleting them
  *     ("Stay signed in" revokes nothing), writes the names to `ccc:collab-purge` BEFORE the revoke, and deletes them
  *     after it with a bounded wait. A failed native logout withdraws the names and deletes nothing;
- *   - every boot (user-provider.tsx, before the signed-in tree mounts, bounded) retries the pending names and deletes
- *     every CLEAN copy that is not the signed-in user's: another user's, or a legacy one (no owner segment, written
- *     before #867). Another user's dirty copy is kept for that user's next sign-in (the walk-away case), and a dirty
- *     or unreadable legacy copy is kept too: nobody can recover it in the wiki, but deleting it would lose it.
+ *   - every boot (user-provider.tsx) retries the pending names before the signed-in tree mounts (bounded), then, in
+ *     the background, deletes every CLEAN copy that is not the signed-in user's: another user's, or a legacy one (no
+ *     owner segment, written before #867) once it has been on this browser for LEGACY_COPY_DELETE_GRACE_MS (a
+ *     pre-#867 tab may still hold it open, and deleting an open copy wedges that tab's editor). Another user's dirty
+ *     copy is kept for that user's next sign-in (the walk-away case), and a dirty or unreadable legacy copy is kept
+ *     too: nobody can recover it in the wiki, but deleting it would lose it;
+ *   - an editor that opens one of its user's copies takes it off the pending list first (`claimCollabLocalCopy`), so
+ *     no later sweep deletes a copy an editor holds open; this load's boot retry already queued its delete ahead of
+ *     that open, so a copy a sign-out chose to delete still reopens empty.
  * Only listed names are ever opened (opening a missing name creates an empty database y-indexeddb cannot use), and
  * a read open never creates one either. Dirty follows `trackCollabCopy.isDirty` at rest: marker 1 is dirty; any other
  * stored marker is clean; no marker is dirty when the copy holds content; anything unreadable is dirty.
@@ -59,6 +60,17 @@ export const SIGN_OUT_DELETE_WAIT_MS = 2_000;
 export const BOOT_SWEEP_WAIT_MS = 1_500;
 /** Pending names kept at most (the oldest go first). */
 const PURGE_LIST_MAX = 1_000;
+/** localStorage: when this browser first listed each legacy copy (wall-clock ms), for the delete grace. */
+export const COLLAB_LEGACY_SEEN_STORAGE_KEY = "ccc:collab-legacy-seen";
+/**
+ * A clean legacy copy is deleted only once this browser has listed it for this long. A tab still running a pre-#867
+ * bundle opens copies by their legacy names, and deleting a copy it holds open closes its database under it: its
+ * next edit throws inside the document's update event and never reaches the server (PR 972 review C1). A week
+ * outlasts any such tab in practice; a copy written by a rolled-back bundle gets its own week from first sight.
+ */
+export const LEGACY_COPY_DELETE_GRACE_MS = 7 * 24 * 60 * 60 * 1_000;
+/** How many copies the background cleanup opens or deletes at a time. */
+const CLEANUP_CONCURRENCY = 4;
 
 /** `Y.encodeStateAsUpdate(new Y.Doc())`: what y-indexeddb stores first for a copy with nothing in it. */
 const EMPTY_UPDATE = [0, 0] as const;
@@ -153,30 +165,43 @@ async function readDirty(db: IDBDatabase): Promise<boolean> {
   });
 }
 
+/** What a LISTED copy holds at rest: `dirty` (a change the server may never have acknowledged), `clean`, or
+ *  `unknown` (it could not be read: an error, a missing store or database, or no answer in time). */
+export type StoredCollabCopyState = "dirty" | "clean" | "unknown";
+
+/** Read a LISTED copy's state (`trackCollabCopy.isDirty`'s rule at rest). Never throws, never creates a database. */
+export async function readStoredCollabCopyState(
+  name: string,
+  idb: CollabCopyIdb | null = defaultIdb(),
+  timeoutMs = COPY_REPLAY_WAIT_MS,
+): Promise<StoredCollabCopyState> {
+  if (!idb) return "unknown";
+  let state: StoredCollabCopyState = "unknown";
+  const read = (async () => {
+    const db = await openExisting(idb, name);
+    try {
+      state = (await readDirty(db)) ? "dirty" : "clean";
+    } finally {
+      db.close();
+    }
+  })();
+  try {
+    return (await settlesWithin(read, timeoutMs)) ? state : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
 /**
- * Whether a LISTED copy may hold a change the server never acknowledged. Fails dirty: an error, a missing store, a
- * missing database or no answer within `timeoutMs` is dirty. Never throws, never creates a database.
+ * Whether a LISTED copy may hold a change the server never acknowledged. Fails dirty: `unknown` is dirty (the boot
+ * sweep keeps what it cannot read). Never throws, never creates a database.
  */
 export async function isStoredCollabCopyDirty(
   name: string,
   idb: CollabCopyIdb | null = defaultIdb(),
   timeoutMs = COPY_REPLAY_WAIT_MS,
 ): Promise<boolean> {
-  if (!idb) return true;
-  let dirty = true;
-  const read = (async () => {
-    const db = await openExisting(idb, name);
-    try {
-      dirty = await readDirty(db);
-    } finally {
-      db.close();
-    }
-  })();
-  try {
-    return (await settlesWithin(read, timeoutMs)) ? dirty : true;
-  } catch {
-    return true;
-  }
+  return (await readStoredCollabCopyState(name, idb, timeoutMs)) !== "clean";
 }
 
 /**
@@ -271,8 +296,8 @@ export interface CollabSignOutPurge {
 
 /**
  * Before a sign-out revokes anything: count `userId`'s unsaved copies (other tabs' too), ask when there are any or
- * when they cannot be counted, and write the copies to delete to the pending list. Null means the user chose to stay
- * signed in. Never throws (a failure counts as "cannot count").
+ * when they cannot be counted (the list, or any one copy, could not be read), and write the copies to delete to the
+ * pending list. Null means the user chose to stay signed in. Never throws (a failure counts as "cannot count").
  */
 export async function prepareCollabSignOut(
   userId: string | null | undefined,
@@ -290,8 +315,10 @@ export async function prepareCollabSignOut(
         const owner = parseCollabLocalCopyName(n)?.owner;
         return !!userId && owner === userId; // legacy and other users' copies: never counted, never deleted here
       });
-      const dirty = await Promise.all(names.map((n) => isStoredCollabCopyDirty(n, idb)));
-      unsaved = dirty.filter(Boolean).length;
+      // All in parallel, each bounded, so the whole count takes one read's wait at most. A copy that could not be
+      // read is never counted as unsaved: any such copy makes the question "could not check" instead (null).
+      const states = await Promise.all(names.map((n) => readStoredCollabCopyState(n, idb)));
+      unsaved = states.includes("unknown") ? null : states.filter((st) => st === "dirty").length;
     }
   } catch {
     unsaved = null;
@@ -315,80 +342,103 @@ export async function prepareCollabSignOut(
   };
 }
 
-/**
- * The boot sweep, for the user THIS load's /users/me answered: retry every pending name, then delete every clean
- * copy that is not `userId`'s (another user's or a legacy one). Keeps `userId`'s own copies and every dirty or
- * unreadable copy that is not on the pending list. Never throws; the caller bounds the wait.
- */
-export async function sweepCollabCopiesAtBoot(
-  userId: string,
-  { idb = defaultIdb(), storage = defaultStorage() }: CollabCopyDeps = {},
-): Promise<void> {
-  if (!idb) return;
+/** Run `fn` over `items`, at most `limit` at a time. Never rejects (each item's failure is its own). */
+async function forEachLimited<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<unknown>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next++];
+      await fn(item).catch(() => undefined);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+/** The legacy names this browser has listed, with when it first listed each. Never throws. */
+function readLegacySeen(storage: Pick<Storage, "getItem"> | null): Map<string, number> {
   try {
-    const pending = readCollabPurgeList(storage);
-    const pendingSet = new Set(pending);
-    const retry = deleteAndForget(pending, idb, storage, SIGN_OUT_DELETE_WAIT_MS);
-    const listed = (await listCollabLocalCopies(idb)) ?? [];
-    const foreign = listed.filter(
-      (n) => !pendingSet.has(n) && parseCollabLocalCopyName(n)?.owner !== userId,
-    );
-    const cleanup = Promise.all(
-      foreign.map(async (n) => {
-        if (await isStoredCollabCopyDirty(n, idb)) return; // kept: another user's unsaved work, or quarantined
-        await deleteCollabCopy(n, idb);
-      }),
-    );
-    await Promise.all([retry, cleanup]);
+    const parsed: unknown = JSON.parse(storage?.getItem(COLLAB_LEGACY_SEEN_STORAGE_KEY) ?? "{}");
+    const seen = new Map<string, number>();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      for (const [name, at] of Object.entries(parsed as Record<string, unknown>))
+        if (typeof at === "number" && Number.isFinite(at) && parseCollabLocalCopyName(name)?.owner === null)
+          seen.set(name, at);
+    return seen;
   } catch {
-    // best-effort: no copy here is ever opened by this user's editor
+    return new Map();
   }
 }
 
-/**
- * user-provider.tsx (seam §167): true once the boot sweep for `userId` finished or ran out of BOOT_SWEEP_WAIT_MS,
- * so the signed-in tree (and every editor) mounts only after it. A new user id starts over.
- */
-export function useCollabCopyBootSweep(userId: string | null | undefined): boolean {
-  const [sweptFor, setSweptFor] = useState<string | null>(null);
-  useEffect(() => {
-    if (!userId) return;
-    let live = true;
-    void settlesWithin(sweepCollabCopiesAtBoot(userId), BOOT_SWEEP_WAIT_MS).then(() => {
-      if (live) setSweptFor(userId);
-    });
-    return () => {
-      live = false;
-    };
-  }, [userId]);
-  return !!userId && sweptFor === userId;
+function writeLegacySeen(storage: PurgeStorage | null, seen: Map<string, number>): void {
+  try {
+    const entries = [...seen.entries()].slice(-PURGE_LIST_MAX);
+    if (entries.length === 0) storage?.removeItem(COLLAB_LEGACY_SEEN_STORAGE_KEY);
+    else storage?.setItem(COLLAB_LEGACY_SEEN_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // best-effort: an unrecorded copy is only kept longer
+  }
 }
 
-/** use-auth.ts (seam §28): the sign-out confirm. Resolves true for "Sign out anyway", false otherwise. */
-export function confirmCollabSignOut(
-  unsaved: number | null,
-  t: TFunction | ((key: string, options?: Record<string, unknown>) => string),
-): Promise<boolean> {
-  const tr = t as (key: string, options?: Record<string, unknown>) => string;
-  // Mantine calls onClose after onConfirm as well: the first answer wins (a promise settles once).
-  return new Promise((settle) => {
-    modals.openConfirmModal({
-      title: tr("Sign out with unsaved changes?"),
-      children: createElement(
-        Text as ElementType, // Mantine's polymorphic Text does not fit createElement's overloads
-        { size: "sm" },
-        unsaved === null
-          ? tr(
-              "This browser could not check for unsaved changes. If a page has changes that are not saved to the server yet, signing out deletes them from this browser.",
-            )
-          : tr("{{count}} pages have unsaved changes in this browser", { count: unsaved }),
-      ),
-      centered: true,
-      labels: { confirm: tr("Sign out anyway"), cancel: tr("Stay signed in") },
-      confirmProps: { color: "red" },
-      onConfirm: () => settle(true),
-      onCancel: () => settle(false),
-      onClose: () => settle(false),
+/** The boot sweep's two parts: `ready` once the pending names were retried (the gate), `done` once all is done. */
+export interface CollabBootSweep {
+  ready: Promise<void>;
+  done: Promise<void>;
+}
+
+/**
+ * The boot sweep, for the user THIS load's /users/me answered. `ready`: every pending name retried (the only part an
+ * editor depends on: a pending name may be this user's). Then, in the background and a few at a time, every clean
+ * copy that is not `userId`'s is deleted: another user's at once, a legacy one only once LEGACY_COPY_DELETE_GRACE_MS
+ * after this browser first listed it. Keeps `userId`'s own copies and every dirty or unreadable copy that is not on the
+ * pending list. Never rejects; the caller bounds the wait for `ready`.
+ */
+export function sweepCollabCopiesAtBoot(
+  userId: string,
+  { idb = defaultIdb(), storage = defaultStorage(), now = Date.now }: CollabCopyDeps & { now?: () => number } = {},
+): CollabBootSweep {
+  if (!idb) return { ready: Promise.resolve(), done: Promise.resolve() };
+  const pending = readCollabPurgeList(storage);
+  const ready = deleteAndForget(pending, idb, storage, SIGN_OUT_DELETE_WAIT_MS).catch(() => undefined);
+  const cleanup = (async () => {
+    const pendingSet = new Set(pending);
+    const listed = await listCollabLocalCopies(idb);
+    if (listed === null) return; // cannot list: only the pending names are handled
+    const seen = readLegacySeen(storage);
+    const at = now();
+    const listedLegacy = new Set<string>();
+    const due: string[] = [];
+    for (const n of listed) {
+      if (pendingSet.has(n)) continue;
+      const owner = parseCollabLocalCopyName(n)?.owner;
+      if (owner === userId) continue;
+      if (owner === null) {
+        listedLegacy.add(n);
+        const first = seen.get(n);
+        if (first === undefined) seen.set(n, at);
+        if (first === undefined || at - first < LEGACY_COPY_DELETE_GRACE_MS) continue; // a pre-#867 tab may hold it
+      }
+      due.push(n);
+    }
+    for (const n of [...seen.keys()]) if (!listedLegacy.has(n)) seen.delete(n); // gone: forget it
+    writeLegacySeen(storage, seen);
+    await forEachLimited(due, CLEANUP_CONCURRENCY, async (n) => {
+      if (await isStoredCollabCopyDirty(n, idb)) return; // kept: another user's unsaved work, or quarantined
+      if (await deleteCollabCopy(n, idb)) {
+        const latest = readLegacySeen(storage);
+        if (latest.delete(n)) writeLegacySeen(storage, latest);
+      }
     });
-  });
+  })().catch(() => undefined); // best-effort: no copy here is ever opened by this user's editor
+  return { ready, done: Promise.all([ready, cleanup]).then(() => undefined) };
+}
+
+/**
+ * page-editor.tsx (seam §169): the editor is about to open `name`, one of its user's copies. Take it off the pending
+ * list first, so no later boot sweep deletes it while this editor holds it open (a delete closes an open copy under
+ * its editor). Any delete of it this load's boot retry issued is already queued ahead of the open, which IndexedDB
+ * runs in order, so a copy a sign-out chose to delete still opens empty. Returns `name`. Never throws.
+ */
+export function claimCollabLocalCopy(name: string, storage: PurgeStorage | null = defaultStorage()): string {
+  if (readCollabPurgeList(storage).includes(name)) updateCollabPurgeList(storage, [], [name]);
+  return name;
 }

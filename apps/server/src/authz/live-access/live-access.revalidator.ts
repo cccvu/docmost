@@ -75,8 +75,9 @@ import { isSessionLive } from '../ws-connection/ws-connection-live';
  *     and every later sweep, with no bound at all. A timeout is unknown, never a deny. PDP calls are bounded by
  *     their own client (1.5 s). A read that failed is not cached, so the other plane asks again.
  *   - wiki-v2 #751, round-robin under the deadline: each plane walks its users in a fixed order (by userId) starting
- *     at a per-plane cursor, the first user the previous pass's deadline cut into, and wrapping. A pass that
- *     finishes inside its budget resets the cursor. So on a merely SLOW but healthy DB the cut-off tail is not the
+ *     at a per-plane cursor, the first user the previous pass's deadline cut into (never the pass's own first user:
+ *     see `nextCursor`), and wrapping. A pass that finishes inside its budget resets the cursor. Each user costs
+ *     three reads (user, its sessions, its pages) however many connections it holds. So on a merely SLOW but healthy DB the cut-off tail is not the
  *     same users every pass: each user is answered at least every ceil(1/coverage) passes, and that known answer
  *     ends its unknown run, so the cap and grace never close a healthy connection while a pass covers at least about
  *     a third of its users. A hung or failing DB still answers unknown for everyone, so the cap-and-grace close holds.
@@ -101,6 +102,11 @@ export interface LiveAccessSummary {
   unknown: number;
   /** Narrowed only because the unknown cap was reached. */
   unknownClosed: number;
+  /**
+   * wiki-v2 #751: of `closed` + `disconnected`, the ones closed because their wiki session ended (signed out, revoked,
+   * expired). Every sign-out with an open tab produces these, so they are not the fast path missing a change.
+   */
+  sessionEnded: number;
 }
 
 /** A resident Hocuspocus connection, structurally (keeps this file off the Hocuspocus/lib0 import graph). */
@@ -143,6 +149,17 @@ export const READ_TIMEOUT_MS = 5_000;
  *  once, so a hung DB ends each plane by here (plus at most one PDP call per user group already in flight) and the
  *  next sweep still runs. */
 export const PASS_DEADLINE_MS = 20_000;
+/**
+ * wiki-v2 #751: a read that timed out is abandoned, not cancelled (postgres.js has no per-query cancel here, and the
+ * pool sets no statement timeout), so on a hung DB it stays queued and runs when the DB answers again. While this
+ * many abandoned reads are still outstanding, a pass issues no new read (each answers 'error' at once, i.e. unknown),
+ * so a hung DB holds at most this many of the revalidator's queries (plus one per user group already past the check
+ * when the cap filled, so fewer than this + USER_CONCURRENCY) instead of one batch more per pass...
+ */
+export const MAX_ABANDONED_READS = 8;
+/** ...and an abandoned read stops counting after this long even if it never settles (a query lost with a dead
+ *  connection would otherwise keep the sweep reading nothing for good). */
+export const ABANDONED_READ_FORGET_MS = 5 * 60_000;
 /** Minimum gap between two passes; bursts of signals collapse into the one queued pass. */
 const MIN_GAP_MS = 250;
 
@@ -207,6 +224,8 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
     collab: null,
     socket: null,
   };
+  /** wiki-v2 #751: the reads a hung DB still holds (timed out, not settled); see MAX_ABANDONED_READS. */
+  private readonly abandonedReads: AbandonedReads = { count: 0 };
 
   constructor(
     private readonly collab: CollaborationGateway,
@@ -298,6 +317,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       disconnected: 0,
       unknown: 0,
       unknownClosed: 0,
+      sessionEnded: 0,
     };
     try {
       // wiki-v2 #751: every DB read is bounded by its plane's deadline (forEachUser starts each plane's clock).
@@ -320,7 +340,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
     }
     if (s.closed + s.left + s.disconnected > 0) {
       this.logger.log(
-        `LIVE_ACCESS_REVOKED source=${source} closed=${s.closed} left=${s.left} disconnected=${s.disconnected} unknownClosed=${s.unknownClosed} checked=${s.checked} unknown=${s.unknown} ms=${Math.round(monotonicNow() - t0)}`,
+        `LIVE_ACCESS_REVOKED source=${source} closed=${s.closed} left=${s.left} disconnected=${s.disconnected} sessionEnded=${s.sessionEnded} unknownClosed=${s.unknownClosed} checked=${s.checked} unknown=${s.unknown} ms=${Math.round(monotonicNow() - t0)}`,
       );
     }
     return s;
@@ -367,16 +387,21 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       async (group, read) => {
         const { userId, workspaceId } = group[0];
         const user = await users.get(userId, workspaceId, read);
+        // One sessions read for the whole group (SessionCache), then one read for all of its pages: a user costs three
+        // reads however many connections it holds.
         const live = new Map<LiveCollabConnection, boolean | 'error'>();
         for (const e of group) live.set(e.conn, await sessions.get(e, read));
         const pages = new Map<
           string,
-          Awaited<ReturnType<PageRepo['findById']>> | null | 'error'
+          Awaited<ReturnType<PageRepo['findManyByIds']>>[number] | null | 'error'
         >();
-        for (const key of new Set(group.map((e) => e.pageKey))) {
-          const page = await read(() => this.pageRepo.findById(key));
-          pages.set(key, page === 'error' ? 'error' : (page ?? null));
-        }
+        const keys = [...new Set(group.map((e) => e.pageKey))];
+        const rows = await read(() => this.pageRepo.findManyByIds(keys));
+        for (const key of keys)
+          pages.set(
+            key,
+            rows === 'error' ? 'error' : (rows.find((p) => p.id === key) ?? null),
+          );
         const checks = new CheckSet();
         for (const p of pages.values()) {
           if (!p || p === 'error') continue;
@@ -395,6 +420,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
             // wiki-v2 #751: a dead session row is final (rows are revoked monotonically), so it closes the connection
             // even when the user or page read failed this pass.
             decision = 'deny';
+            s.sessionEnded++;
           } else if (user === 'error' || page === 'error') {
             decision = 'unknown';
           } else {
@@ -405,14 +431,25 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
               page && pagePerms && !pagePerms.view && !pagePerms.locked
                 ? await lineages.get(page.id, read)
                 : undefined;
-            decision = decideCollabAccess({
+            const facts = {
               user,
               page,
               space,
               pagePerms,
               lineageRestricted: lineage,
               sessionLive: sessionLive === 'error' ? null : (sessionLive ?? null),
-            });
+            };
+            decision = decideCollabAccess(facts);
+            // A failed session read decides nothing, but it must not delay what the permissions alone decide: a
+            // WRITABLE connection the permissions now make read-only closes this pass (it reconnects with a fresh
+            // decision), exactly as it would with a live session. Anything else stays unknown under the cap.
+            if (
+              decision === 'unknown' &&
+              sessionLive === 'error' &&
+              !e.conn.readOnly &&
+              decideCollabAccess({ ...facts, sessionLive: true }) === 'read'
+            )
+              decision = 'read';
           }
           this.actOnCollab(e.conn, decision, s);
         }
@@ -522,21 +559,21 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     const start = monotonicNow();
     const deadline = start + PASS_DEADLINE_MS;
-    const read: BoundedRead = (r) => boundedRead(start, r);
+    const read: BoundedRead = (r) => boundedRead(start, this.abandonedReads, r);
     const ids = [...byUser.keys()].sort();
     const cursor = this.cursors[plane];
     const at = cursor === null ? 0 : ids.findIndex((id) => id >= cursor);
     const order = at > 0 ? [...ids.slice(at), ...ids.slice(0, at)] : ids;
-    let cut = -1;
+    const late: number[] = [];
     await forEachLimited(
       order.map((id, i) => [id, i] as const),
       USER_CONCURRENCY,
       async ([id, i]) => {
         await fn(byUser.get(id)!, read);
-        if (monotonicNow() >= deadline && (cut < 0 || i < cut)) cut = i;
+        if (monotonicNow() >= deadline) late.push(i);
       },
     );
-    this.cursors[plane] = cut < 0 ? null : order[cut];
+    this.cursors[plane] = nextCursor(order, late);
   }
 
   /**
@@ -560,6 +597,8 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       this.unknownSessions.set(socket, run);
       if (!unknownExpired(run)) return true;
       s.unknownClosed++;
+    } else {
+      s.sessionEnded++;
     }
     this.unknownSessions.delete(socket);
     socket.disconnect(true);
@@ -611,30 +650,67 @@ const unknownExpired = (run: UnknownRun): boolean =>
 
 type Plane = 'collab' | 'socket';
 
+/**
+ * wiki-v2 #751: where a plane's next pass starts. `late` = the positions (in this pass's `order`) of the groups that
+ * ended at or after the deadline; none means the pass finished in time (null: start at the beginning). Otherwise the
+ * first late group, except when that is position 0, this pass's own start: a user slow enough to be late on its own
+ * would then pin every pass to the same start and the same unanswered tail. So the next late group is taken instead
+ * (or position 1 when there is none), and the slow user moves to the back of the next pass.
+ */
+export function nextCursor(order: readonly string[], late: readonly number[]): string | null {
+  if (late.length === 0 || order.length === 0) return null;
+  const sorted = [...late].sort((a, b) => a - b);
+  const at = sorted[0] !== 0 ? sorted[0] : (sorted[1] ?? 1);
+  return order[at % order.length];
+}
+
 /** A plane's bounded DB read: the value, or `'error'` when the read failed, timed out or came after the deadline. */
 type BoundedRead = <T>(read: () => Promise<T>) => Promise<T | 'error'>;
+
+/** The revalidator's abandoned (timed-out, still outstanding) reads; see MAX_ABANDONED_READS. */
+export interface AbandonedReads {
+  count: number;
+}
+
+const unrefTimer = (fn: () => void, ms: number) => {
+  const timer = setTimeout(fn, ms);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  return timer;
+};
 
 /**
  * wiki-v2 #751: the ONE way a pass reads the fork DB. Resolves with the read's value, or `'error'` (unknown, never a
  * deny) when it rejects, throws, or has not settled after READ_TIMEOUT_MS. Once the plane that started at `passStart`
  * is PASS_DEADLINE_MS old it answers `'error'` without reading, and no read waits past that deadline either. A hung
- * read is abandoned, not cancelled (postgres.js has no per-query cancel here): its promise settles into nothing.
- * Monotonic clock (wiki-v2 #736); the timer is unref'd, so it never holds the process open.
+ * read is abandoned, not cancelled (postgres.js has no per-query cancel here): its promise settles into nothing, and it
+ * counts in `abandoned` until it settles or ABANDONED_READ_FORGET_MS passes; while MAX_ABANDONED_READS are outstanding
+ * no new read is issued. Monotonic clock (wiki-v2 #736); the timers are unref'd, so they never hold the process open.
  */
 function boundedRead<T>(
   passStart: number,
+  abandoned: AbandonedReads,
   read: () => Promise<T>,
 ): Promise<T | 'error'> {
   const left = passStart + PASS_DEADLINE_MS - monotonicNow();
   if (left <= 0) return Promise.resolve('error');
+  if (abandoned.count >= MAX_ABANDONED_READS) return Promise.resolve('error');
   return new Promise<T | 'error'>((resolve) => {
-    const timer = setTimeout(
-      () => resolve('error'),
-      Math.min(READ_TIMEOUT_MS, left),
-    );
-    (timer as unknown as { unref?: () => void }).unref?.();
+    let forget: (() => void) | null = null;
+    const timer = unrefTimer(() => {
+      abandoned.count++;
+      let counted = true;
+      const drop = unrefTimer(() => forget?.(), ABANDONED_READ_FORGET_MS);
+      forget = () => {
+        if (!counted) return;
+        counted = false;
+        clearTimeout(drop);
+        abandoned.count--;
+      };
+      resolve('error');
+    }, Math.min(READ_TIMEOUT_MS, left));
     const settle = (v: T | 'error') => {
       clearTimeout(timer);
+      forget?.(); // an abandoned read that finally settled stops counting
       resolve(v);
     };
     try {
@@ -685,18 +761,21 @@ class UserCache {
   }
 }
 
-type SessionRow = Awaited<ReturnType<UserSessionRepo['findActiveById']>>;
+type SessionRows = Awaited<ReturnType<UserSessionRepo['findActiveByUser']>>;
 
 /**
  * wiki-v2 #751: the session fact, shared by both planes: `true` (live), `false` (dead), `'error'` (the read failed:
- * unknown, never a deny). It runs the shared `isSessionLive` rule over ONE row read per distinct sessionId per pass
- * (a failed read is asked again, see `cachedRead`);
- * the rule's user and workspace match is applied per connection.
+ * unknown, never a deny). It runs the shared `isSessionLive` rule, answering its `findActiveById(id)` from ONE read
+ * per user and workspace per pass: `findActiveByUser`, whose active predicate (not expired, not revoked) is
+ * `findActiveById`'s (`session-batch-parity.spec.ts` pins the two queries), restricted to the same user and
+ * workspace that `isSessionLive` then checks anyway. So a user's cost is one query however many connections and
+ * sessions it holds, and one slow user cannot spend a plane's deadline on its own reads. A failed read is asked
+ * again (see `cachedRead`).
  */
 class SessionCache {
-  private readonly rows = new Map<string, Promise<SessionRow | 'error'>>();
+  private readonly rows = new Map<string, Promise<SessionRows | 'error'>>();
   constructor(
-    private readonly repo: Pick<UserSessionRepo, 'findActiveById'>,
+    private readonly repo: Pick<UserSessionRepo, 'findActiveByUser'>,
   ) {}
   async get(
     claims: {
@@ -710,11 +789,16 @@ class SessionCache {
       return await isSessionLive(
         {
           findActiveById: async (id: string) => {
-            const row = await cachedRead(this.rows, id, () =>
-              read(() => this.repo.findActiveById(id)),
+            const rows = await cachedRead(
+              this.rows,
+              `${claims.userId}\u0000${claims.workspaceId}`,
+              () =>
+                read(() =>
+                  this.repo.findActiveByUser(claims.userId, claims.workspaceId),
+                ),
             );
-            if (row === 'error') throw new Error('session read failed');
-            return row;
+            if (rows === 'error') throw new Error('session read failed');
+            return rows.find((r) => r.id === id);
           },
         },
         {

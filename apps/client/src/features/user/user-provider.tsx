@@ -18,7 +18,7 @@ import { useIdentityReconcile } from "@/features/identity-reconcile/use-identity
 import { useSocketAuthProbe } from "@/features/websocket/use-socket-auth-probe";
 import { loginHrefWithReturn } from "@/lib/app-route.ts";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode.ts";
-import { useCollabCopyBootSweep } from "@/features/editor-ux/collab-local-copy"; // CCC (wiki-v2 #867)
+import { useCollabCopyBootSweep } from "@/features/editor-ux/use-collab-copy-boot-sweep"; // CCC (wiki-v2 #867)
 
 export function UserProvider({ children }: React.PropsWithChildren) {
   const [currentUser, setCurrentUser] = useAtom(currentUserAtom);

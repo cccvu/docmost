@@ -72,6 +72,7 @@ import { CollabPageNotices } from "@/features/editor-ux/collab-refusal-notice";
 import { collabHeaderStatus } from "@/features/editor-ux/collab-header-status";
 import { clearLocalCollabCopy } from "@/features/editor-ux/collab-local-copy";
 import { collabLocalCopyName, useCollabEpoch, withCollabEpoch } from "@/features/editor-ux/collab-epoch";
+import { claimCollabLocalCopy } from "@/features/editor-ux/collab-local-copy"; // CCC (wiki-v2 #867)
 import DrawioMenu from "./components/drawio/drawio-menu";
 import { useCollabToken } from "@/features/auth/queries/auth-query.tsx";
 import SearchAndReplaceDialog from "@/features/editor/components/search-and-replace/search-and-replace-dialog.tsx";
@@ -157,7 +158,7 @@ export default function PageEditor({
     if (!providersRef.current) {
       const documentName = `page.${pageId}`;
       const ydoc = new Y.Doc();
-      const local = new IndexeddbPersistence(collabLocalCopyName(pageId, collabEpoch.epoch, currentUser?.user.id), ydoc); // CCC (#827, wiki-v2 #867: owner-scoped)
+      const local = new IndexeddbPersistence(claimCollabLocalCopy(collabLocalCopyName(pageId, collabEpoch.epoch, currentUser?.user.id)), ydoc); // CCC (#827, wiki-v2 #867: owner-scoped, claimed from the purge list)
       const socket = new HocuspocusProviderWebsocket({
         url: withCollabEpoch(collaborationURL, collabEpoch.epoch), // CCC (#827)
       });
@@ -198,6 +199,7 @@ export default function PageEditor({
           setYjsConnectionStatus(WebSocketStatus.Disconnected),
         epoch: collabEpoch.epoch, // CCC (#827)
         local,
+        ownerId: currentUser?.user.id, // CCC (wiki-v2 #867): never use a collab token minted for another user
       });
       const remote = new HocuspocusProvider({
         websocketProvider: socket,

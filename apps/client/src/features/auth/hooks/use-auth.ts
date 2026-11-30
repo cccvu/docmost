@@ -18,13 +18,17 @@ import { RESET } from "jotai/utils";
 import { useTranslation } from "react-i18next";
 import { isCloud } from "@/lib/config.ts";
 import { exchangeTokenRedirectUrl, getHostnameUrl } from "@/ee/utils.ts";
-import { confirmCollabSignOut, prepareCollabSignOut } from "@/features/editor-ux/collab-local-copy"; // CCC (wiki-v2 #867)
+import { prepareCollabSignOut } from "@/features/editor-ux/collab-local-copy"; // CCC (wiki-v2 #867)
+import { confirmCollabSignOut } from "@/features/editor-ux/collab-sign-out-confirm"; // CCC (wiki-v2 #867)
 
 // NOTE: password sign-in (`handleSignIn`/`signIn`) was removed — the platform is passwordless
 // (magic link + OTP, issue #4). The two-step "mint platform session → openDocmostSession before
 // navigate" now lives in features/public/hooks/use-passwordless.ts. The password-lifecycle handlers
 // (forgot/reset/change/verify-token) were removed with their dead UI (issue #52); useAuth now owns only
 // logout, workspace setup, and invitation signup.
+
+/** CCC (wiki-v2 #867): a sign-out is under way in this tab (module-wide: every useAuth() shares it). */
+let signOutInFlight = false;
 
 export default function useAuth() {
   const { t } = useTranslation();
@@ -98,23 +102,36 @@ export default function useAuth() {
   };
 
   const handleLogout = async () => {
-    // CCC (wiki-v2 #867): ask first when this user's collab copies hold unsaved changes ("Stay signed in"
-    // revokes nothing); the copies to delete are recorded before the revoke and deleted after it.
-    const purge = await prepareCollabSignOut(currentUser?.user?.id, (n) => confirmCollabSignOut(n, t));
-    if (!purge) return;
-    setCurrentUser(RESET);
+    // CCC (wiki-v2 #867): one sign-out at a time (a second click while the copies are counted, or while the
+    // question is open, would stack a second question).
+    if (signOutInFlight) return;
+    signOutInFlight = true;
     try {
-      await logout();
-    } catch {
-      // CCC (wiki-v2 #917): only native mode rethrows (remote uses allSettled). The RESET above has
-      // already unmounted the tree and the session is still open, so reload: the page comes back
-      // honestly signed in instead of blank, and a shared machine is not told it signed out.
-      purge.withdraw(); // CCC (wiki-v2 #867): still signed in, so nothing is deleted
-      window.location.reload();
-      return;
+      setIsLoading(true);
+      // CCC (wiki-v2 #867): ask first when this user's collab copies hold unsaved changes ("Stay signed in"
+      // revokes nothing); the copies to delete are recorded before the revoke and deleted after it.
+      const purge = await prepareCollabSignOut(currentUser?.user?.id, (n) => confirmCollabSignOut(n, t));
+      if (!purge) {
+        setIsLoading(false);
+        return;
+      }
+      setCurrentUser(RESET);
+      try {
+        await logout();
+      } catch {
+        // CCC (wiki-v2 #917, #867): logout() throws when the sign-out did not happen (native: the POST failed;
+        // remote: neither request ended a session). The RESET above has already unmounted the tree and the
+        // session is still open, so reload: the page comes back honestly signed in instead of blank, and a
+        // shared machine is not told it signed out.
+        purge.withdraw(); // CCC (wiki-v2 #867): still signed in, so nothing is deleted
+        window.location.reload();
+        return;
+      }
+      await purge.run(); // CCC (wiki-v2 #867): bounded, never throws
+      window.location.replace(`${APP_ROUTE.AUTH.LOGIN}?logout=1`);
+    } finally {
+      signOutInFlight = false;
     }
-    await purge.run(); // CCC (wiki-v2 #867): bounded, never throws
-    window.location.replace(`${APP_ROUTE.AUTH.LOGIN}?logout=1`);
   };
 
   return {

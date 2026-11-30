@@ -11,8 +11,11 @@ jest.mock('../../ws/ws.gateway', () => ({ WsGateway: class {} }));
 import { Logger } from '@nestjs/common';
 import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
 import {
+  ABANDONED_READ_FORGET_MS,
   LiveAccessRevalidator,
+  MAX_ABANDONED_READS,
   PASS_DEADLINE_MS,
+  nextCursor,
   READ_TIMEOUT_MS,
   UNKNOWN_CAP,
   UNKNOWN_GRACE_MS,
@@ -125,13 +128,29 @@ function build(opts: {
         : opts.user;
     }),
   };
+  // The revalidator reads a user's pages with ONE findManyByIds and its sessions with ONE findActiveByUser. Both are
+  // modelled over a per-id fixture (`findById`, `findActiveById`: the jest fns tests set or count), read one id after
+  // another, so a per-id failure or hang fails or hangs the whole batch, as one real query would.
   const pageRepo = {
     findById: jest.fn(async (id: string) =>
       opts.pages && id in opts.pages
         ? opts.pages[id]
         : { id, spaceId: S1, deletedAt: null },
     ),
+    findManyByIds: jest.fn(async (ids: string[]) => {
+      const rows: unknown[] = [];
+      for (const id of ids) rows.push(await pageRepo.findById(id));
+      return rows.filter(Boolean);
+    }),
   };
+  const knownSessions = (userId: string) => [
+    ...new Set(
+      [
+        ...(opts.docs ?? []).flatMap((d) => d.getConnections()).filter((c) => c.context.user.id === userId).map((c) => c.context.sessionId),
+        ...(opts.sockets ?? []).filter((x) => x.data.userId === userId).map((x) => x.data.sessionId),
+      ].filter((id): id is string => !!id),
+    ),
+  ];
   const sessionRepo = {
     findActiveById: jest.fn(
       opts.session ??
@@ -140,6 +159,11 @@ function build(opts: {
             ? { id, userId: id.slice('sid-'.length), workspaceId: WS }
             : undefined),
     ),
+    findActiveByUser: jest.fn(async (userId: string, workspaceId: string) => {
+      const rows: any[] = [];
+      for (const id of knownSessions(userId)) rows.push(await sessionRepo.findActiveById(id));
+      return rows.filter((r) => r && r.userId === userId && r.workspaceId === workspaceId);
+    }),
   };
   const authz = pdp(opts.grants ?? {}, { fail: opts.pdpFail });
   const lineageDb = spyKysely((q) => {
@@ -515,9 +539,10 @@ describe('LiveAccessRevalidator — wiki-v2 #751 session liveness', () => {
       const c = conn(false);
       const { svc, sessionRepo } = build({ docs: [doc('p1', [c])], grants: writer('p1'), session });
       const s = await svc.request('sweep');
+      expect(sessionRepo.findActiveByUser).toHaveBeenCalledWith(U1, WS);
       expect(sessionRepo.findActiveById).toHaveBeenCalledWith('sid-u1');
       expect(c.close).toHaveBeenCalledTimes(1);
-      expect(s).toMatchObject({ checked: 1, closed: 1, unknown: 0, unknownClosed: 0 });
+      expect(s).toMatchObject({ checked: 1, closed: 1, unknown: 0, unknownClosed: 0, sessionEnded: 1 });
     },
   );
 
@@ -534,7 +559,7 @@ describe('LiveAccessRevalidator — wiki-v2 #751 session liveness', () => {
     delete c.context.sessionId;
     const { svc, sessionRepo } = build({ docs: [doc('p1', [c])], grants: writer('p1') });
     await svc.request('sweep');
-    expect(sessionRepo.findActiveById).not.toHaveBeenCalled();
+    expect(sessionRepo.findActiveByUser).not.toHaveBeenCalled();
     expect(c.close).toHaveBeenCalledTimes(1);
   });
 
@@ -545,7 +570,7 @@ describe('LiveAccessRevalidator — wiki-v2 #751 session liveness', () => {
       user: 'throw',
       session: async () => undefined,
     });
-    (svc as any).pageRepo = { findById: async () => { throw new Error('db down'); } };
+    (svc as any).pageRepo = { findManyByIds: async () => { throw new Error('db down'); } };
     const s = await svc.request('sweep');
     expect(c.close).toHaveBeenCalledTimes(1);
     expect(s).toMatchObject({ closed: 1, unknown: 0 });
@@ -589,7 +614,34 @@ describe('LiveAccessRevalidator — wiki-v2 #751 session liveness', () => {
     expect(s).toMatchObject({ closed: 1, unknownClosed: 1 });
   });
 
-  it('reads each distinct session once per pass, shared by the collab and socket.io planes', async () => {
+  it('a failed session read never delays a permission narrowing: a WRITABLE connection the PDP made read-only closes that pass', async () => {
+    const failing = async () => {
+      throw new Error('db down');
+    };
+    const readerGrants = { [`space:${S1}:view`]: true, [`page:p1:view`]: true };
+    const w = conn(false);
+    const { svc } = build({ docs: [doc('p1', [w])], grants: readerGrants, session: failing });
+    const s = await svc.request('sweep');
+    expect(w.close).toHaveBeenCalledTimes(1);
+    expect(s).toMatchObject({ checked: 1, closed: 1, unknown: 0, unknownClosed: 0 });
+
+    // the same for a writer whose page was trashed (always read-only)
+    const t = conn(false);
+    const trashedRun = build({ docs: [doc('p1', [t])], grants: writer('p1'), pages: trashed, session: failing });
+    expect(await trashedRun.svc.request('sweep')).toMatchObject({ closed: 1, unknown: 0 });
+    expect(t.close).toHaveBeenCalledTimes(1);
+
+    // control: a writer the PDP still lets write stays unknown (only the session could close it), and so does an
+    // already read-only connection (the cap test above closes it at cap + grace)
+    const still = conn(false);
+    const ro = conn(true);
+    const control = build({ docs: [doc('p1', [still]), doc('p2', [ro])], grants: { ...writer('p1'), ...readerGrants, [`page:p2:view`]: true }, session: failing });
+    expect(await control.svc.request('sweep')).toMatchObject({ closed: 0, unknown: 2 });
+    expect(still.close).not.toHaveBeenCalled();
+    expect(ro.close).not.toHaveBeenCalled();
+  });
+
+  it("reads a user's sessions with ONE query per pass, shared by the collab and socket.io planes", async () => {
     const a1 = conn(false, U1, 'sA');
     const a2 = conn(false, U1, 'sA');
     const b = conn(false, U1, 'sB');
@@ -602,6 +654,8 @@ describe('LiveAccessRevalidator — wiki-v2 #751 session liveness', () => {
       session: async (id) => ({ id, userId: U1, workspaceId: WS }),
     });
     const s = await svc.request('sweep');
+    expect(sessionRepo.findActiveByUser).toHaveBeenCalledTimes(1);
+    expect(sessionRepo.findActiveByUser).toHaveBeenCalledWith(U1, WS);
     expect(sessionRepo.findActiveById.mock.calls.map((c) => c[0]).sort()).toEqual(['sA', 'sB']);
     expect(s).toMatchObject({ closed: 0, disconnected: 0, left: 0, unknown: 0 });
   });
@@ -618,7 +672,46 @@ describe('LiveAccessRevalidator — wiki-v2 #751 session liveness', () => {
     expect(dead.disconnect).toHaveBeenCalledWith(true);
     expect(alive.disconnect).not.toHaveBeenCalled();
     expect(alive.leave).not.toHaveBeenCalled();
-    expect(s).toMatchObject({ disconnected: 1, left: 0, unknown: 0 });
+    expect(s).toMatchObject({ disconnected: 1, left: 0, unknown: 0, sessionEnded: 1 });
+  });
+
+  it('LIVE_ACCESS_REVOKED says how many closes were an ended session, so a sign-out is not read as a missed change', async () => {
+    const lines: string[] = [];
+    jest.spyOn(Logger.prototype, 'log').mockImplementation((m: unknown) => void lines.push(String(m)));
+    const ended = conn(false, U1, 'sid-gone');
+    const demoted = conn(false, U1);
+    const socket = sock(U1, [], 'sid-gone');
+    const { svc } = build({
+      docs: [doc('p1', [ended]), doc('p2', [demoted])],
+      sockets: [socket],
+      grants: { ...writer('p1'), [`page:p2:view`]: true, [`page:p2:locked`]: true }, // p2: restricted, view only now
+      session: async (id) => (id === 'sid-u1' ? live : undefined),
+    });
+    const s = await svc.request('sweep');
+    expect(s).toMatchObject({ closed: 2, disconnected: 1, sessionEnded: 2, unknownClosed: 0 });
+    const line = lines.find((l) => l.startsWith('LIVE_ACCESS_REVOKED '));
+    expect(line).toMatch(/ closed=2 left=0 disconnected=1 sessionEnded=2 unknownClosed=0 /);
+  });
+
+  it('a permission or unknown-cap close is never counted as an ended session', async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const demoted = conn(false);
+    const { svc } = build({ docs: [doc('p1', [demoted])], grants: { [`space:${S1}:view`]: true, [`page:p1:view`]: true } });
+    expect(await svc.request('sweep')).toMatchObject({ closed: 1, sessionEnded: 0 });
+    const ro = conn(true);
+    const failing = build({
+      docs: [doc('p1', [ro])],
+      grants: { [`space:${S1}:view`]: true, [`page:p1:view`]: true },
+      session: async () => {
+        throw new Error('db down');
+      },
+    });
+    let last;
+    for (let i = 0; i < UNKNOWN_CAP; i++) {
+      last = await failing.svc.request('sweep');
+      clock += UNKNOWN_GRACE_MS;
+    }
+    expect(last).toMatchObject({ closed: 1, unknownClosed: 1, sessionEnded: 0 });
   });
 
   it('socket.io: a socket with only its user and workspace rooms is disconnected when its session fails to read past the cap and grace', async () => {
@@ -722,7 +815,7 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
       session: never,
     });
     userRepo.findById.mockImplementation(never);
-    (svc as any).pageRepo = { findById: jest.fn(never) };
+    (svc as any).pageRepo = { findManyByIds: jest.fn(never) };
     let done = false;
     const p = svc.request('sweep').then((s) => ((done = true), s));
     await advance(2 * READ_TIMEOUT_MS);
@@ -735,6 +828,51 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
     expect(userRepo.findById.mock.calls.length).toBeLessThan(users.length); // later users were never read
   });
 
+  it('a hung DB holds at most MAX_ABANDONED_READS of the sweep\'s reads; they count until they settle or are forgotten', async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const pending: Array<() => void> = [];
+    const hang = () => new Promise<any>((r) => pending.push(() => r(undefined)));
+    const users = Array.from({ length: 12 }, (_, i) => `u${String(i).padStart(2, '0')}`);
+    const conns = users.map((u) => conn(false, u));
+    const { svc, userRepo, sessionRepo } = build({
+      docs: users.map((u, i) => doc(`p${i}`, [conns[i]])),
+      session: hang,
+    });
+    userRepo.findById.mockImplementation(hang);
+    const pageRepo = { findManyByIds: jest.fn(hang) };
+    (svc as any).pageRepo = pageRepo;
+    sessionRepo.findActiveByUser.mockImplementation(hang);
+    const issued = () =>
+      userRepo.findById.mock.calls.length +
+      sessionRepo.findActiveByUser.mock.calls.length +
+      pageRepo.findManyByIds.mock.calls.length;
+
+    // 4 user groups at a time: their user reads, then their session reads, time out. Once MAX_ABANDONED_READS are
+    // outstanding no read reaches the DB: each answers unknown at once (the groups already past the check when the cap
+    // filled add at most one read each).
+    const capped = (n: number) => n >= MAX_ABANDONED_READS && n < MAX_ABANDONED_READS + 4;
+    expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ checked: 12, unknown: 12, closed: 0 });
+    const first = issued();
+    expect(capped(first)).toBe(true);
+    expect(userRepo.findById.mock.calls.length).toBeLessThan(users.length); // later users never reached the DB
+    expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ checked: 12, unknown: 12, closed: 0 });
+    expect(issued()).toBe(first); // a second pass on the hung DB adds no query to the pile
+
+    // the DB answers again: the abandoned reads settle, stop counting, and the next pass reads again
+    for (const release of pending.splice(0)) release();
+    await advance(250);
+    await pass(svc, PASS_DEADLINE_MS + 500);
+    const second = issued() - first;
+    expect(capped(second)).toBe(true);
+
+    // reads that never settle stop counting after ABANDONED_READ_FORGET_MS
+    await pass(svc, PASS_DEADLINE_MS + 500);
+    expect(issued()).toBe(first + second);
+    await advance(ABANDONED_READ_FORGET_MS);
+    await pass(svc, PASS_DEADLINE_MS + 500);
+    expect(capped(issued() - first - second)).toBe(true);
+  });
+
   /**
    * A merely SLOW but healthy DB: every read answers, but 2 s late. One pass then covers about half of the collab users
    * (each costs a user, a session and a page read: 6 s, four at a time, so 12 of 24 inside PASS_DEADLINE_MS) and two
@@ -742,7 +880,7 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
    */
   const slow = <V>(v: V, ms = 2_000) => new Promise<V>((r) => setTimeout(() => r(v), ms));
   const pad = (i: number) => String(i).padStart(2, '0');
-  function slowHealthy(opts: { sockets?: boolean } = {}) {
+  function slowHealthy(opts: { sockets?: boolean; heavy?: number } = {}) {
     const editors = Array.from({ length: 24 }, (_, i) => `c${pad(i)}`);
     const conns = editors.map((u) => conn(false, u));
     const socks = opts.sockets
@@ -750,8 +888,14 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
       : [];
     const grants: Record<string, boolean> = {};
     editors.forEach((_, i) => Object.assign(grants, writer(`p${pad(i)}`)));
+    // C3: one user (`a00`, first in the walk order) holding `heavy` connections, each on its own page.
+    const heavyConns = Array.from({ length: opts.heavy ?? 0 }, () => conn(false, 'a00'));
+    heavyConns.forEach((_, i) => Object.assign(grants, writer(`h${pad(i)}`)));
     const t = build({
-      docs: editors.map((_, i) => doc(`p${pad(i)}`, [conns[i]])),
+      docs: [
+        ...editors.map((_, i) => doc(`p${pad(i)}`, [conns[i]])),
+        ...heavyConns.map((c, i) => doc(`h${pad(i)}`, [c])),
+      ],
       sockets: socks,
       grants,
       session: (id) =>
@@ -761,7 +905,12 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
       slow({ id, deactivatedAt: null, deletedAt: null })) as any);
     t.pageRepo.findById.mockImplementation(((id: string) =>
       slow({ id, spaceId: S1, deletedAt: null })) as any);
-    return { ...t, conns, socks };
+    // One batched query is ONE slow read, however many ids it carries (the per-id model above would sum them).
+    t.pageRepo.findManyByIds.mockImplementation(((ids: string[]) =>
+      slow(ids.map((id) => ({ id, spaceId: S1, deletedAt: null })))) as any);
+    t.sessionRepo.findActiveByUser.mockImplementation(((userId: string) =>
+      slow([{ id: `sid-${userId}`, userId, workspaceId: WS }])) as any);
+    return { ...t, conns, socks, heavyConns };
   }
 
   it('slow but healthy DB: the deadline cut rotates, so no connection or socket is ever closed falsely', async () => {
@@ -779,6 +928,33 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
     expect(socks.every((k) => k.disconnect.mock.calls.length === 0)).toBe(true);
   });
 
+  it('C3: a user holding many connections costs three reads, so on a slow DB it neither pins the cursor nor closes anyone falsely', async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const { svc, conns, heavyConns, pageRepo, sessionRepo } = slowHealthy({ heavy: 12 });
+    for (let i = 0; i < 8; i++) {
+      pageRepo.findManyByIds.mockClear();
+      sessionRepo.findActiveByUser.mockClear();
+      const s = await pass(svc, 2 * PASS_DEADLINE_MS + 1_000);
+      expect(s.unknown).toBeGreaterThan(0); // every pass really is cut (not vacuous)
+      expect(s).toMatchObject({ closed: 0, unknownClosed: 0 });
+      const heavyPages = pageRepo.findManyByIds.mock.calls.find((c) => (c[0] as string[]).length > 1);
+      if (heavyPages) expect(heavyPages[0]).toHaveLength(12); // one read for all twelve pages
+      expect(sessionRepo.findActiveByUser.mock.calls.filter((c) => c[0] === 'a00').length).toBeLessThanOrEqual(1);
+      clock += 60_000;
+    }
+    expect([...conns, ...heavyConns].every((c) => c.close.mock.calls.length === 0)).toBe(true);
+  });
+
+  it('C3: the next pass never starts where this one did: a late first group moves to the back', () => {
+    const order = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    expect(nextCursor(order, [])).toBeNull(); // finished in time
+    expect(nextCursor(order, [5, 3, 6])).toBe('d'); // the first late group
+    expect(nextCursor(order, [6, 0, 4])).toBe('e'); // position 0 was late: the next late one instead
+    expect(nextCursor(order, [0])).toBe('b'); // only the first was late: start right after it
+    expect(nextCursor(['a'], [0])).toBe('a');
+    expect(nextCursor([], [0])).toBeNull();
+  });
+
   it('the next pass starts at the user the deadline cut into, and a pass that finishes resets the cursor', async () => {
     const { svc, userRepo, pageRepo, sessionRepo } = slowHealthy();
     await pass(svc, PASS_DEADLINE_MS + 1_000);
@@ -792,8 +968,8 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
     expect((svc as any).cursors.collab).toBe('c00'); // c12..c23 covered: wrapped around to the start
     // a fast DB: the pass finishes inside its budget and the cursor resets
     userRepo.findById.mockImplementation((async (id: string) => ({ id, deactivatedAt: null, deletedAt: null })) as any);
-    pageRepo.findById.mockImplementation((async (id: string) => ({ id, spaceId: S1, deletedAt: null })) as any);
-    sessionRepo.findActiveById.mockImplementation((async (id: string) => ({ id, userId: id.slice(4), workspaceId: WS })) as any);
+    pageRepo.findManyByIds.mockImplementation((async (ids: string[]) => ids.map((id) => ({ id, spaceId: S1, deletedAt: null }))) as any);
+    sessionRepo.findActiveByUser.mockImplementation((async (userId: string) => [{ id: `sid-${userId}`, userId, workspaceId: WS }]) as any);
     await pass(svc, 500);
     expect((svc as any).cursors.collab).toBeNull();
   });
@@ -827,8 +1003,8 @@ describe('LiveAccessRevalidator — scheduling', () => {
       { getResidentDocuments: () => [doc('p1', [c])].values() } as any,
       { server: undefined } as any,
       userRepo as any,
-      { findById: async (id: string) => ({ id, spaceId: S1 }) } as any,
-      { findActiveById: async (id: string) => ({ id, userId: U1, workspaceId: WS }) } as any,
+      { findManyByIds: async (ids: string[]) => ids.map((id) => ({ id, spaceId: S1 })) } as any,
+      { findActiveByUser: async () => [{ id: `sid-${U1}`, userId: U1, workspaceId: WS }] } as any,
       pdp(writer('p1')) as any,
       'remote',
       {} as any,

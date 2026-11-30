@@ -326,18 +326,25 @@ describe("UserProvider: the collab-copy boot sweep (#867)", () => {
     window.localStorage.removeItem(COLLAB_PURGE_STORAGE_KEY);
   });
 
-  it("children mount only after the sweep for this load's /users/me user, which kept that user's copies", async () => {
+  it("children mount only after the sweep for this load's /users/me user retried the pending names; its other copies are kept", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
+    window.localStorage.setItem(COLLAB_PURGE_STORAGE_KEY, JSON.stringify(["page.p.uu1"]));
     const idb = fakeCopyIdb({
+      "page.p.uu1": { marker: 1 }, // this load's user's copy a sign-out chose to delete: deleted before any editor
       "page.a.uu1": { marker: 0 }, // this load's user (u1): kept
-      "page.a.uu-stale": { marker: 0 }, // the stale stored user's: deleted
+      "page.a.uu-stale": { marker: 0 }, // the stale stored user's: deleted (in the background)
       "page.b.uu-stale": { marker: 1 }, // the stale user's unsaved copy: kept, never opened by u1's editor
     });
-    const databases = idb.databases!;
-    idb.databases = async () => {
-      await gate;
-      return databases();
+    const del = idb.deleteDatabase.bind(idb);
+    idb.deleteDatabase = (name: string) => {
+      const req: { onsuccess?: (() => void) | null; onerror?: (() => void) | null } = {};
+      void gate.then(() => {
+        const inner = del(name);
+        inner.onsuccess = () => req.onsuccess?.();
+        inner.onerror = () => req.onerror?.();
+      });
+      return req as unknown as IDBOpenDBRequest;
     };
     vi.stubGlobal("indexedDB", idb);
     const store = createStore();
@@ -345,15 +352,17 @@ describe("UserProvider: the collab-copy boot sweep (#867)", () => {
     renderPreferences(store);
     await act(async () => {});
     expect(store.get(currentUserAtom)?.user.id).toBe("u1"); // stored ...
-    expect(screen.queryAllByRole("switch")).toHaveLength(0); // ... but nothing mounts before the sweep
+    expect(screen.queryAllByRole("switch")).toHaveLength(0); // ... but nothing mounts before the pending retry
     release();
     await screen.findByRole("switch", { name: "Toggle full page width" });
-    expect([...idb.dbs.keys()].sort()).toEqual(["page.a.uu1", "page.b.uu-stale"]);
+    expect(idb.dbs.has("page.p.uu1")).toBe(false);
+    await vi.waitFor(() => expect([...idb.dbs.keys()].sort()).toEqual(["page.a.uu1", "page.b.uu-stale"]));
   });
 
-  it("a sweep that never finishes holds the children back for BOOT_SWEEP_WAIT_MS at most", async () => {
+  it("a pending retry that never finishes holds the children back for BOOT_SWEEP_WAIT_MS at most", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("indexedDB", fakeCopyIdb({}, { listing: "hang" }));
+    window.localStorage.setItem(COLLAB_PURGE_STORAGE_KEY, JSON.stringify(["page.p.uu1"]));
+    vi.stubGlobal("indexedDB", fakeCopyIdb({ "page.p.uu1": { delete: "hang" } }, { listing: "hang" }));
     renderPreferences();
     await act(() => vi.advanceTimersByTimeAsync(BOOT_SWEEP_WAIT_MS - 1));
     expect(screen.queryAllByRole("switch")).toHaveLength(0);

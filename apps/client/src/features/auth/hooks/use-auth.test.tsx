@@ -136,6 +136,33 @@ describe("useAuth().logout: this browser's collab copies (#867)", () => {
     expect(nav.reload).not.toHaveBeenCalled();
   });
 
+  it("a second sign-out while the first one is still asking opens no second question (PR 972 review UX2)", async () => {
+    browser({ ...clean, "page.e.uu1": { marker: 1 } });
+    let stay: (() => void) | undefined;
+    modal.open.mockImplementation((p) => {
+      stay = () => p.onCancel();
+    });
+    const { result } = setup();
+    let first: Promise<void> | undefined;
+    act(() => {
+      first = result.current.logout();
+    });
+    await vi.waitFor(() => expect(modal.open).toHaveBeenCalledTimes(1));
+    expect(result.current.isLoading).toBe(true);
+    await act(() => result.current.logout()); // the second click
+    expect(modal.open).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      stay!();
+      await first;
+    });
+    expect(result.current.isLoading).toBe(false);
+    act(() => {
+      void result.current.logout(); // once the first ended, a sign-out asks again
+    });
+    await vi.waitFor(() => expect(modal.open).toHaveBeenCalledTimes(2));
+    await act(async () => stay!());
+  });
+
   it("an unsaved copy + 'Sign out anyway': logout, then every copy of this user is deleted", async () => {
     const { order } = browser({ ...clean, "page.e.uu1": { marker: 1 } });
     modal.open.mockImplementation((p) => {

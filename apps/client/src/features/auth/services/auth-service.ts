@@ -35,10 +35,20 @@ export async function logout(): Promise<void> {
   // Remote/integrated mode: end BOTH sessions — the platform session (primary identity,
   // `__Host-wiki_session`) and the relayed Docmost session (`authToken`). Both are same-origin and
   // ALB-allowed. allSettled so one failing (e.g. an already-expired cookie) never blocks the other.
-  await Promise.allSettled([
+  const results = await Promise.allSettled([
     platformApi.post("/auth/logout"),
     api.post<void>("/auth/logout"),
   ]);
+  // CCC (wiki-v2 #867): a sign-out in which NEITHER request ended a session (no answer, e.g. offline, or a non-401
+  // error from both) did not happen. Say so: the caller then keeps this user's local copies and reloads, still
+  // signed in (#917), instead of deleting copies and reporting a sign-out. A 401 means that session already ended.
+  if (!results.some(endedSession)) throw new Error("sign-out did not reach the server");
+}
+
+/** CCC (wiki-v2 #867): a logout request that ended its session: answered 2xx, or 401 (it had already ended). */
+function endedSession(result: PromiseSettledResult<unknown>): boolean {
+  if (result.status === "fulfilled") return true;
+  return (result.reason as { response?: { status?: unknown } } | null)?.response?.status === 401;
 }
 
 export async function setupWorkspace(

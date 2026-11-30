@@ -3,18 +3,22 @@ import { act, renderHook } from "@testing-library/react";
 import * as Y from "yjs";
 import {
   BOOT_SWEEP_WAIT_MS,
+  claimCollabLocalCopy,
   clearLocalCollabCopy,
+  COLLAB_LEGACY_SEEN_STORAGE_KEY,
   COLLAB_PURGE_STORAGE_KEY,
+  LEGACY_COPY_DELETE_GRACE_MS,
   SIGN_OUT_DELETE_WAIT_MS,
-  confirmCollabSignOut,
   deleteCollabCopy,
   isStoredCollabCopyDirty,
   listCollabLocalCopies,
   prepareCollabSignOut,
   readCollabPurgeList,
+  readStoredCollabCopyState,
   sweepCollabCopiesAtBoot,
-  useCollabCopyBootSweep,
 } from "./collab-local-copy";
+import { confirmCollabSignOut } from "./collab-sign-out-confirm";
+import { useCollabCopyBootSweep } from "./use-collab-copy-boot-sweep";
 import { COPY_REPLAY_WAIT_MS } from "./collab-epoch";
 import { CONTENT, EMPTY, fakeCopyIdb, memoryStorage } from "./collab-local-copy.testkit";
 
@@ -81,6 +85,30 @@ afterEach(() => {
 });
 
 describe("at-rest reads (#867)", () => {
+  it("readStoredCollabCopyState: dirty, clean, or unknown for anything it could not read (UX1)", async () => {
+    vi.useFakeTimers();
+    try {
+      const idb = fakeCopyIdb({
+        "page.a.uu1": { marker: 1 },
+        "page.b.uu1": { marker: 0 },
+        "page.c.uu1": { open: "error" },
+        "page.d.uu1": { noStores: true },
+        "page.e.uu1": { open: "hang" },
+      });
+      expect(await readStoredCollabCopyState("page.a.uu1", idb)).toBe("dirty");
+      expect(await readStoredCollabCopyState("page.b.uu1", idb)).toBe("clean");
+      expect(await readStoredCollabCopyState("page.c.uu1", idb)).toBe("unknown");
+      expect(await readStoredCollabCopyState("page.d.uu1", idb)).toBe("unknown");
+      expect(await readStoredCollabCopyState("page.gone.uu1", idb)).toBe("unknown");
+      expect(await readStoredCollabCopyState("page.a.uu1", null)).toBe("unknown");
+      const hung = readStoredCollabCopyState("page.e.uu1", idb);
+      await vi.advanceTimersByTimeAsync(COPY_REPLAY_WAIT_MS);
+      expect(await hung).toBe("unknown");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("y-indexeddb's first stored update for an empty doc is the [0,0] the dirty rule treats as no content", () => {
     expect([...Y.encodeStateAsUpdate(new Y.Doc())]).toEqual([...EMPTY()]);
     const doc = new Y.Doc();
@@ -188,10 +216,10 @@ describe("prepareCollabSignOut (#867)", () => {
     expect([...idb.dbs.keys()].sort()).toEqual(["excalidraw-lib", "page.c.uu2", "page.d", "page.e"]);
   });
 
-  it("counts this user's unsaved and unreadable copies (never another user's or a legacy one) and asks", async () => {
+  it("counts this user's unsaved copies (never another user's or a legacy one) and asks", async () => {
     const idb = fakeCopyIdb({
       "page.a.uu1": { marker: 1 },
-      "page.b.uu1": { open: "error" },
+      "page.b.uu1": { updates: [EMPTY(), CONTENT()] }, // no marker, content: dirty
       "page.f.uu1": { marker: 0 },
       "page.c.uu2": { marker: 1 },
       "page.d": { updates: [CONTENT()] },
@@ -202,6 +230,24 @@ describe("prepareCollabSignOut (#867)", () => {
     expect(confirm).toHaveBeenCalledWith(2);
     expect([...purge!.names].sort()).toEqual(["page.a.uu1", "page.b.uu1", "page.f.uu1"]); // "Sign out anyway"
     expect(pendingList(storage).sort()).toEqual(["page.a.uu1", "page.b.uu1", "page.f.uu1"]);
+  });
+
+  it.each([
+    ["an error", { open: "error" as const }],
+    ["no answer within the wait", { open: "hang" as const }],
+  ])("a copy whose read is %s is never counted as unsaved: the question says it could not check (UX1)", async (_n, broken) => {
+    vi.useFakeTimers();
+    try {
+      const idb = fakeCopyIdb({ "page.a.uu1": { marker: 1 }, "page.b.uu1": broken, "page.f.uu1": { marker: 0 } });
+      const confirm = vi.fn(async () => true);
+      const prepared = prepareCollabSignOut("u1", confirm, { idb, storage: memoryStorage() });
+      await vi.advanceTimersByTimeAsync(COPY_REPLAY_WAIT_MS);
+      const purge = await prepared;
+      expect(confirm).toHaveBeenCalledWith(null);
+      expect([...purge!.names].sort()).toEqual(["page.a.uu1", "page.b.uu1", "page.f.uu1"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("'Stay signed in': null, nothing recorded, nothing deleted", async () => {
@@ -270,8 +316,8 @@ describe("sweepCollabCopiesAtBoot (#867)", () => {
     "page.c.e4.uu2": { marker: 0 }, // another user's, clean, later epoch: deleted
     "page.b.uu2": { marker: 1 }, // another user's, dirty: kept (walk-away), never opened by my editor
     "page.d.uu3": { open: "error" as const }, // another user's, unreadable: kept
-    "page.e": { marker: 0 }, // legacy, clean: deleted
-    "page.f.e2": { marker: 0 }, // legacy, clean: deleted
+    "page.e": { marker: 0 }, // legacy, clean: deleted once it is past the grace
+    "page.f.e2": { marker: 0 }, // legacy, clean: deleted once it is past the grace
     "page.g": { updates: [EMPTY(), CONTENT()] }, // legacy, dirty (pre-#827, no marker): kept
     "page.h": { noStores: true }, // legacy, unreadable: kept
     "excalidraw-lib": {}, // not a copy: never opened, never deleted
@@ -287,10 +333,14 @@ describe("sweepCollabCopiesAtBoot (#867)", () => {
     const storage = memoryStorage({
       [COLLAB_PURGE_STORAGE_KEY]: JSON.stringify(["page.x.uu2", "page.y.uu1", "page.z.uu3", "page.gone.uu2", "excalidraw-lib"]),
     });
-    await sweepCollabCopiesAtBoot("u1", { idb, storage });
+    // a browser that has listed its legacy copies for longer than the grace already
+    const long = Date.now() - LEGACY_COPY_DELETE_GRACE_MS;
+    storage.setItem(COLLAB_LEGACY_SEEN_STORAGE_KEY, JSON.stringify({ "page.e": long, "page.f.e2": long, "page.g": long, "page.h": long }));
+    await sweepCollabCopiesAtBoot("u1", { idb, storage }).done;
     expect([...idb.dbs.keys()].sort()).toEqual([
       "excalidraw-lib", "page.a.uu1", "page.b.uu1", "page.b.uu2", "page.d.uu3", "page.g", "page.h", "page.z.uu3",
     ]);
+    expect(Object.keys(JSON.parse(storage.getItem(COLLAB_LEGACY_SEEN_STORAGE_KEY)!)).sort()).toEqual(["page.g", "page.h"]);
     expect(pendingList(storage)).toEqual(["page.z.uu3"]);
     expect(idb.opened).not.toContain("excalidraw-lib");
     expect(idb.opened).not.toContain("page.a.uu1"); // my own copies are not this sweep's to read
@@ -301,14 +351,85 @@ describe("sweepCollabCopiesAtBoot (#867)", () => {
   it("without indexedDB.databases(): only the pending names are deleted, and nothing is opened", async () => {
     const idb = fakeCopyIdb({ ...shared(), "page.x.uu2": { marker: 1 } }, { listing: "absent" });
     const storage = memoryStorage({ [COLLAB_PURGE_STORAGE_KEY]: JSON.stringify(["page.x.uu2"]) });
-    await sweepCollabCopiesAtBoot("u1", { idb, storage });
+    await sweepCollabCopiesAtBoot("u1", { idb, storage }).done;
     expect(idb.log.filter((l) => l.startsWith("delete:"))).toEqual(["delete:page.x.uu2"]);
     expect(idb.opened).toEqual([]);
     expect(storage.data.has(COLLAB_PURGE_STORAGE_KEY)).toBe(false);
   });
 
   it("no IndexedDB at all: nothing to do", async () => {
-    await expect(sweepCollabCopiesAtBoot("u1", { idb: null, storage: memoryStorage() })).resolves.toBeUndefined();
+    const sweep = sweepCollabCopiesAtBoot("u1", { idb: null, storage: memoryStorage() });
+    await expect(sweep.ready).resolves.toBeUndefined();
+    await expect(sweep.done).resolves.toBeUndefined();
+  });
+
+  it("C1: a clean legacy copy is kept until LEGACY_COPY_DELETE_GRACE_MS after this browser first listed it", async () => {
+    let now = 1_000_000_000_000;
+    const idb = fakeCopyIdb({ "page.e": { marker: 0 }, "page.g": { updates: [EMPTY(), CONTENT()] }, "page.a.uu2": { marker: 0 } });
+    const storage = memoryStorage();
+    const sweep = () => sweepCollabCopiesAtBoot("u1", { idb, storage, now: () => now }).done;
+    await sweep(); // first sight: recorded, kept (a pre-#867 tab may still hold it open)
+    expect(idb.dbs.has("page.e")).toBe(true);
+    expect(idb.dbs.has("page.a.uu2")).toBe(false); // another user's clean copy: no grace
+    expect(JSON.parse(storage.getItem(COLLAB_LEGACY_SEEN_STORAGE_KEY)!)).toEqual({ "page.e": now, "page.g": now });
+    expect(idb.opened).not.toContain("page.e"); // not even read inside the grace
+    now += LEGACY_COPY_DELETE_GRACE_MS - 1;
+    await sweep();
+    expect(idb.dbs.has("page.e")).toBe(true);
+    now += 1;
+    await sweep(); // past the grace: clean, deleted; dirty kept; the record follows what is on disk
+    expect(idb.dbs.has("page.e")).toBe(false);
+    expect(idb.dbs.has("page.g")).toBe(true);
+    expect(Object.keys(JSON.parse(storage.getItem(COLLAB_LEGACY_SEEN_STORAGE_KEY)!))).toEqual(["page.g"]);
+  });
+
+  it("C1: a legacy copy that appears later (a rollback's bundle wrote it) gets its own grace", async () => {
+    let now = 1_000_000_000_000;
+    const storage = memoryStorage({ [COLLAB_LEGACY_SEEN_STORAGE_KEY]: JSON.stringify({ "page.old": now - 2 * LEGACY_COPY_DELETE_GRACE_MS }) });
+    const idb = fakeCopyIdb({ "page.new": { marker: 0 } }); // page.old is gone; page.new is new
+    await sweepCollabCopiesAtBoot("u1", { idb, storage, now: () => now }).done;
+    expect(idb.dbs.has("page.new")).toBe(true);
+    expect(JSON.parse(storage.getItem(COLLAB_LEGACY_SEEN_STORAGE_KEY)!)).toEqual({ "page.new": now });
+  });
+
+  it("PERF1: `ready` waits only for the pending names; the cleanup of other copies goes on behind it", async () => {
+    const storage = memoryStorage({ [COLLAB_PURGE_STORAGE_KEY]: JSON.stringify(["page.p.uu1"]) });
+    const idb = fakeCopyIdb({ "page.p.uu1": { marker: 1 }, "page.a.uu2": { open: "hang" } });
+    const sweep = sweepCollabCopiesAtBoot("u1", { idb, storage });
+    await sweep.ready;
+    expect(idb.dbs.has("page.p.uu1")).toBe(false);
+    let done = false;
+    void sweep.done.then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false); // the other user's copy is still being read: the editor did not wait for it
+  });
+});
+
+describe("claimCollabLocalCopy (#867, PR 972 review C2)", () => {
+  it("takes the name the editor opens off the pending list (and only it), and returns it", () => {
+    const storage = memoryStorage({ [COLLAB_PURGE_STORAGE_KEY]: JSON.stringify(["page.a.uu1", "page.b.uu1"]) });
+    expect(claimCollabLocalCopy("page.a.uu1", storage)).toBe("page.a.uu1");
+    expect(pendingList(storage)).toEqual(["page.b.uu1"]);
+    expect(claimCollabLocalCopy("page.z.uu1", storage)).toBe("page.z.uu1"); // not pending: nothing changes
+    expect(pendingList(storage)).toEqual(["page.b.uu1"]);
+    expect(claimCollabLocalCopy("page.b.uu1", null)).toBe("page.b.uu1"); // no storage: never throws
+  });
+
+  it("a pending own copy whose delete outlasts the boot gate, once the editor opened it, is never deleted by a later sweep", async () => {
+    vi.useFakeTimers();
+    try {
+      const storage = memoryStorage({ [COLLAB_PURGE_STORAGE_KEY]: JSON.stringify(["page.a.uu1"]) });
+      const idb = fakeCopyIdb({ "page.a.uu1": { marker: 0, delete: "hang" } });
+      void sweepCollabCopiesAtBoot("u1", { idb, storage }).ready; // its retry never confirms
+      await vi.advanceTimersByTimeAsync(BOOT_SWEEP_WAIT_MS); // the gate opens anyway
+      claimCollabLocalCopy("page.a.uu1", storage); // the editor opens its copy
+      idb.log.length = 0;
+      void sweepCollabCopiesAtBoot("u1", { idb, storage }).done; // the next tab's boot
+      await vi.advanceTimersByTimeAsync(SIGN_OUT_DELETE_WAIT_MS * 2);
+      expect(idb.log.filter((l) => l.startsWith("delete:"))).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -320,8 +441,9 @@ describe("useCollabCopyBootSweep (#867)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("false until the sweep for this user finished; a new user starts over; no user is never swept", async () => {
-    const idb = fakeCopyIdb({ "page.a.uu2": { marker: 0 } });
+  it("false until the sweep for this user retried the pending names; a new user starts over; no user is never swept", async () => {
+    window.localStorage.setItem(COLLAB_PURGE_STORAGE_KEY, JSON.stringify(["page.p.uu1"]));
+    const idb = fakeCopyIdb({ "page.a.uu2": { marker: 0 }, "page.p.uu1": { marker: 1 } });
     vi.stubGlobal("indexedDB", idb);
     const hook = renderHook(({ id }: { id?: string }) => useCollabCopyBootSweep(id), { initialProps: { id: undefined } });
     expect(hook.result.current).toBe(false);
@@ -329,7 +451,8 @@ describe("useCollabCopyBootSweep (#867)", () => {
     expect(hook.result.current).toBe(false);
     await act(async () => {});
     await vi.waitFor(() => expect(hook.result.current).toBe(true));
-    expect(idb.dbs.has("page.a.uu2")).toBe(false); // swept before it said true
+    expect(idb.dbs.has("page.p.uu1")).toBe(false); // the pending name was retried before it said true
+    await vi.waitFor(() => expect(idb.dbs.has("page.a.uu2")).toBe(false)); // the rest follows in the background
     hook.rerender({ id: "u2" });
     expect(hook.result.current).toBe(false);
     await vi.waitFor(() => expect(hook.result.current).toBe(true));
@@ -344,6 +467,12 @@ describe("useCollabCopyBootSweep (#867)", () => {
     expect(hook.result.current).toBe(false);
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(hook.result.current).toBe(true);
+  });
+
+  it("PERF1: a cleanup that never finishes (a listing that hangs) does not hold the tree back at all", async () => {
+    vi.stubGlobal("indexedDB", fakeCopyIdb({ "page.a.uu2": { marker: 0 } }, { listing: "hang" }));
+    const hook = renderHook(() => useCollabCopyBootSweep("u1"));
+    await vi.waitFor(() => expect(hook.result.current).toBe(true), { timeout: BOOT_SWEEP_WAIT_MS / 3 });
   });
 });
 
@@ -368,8 +497,16 @@ describe("confirmCollabSignOut (#867)", () => {
     await expect(answer).resolves.toBe(false);
   });
 
-  it("cannot count: says changes may be lost", () => {
+  it("cannot count: says changes may be lost, under a title that does not claim there are any (UX3)", () => {
     void confirmCollabSignOut(null, t);
     expect(props().children.props.children).toMatch(/could not check for unsaved changes/);
+    expect(props().title).toBe("Sign out?");
+    void confirmCollabSignOut(3, t);
+    expect(props().title).toBe("Sign out with unsaved changes?");
+  });
+
+  it("only the two buttons answer it: no Escape, no click outside, no close button (SEC3)", () => {
+    void confirmCollabSignOut(1, t);
+    expect(props()).toMatchObject({ closeOnEscape: false, closeOnClickOutside: false, withCloseButton: false });
   });
 });

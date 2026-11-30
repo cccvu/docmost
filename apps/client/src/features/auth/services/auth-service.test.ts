@@ -59,6 +59,25 @@ describe("auth-service platform routing (issue #46)", () => {
     expect(api.post).toHaveBeenCalledWith("/auth/logout"); // Docmost still cleared
   });
 
+  it("wiki-v2 #867: logout() throws when NEITHER request ended a session (offline, or two non-401 errors)", async () => {
+    const offline = Object.assign(new Error("Network Error"), { response: undefined });
+    vi.mocked(platformApi.post).mockRejectedValueOnce(offline);
+    vi.mocked(api.post).mockRejectedValueOnce(offline);
+    await expect(logout()).rejects.toThrow(/did not reach the server/);
+    vi.mocked(platformApi.post).mockRejectedValueOnce({ response: { status: 503 } });
+    vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 500 } });
+    await expect(logout()).rejects.toThrow();
+  });
+
+  it("wiki-v2 #867: a 401 counts as ended (the session was already gone): one 401 + one failure resolves", async () => {
+    vi.mocked(platformApi.post).mockRejectedValueOnce({ response: { status: 401 } });
+    vi.mocked(api.post).mockRejectedValueOnce(new Error("Network Error"));
+    await expect(logout()).resolves.toBeUndefined();
+    vi.mocked(platformApi.post).mockRejectedValueOnce(new Error("Network Error"));
+    vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 401 } });
+    await expect(logout()).resolves.toBeUndefined();
+  });
+
   it("requestAccess() still targets the platform /auth/register (email-only, passwordless)", async () => {
     await requestAccess({ email: "new@example.edu" });
     expect(platformApi.post).toHaveBeenCalledWith("/auth/register", {

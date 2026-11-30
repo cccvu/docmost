@@ -6,6 +6,10 @@ import { createStore, Provider, type PrimitiveAtom } from "jotai";
 import type { Socket } from "socket.io-client";
 import { socketAtom } from "@/features/websocket/atoms/socket-atom.ts";
 import {
+  REDIAL_BACKOFF_MAX_MS,
+  REDIAL_BUSY_RETRY_MS,
+  isTransientProbeFailure,
+  redialBackoffMs,
   REDIAL_MIN_GAP_MS,
   SOCKET_AUTH_PROBE_AFTER,
   useSocketAuthProbe,
@@ -60,6 +64,10 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+
+/** What the api client rejects with once a 401 was not recoverable (it has already re-minted or redirected). */
+const unauthorized = () => Object.assign(new Error("401"), { response: { status: 401 } });
+const unavailable = () => Object.assign(new Error("503"), { response: { status: 503 } });
 
 function mount(socket: ReturnType<typeof fakeSocket>["socket"]) {
   const store = createStore();
@@ -194,7 +202,7 @@ describe("useSocketAuthProbe: redial after a server disconnect (wiki-v2 #751)", 
   });
 
   it("a rejected probe never connects", async () => {
-    getMyInfo.mockRejectedValue(new Error("401"));
+    getMyInfo.mockRejectedValue(unauthorized());
     const { socket } = fakeSocket();
     mount(socket);
     socket.emit("disconnect", "io server disconnect");
@@ -203,22 +211,143 @@ describe("useSocketAuthProbe: redial after a server disconnect (wiki-v2 #751)", 
     expect(socket.connect).not.toHaveBeenCalled();
   });
 
-  it("a second server disconnect within the gap does not probe; one after the gap does", async () => {
-    getMyInfo.mockResolvedValue({});
-    const { socket } = fakeSocket();
-    mount(socket);
-    socket.emit("disconnect", "io server disconnect");
-    await flush();
-    clock += REDIAL_MIN_GAP_MS - 1;
-    socket.emit("disconnect", "io server disconnect");
-    await flush();
-    expect(getMyInfo).toHaveBeenCalledTimes(1);
-    expect(socket.connect).toHaveBeenCalledTimes(1);
-    clock += 1;
-    socket.emit("disconnect", "io server disconnect");
-    await flush();
-    expect(getMyInfo).toHaveBeenCalledTimes(2);
-    expect(socket.connect).toHaveBeenCalledTimes(2);
+  it("a second server disconnect within the gap does not probe at once; it redials once when the gap ends", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      getMyInfo.mockResolvedValue({});
+      const { socket } = fakeSocket();
+      mount(socket);
+      socket.emit("disconnect", "io server disconnect");
+      await flush();
+      clock += REDIAL_MIN_GAP_MS - 1;
+      socket.emit("disconnect", "io server disconnect");
+      socket.emit("disconnect", "io server disconnect"); // a third inside the gap arms nothing more
+      await flush();
+      expect(getMyInfo).toHaveBeenCalledTimes(1);
+      expect(socket.connect).toHaveBeenCalledTimes(1);
+      clock += 1;
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(getMyInfo).toHaveBeenCalledTimes(2);
+      expect(socket.connect).toHaveBeenCalledTimes(2);
+      clock += 10 * REDIAL_MIN_GAP_MS;
+      await act(async () => {
+        vi.advanceTimersByTime(10 * REDIAL_MIN_GAP_MS);
+      });
+      expect(getMyInfo).toHaveBeenCalledTimes(2); // exactly one deferred attempt
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a redial the server refuses 10 s later is retried at the end of the gap and ends connected", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      getMyInfo.mockResolvedValue({});
+      const { socket } = fakeSocket();
+      socket.connect.mockImplementation(() => undefined); // the handshake is refused: still disconnected
+      mount(socket);
+      socket.emit("disconnect", "io server disconnect");
+      await flush();
+      expect(socket.connect).toHaveBeenCalledTimes(1);
+      clock += 10_000;
+      socket.emit("disconnect", "io server disconnect"); // the refusal (a brief fork DB failure)
+      await flush();
+      expect(socket.connect).toHaveBeenCalledTimes(1);
+      socket.connect.mockImplementation(() => {
+        socket.connected = true; // the DB is back: this handshake is accepted
+      });
+      clock += REDIAL_MIN_GAP_MS - 10_000;
+      await act(async () => {
+        vi.advanceTimersByTime(REDIAL_MIN_GAP_MS - 10_000);
+      });
+      expect(getMyInfo).toHaveBeenCalledTimes(2);
+      expect(socket.connect).toHaveBeenCalledTimes(2);
+      expect(socket.connected).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a server disconnect while another probe is in flight redials once that probe has settled", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const first = deferred();
+      getMyInfo.mockReturnValueOnce(first.promise).mockResolvedValue({});
+      const { socket, manager } = fakeSocket();
+      mount(socket);
+      fail(manager, SOCKET_AUTH_PROBE_AFTER); // a reconnect-error probe is out
+      socket.emit("disconnect", "io server disconnect");
+      expect(getMyInfo).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        vi.advanceTimersByTime(REDIAL_BUSY_RETRY_MS); // still out: looks again later
+      });
+      expect(getMyInfo).toHaveBeenCalledTimes(1);
+      first.resolve({});
+      await flush();
+      expect(socket.connect).not.toHaveBeenCalled(); // that probe was not a redial
+      await act(async () => {
+        vi.advanceTimersByTime(REDIAL_BUSY_RETRY_MS);
+      });
+      await flush();
+      expect(getMyInfo).toHaveBeenCalledTimes(2);
+      expect(socket.connect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a deferred redial is cancelled by a connect and by unmount; a probe the session refused arms nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      getMyInfo.mockResolvedValue({});
+      const a = fakeSocket();
+      mount(a.socket);
+      a.socket.emit("disconnect", "io server disconnect");
+      await flush();
+      a.socket.emit("disconnect", "io server disconnect"); // arms the deferred redial
+      a.socket.emit("connect");
+      clock += REDIAL_MIN_GAP_MS;
+      await act(async () => {
+        vi.advanceTimersByTime(REDIAL_MIN_GAP_MS);
+      });
+      expect(getMyInfo).toHaveBeenCalledTimes(1);
+
+      const b = fakeSocket();
+      const mounted = mount(b.socket);
+      b.socket.emit("disconnect", "io server disconnect"); // a new hook: its own gap, so this one probes
+      await flush();
+      b.socket.emit("disconnect", "io server disconnect"); // inside b's gap: deferred
+      mounted.unmount();
+      clock += REDIAL_MIN_GAP_MS;
+      await act(async () => {
+        vi.advanceTimersByTime(REDIAL_MIN_GAP_MS);
+      });
+      expect(getMyInfo).toHaveBeenCalledTimes(2);
+      expect(b.socket.connect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      getMyInfo.mockReset();
+      getMyInfo.mockRejectedValue(unauthorized());
+      clock += 10 * REDIAL_MIN_GAP_MS;
+      const c = fakeSocket();
+      mount(c.socket);
+      c.socket.emit("disconnect", "io server disconnect");
+      await flush();
+      clock += 10 * REDIAL_MIN_GAP_MS;
+      await act(async () => {
+        vi.advanceTimersByTime(10 * REDIAL_MIN_GAP_MS);
+      });
+      expect(getMyInfo).toHaveBeenCalledTimes(1);
+      expect(c.socket.connect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the first server disconnect probes even when the monotonic clock starts near 0", async () => {
@@ -230,6 +359,57 @@ describe("useSocketAuthProbe: redial after a server disconnect (wiki-v2 #751)", 
     await flush();
     expect(getMyInfo).toHaveBeenCalledTimes(1);
     expect(socket.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("a probe that fails transiently (the fork DB still down) retries with a growing wait and ends connected", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      getMyInfo.mockRejectedValueOnce(unavailable()).mockRejectedValueOnce(unavailable()).mockResolvedValue({});
+      const { socket } = fakeSocket();
+      socket.connect.mockImplementation(() => {
+        socket.connected = true;
+      });
+      mount(socket);
+      socket.emit("disconnect", "io server disconnect"); // the sweep closed it while the DB was failing
+      await flush();
+      expect(getMyInfo).toHaveBeenCalledTimes(1);
+      const step = async (ms: number) => {
+        clock += ms;
+        await act(async () => {
+          vi.advanceTimersByTime(ms);
+        });
+        await flush();
+      };
+      await step(REDIAL_MIN_GAP_MS - 1);
+      expect(getMyInfo).toHaveBeenCalledTimes(1);
+      await step(1); // first retry: one gap later
+      expect(getMyInfo).toHaveBeenCalledTimes(2);
+      await step(2 * REDIAL_MIN_GAP_MS - 1);
+      expect(getMyInfo).toHaveBeenCalledTimes(2); // second retry waits twice as long
+      await step(1);
+      expect(getMyInfo).toHaveBeenCalledTimes(3);
+      expect(socket.connect).toHaveBeenCalledTimes(1);
+      expect(socket.connected).toBe(true);
+      await step(REDIAL_BACKOFF_MAX_MS * 4);
+      expect(getMyInfo).toHaveBeenCalledTimes(3); // connected: nothing more
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backoff: doubles from the gap, caps at REDIAL_BACKOFF_MAX_MS, adds at most 25% jitter; transient = no answer, 429, 5xx", () => {
+    expect(redialBackoffMs(1, () => 0)).toBe(REDIAL_MIN_GAP_MS);
+    expect(redialBackoffMs(2, () => 0)).toBe(2 * REDIAL_MIN_GAP_MS);
+    expect(redialBackoffMs(3, () => 0)).toBe(4 * REDIAL_MIN_GAP_MS);
+    expect(redialBackoffMs(50, () => 0)).toBe(REDIAL_BACKOFF_MAX_MS);
+    expect(redialBackoffMs(50, () => 0.999999)).toBeLessThanOrEqual(REDIAL_BACKOFF_MAX_MS * 1.25);
+    expect(redialBackoffMs(1, () => 0.5)).toBe(REDIAL_MIN_GAP_MS * 1.125);
+    expect(isTransientProbeFailure(new Error("network"))).toBe(true);
+    expect(isTransientProbeFailure({ response: { status: 503 } })).toBe(true);
+    expect(isTransientProbeFailure({ response: { status: 429 } })).toBe(true);
+    expect(isTransientProbeFailure({ response: { status: 401 } })).toBe(false);
+    expect(isTransientProbeFailure({ response: { status: 403 } })).toBe(false);
   });
 
   it.each(["transport close", "ping timeout", "io client disconnect", "transport error"])(
