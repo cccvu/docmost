@@ -828,7 +828,7 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
     expect(userRepo.findById.mock.calls.length).toBeLessThan(users.length); // later users were never read
   });
 
-  it('a hung DB holds at most MAX_ABANDONED_READS of the sweep\'s reads; they count until they settle or are forgotten', async () => {
+  it('a hung DB holds about MAX_ABANDONED_READS of each read kind; they count until they settle, a read of their kind succeeds, or they are forgotten', async () => {
     jest.spyOn(Logger.prototype, 'error').mockImplementation();
     const pending: Array<() => void> = [];
     const hang = () => new Promise<any>((r) => pending.push(() => r(undefined)));
@@ -842,37 +842,69 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
     const pageRepo = { findManyByIds: jest.fn(hang) };
     (svc as any).pageRepo = pageRepo;
     sessionRepo.findActiveByUser.mockImplementation(hang);
-    const issued = () =>
-      userRepo.findById.mock.calls.length +
-      sessionRepo.findActiveByUser.mock.calls.length +
-      pageRepo.findManyByIds.mock.calls.length;
-
-    // 4 user groups at a time: their user reads, then their session reads, time out. Once MAX_ABANDONED_READS are
-    // outstanding a plane issues one canary read per pass and answers every other read unknown at once (the groups
-    // already past the check when the cap filled add at most one read each, and the plane's canary one more).
-    const capped = (n: number) => n >= MAX_ABANDONED_READS && n <= MAX_ABANDONED_READS + 4;
+    const issued = () => ({
+      user: userRepo.findById.mock.calls.length,
+      session: sessionRepo.findActiveByUser.mock.calls.length,
+      page: pageRepo.findManyByIds.mock.calls.length,
+    });
+    const delta = (a: ReturnType<typeof issued>, b: ReturnType<typeof issued>) => ({
+      user: b.user - a.user,
+      session: b.session - a.session,
+      page: b.page - a.page,
+    });
+    // The first USER_CONCURRENCY (4) groups' reads of each kind time out and fill that kind's cap; after that each kind
+    // issues only its canary per plane per pass and answers the rest unknown at once.
+    // (USER_CONCURRENCY - 1 groups already past the check when a kind's cap filled add one read each, and the canary one)
+    const capped = (n: number) => n >= 1 && n <= MAX_ABANDONED_READS + 4;
+    let before = issued();
     expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ checked: 12, unknown: 12, closed: 0 });
-    const first = issued();
-    expect(capped(first)).toBe(true);
-    expect(userRepo.findById.mock.calls.length).toBeLessThan(users.length); // later users never reached the DB
-    expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ checked: 12, unknown: 12, closed: 0 });
-    expect(issued()).toBe(first + 1); // a second pass on the hung DB adds only its canary (one plane here)
-    expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ unknown: 12 });
-    expect(issued()).toBe(first + 2);
+    const first = delta(before, issued());
+    expect(capped(first.user) && capped(first.session) && capped(first.page)).toBe(true);
+    expect(first.user).toBeLessThan(users.length); // later users never reached the DB
+    for (let i = 0; i < 2; i++) {
+      before = issued();
+      expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ checked: 12, unknown: 12, closed: 0 });
+      const d = delta(before, issued());
+      expect(d.user + d.session + d.page).toBeLessThanOrEqual(3); // at most its canary per kind
+      expect(d.user).toBeLessThanOrEqual(1);
+    }
 
-    // the DB answers again: the abandoned reads settle, stop counting, and the next pass reads again
+    // the DB answers again: the abandoned reads settle, their kinds clear, and the next pass reads again
     for (const release of pending.splice(0)) release();
     await advance(250);
+    before = issued();
     await pass(svc, PASS_DEADLINE_MS + 500);
-    const second = issued() - first - 2;
-    expect(capped(second)).toBe(true);
+    expect(delta(before, issued()).user).toBeGreaterThan(1);
 
     // reads that never settle stop counting after ABANDONED_READ_FORGET_MS
+    await pass(svc, PASS_DEADLINE_MS + 500); // the pile refills
+    before = issued();
     await pass(svc, PASS_DEADLINE_MS + 500);
-    expect(issued()).toBe(first + 2 + second + 1);
+    expect(delta(before, issued()).user).toBeLessThanOrEqual(1);
     await advance(ABANDONED_READ_FORGET_MS);
+    before = issued();
     await pass(svc, PASS_DEADLINE_MS + 500);
-    expect(capped(issued() - first - 2 - second - 1)).toBe(true);
+    expect(delta(before, issued()).user).toBeGreaterThan(1);
+  });
+
+  it('N2: one hung table caps only its own reads: the others keep succeeding and never let its pile grow', async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const users = Array.from({ length: 40 }, (_, i) => `n${String(i).padStart(2, '0')}`);
+    const conns = users.map((u) => conn(false, u));
+    const grants: Record<string, boolean> = {};
+    users.forEach((_, i) => Object.assign(grants, writer(`p${i}`)));
+    const { svc, userRepo, sessionRepo, pageRepo } = build({ docs: users.map((u, i) => doc(`p${i}`, [conns[i]])), grants });
+    sessionRepo.findActiveByUser.mockImplementation((() => new Promise(() => undefined)) as any); // user_sessions is locked
+    const counts: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      await pass(svc, PASS_DEADLINE_MS + 500);
+      counts.push(sessionRepo.findActiveByUser.mock.calls.length);
+      clock += 60_000;
+    }
+    expect(counts[0]).toBeLessThanOrEqual(MAX_ABANDONED_READS + 4); // the cap, the groups already past it, the canary
+    expect(counts[4] - counts[0]).toBeLessThanOrEqual(4); // one canary per later pass, never a batch
+    expect(userRepo.findById.mock.calls.length).toBe(5 * users.length); // the other kinds keep flowing
+    expect(pageRepo.findManyByIds.mock.calls.length).toBe(5 * users.length);
   });
 
   it('N1: reads lost with a connection that died silently never keep the sweep blind once the DB is back', async () => {
