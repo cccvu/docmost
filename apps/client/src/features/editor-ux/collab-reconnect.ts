@@ -71,6 +71,11 @@ export interface CollabTokenRefetch {
   onFailed: () => void;
   /** False once the editor unmounted or moved to another page: a late result then changes nothing. */
   isCurrent: () => boolean;
+  /**
+   * wiki-v2 #867: whether this editor may use `token` (false: the token is for another user than the one whose local
+   * copy this editor holds; nothing is set or reopened, and the caller has already acted). Default: always.
+   */
+  accept?: (token: string) => boolean;
 }
 
 /**
@@ -87,6 +92,7 @@ export function refetchCollabTokenAndReopen(
     if (!io.isCurrent()) return;
     const token = result.isSuccess ? result.data?.token : undefined;
     if (!token) return failed();
+    if (io.accept && !io.accept(token)) return;
     io.setToken(token);
     io.reopen();
   }, failed);

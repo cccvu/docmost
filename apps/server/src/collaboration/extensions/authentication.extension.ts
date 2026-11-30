@@ -132,8 +132,11 @@ export class AuthenticationExtension implements Extension {
 
     this.logger.debug(`Authenticated user ${user.id} on page ${pageId}`);
 
+    // CCC (wiki-v2 #751, UPSTREAM_MODIFICATIONS #213): the session rides the connection context, so the
+    // LiveAccessRevalidator sweep can re-check it on the open connection.
     return {
       user,
+      sessionId: jwtPayload.sessionId,
     };
   }
 }

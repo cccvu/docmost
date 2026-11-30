@@ -54,9 +54,30 @@ describe("auth-service platform routing (issue #46)", () => {
   it("logout() still clears the Docmost session when the platform logout fails (allSettled, not all)", async () => {
     // Exact scenario the code guards: an already-expired __Host-wiki_session → platform logout 401s.
     // With Promise.all this would reject and skip the Docmost leg; allSettled must not.
-    (platformApi.post as any).mockRejectedValueOnce(new Error("expired session"));
-    await expect(logout()).resolves.toBeUndefined(); // does not throw
+    (platformApi.post as any).mockRejectedValueOnce(Object.assign(new Error("expired session"), { response: { status: 401 } }));
+    await expect(logout()).resolves.toBeUndefined(); // does not throw: that session had already ended
     expect(api.post).toHaveBeenCalledWith("/auth/logout"); // Docmost still cleared
+  });
+
+  it("wiki-v2 #867: logout() throws unless BOTH requests ended a session (offline, a 5xx, or only one of the two)", async () => {
+    const offline = Object.assign(new Error("Network Error"), { response: undefined });
+    vi.mocked(platformApi.post).mockRejectedValueOnce(offline);
+    vi.mocked(api.post).mockRejectedValueOnce(offline);
+    await expect(logout()).rejects.toThrow(/did not end both sessions/);
+    vi.mocked(platformApi.post).mockRejectedValueOnce({ response: { status: 503 } }); // the wiki one ended
+    await expect(logout()).rejects.toThrow(); // the platform session would re-mint a wiki session
+    vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 500 } }); // the platform one ended
+    await expect(logout()).rejects.toThrow(); // the wiki token stays live
+  });
+
+  it("wiki-v2 #867: a 401 counts as ended (that session was already gone)", async () => {
+    vi.mocked(platformApi.post).mockRejectedValueOnce({ response: { status: 401 } });
+    await expect(logout()).resolves.toBeUndefined();
+    vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 401 } });
+    await expect(logout()).resolves.toBeUndefined();
+    vi.mocked(platformApi.post).mockRejectedValueOnce({ response: { status: 401 } });
+    vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 401 } });
+    await expect(logout()).resolves.toBeUndefined();
   });
 
   it("requestAccess() still targets the platform /auth/register (email-only, passwordless)", async () => {

@@ -1,4 +1,5 @@
 import { WebSocketStatus } from "@hocuspocus/provider";
+import { jwtDecode } from "jwt-decode";
 import {
   CollabAccessEvent,
   CollabAccessState,
@@ -111,6 +112,30 @@ export interface CollabAccessControllerOptions {
   epoch?: number;
   /** #827: the page's local copy (y-indexeddb), whose dirty marker decides how an epoch change is met. */
   local?: CollabLocalCopy;
+  /**
+   * wiki-v2 #867: the user whose local copy this editor holds (the copy's owner segment, from this load's /users/me).
+   * A collab token minted for anyone else (a stale tab re-minting after another user signed in on this browser) is
+   * never used: the controller closes the socket and calls `onOwnerMismatch`, so nothing that user types lands in
+   * this user's copy. Absent: no check.
+   */
+  ownerId?: string;
+  /** What a token for another user does (default: reload the page, so it starts over as the signed-in user). */
+  onOwnerMismatch?: () => void;
+}
+
+const reloadPage = () => {
+  if (typeof window !== "undefined") window.location.reload();
+};
+
+/** wiki-v2 #867: the user a collab token was minted for (its `sub`), or null when it cannot be read. */
+export function collabTokenSubject(token: string | undefined): string | null {
+  if (!token) return null;
+  try {
+    const { sub } = jwtDecode(token);
+    return typeof sub === "string" && sub ? sub : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The slice of `window` the controller listens to. */
@@ -152,8 +177,30 @@ export function createCollabAccessController(
   let unwatchCopy: (() => void) | null = null;
   const epoch = options.epoch ?? 0;
 
+  let ownerMismatched = false;
   // False once destroyed, and once refused: a token refetch already in flight never reopens a refused socket.
-  const isCurrent = () => !destroyed && !state.refused;
+  const isCurrent = () => !destroyed && !state.refused && !ownerMismatched;
+  /**
+   * wiki-v2 #867: true when `token` may be used by this editor. A READABLE subject other than `ownerId` closes the
+   * socket, detaches the provider and hands over to `onOwnerMismatch` (once); an unreadable token is left to the
+   * server, which refuses it.
+   */
+  const acceptToken = (token: string | undefined): boolean => {
+    const owner = options.ownerId;
+    const sub = collabTokenSubject(token);
+    if (!owner || sub === null || sub === owner) return true;
+    if (!ownerMismatched) {
+      ownerMismatched = true;
+      clearTimeout(retryTimer);
+      socket.disconnect();
+      provider?.detach();
+      // Final, like a refusal: not editable, and page-editor.tsx never re-attaches a refused provider.
+      state = { ...state, lost: true, refused: true };
+      options.onState(state);
+      (options.onOwnerMismatch ?? reloadPage)();
+    }
+    return false;
+  };
 
   const handle = (event: CollabAccessEvent) => {
     if (destroyed) return;
@@ -191,6 +238,7 @@ export function createCollabAccessController(
         reopen: () => reopenCollabSocket(socket, isCurrent),
         onFailed: () => handle({ kind: "refresh-failed" }),
         isCurrent,
+        accept: acceptToken,
       });
     }
   };
@@ -262,6 +310,7 @@ export function createCollabAccessController(
       if (provider)
         throw new Error("collab access controller is already bound");
       provider = next;
+      if (!acceptToken(options.initialToken)) return; // wiki-v2 #867: a token for another user is never sent
       next.on("authenticationFailed", onAuthenticationFailed);
       next.on("authenticated", onAuthenticated);
       next.on("close", onClose);

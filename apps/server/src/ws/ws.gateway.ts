@@ -89,6 +89,9 @@ export class WsGateway
 
       client.data.userId = userId;
       client.data.workspaceId = workspaceId;
+      // CCC seam (UPSTREAM_MODIFICATIONS.md #161, wiki-v2 #751): the session, so the LiveAccessRevalidator sweep can
+      // re-check it on the open socket.
+      client.data.sessionId = token.sessionId;
 
       const userSpaceIds = await spaceIdsForConnect(this.spaceMemberRepo, userId);
 

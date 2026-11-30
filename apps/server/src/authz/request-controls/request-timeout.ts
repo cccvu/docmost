@@ -59,7 +59,7 @@ export const DOCMOST_REQUEST_TIMEOUT_MS = 900_000;
  * by the content-type parser before any Nest guard runs, so an UNAUTHENTICATED client that sends almost all of
  * a 1 MiB JSON body and then drips the rest holds ~1 MiB of native (Buffer) memory per request — outside every
  * heap cap (AGENTS.md #679) — until a deadline cuts it. On the direct ALB path holds per IP are the WAF rate
- * (~6.67/s) × the deadline: ~6,000 (≈ 5.6 GiB) at 900 s, ~400 at 60 s. A legitimate 1 MiB body needs only
+ * (~6.67/s) × the deadline: ~6,000 (≈ 5.9 GiB) at 900 s, ~400 at 60 s. A legitimate 1 MiB body needs only
  * ~140 kbit/s to arrive in time.
  *
  * Multipart is exempt: its handlers stream the body AFTER auth, and a body sent to a route that answered 401

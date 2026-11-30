@@ -23,6 +23,7 @@ import {
   collabLocalCopyName,
   deleteStaleCollabCopies,
   isCollabLocalCopyOf,
+  parseCollabLocalCopyName,
   readCollabEpoch,
   trackCollabCopy,
   useCollabEpoch,
@@ -95,16 +96,44 @@ describe("the stored epoch", () => {
 });
 
 describe("the local copy's name and the socket URL", () => {
-  it("epoch 0 keeps the pre-#827 name (existing copies stay valid); a later epoch is its own database", () => {
-    expect(collabLocalCopyName("abc", 0)).toBe("page.abc");
-    expect(collabLocalCopyName("abc", 3)).toBe("page.abc.e3");
+  // #867: a copy carries its owner, so another user's editor never opens it.
+  it("names a copy by page, epoch and owner (epoch 0 has no epoch segment)", () => {
+    expect(collabLocalCopyName("abc", 0, "u-1")).toBe("page.abc.uu-1");
+    expect(collabLocalCopyName("abc", 3, "u-1")).toBe("page.abc.e3.uu-1");
+    const uuid = "0198c2a4-7d1e-7f00-8a00-1234567890ab";
+    expect(collabLocalCopyName(uuid, 12, uuid)).toBe(`page.${uuid}.e12.u${uuid}`);
   });
 
-  it("recognizes only this page's copies", () => {
-    expect(isCollabLocalCopyOf("abc", "page.abc")).toBe(true);
-    expect(isCollabLocalCopyOf("abc", "page.abc.e12")).toBe(true);
-    for (const name of ["page.abcd", "page.ab", "page.abc.e", "page.abc.e01", "page.abc.ex", "page.abc.e1.x", "x-page.abc"]) {
-      expect([name, isCollabLocalCopyOf("abc", name)]).toEqual([name, false]);
+  it("refuses to name a copy without an owner, or with an id the name cannot carry", () => {
+    for (const userId of [undefined, null, "", "a.b", "a b", "u/1"]) {
+      expect(() => collabLocalCopyName("abc", 0, userId as never)).toThrow();
+    }
+    for (const pageId of ["", "a.b", undefined]) {
+      expect(() => collabLocalCopyName(pageId as never, 0, "u1")).toThrow();
+    }
+    for (const epoch of [-1, 1.5, Number.NaN]) {
+      expect(() => collabLocalCopyName("abc", epoch, "u1")).toThrow();
+    }
+  });
+
+  it("parses owned and legacy names, and nothing else", () => {
+    expect(parseCollabLocalCopyName("page.abc.uu1")).toEqual({ pageId: "abc", epoch: 0, owner: "u1" });
+    expect(parseCollabLocalCopyName("page.abc.e7.uu1")).toEqual({ pageId: "abc", epoch: 7, owner: "u1" });
+    expect(parseCollabLocalCopyName("page.abc")).toEqual({ pageId: "abc", epoch: 0, owner: null });
+    expect(parseCollabLocalCopyName("page.abc.e2")).toEqual({ pageId: "abc", epoch: 2, owner: null });
+    for (const name of ["page.", "page.abc.e", "page.abc.e0", "page.abc.e01", "page.abc.ex", "page.abc.e1.x", "page.abc.u", "page.abc.uu1.e2", "page.abc.uu1.x", "x-page.abc", "excalidraw-lib", "page"]) {
+      expect([name, parseCollabLocalCopyName(name)]).toEqual([name, null]);
+    }
+    for (const [page, epoch, user] of [["abc", 0, "u1"], ["p-9", 41, "0198c2a4-7d1e"]] as const) {
+      expect(parseCollabLocalCopyName(collabLocalCopyName(page, epoch, user))).toEqual({ pageId: page, epoch, owner: user });
+    }
+  });
+
+  it("recognizes only this user's copies of this page: never another user's, never a legacy one", () => {
+    expect(isCollabLocalCopyOf("abc", "u1", "page.abc.uu1")).toBe(true);
+    expect(isCollabLocalCopyOf("abc", "u1", "page.abc.e12.uu1")).toBe(true);
+    for (const name of ["page.abc", "page.abc.e12", "page.abc.uu2", "page.abc.e3.uu2", "page.abcd.uu1", "page.ab.uu1", "page.abc.uu1x", "page.abc.e.uu1", "page.abc.e01.uu1", "x-page.abc.uu1"]) {
+      expect([name, isCollabLocalCopyOf("abc", "u1", name)]).toEqual([name, false]);
     }
   });
 
@@ -139,21 +168,24 @@ describe("deleteStaleCollabCopies", () => {
     };
   };
 
-  it("deletes this page's copies of every other epoch, never the kept one or another page's", async () => {
-    const idb = fakeIdb(["page.p", "page.p.e1", "page.p.e2", "page.q", "page.p.e2x", "other"]);
-    await deleteStaleCollabCopies("p", 2, [], idb);
-    expect(idb.deleted.sort()).toEqual(["page.p", "page.p.e1"]);
+  it("deletes this user's copies of this page of every other epoch, never the kept one, another page's, another user's or a legacy one", async () => {
+    const idb = fakeIdb([
+      "page.p.uu1", "page.p.e1.uu1", "page.p.e2.uu1", "page.q.uu1", "page.p.e2x.uu1",
+      "page.p.uu2", "page.p.e1.uu2", "page.p", "page.p.e1", "other",
+    ]);
+    await deleteStaleCollabCopies("p", "u1", 2, [], idb);
+    expect(idb.deleted.sort()).toEqual(["page.p.e1.uu1", "page.p.uu1"]);
   });
 
   it("without indexedDB.databases() (older browsers) it deletes the known previous copy", async () => {
     const idb = fakeIdb(null);
-    await deleteStaleCollabCopies("p", 1, ["page.p", "page.q", "page.p.e1"], idb);
-    expect(idb.deleted).toEqual(["page.p"]);
+    await deleteStaleCollabCopies("p", "u1", 1, ["page.p.uu1", "page.q.uu1", "page.p.e1.uu1", "page.p", "page.p.uu2"], idb);
+    expect(idb.deleted).toEqual(["page.p.uu1"]);
   });
 
   it("is best-effort: a listing or a delete that throws rejects nothing", async () => {
     await expect(
-      deleteStaleCollabCopies("p", 1, ["page.p"], {
+      deleteStaleCollabCopies("p", "u1", 1, ["page.p.uu1"], {
         databases: async () => {
           throw new Error("no");
         },
@@ -321,7 +353,7 @@ describe("useCollabEpoch", () => {
     const beforeSwitch = vi.fn();
     const hook = renderHook(
       ({ access }: { access: CollabAccessState }) =>
-        useCollabEpoch(page, access, ref, beforeSwitch),
+        useCollabEpoch(page, access, ref, beforeSwitch, "u1"),
       { initialProps: { access: initialCollabAccess } },
     );
     const refuse = (to: number) => {
@@ -339,11 +371,12 @@ describe("useCollabEpoch", () => {
     expect(hook.result.current.compactedTo).toBeNull();
   });
 
-  it("a clean copy switches to the new epoch with a toast, rebuilds the providers, and deletes the old copy", async () => {
+  it("a clean copy switches to the new epoch with a toast, rebuilds the providers, and deletes this user's old copy", async () => {
     const page = freshPage();
     const deleted: string[] = [];
     vi.stubGlobal("indexedDB", {
       deleteDatabase: (name: string) => deleted.push(name),
+      databases: async () => [`page.${page}.uu2`, `page.${page}`].map((name) => ({ name, version: 1 })),
     });
     const { hook, beforeSwitch, refuse } = setup(page, false);
     refuse(2);
@@ -353,7 +386,7 @@ describe("useCollabEpoch", () => {
     expect(hook.result.current.compactedTo).toBeNull();
     expect(readCollabEpoch(page)).toBe(2);
     expect(window.localStorage.getItem(COLLAB_EPOCH_STORAGE_PREFIX + page)).toBe("2");
-    await waitFor(() => expect(deleted).toEqual([`page.${page}`]));
+    await waitFor(() => expect(deleted).toEqual([`page.${page}.uu1`])); // never another user's or a legacy copy
     vi.unstubAllGlobals();
   });
 

@@ -799,17 +799,28 @@ describe("page-editor wiring", () => {
   // #827: the copy, the socket and the controller claim the same epoch, and a new epoch rebuilds all three.
   it("names the local copy and the socket by the epoch, hands it to the controller, and rebuilds on a switch", () => {
     expect(source).toMatch(
-      /const collabEpoch = useCollabEpoch\(pageId, collabAccess, collabAccessRef, \(\) => setProvidersReady\(false\)\);/,
+      /const collabEpoch = useCollabEpoch\(pageId, collabAccess, collabAccessRef, \(\) => setProvidersReady\(false\), currentUser\?\.user\.id\);/,
     );
     expect(source).toMatch(
-      /new IndexeddbPersistence\(collabLocalCopyName\(pageId, collabEpoch\.epoch\), ydoc\)/,
+      /new IndexeddbPersistence\(claimCollabLocalCopy\(collabLocalCopyName\(pageId, collabEpoch\.epoch, currentUser\?\.user\.id\)\), ydoc\)/,
     );
     expect(source).toMatch(/url: withCollabEpoch\(collaborationURL, collabEpoch\.epoch\),/);
-    expect(source).toMatch(/epoch: collabEpoch\.epoch, \/\/ CCC \(#827\)\s*local,\s*\}\);/);
+    expect(source).toMatch(/epoch: collabEpoch\.epoch, \/\/ CCC \(#827\)\s*local,\s*ownerId: currentUser\?\.user\.id, \/\/ CCC \(wiki-v2 #867\)[^\n]*\n\s*\}\);/);
     expect(source).toMatch(/\}, \[pageId, collabEpoch\.epoch\]\);/);
     // the Hocuspocus document name is not the copy's: it stays page.<id> at every epoch
     expect(source).toMatch(/const documentName = `page\.\$\{pageId\}`;/);
     expect(source).toMatch(/name: documentName,/);
+  });
+
+  // #867: the copy is the signed-in user's, and that user is THIS load's /users/me answer: `currentUser` is the atom
+  // UserProvider stored from it, and UserProvider renders no child (no editor) before that store and the boot sweep.
+  it("opens only the signed-in user's copy: the owner is the atom UserProvider stores from this load's /users/me", () => {
+    expect(source.match(/new IndexeddbPersistence\(/g)).toHaveLength(1); // the one open site
+    expect(source).toMatch(/const \[currentUser\] = useAtom\(currentUserAtom\);/);
+    const provider = readFileSync(join(__dirname, "../user/user-provider.tsx"), "utf8");
+    expect(provider).toMatch(/setCurrentUser\(data\);\s*setStored\(true\);/);
+    expect(provider).toMatch(/const swept = useCollabCopyBootSweep\(data\?\.user\?\.id\);/);
+    expect(provider).toMatch(/if \(!stored \|\| !currentUser \|\| !swept\) \{\s*return <><\/>;\s*\}\s*return <>\{children\}<\/>;/);
   });
 
   // The ledger-echo incident: the notice's copy, its role and its Discard wording follow the refusal and the view.

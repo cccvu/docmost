@@ -93,6 +93,7 @@ describe('#524 — the collab connect refuses a page the PDP has not placed in a
     const data = payload();
     await expect(ext.onAuthenticate(data)).resolves.toEqual({
       user: expect.objectContaining({ id: 'u1' }),
+      sessionId: 'sid1', // wiki-v2 #751: the session rides the connection context
     });
     expect(data.connectionConfig.readOnly).toBe(true);
   });
@@ -194,7 +195,9 @@ describe('#537 — the collab connect refuses a token whose session is not live'
   it("control: a live session connects read-write, and the row read is the token's sessionId", async () => {
     const { ext, findActiveById } = build({});
     const data = payload();
-    await expect(ext.onAuthenticate(data)).resolves.toEqual({ user: expect.objectContaining({ id: 'u1' }) });
+    // wiki-v2 #751 (seam §213): the returned context carries the session, so the LiveAccessRevalidator sweep can
+    // re-check it on the open connection (Hocuspocus merges this object into `connection.context`).
+    await expect(ext.onAuthenticate(data)).resolves.toEqual({ user: expect.objectContaining({ id: 'u1' }), sessionId: SID });
     expect(data.connectionConfig.readOnly).toBe(false);
     expect(findActiveById).toHaveBeenCalledWith(SID);
   });

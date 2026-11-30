@@ -10,10 +10,21 @@ import { isUserDisabled } from '../../common/helpers';
  *
  * It MIRRORS `onAuthenticate` step for step, pinned by `collab-access-parity.spec.ts` against the real
  * extension, so a connection is never closed for a reason the connect path would not also refuse (a
- * close → reconnect → close loop). The ONE deliberate difference is a PDP failure: on connect it fails closed
- * (the repos turn an error into "no role" / "restricted, no access"); here it is `unknown`, so a PDP blip
- * does not mass-evict every editor. The revalidator caps consecutive unknowns and then closes. The same holds for
- * the #524 lineage read: on connect a failed read denies, here it is `unknown`.
+ * close → reconnect → close loop). The deliberate differences are all failures: on connect they fail closed, here
+ * they are `unknown`, so a blip does not mass-evict every editor (the revalidator caps consecutive unknowns and then
+ * closes):
+ *   1. a PDP failure (on connect the repos turn an error into "no role" / "restricted, no access");
+ *   2. the #524 lineage read;
+ *   3. wiki-v2 #751: the session read (`sessionLive: null`; connect throws on a failed `isWsConnectionLive`). For an
+ *      open connection `decideOpenCollabAccess` carves one case out of it: a WRITABLE connection the other facts
+ *      make read-only is `read` (closed and reconnected) even when the session read failed, so an unknown session
+ *      never delays what the permissions alone decide.
+ *
+ * wiki-v2 #751: the connect re-checks the collab token's session (`isWsConnectionLive` → `isSessionLive`, #537), so
+ * this decision takes the same fact for the open connection. `sessionLive: false` (a signed-out, revoked, expired or
+ * mismatched session row) is a deny, decided right after the user, so it closes the connection whatever else failed.
+ * `null` (the read failed) is `unknown`, but only where every other fact would allow: a definite deny from another
+ * fact still wins, since connect refuses those too.
  */
 export type CollabAccess = 'deny' | 'read' | 'write' | 'unknown';
 
@@ -46,11 +57,18 @@ export interface CollabAccessFacts {
    * (`lineageRestricted`). Read only in that case; null/undefined there = the read failed or was not made.
    */
   lineageRestricted?: boolean | null;
+  /**
+   * wiki-v2 #751: whether the connection's session is still live (`isSessionLive` over the sessionId the connection
+   * carries). REQUIRED, so no caller can forget it: `false` = dead (deny), `null` = the read failed (unknown).
+   */
+  sessionLive: boolean | null;
 }
 
 export function decideCollabAccess(f: CollabAccessFacts): CollabAccess {
   // onAuthenticate: missing user, or isUserDisabled → Unauthorized.
   if (!f.user || isUserDisabled(f.user)) return 'deny';
+  // onAuthenticate (#537, wiki-v2 #751): isWsConnectionLive's session half → refused as session_not_live.
+  if (f.sessionLive === false) return 'deny';
   // onAuthenticate: page not found → NotFound.
   if (!f.page) return 'deny';
   if (!f.space || !f.pagePerms) return 'unknown';
@@ -88,5 +106,31 @@ export function decideCollabAccess(f: CollabAccessFacts): CollabAccess {
   }
   // A trashed page is always read-only.
   if (f.page.deletedAt) readOnly = true;
+  // wiki-v2 #751: a failed session read decides nothing (connect would refuse it; here it is the third deliberate
+  // difference). Checked last so a definite deny above is never delayed by it.
+  if (f.sessionLive === null) return 'unknown';
   return readOnly ? 'read' : 'write';
+}
+
+/**
+ * wiki-v2 #751 (PR 972 review): the decision for one OPEN connection, the one the revalidator acts on. It is
+ * `decideCollabAccess` except when the session read failed (`sessionLive: null` makes that `unknown`) on a WRITABLE
+ * connection that the other facts, with a live session, make read-only: then it is `read`, exactly what a live
+ * session would decide, so a failed session read never delays a permission narrowing (an edit revoked, a page
+ * trashed). Every other unknown stays unknown, under the revalidator's cap and grace; a read-only connection is not
+ * narrowed by it either way.
+ */
+export function decideOpenCollabAccess(
+  f: CollabAccessFacts,
+  conn: { readOnly: boolean },
+): CollabAccess {
+  const decision = decideCollabAccess(f);
+  if (
+    decision === 'unknown' &&
+    f.sessionLive === null &&
+    !conn.readOnly &&
+    decideCollabAccess({ ...f, sessionLive: true }) === 'read'
+  )
+    return 'read';
+  return decision;
 }

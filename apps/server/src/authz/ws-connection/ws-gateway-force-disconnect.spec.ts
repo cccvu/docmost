@@ -45,3 +45,47 @@ describe('WsGateway.forceDisconnectUser (#455 notifications force-close)', () =>
     expect(() => gateway.forceDisconnectUser('user-123')).not.toThrow();
   });
 });
+
+/**
+ * wiki-v2 #751 (seam §161): `handleConnection` stores the access token's `sessionId` on `socket.data`, beside
+ * `userId`/`workspaceId`, so the LiveAccessRevalidator sweep can re-check the session on the OPEN socket. Without it
+ * the sweep's session fact would read "no session" and disconnect every socket, or (with the fact removed) a
+ * signed-out session's socket would stay open; this pins the wiring.
+ */
+describe('WsGateway.handleConnection stores the session for the revalidator (wiki-v2 #751)', () => {
+  const SUB = 'user-751';
+  const WS = 'ws-751';
+  const SID = 'sid-751';
+  const gatewayWith = (session: unknown) =>
+    new WsGateway(
+      { verifyJwt: async () => ({ sub: SUB, workspaceId: WS, sessionId: SID, type: 'access' }) } as any,
+      { getUserSpaceIds: async () => ['s1'] } as any,
+      undefined as any,
+      undefined as any,
+      { isHttps: () => false } as any,
+      { findById: async () => ({ id: SUB, deactivatedAt: null, deletedAt: null }) } as any,
+      { findActiveById: async () => session } as any,
+    );
+  const client = () => ({
+    handshake: { headers: { cookie: 'authToken=t' } },
+    data: {} as Record<string, unknown>,
+    join: jest.fn(),
+    emit: jest.fn(),
+    disconnect: jest.fn(),
+  });
+
+  it("a live connect carries the token's sessionId on socket.data", async () => {
+    const c = client();
+    await gatewayWith({ id: SID, userId: SUB, workspaceId: WS }).handleConnection(c as any);
+    expect(c.data).toEqual({ userId: SUB, workspaceId: WS, sessionId: SID });
+    expect(c.join).toHaveBeenCalledWith([`user-${SUB}`, `workspace-${WS}`, 'space-s1']);
+    expect(c.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('control: a connect whose session is not live sets nothing and is disconnected', async () => {
+    const c = client();
+    await gatewayWith(undefined).handleConnection(c as any);
+    expect(c.data).toEqual({});
+    expect(c.disconnect).toHaveBeenCalled();
+  });
+});

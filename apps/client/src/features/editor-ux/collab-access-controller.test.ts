@@ -58,6 +58,10 @@ function setup(
     network?: EventTarget;
     epoch?: number;
     local?: (ydoc: Y.Doc) => CollabLocalCopy;
+    /** wiki-v2 #867: the copy owner, the mount token, and what a token for another user does. */
+    ownerId?: string;
+    initialToken?: string;
+    onOwnerMismatch?: () => void;
   } = {},
 ) {
   const socket = new HocuspocusProviderWebsocket({
@@ -74,10 +78,13 @@ function setup(
         data: { token: FRESH },
       })),
   );
+  const initialToken = options.initialToken ?? TOKEN;
   const access = createCollabAccessController({
     socket,
-    initialToken: TOKEN,
+    initialToken,
     refetchToken,
+    ownerId: options.ownerId,
+    onOwnerMismatch: options.onOwnerMismatch,
     onState: () => {},
     markDisconnected,
     random: options.random ?? (() => 1),
@@ -89,7 +96,7 @@ function setup(
     websocketProvider: socket,
     name: DOC,
     document: ydoc,
-    token: TOKEN,
+    token: initialToken,
   });
   access.bind(remote);
   remote.attach();
@@ -420,6 +427,58 @@ describe("token refetch closes the socket first (#810, review R4-F3)", () => {
     expect(access.state.lost).toBe(false);
     expect(markDisconnected).not.toHaveBeenCalled(); // "connection lost" never flashed
     expect(sockets()).toHaveLength(2);
+  });
+});
+
+describe("a collab token for another user is never used (wiki-v2 #867, PR 972 review SEC2)", () => {
+  /** An unsigned JWT for `sub` that expires far in the future. */
+  const tokenFor = (sub: string, exp = 4_000_000_000) =>
+    `e30.${btoa(JSON.stringify({ sub, exp })).replace(/=+$/, "")}.sig`;
+
+  it("a re-mint answering for another user (B signed in on this browser) sets nothing, reopens nothing, and reloads", async () => {
+    const onOwnerMismatch = vi.fn();
+    const { refetchToken, remote, access } = setup({
+      ownerId: "user-a",
+      initialToken: tokenFor("user-a"),
+      refetch: async () => ({ isSuccess: true, data: { token: tokenFor("user-b", 4_000_000_001) } }),
+      onOwnerMismatch,
+    });
+    const first = await openLatest();
+    first.receive(serverFrames.permissionDenied(DOC, "permission-denied"));
+    first.serverClose(4401);
+    await flush();
+    expect(refetchToken).toHaveBeenCalledTimes(1);
+    await advance(60_000);
+    expect(onOwnerMismatch).toHaveBeenCalledTimes(1);
+    expect(sockets()).toHaveLength(1); // never reopened with B's token
+    expect(remote.configuration.token).toBe(tokenFor("user-a"));
+    expect(access.state.refused).toBe(true);
+  });
+
+  it("a mount token for another user is never sent: bind refuses (not editable, never re-attached) and reloads", async () => {
+    const onOwnerMismatch = vi.fn();
+    const { access } = setup({ ownerId: "user-a", initialToken: tokenFor("user-b"), onOwnerMismatch });
+    await flush();
+    expect(onOwnerMismatch).toHaveBeenCalledTimes(1);
+    expect(access.state.refused).toBe(true); // page-editor.tsx attaches only an unrefused provider
+    expect(collabAllowsEditing(access.state)).toBe(false);
+  });
+
+  it("control: the owner's own re-mint, and an unreadable token (left to the server), are used as before", async () => {
+    const onOwnerMismatch = vi.fn();
+    setup({
+      ownerId: "user-a",
+      initialToken: tokenFor("user-a"),
+      refetch: async () => ({ isSuccess: true, data: { token: tokenFor("user-a", 4_000_000_001) } }),
+      onOwnerMismatch,
+    });
+    const first = await openLatest();
+    first.receive(serverFrames.permissionDenied(DOC, "permission-denied"));
+    first.serverClose(4401);
+    await flush();
+    const second = await openLatest();
+    expect(sentToken(second)).toBe(tokenFor("user-a", 4_000_000_001));
+    expect(onOwnerMismatch).not.toHaveBeenCalled();
   });
 });
 

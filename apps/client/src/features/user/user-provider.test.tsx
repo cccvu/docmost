@@ -72,6 +72,8 @@ vi.mock("@/components/ui/error-404.tsx", () => ({
 }));
 
 import { UserProvider } from "./user-provider";
+import { fakeCopyIdb } from "@/features/editor-ux/collab-local-copy.testkit";
+import { BOOT_SWEEP_WAIT_MS, COLLAB_PURGE_STORAGE_KEY } from "@/features/editor-ux/collab-local-copy";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom";
 import PageWidthPref from "./components/page-width-pref";
 import NotificationPref from "./components/notification-pref";
@@ -312,5 +314,59 @@ describe("UserProvider (#917)", () => {
     renderPreferences();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(screen.queryAllByRole("switch")).toHaveLength(0);
+  });
+});
+
+// CCC (wiki-v2 #867): before any child (any editor) mounts, the boot sweep for THIS load's user deletes the clean
+// collab copies that are not that user's and retries pending sign-out deletes. Bounded: it never holds the tree back.
+describe("UserProvider: the collab-copy boot sweep (#867)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    window.localStorage.removeItem(COLLAB_PURGE_STORAGE_KEY);
+  });
+
+  it("children mount only after the sweep for this load's /users/me user retried the pending names; its other copies are kept", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    window.localStorage.setItem(COLLAB_PURGE_STORAGE_KEY, JSON.stringify(["page.p.uu1"]));
+    const idb = fakeCopyIdb({
+      "page.p.uu1": { marker: 1 }, // this load's user's copy a sign-out chose to delete: deleted before any editor
+      "page.a.uu1": { marker: 0 }, // this load's user (u1): kept
+      "page.a.uu-stale": { marker: 0 }, // the stale stored user's: deleted (in the background)
+      "page.b.uu-stale": { marker: 1 }, // the stale user's unsaved copy: kept, never opened by u1's editor
+    });
+    const del = idb.deleteDatabase.bind(idb);
+    idb.deleteDatabase = (name: string) => {
+      const req: { onsuccess?: (() => void) | null; onerror?: (() => void) | null } = {};
+      void gate.then(() => {
+        const inner = del(name);
+        inner.onsuccess = () => req.onsuccess?.();
+        inner.onerror = () => req.onerror?.();
+      });
+      return req as unknown as IDBOpenDBRequest;
+    };
+    vi.stubGlobal("indexedDB", idb);
+    const store = createStore();
+    store.set(currentUserAtom, { user: { id: "u-stale" }, workspace: { id: "w1" } } as never);
+    renderPreferences(store);
+    await act(async () => {});
+    expect(store.get(currentUserAtom)?.user.id).toBe("u1"); // stored ...
+    expect(screen.queryAllByRole("switch")).toHaveLength(0); // ... but nothing mounts before the pending retry
+    release();
+    await screen.findByRole("switch", { name: "Toggle full page width" });
+    expect(idb.dbs.has("page.p.uu1")).toBe(false);
+    await vi.waitFor(() => expect([...idb.dbs.keys()].sort()).toEqual(["page.a.uu1", "page.b.uu-stale"]));
+  });
+
+  it("a pending retry that never finishes holds the children back for BOOT_SWEEP_WAIT_MS at most", async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(COLLAB_PURGE_STORAGE_KEY, JSON.stringify(["page.p.uu1"]));
+    vi.stubGlobal("indexedDB", fakeCopyIdb({ "page.p.uu1": { delete: "hang" } }, { listing: "hang" }));
+    renderPreferences();
+    await act(() => vi.advanceTimersByTimeAsync(BOOT_SWEEP_WAIT_MS - 1));
+    expect(screen.queryAllByRole("switch")).toHaveLength(0);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.queryAllByRole("switch").length).toBeGreaterThan(0);
   });
 });

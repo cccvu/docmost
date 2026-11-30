@@ -28,24 +28,43 @@ import { JwtPayload } from '../../core/auth/dto/jwt-payload';
  * collab mint refuses without one): a token without one is rejected, and a missing/expired/revoked or mismatched
  * session row is rejected. A failed read throws (the caller refuses), never allows. `liveness-parity.spec.ts`
  * pins the three planes in lockstep.
+ *
+ * wiki-v2 #751: the session half is `isSessionLive` below, exported so the #501 `LiveAccessRevalidator` sweep
+ * re-checks each OPEN collab connection and notifications socket against the SAME rule (the sessionId comes from
+ * the connection context `onAuthenticate` returns and from `socket.data`, both set at connect). Connect and the
+ * sweep therefore end a signed-out, revoked or expired session's connections by one rule; only the failure mapping
+ * differs (connect refuses on a throw, the sweep reads it as unknown under its cap and grace).
  */
 export async function isWsConnectionLive(
   userRepo: UserRepo,
-  userSessionRepo: UserSessionRepo,
+  userSessionRepo: Pick<UserSessionRepo, 'findActiveById'>,
   payload: Pick<JwtPayload, 'sub' | 'workspaceId' | 'sessionId'>,
 ): Promise<boolean> {
   const user = await userRepo.findById(payload.sub, payload.workspaceId);
   if (!user || isUserDisabled(user)) {
     return false;
   }
-  if (!payload.sessionId) {
+  return isSessionLive(userSessionRepo, payload);
+}
+
+/**
+ * wiki-v2 #751: the session-liveness rule on its own. `true` iff the claims name a session (`sessionId`) whose row
+ * is active (`findActiveById`: not revoked, not expired) and belongs to the same user and workspace. No sessionId →
+ * `false`. A failed read THROWS: each caller maps it (connect refuses; the revalidator answers unknown), so it is
+ * never an allow. A session row is revoked monotonically, so any one successful `false` is final.
+ */
+export async function isSessionLive(
+  userSessionRepo: Pick<UserSessionRepo, 'findActiveById'>,
+  claims: Pick<JwtPayload, 'sub' | 'workspaceId' | 'sessionId'>,
+): Promise<boolean> {
+  if (!claims.sessionId) {
     return false;
   }
-  const session = await userSessionRepo.findActiveById(payload.sessionId);
+  const session = await userSessionRepo.findActiveById(claims.sessionId);
   if (
     !session ||
-    session.userId !== payload.sub ||
-    session.workspaceId !== payload.workspaceId
+    session.userId !== claims.sub ||
+    session.workspaceId !== claims.workspaceId
   ) {
     return false;
   }
