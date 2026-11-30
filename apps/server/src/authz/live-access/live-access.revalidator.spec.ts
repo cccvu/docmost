@@ -848,29 +848,53 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
       pageRepo.findManyByIds.mock.calls.length;
 
     // 4 user groups at a time: their user reads, then their session reads, time out. Once MAX_ABANDONED_READS are
-    // outstanding no read reaches the DB: each answers unknown at once (the groups already past the check when the cap
-    // filled add at most one read each).
-    const capped = (n: number) => n >= MAX_ABANDONED_READS && n < MAX_ABANDONED_READS + 4;
+    // outstanding a plane issues one canary read per pass and answers every other read unknown at once (the groups
+    // already past the check when the cap filled add at most one read each, and the plane's canary one more).
+    const capped = (n: number) => n >= MAX_ABANDONED_READS && n <= MAX_ABANDONED_READS + 4;
     expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ checked: 12, unknown: 12, closed: 0 });
     const first = issued();
     expect(capped(first)).toBe(true);
     expect(userRepo.findById.mock.calls.length).toBeLessThan(users.length); // later users never reached the DB
     expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ checked: 12, unknown: 12, closed: 0 });
-    expect(issued()).toBe(first); // a second pass on the hung DB adds no query to the pile
+    expect(issued()).toBe(first + 1); // a second pass on the hung DB adds only its canary (one plane here)
+    expect(await pass(svc, PASS_DEADLINE_MS + 500)).toMatchObject({ unknown: 12 });
+    expect(issued()).toBe(first + 2);
 
     // the DB answers again: the abandoned reads settle, stop counting, and the next pass reads again
     for (const release of pending.splice(0)) release();
     await advance(250);
     await pass(svc, PASS_DEADLINE_MS + 500);
-    const second = issued() - first;
+    const second = issued() - first - 2;
     expect(capped(second)).toBe(true);
 
     // reads that never settle stop counting after ABANDONED_READ_FORGET_MS
     await pass(svc, PASS_DEADLINE_MS + 500);
-    expect(issued()).toBe(first + second);
+    expect(issued()).toBe(first + 2 + second + 1);
     await advance(ABANDONED_READ_FORGET_MS);
     await pass(svc, PASS_DEADLINE_MS + 500);
-    expect(capped(issued() - first - second)).toBe(true);
+    expect(capped(issued() - first - 2 - second - 1)).toBe(true);
+  });
+
+  it('N1: reads lost with a connection that died silently never keep the sweep blind once the DB is back', async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const never = () => new Promise<any>(() => undefined); // a query on a dead connection: it never settles
+    const users = Array.from({ length: 12 }, (_, i) => `e${String(i).padStart(2, '0')}`);
+    const conns = users.map((u) => conn(false, u));
+    const grants: Record<string, boolean> = {};
+    users.forEach((_, i) => Object.assign(grants, writer(`p${i}`)));
+    const { svc, userRepo } = build({ docs: users.map((u, i) => doc(`p${i}`, [conns[i]])), grants });
+    const recoverAt = clock + 100_000; // a 100 s outage: shorter than UNKNOWN_GRACE_MS
+    userRepo.findById.mockImplementation((async (id: string) =>
+      clock < recoverAt ? never() : { id, deactivatedAt: null, deletedAt: null }) as any);
+    const runs: Array<{ closed: number; unknown: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      runs.push(await pass(svc, PASS_DEADLINE_MS + 500));
+      clock += 60_000; // the sweep interval
+    }
+    expect(runs[0].unknown).toBe(12); // the outage really cut every read (not vacuous)
+    const afterRecovery = runs.filter((_, i) => i >= 2);
+    expect(afterRecovery.every((r) => r.unknown === 0)).toBe(true); // the canary read the recovered DB
+    expect(conns.every((c) => c.close.mock.calls.length === 0)).toBe(true);
   });
 
   /**

@@ -12,7 +12,8 @@ import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
  *     `isSessionLive` applies to the row anyway;
  *   - pages: no `deletedAt` filter (a trashed page must come back, read-only) and no workspace filter, when called
  *     without options as the sweep does.
- * Both repos are upstream-owned: an upstream bump that changes either query reds here.
+ * Both repos are upstream-owned: an upstream bump that changes either query's predicate, or adds a limit, an offset or
+ * anything else after it, reds here.
  */
 describe('live-access sweep batch reads match the per-id reads (#751)', () => {
   const where = (sql: string) => sql.slice(sql.indexOf(' where ')).replace(/ order by .*$/, '');
@@ -28,6 +29,9 @@ describe('live-access sweep batch reads match the per-id reads (#751)', () => {
       ' where "user_id" = $1 and "workspace_id" = $2 and "expires_at" > $3 and "revoked_at" is null',
     );
     expect(spy.calls[1].sql).toMatch(/^select \* from "user_sessions"/);
+    // the whole tail too: a `limit` would read a user's sessions past it as ended (closed every sweep)
+    expect(spy.calls[1].sql).toMatch(/ order by "last_active_at" desc$/);
+    for (const c of spy.calls) expect(c.sql).not.toMatch(/\blimit\b|\boffset\b/i);
   });
 
   it('findManyByIds (no options) filters nothing findById does not: trashed pages and every workspace come back', async () => {
@@ -39,10 +43,12 @@ describe('live-access sweep batch reads match the per-id reads (#751)', () => {
     const [byId, many] = spy.calls.map((c) => where(c.sql));
     expect(byId).toBe(' where "id" = $1');
     expect(many).toBe(' where "id" in ($1, $2)');
-    // the fields the sweep reads are selected by both
+    // the fields the sweep reads are selected by both, and nothing cuts the batch short
     for (const c of spy.calls) {
       expect(c.sql).toMatch(/"space_id"/);
       expect(c.sql).toMatch(/"deleted_at"/);
+      expect(c.sql).not.toMatch(/\blimit\b|\boffset\b/i);
     }
+    expect(spy.calls[1].sql).toMatch(/ where "id" in \(\$1, \$2\)$/); // nothing after the id list
   });
 });

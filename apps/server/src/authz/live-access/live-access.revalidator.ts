@@ -16,7 +16,7 @@ import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { AuthzCheckItem, HttpAuthzClient } from '../http-authz.client';
 import {
   CollabAccess,
-  decideCollabAccess,
+  decideOpenCollabAccess,
   PagePermissions,
   SpacePermissions,
 } from './collab-access.decision';
@@ -44,7 +44,7 @@ import { isSessionLive } from '../ws-connection/ws-connection-live';
  *     node's documents, a native deactivate that emits no event).
  *
  * What it does, per connection:
- *   - collab: `decideCollabAccess` (a mirror of `onAuthenticate`, including the #524 lineage read for a page the
+ *   - collab: `decideOpenCollabAccess` over `decideCollabAccess` (a mirror of `onAuthenticate`, including the #524 lineage read for a page the
  *     PDP has not placed — read only for those pages, once per pass). `deny`, or `read` on a writable
  *     connection, closes it (`connection.close()`, the #455 pattern). Closing rather than flipping `readOnly`
  *     is deliberate: the client re-authenticates on reconnect, so a transient decision (e.g. between the
@@ -152,13 +152,13 @@ export const PASS_DEADLINE_MS = 20_000;
 /**
  * wiki-v2 #751: a read that timed out is abandoned, not cancelled (postgres.js has no per-query cancel here, and the
  * pool sets no statement timeout), so on a hung DB it stays queued and runs when the DB answers again. While this
- * many abandoned reads are still outstanding, a pass issues no new read (each answers 'error' at once, i.e. unknown),
- * so a hung DB holds at most this many of the revalidator's queries (plus one per user group already past the check
- * when the cap filled, so fewer than this + USER_CONCURRENCY) instead of one batch more per pass...
+ * many abandoned reads are still outstanding, each plane of a pass issues ONE read (a canary) and answers every other
+ * read 'error' at once (unknown), so a hung DB holds about this many of the revalidator's queries (plus one per user
+ * group already past the check when the cap filled, and one canary per plane per pass until they are forgotten)
+ * instead of one batch more per pass. Any successful read (a canary once the DB is back) clears the count...
  */
 export const MAX_ABANDONED_READS = 8;
-/** ...and an abandoned read stops counting after this long even if it never settles (a query lost with a dead
- *  connection would otherwise keep the sweep reading nothing for good). */
+/** ...and an abandoned read stops counting after this long even if it never settles and nothing else succeeds. */
 export const ABANDONED_READ_FORGET_MS = 5 * 60_000;
 /** Minimum gap between two passes; bursts of signals collapse into the one queued pass. */
 const MIN_GAP_MS = 250;
@@ -225,7 +225,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
     socket: null,
   };
   /** wiki-v2 #751: the reads a hung DB still holds (timed out, not settled); see MAX_ABANDONED_READS. */
-  private readonly abandonedReads: AbandonedReads = { count: 0 };
+  private readonly abandonedReads: AbandonedReads = { count: 0, generation: 0 };
 
   constructor(
     private readonly collab: CollaborationGateway,
@@ -439,17 +439,8 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
               lineageRestricted: lineage,
               sessionLive: sessionLive === 'error' ? null : (sessionLive ?? null),
             };
-            decision = decideCollabAccess(facts);
-            // A failed session read decides nothing, but it must not delay what the permissions alone decide: a
-            // WRITABLE connection the permissions now make read-only closes this pass (it reconnects with a fresh
-            // decision), exactly as it would with a live session. Anything else stays unknown under the cap.
-            if (
-              decision === 'unknown' &&
-              sessionLive === 'error' &&
-              !e.conn.readOnly &&
-              decideCollabAccess({ ...facts, sessionLive: true }) === 'read'
-            )
-              decision = 'read';
+            // A failed session read never delays what the permissions alone decide (decideOpenCollabAccess).
+            decision = decideOpenCollabAccess(facts, e.conn);
           }
           this.actOnCollab(e.conn, decision, s);
         }
@@ -559,7 +550,8 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     const start = monotonicNow();
     const deadline = start + PASS_DEADLINE_MS;
-    const read: BoundedRead = (r) => boundedRead(start, this.abandonedReads, r);
+    const planeState: PlaneReadState = { canarySpent: false };
+    const read: BoundedRead = (r) => boundedRead(start, this.abandonedReads, planeState, r);
     const ids = [...byUser.keys()].sort();
     const cursor = this.cursors[plane];
     const at = cursor === null ? 0 : ids.findIndex((id) => id >= cursor);
@@ -667,9 +659,19 @@ export function nextCursor(order: readonly string[], late: readonly number[]): s
 /** A plane's bounded DB read: the value, or `'error'` when the read failed, timed out or came after the deadline. */
 type BoundedRead = <T>(read: () => Promise<T>) => Promise<T | 'error'>;
 
-/** The revalidator's abandoned (timed-out, still outstanding) reads; see MAX_ABANDONED_READS. */
+/**
+ * The revalidator's abandoned (timed-out, still outstanding) reads; see MAX_ABANDONED_READS. `generation` moves on
+ * when a read succeeds (the DB answers again): every read abandoned before that stops counting at once, so a query
+ * lost with a connection that died silently never keeps the sweep blind after the DB recovered.
+ */
 export interface AbandonedReads {
   count: number;
+  generation: number;
+}
+
+/** One plane of one pass: whether its single canary read (see boundedRead) was already spent. */
+export interface PlaneReadState {
+  canarySpent: boolean;
 }
 
 const unrefTimer = (fn: () => void, ms: number) => {
@@ -683,40 +685,56 @@ const unrefTimer = (fn: () => void, ms: number) => {
  * deny) when it rejects, throws, or has not settled after READ_TIMEOUT_MS. Once the plane that started at `passStart`
  * is PASS_DEADLINE_MS old it answers `'error'` without reading, and no read waits past that deadline either. A hung
  * read is abandoned, not cancelled (postgres.js has no per-query cancel here): its promise settles into nothing, and it
- * counts in `abandoned` until it settles or ABANDONED_READ_FORGET_MS passes; while MAX_ABANDONED_READS are outstanding
- * no new read is issued. Monotonic clock (wiki-v2 #736); the timers are unref'd, so they never hold the process open.
+ * counts in `abandoned` until it settles, ABANDONED_READ_FORGET_MS passes, or any read succeeds. While
+ * MAX_ABANDONED_READS are outstanding a plane issues only ONE read per pass (its canary, `plane.canarySpent`); the
+ * rest answer `'error'` at once. A canary that succeeds proves the DB answers and clears the count, so the same pass
+ * reads normally from then on (PR 972 review N1); one that hangs adds a single read to the pile. Monotonic clock
+ * (wiki-v2 #736); the timers are unref'd, so they never hold the process open.
  */
 function boundedRead<T>(
   passStart: number,
   abandoned: AbandonedReads,
+  plane: PlaneReadState,
   read: () => Promise<T>,
 ): Promise<T | 'error'> {
   const left = passStart + PASS_DEADLINE_MS - monotonicNow();
   if (left <= 0) return Promise.resolve('error');
-  if (abandoned.count >= MAX_ABANDONED_READS) return Promise.resolve('error');
+  if (abandoned.count >= MAX_ABANDONED_READS) {
+    if (plane.canarySpent) return Promise.resolve('error');
+    plane.canarySpent = true; // this read is the plane's canary
+  }
   return new Promise<T | 'error'>((resolve) => {
     let forget: (() => void) | null = null;
     const timer = unrefTimer(() => {
       abandoned.count++;
+      const generation = abandoned.generation;
       let counted = true;
       const drop = unrefTimer(() => forget?.(), ABANDONED_READ_FORGET_MS);
       forget = () => {
         if (!counted) return;
         counted = false;
         clearTimeout(drop);
-        abandoned.count--;
+        if (abandoned.generation === generation) abandoned.count--; // a success may already have cleared it
       };
       resolve('error');
     }, Math.min(READ_TIMEOUT_MS, left));
-    const settle = (v: T | 'error') => {
+    const settle = (v: T | 'error', ok: boolean) => {
       clearTimeout(timer);
       forget?.(); // an abandoned read that finally settled stops counting
+      if (ok && abandoned.count > 0) {
+        // the DB answers: whatever is still outstanding is on a connection that will never answer, or answers late
+        abandoned.count = 0;
+        abandoned.generation++;
+      }
       resolve(v);
     };
     try {
-      read().then(settle, () => settle('error'));
+      read().then(
+        (v) => settle(v, true),
+        () => settle('error', false),
+      );
     } catch {
-      settle('error');
+      settle('error', false);
     }
   });
 }

@@ -15,7 +15,10 @@ import { isUserDisabled } from '../../common/helpers';
  * closes):
  *   1. a PDP failure (on connect the repos turn an error into "no role" / "restricted, no access");
  *   2. the #524 lineage read;
- *   3. wiki-v2 #751: the session read (`sessionLive: null`; connect throws on a failed `isWsConnectionLive`).
+ *   3. wiki-v2 #751: the session read (`sessionLive: null`; connect throws on a failed `isWsConnectionLive`). For an
+ *      open connection `decideOpenCollabAccess` carves one case out of it: a WRITABLE connection the other facts
+ *      make read-only is `read` (closed and reconnected) even when the session read failed, so an unknown session
+ *      never delays what the permissions alone decide.
  *
  * wiki-v2 #751: the connect re-checks the collab token's session (`isWsConnectionLive` → `isSessionLive`, #537), so
  * this decision takes the same fact for the open connection. `sessionLive: false` (a signed-out, revoked, expired or
@@ -107,4 +110,27 @@ export function decideCollabAccess(f: CollabAccessFacts): CollabAccess {
   // difference). Checked last so a definite deny above is never delayed by it.
   if (f.sessionLive === null) return 'unknown';
   return readOnly ? 'read' : 'write';
+}
+
+/**
+ * wiki-v2 #751 (PR 972 review): the decision for one OPEN connection, the one the revalidator acts on. It is
+ * `decideCollabAccess` except when the session read failed (`sessionLive: null` makes that `unknown`) on a WRITABLE
+ * connection that the other facts, with a live session, make read-only: then it is `read`, exactly what a live
+ * session would decide, so a failed session read never delays a permission narrowing (an edit revoked, a page
+ * trashed). Every other unknown stays unknown, under the revalidator's cap and grace; a read-only connection is not
+ * narrowed by it either way.
+ */
+export function decideOpenCollabAccess(
+  f: CollabAccessFacts,
+  conn: { readOnly: boolean },
+): CollabAccess {
+  const decision = decideCollabAccess(f);
+  if (
+    decision === 'unknown' &&
+    f.sessionLive === null &&
+    !conn.readOnly &&
+    decideCollabAccess({ ...f, sessionLive: true }) === 'read'
+  )
+    return 'read';
+  return decision;
 }

@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { useAtomValue } from "jotai";
 import { socketAtom } from "@/features/websocket/atoms/socket-atom.ts";
 import { getMyInfo } from "@/features/user/services/user-service";
+import { errorStatus } from "@/features/request-errors/request-error";
 
 /** Consecutive failed reconnect attempts before the tab checks its own session. */
 export const SOCKET_AUTH_PROBE_AFTER = 3;
@@ -19,10 +20,15 @@ export const REDIAL_BUSY_RETRY_MS = 1_000;
 /** wiki-v2 #751: the longest wait between redials while the session check keeps failing transiently. */
 export const REDIAL_BACKOFF_MAX_MS = 5 * 60_000;
 
-/** A failure the session check may recover from by itself: no answer, 429, or a 5xx (api-client.ts's own rule). */
+/**
+ * A failure the session check may recover from by itself: an HTTP error with no answer, a 429 or a 5xx (read with the
+ * shared `errorStatus`). Unlike api-client.ts's `isTransientHttpFailure`, an error that is not an HTTP error at all
+ * counts as transient too: here that only means one more redial on the bounded backoff, which can bring a live tab
+ * back and never keeps a signed-out one, because a session the server refused always arrives as an HTTP 401/403.
+ */
 export function isTransientProbeFailure(error: unknown): boolean {
-  const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
-  return typeof status !== "number" || status === 429 || status >= 500;
+  const status = errorStatus(error);
+  return status === null || status === 429 || status >= 500;
 }
 
 /**

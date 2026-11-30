@@ -66,8 +66,9 @@ function deferred() {
 }
 
 /** What the api client rejects with once a 401 was not recoverable (it has already re-minted or redirected). */
-const unauthorized = () => Object.assign(new Error("401"), { response: { status: 401 } });
-const unavailable = () => Object.assign(new Error("503"), { response: { status: 503 } });
+const httpError = (status: number) => Object.assign(new Error(String(status)), { isAxiosError: true, response: { status } });
+const unauthorized = () => httpError(401);
+const unavailable = () => httpError(503);
 
 function mount(socket: ReturnType<typeof fakeSocket>["socket"]) {
   const store = createStore();
@@ -405,11 +406,12 @@ describe("useSocketAuthProbe: redial after a server disconnect (wiki-v2 #751)", 
     expect(redialBackoffMs(50, () => 0)).toBe(REDIAL_BACKOFF_MAX_MS);
     expect(redialBackoffMs(50, () => 0.999999)).toBeLessThanOrEqual(REDIAL_BACKOFF_MAX_MS * 1.25);
     expect(redialBackoffMs(1, () => 0.5)).toBe(REDIAL_MIN_GAP_MS * 1.125);
-    expect(isTransientProbeFailure(new Error("network"))).toBe(true);
-    expect(isTransientProbeFailure({ response: { status: 503 } })).toBe(true);
-    expect(isTransientProbeFailure({ response: { status: 429 } })).toBe(true);
-    expect(isTransientProbeFailure({ response: { status: 401 } })).toBe(false);
-    expect(isTransientProbeFailure({ response: { status: 403 } })).toBe(false);
+    expect(isTransientProbeFailure(new Error("not an HTTP error"))).toBe(true);
+    expect(isTransientProbeFailure(Object.assign(new Error("Network Error"), { isAxiosError: true }))).toBe(true); // no answer
+    expect(isTransientProbeFailure(httpError(503))).toBe(true);
+    expect(isTransientProbeFailure(httpError(429))).toBe(true);
+    expect(isTransientProbeFailure(httpError(401))).toBe(false);
+    expect(isTransientProbeFailure(httpError(403))).toBe(false);
   });
 
   it.each(["transport close", "ping timeout", "io client disconnect", "transport error"])(

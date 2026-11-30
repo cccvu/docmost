@@ -12,7 +12,7 @@ import { CollabSocketBounds } from '../collab-ingress/socket-bounds';
 import { PdpSpaceMemberRepo } from '../pdp-space-member.repo';
 import { PdpPagePermissionRepo } from '../pdp-page-permission.repo';
 import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
-import { CollabAccess, decideCollabAccess } from './collab-access.decision';
+import { CollabAccess, decideCollabAccess, decideOpenCollabAccess } from './collab-access.decision';
 
 /**
  * CCC authorization fitness test (#501).
@@ -421,5 +421,45 @@ describe('collab access parity: decideCollabAccess ⇔ AuthenticationExtension.o
     expect(revalidateDecision(open)).toBe('write');
     expect(await connectDecision(restricted)).toBe('deny');
     expect(revalidateDecision(restricted)).toBe('deny');
+  });
+});
+
+// wiki-v2 #751 (PR 972 review): the open-connection decision the revalidator acts on. A failed session read decides
+// nothing, but it never delays what the permissions alone decide on a WRITABLE connection.
+describe('decideOpenCollabAccess: a failed session read never delays a permission narrowing (#751)', () => {
+  const user = { deactivatedAt: null, deletedAt: null };
+  const page = { deletedAt: null };
+  const space = { administer: false, edit: true, view: true };
+  const facts = (over: Record<string, unknown> = {}) =>
+    ({ user, page, space, pagePerms: { view: true, edit: true, locked: false }, lineageRestricted: null, sessionLive: null, ...over }) as never;
+  const reader = { space: { administer: false, edit: false, view: true } };
+  const writable = { readOnly: false };
+  const readOnly = { readOnly: true };
+
+  it('a writable connection the permissions make read-only is read, whatever the session read did', () => {
+    expect(decideOpenCollabAccess(facts(reader), writable)).toBe('read');
+    expect(decideOpenCollabAccess(facts({ page: { deletedAt: new Date() } }), writable)).toBe('read'); // trashed
+    expect(decideCollabAccess(facts(reader))).toBe('unknown'); // the bare decision stays unknown
+  });
+
+  it('every other failed session read stays unknown: a still-permitted writer, and any read-only connection', () => {
+    expect(decideOpenCollabAccess(facts(), writable)).toBe('unknown');
+    expect(decideOpenCollabAccess(facts(reader), readOnly)).toBe('unknown');
+    expect(decideOpenCollabAccess(facts(), readOnly)).toBe('unknown');
+  });
+
+  it('with the session known it is exactly decideCollabAccess', () => {
+    for (const sessionLive of [true, false]) {
+      for (const over of [{}, reader, { page: null }, { space: null }]) {
+        for (const conn of [writable, readOnly]) {
+          expect(decideOpenCollabAccess(facts({ ...over, sessionLive }), conn)).toBe(decideCollabAccess(facts({ ...over, sessionLive })));
+        }
+      }
+    }
+  });
+
+  it('a definite deny from another fact still wins over a failed session read', () => {
+    expect(decideOpenCollabAccess(facts({ user: null }), writable)).toBe('deny');
+    expect(decideOpenCollabAccess(facts({ space: { administer: false, edit: false, view: false } }), writable)).toBe('deny');
   });
 });

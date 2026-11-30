@@ -39,10 +39,12 @@ export async function logout(): Promise<void> {
     platformApi.post("/auth/logout"),
     api.post<void>("/auth/logout"),
   ]);
-  // CCC (wiki-v2 #867): a sign-out in which NEITHER request ended a session (no answer, e.g. offline, or a non-401
-  // error from both) did not happen. Say so: the caller then keeps this user's local copies and reloads, still
-  // signed in (#917), instead of deleting copies and reporting a sign-out. A 401 means that session already ended.
-  if (!results.some(endedSession)) throw new Error("sign-out did not reach the server");
+  // CCC (wiki-v2 #867): a sign-out is done only when BOTH sessions ended. If either request failed (no answer, e.g.
+  // offline, or a non-401 error), the browser may still be signed in: a live wiki token keeps working, and a live
+  // platform session re-mints one on the next 401. Say so: the caller then keeps this user's local copies and
+  // reloads, which shows the real state (#917), instead of deleting copies and reporting a sign-out that the next
+  // person at a shared browser would walk into. A 401 means that session had already ended.
+  if (!results.every(endedSession)) throw new Error("sign-out did not end both sessions");
 }
 
 /** CCC (wiki-v2 #867): a logout request that ended its session: answered 2xx, or 401 (it had already ended). */
