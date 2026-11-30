@@ -44,6 +44,45 @@ describe('#763 request-receipt bounds are mounted and unique', () => {
     }
     expect(writers).toEqual(['authz/request-controls/request-timeout.ts: server.requestTimeout = ms']);
   });
+
+  /**
+   * #865: the 60 s `DOCMOST_BUFFERED_BODY_TIMEOUT_MS` cut applies to every body that is not `multipart/*`
+   * (`isMultipart` in request-timeout.ts), on the premise that every other parser BUFFERS its body before any
+   * guard runs. A streaming non-multipart parser (no `parseAs`) would have its legitimate large uploads cut at
+   * 60 s. So every custom parser registration is inventoried here: a new one fails this test on purpose, and its
+   * reviewer decides whether `isMultipart` must widen. Nest's own `rawBody` json/urlencoded parsers are
+   * `parseAs: 'buffer'` and @fastify/multipart's is exempt, so neither is registered in this source.
+   */
+  it('every content-type parser outside multipart buffers its body (only main.ts SCIM, parseAs string)', () => {
+    const parsers: string[] = [];
+    for (const file of tsFiles(SRC_ROOT)) {
+      if (file.endsWith('.spec.ts')) continue;
+      const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+      const visit = (n: ts.Node): void => {
+        if (
+          ts.isCallExpression(n) &&
+          ts.isPropertyAccessExpression(n.expression) &&
+          ['addContentTypeParser', 'useBodyParser'].includes(n.expression.name.text)
+        ) {
+          const [type, options] = n.arguments;
+          let parseAs = '?';
+          if (options && ts.isObjectLiteralExpression(options)) {
+            for (const p of options.properties) {
+              if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === 'parseAs') {
+                parseAs = p.initializer.getText(sf);
+              }
+            }
+          }
+          parsers.push(
+            `${relative(SRC_ROOT, file)}: ${n.expression.name.text}(${type ? type.getText(sf) : '?'}) parseAs=${parseAs}`,
+          );
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+    }
+    expect(parsers).toEqual(["main.ts: addContentTypeParser('application/scim+json') parseAs='string'"]);
+  });
 });
 
 function tsFiles(dir: string): string[] {

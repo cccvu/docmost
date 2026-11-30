@@ -472,8 +472,8 @@ describe('#830 one CONNECT per engine connection', () => {
     const { r, c } = await burst(true);
     expect(r.handlerRuns).toBeLessThanOrEqual(1);
     await until(() => r.io.engine.clientsCount === 0, 1000, 'the engine connection to close');
-    // the burst closed the engine before the first CONNECT completed: no CONNECT ack, a ws close frame
-    expect(c.rx()).not.toContain('40{"sid"');
+    // the engine closes (a ws close frame). Whether the first CONNECT was acked first depends on how the kernel
+    // splits the write into reads, so only the bound is asserted (#865).
     expect(c.rx()).toContain('\x88');
   });
 
@@ -484,6 +484,9 @@ describe('#830 one CONNECT per engine connection', () => {
     await until(() => c.messages.some((m) => m.startsWith('40{')), 1000, 'the CONNECT ack');
     c.ws.send('41'); // the client leaves the namespace, keeping its engine connection
     await sleep(50);
+    // #865: a client namespace leave is not a server namespace disconnect, so even the hardened server keeps the
+    // engine connection open until the second CONNECT (pins the reason check in installRealtimeSocketBounds)
+    expect(r.io.engine.clientsCount).toBe(1);
     c.ws.send('40'); // and asks to be authenticated again
     await sleep(200);
     if (hardened) {

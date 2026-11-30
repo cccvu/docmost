@@ -14,7 +14,7 @@ import { WsModule } from '../../ws/ws.module';
 import { WsService } from '../../ws/ws.service';
 import { WsTreeService } from '../../ws/ws-tree.service';
 import { RealtimeWsServer } from './realtime-socket-bounds';
-import { RealtimeSocketBoundsModule } from './realtime-socket-bounds.module';
+import { RealtimeSocketBoundsInstaller, RealtimeSocketBoundsModule } from './realtime-socket-bounds.module';
 
 /**
  * CCC wiring spec (#830, ADR 0036) — NOT upstream Docmost code.
@@ -238,6 +238,19 @@ describe('#830 control: the same boot without RealtimeSocketBoundsModule', () =>
     } finally {
       for (const c of clients.splice(0)) closeClient(c);
       await rig.app.close();
+    }
+  });
+});
+
+describe('#865 the gateway is optional: a graph without WsModule (collab-main, gateway-less harnesses)', () => {
+  it('the module compiles and inits, and the installer does nothing', async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [GlobalStubsModule, RealtimeSocketBoundsModule] }).compile();
+    try {
+      expect(() => moduleRef.get(WsGateway, { strict: false })).toThrow(); // anti-vacuity: no gateway in this graph
+      await expect(moduleRef.init()).resolves.toBeDefined();
+      expect(moduleRef.get(RealtimeSocketBoundsInstaller)).toBeInstanceOf(RealtimeSocketBoundsInstaller);
+    } finally {
+      await moduleRef.close();
     }
   });
 });
