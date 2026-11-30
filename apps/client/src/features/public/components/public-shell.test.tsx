@@ -38,7 +38,7 @@ vi.mock("@/features/announcements/announcement-banner.tsx", () => ({
 }));
 
 import { PublicShell } from "./public-shell";
-import { SourceCodeLink } from "./source-code-link";
+import { SOURCE_CODE_FOOTER_HEIGHT, SourceCodeLink } from "./source-code-link";
 import { SOURCE_CODE_URL } from "../source-offer";
 
 beforeAll(() => {
@@ -97,6 +97,19 @@ describe("PublicShell — the source offer footer (#973)", () => {
     expect(links[0].getAttribute("href")).toBe(SOURCE_CODE_URL);
     expect(links[0].getAttribute("target")).toBe("_blank");
     expect(links[0].getAttribute("rel")).toContain("noopener");
+  });
+
+  it("with the default footer, <main> leaves the footer bar's height of the first screen free", () => {
+    renderShell(null);
+    // The browser check proves the result (the link on the first screen at 1280x800 and 375x667); this pins the wiring.
+    expect(document.querySelector("main")?.style.minHeight).toBe(
+      `calc(100dvh - ${SOURCE_CODE_FOOTER_HEIGHT}px)`,
+    );
+  });
+
+  it("a page passing its own footer (the landing) keeps the stock <main> min-height", () => {
+    renderShell();
+    expect(document.querySelector("main")?.style.minHeight).toBe("");
   });
 
   it("a footer passed in replaces the default, so the offer is never doubled", () => {
