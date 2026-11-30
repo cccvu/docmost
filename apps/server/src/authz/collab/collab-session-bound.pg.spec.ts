@@ -129,8 +129,9 @@ d('the collab connect re-checks the collab token session on real Postgres (#537)
 
   it('a collab token from a live session connects', async () => {
     const alice = await newUser('alice@pg537');
-    const { collab } = await signIn(alice);
-    await expect(connect(collab)).resolves.toEqual({ user: expect.objectContaining({ id: alice.id }) });
+    const { sessionId, collab } = await signIn(alice);
+    // #751: the context carries the session the token names, so the live-access sweep can re-check it
+    await expect(connect(collab)).resolves.toEqual({ user: expect.objectContaining({ id: alice.id }), sessionId });
   });
 
   it("after sign-out (the session revoked) it is refused, while the user's other session still connects", async () => {
@@ -143,7 +144,10 @@ d('the collab connect re-checks the collab token session on real Postgres (#537)
 
     // #755: a session no longer live is the quiet `{ reason }` refusal (logged `auth_refused` `session_not_live`)
     await expect(connect(first.collab)).rejects.toEqual({ reason: COLLAB_INVALID_TOKEN_REASON });
-    await expect(connect(second.collab)).resolves.toEqual({ user: expect.objectContaining({ id: bob.id }) });
+    await expect(connect(second.collab)).resolves.toEqual({
+      user: expect.objectContaining({ id: bob.id }),
+      sessionId: second.sessionId,
+    });
   });
 
   it('a session past expires_at is refused', async () => {
