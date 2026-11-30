@@ -7,6 +7,10 @@ import { useWorkspacePublicDataQuery } from "@/features/workspace/queries/worksp
 import { getAppName } from "@/lib/config.ts";
 import { Brand } from "@/features/brand/brand-logo.tsx";
 import { PublicAuthButtons } from "./public-auth-buttons.tsx";
+import {
+  SOURCE_CODE_FOOTER_HEIGHT,
+  SourceCodeFooter,
+} from "./source-code-link.tsx";
 import { HEADER_HEIGHT } from "@/features/layout/layout-tokens.ts";
 import { AnnouncementBanner } from "@/features/announcements/announcement-banner.tsx";
 import {
@@ -15,7 +19,7 @@ import {
 } from "@/features/announcements/use-announcement.ts";
 
 /**
- * A lightweight, header-only app shell for the anonymous public surface (front page + request-access).
+ * A lightweight, header-only app shell for the anonymous public surface (front page, sign-in, request-access).
  * Kept separate from ShareShell (which carries share-specific tree/TOC machinery). Brand is pulled
  * from the `@Public` workspace data, falling back to the app name so the header never flashes empty.
  */
@@ -25,14 +29,17 @@ export function PublicShell({
 }: {
   children: ReactNode;
   // Rendered as a SIBLING of <AppShell.Main> (outside <main>) so a <footer> here is exposed as a
-  // `contentinfo` landmark rather than a generic element nested in main (#29). Optional — the
-  // request-access page passes none.
+  // `contentinfo` landmark rather than a generic element nested in main (#29). Optional: with none (the
+  // sign-in, verify and request-access pages) the shell renders the AGPL §13 source offer footer (#973). A
+  // footer passed here replaces it, so it must carry the offer itself (the landing's `PublicFooter` does).
   footer?: ReactNode;
 }) {
   const { data: workspace } = useWorkspacePublicDataQuery();
   const name = workspace?.name || getAppName();
   // wiki-v2 #939: the site announcement strip (the sign-in pages are where a maintenance notice matters most).
   const announcement = useAnnouncement();
+  // wiki-v2 #973: no footer passed means the source offer footer renders in its place.
+  const usesDefaultFooter = footer === undefined || footer === null;
 
   return (
     <>
@@ -69,7 +76,18 @@ export function PublicShell({
           </Group>
         </AppShell.Header>
 
-        <AppShell.Main id={MAIN_CONTENT_ID} tabIndex={-1}>
+        {/* wiki-v2 #973: AppShell.Main is at least one viewport tall, which pushes a footer below the fold. With the
+            default source offer footer, leave its bar's height free so the offer is on the first screen of the short
+            sign-in pages. A page that passes its own footer (the landing) keeps the stock layout. */}
+        <AppShell.Main
+          id={MAIN_CONTENT_ID}
+          tabIndex={-1}
+          mih={
+            usesDefaultFooter
+              ? `calc(100dvh - ${SOURCE_CODE_FOOTER_HEIGHT}px)`
+              : undefined
+          }
+        >
           {children}
         </AppShell.Main>
       </AppShell>
@@ -77,8 +95,9 @@ export function PublicShell({
       {/* Rendered OUTSIDE <AppShell> (whose grid places its own sections) and outside <main>, so a
           <footer> passed here is exposed as a page-level `contentinfo` landmark (#29). Mirror
           AppShell.Main's horizontal `padding="md"` gutter (the CSS var isn't in scope out here) so the
-          footer's content column stays aligned with the content above it on narrow viewports (#29 review). */}
-      {footer && <Box px="md">{footer}</Box>}
+          footer's content column stays aligned with the content above it on narrow viewports (#29 review).
+          With no footer passed, the source offer footer stands in (wiki-v2 #973). */}
+      <Box px="md">{usesDefaultFooter ? <SourceCodeFooter /> : footer}</Box>
     </>
   );
 }

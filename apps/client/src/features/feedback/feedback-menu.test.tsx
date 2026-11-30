@@ -24,6 +24,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import TopMenu from "@/components/layouts/global/top-menu";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom.ts";
+import { SOURCE_CODE_URL } from "@/features/public/source-offer";
 
 const getMock = vi.fn();
 const postMock = vi.fn();
@@ -153,6 +154,31 @@ function openAccountMenu() {
   fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
 }
 
+/**
+ * The open dropdown in order: each divider as "divider" and each item by its visible label (the new-tab hint is
+ * visually hidden). Pins the grouping, so an empty or doubled divider shows.
+ */
+function menuShape(): string[] {
+  const nodes = screen
+    .getByRole("menu")
+    .querySelectorAll<HTMLElement>('[role="menuitem"], .mantine-Menu-divider');
+  return Array.from(nodes).map((n) =>
+    n.getAttribute("role") === "menuitem"
+      ? (n.textContent ?? "").replace(" (opens in a new tab)", "")
+      : "divider",
+  );
+}
+
+/** The last `n` entries of the dropdown, after checking that no two dividers touch anywhere in it. */
+function menuTail(n: number): string[] {
+  const shape = menuShape();
+  shape.forEach((entry, i) => {
+    if (entry === "divider") expect(shape[i + 1], `divider at ${i} is empty`).not.toBe("divider");
+  });
+  expect(shape[0]).not.toBe("divider");
+  return shape.slice(-n);
+}
+
 const feedbackItem = () =>
   screen.queryByRole("menuitem", { name: "Send feedback" });
 
@@ -203,16 +229,18 @@ const keyOf = (call: unknown[]) =>
   (call[2] as { headers: Record<string, string> }).headers["Idempotency-Key"];
 
 describe("avatar menu entry", () => {
-  it("labels the trigger and puts Send feedback in its own group above Logout", async () => {
+  // wiki-v2 #973: Send feedback and Source code share one group above Logout (the order changed on purpose).
+  it("labels the trigger and puts Send feedback, then Source code, in one group above Logout", async () => {
     renderMenu();
     openAccountMenu();
     await waitFor(() => expect(getMock).toHaveBeenCalledWith("/v1/feedback/status"));
-    const items = (await screen.findAllByRole("menuitem")).map(
-      (i) => i.textContent,
-    );
+    await screen.findByRole("menuitem", { name: "Send feedback" });
+    const items = screen.getAllByRole("menuitem").map((i) => i.textContent);
     const at = items.indexOf("Send feedback");
     expect(at).toBeGreaterThan(-1);
-    expect(items[at + 1]).toBe("Logout");
+    expect(items[at + 1]).toBe("Source code (opens in a new tab)");
+    expect(items[at + 2]).toBe("Logout");
+    expect(menuTail(5)).toEqual(["divider", "Send feedback", "Source code", "divider", "Logout"]);
   });
 
   it("does not probe the status before the menu is opened", () => {
@@ -290,6 +318,45 @@ describe("avatar menu entry", () => {
     expect(workspaceGroup()).toEqual({ label: null, settings: null, members: null });
     expect(screen.getByText("ada@example.edu")).toBeTruthy();
   });
+
+  // wiki-v2 #973: the AGPL §13 source offer is in the menu whatever feedback's state, in both modes.
+  it.each([
+    ["remote, feedback on", false, true],
+    ["remote, feedback off", false, false],
+    ["native", true, true],
+  ] as const)("%s: offers Source code at the public fork, in a new tab", async (_, isNative, enabled) => {
+    native = isNative;
+    getMock.mockResolvedValue({ data: { enabled } });
+    renderMenu();
+    openAccountMenu();
+    await screen.findByRole("menuitem", { name: "Logout" });
+    if (!isNative) await waitFor(() => expect(getMock).toHaveBeenCalled());
+    if (!enabled) await waitFor(() => expect(feedbackItem()).toBeNull());
+    const item = screen.getByRole("menuitem", { name: "Source code (opens in a new tab)" });
+    expect(item.tagName).toBe("A");
+    expect(item.getAttribute("href")).toBe(SOURCE_CODE_URL);
+    expect(item.getAttribute("target")).toBe("_blank");
+    expect(item.getAttribute("rel")).toContain("noopener");
+  });
+
+  it.each([
+    ["native", true, true],
+    ["remote, feedback off", false, false],
+  ] as const)(
+    "%s: Source code stands alone in its group, with no empty or doubled divider",
+    async (_, isNative, enabled) => {
+      native = isNative;
+      getMock.mockResolvedValue({ data: { enabled } });
+      renderMenu();
+      openAccountMenu();
+      await screen.findByRole("menuitem", { name: "Logout" });
+      if (!enabled) {
+        await waitFor(() => expect(getMock).toHaveBeenCalled());
+        await waitFor(() => expect(feedbackItem()).toBeNull());
+      }
+      expect(menuTail(5)).toEqual(["Theme", "divider", "Source code", "divider", "Logout"]);
+    },
+  );
 
   it("is hidden in native (standalone) mode and never calls the platform", async () => {
     native = true;

@@ -38,6 +38,7 @@ import { useFeedbackEntry } from "@/features/feedback/use-feedback-entry";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
 import { FeedbackMenuItem } from "@/features/feedback/feedback-menu-item";
 import { FeedbackModal } from "@/features/feedback/feedback-modal";
+import { SourceCodeMenuItem } from "@/features/public/components/source-code-link.tsx";
 import useUserRole from "@/hooks/use-user-role.tsx";
 
 export default function TopMenu() {
@@ -222,7 +223,10 @@ export default function TopMenu() {
           </Menu.Sub.Dropdown>
         </Menu.Sub>
 
+        {/* CCC (wiki-v2 #973): one group for Send feedback and the AGPL §13 "Source code" offer. */}
+        <Menu.Divider />
         <FeedbackMenuItem entry={feedback} />
+        <SourceCodeMenuItem />
 
         <Menu.Divider />
 

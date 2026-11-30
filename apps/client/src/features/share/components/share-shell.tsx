@@ -51,6 +51,10 @@ import ShareBranding from '@/features/share/components/share-branding.tsx';
 import { MAIN_CONTENT_ID, SkipToMain } from "@/components/ui/skip-to-main.tsx";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom.ts";
 import { PublicAuthButtons } from "@/features/public/components/public-auth-buttons.tsx";
+import {
+  SourceCodeFooter,
+  SourceOfferScope,
+} from "@/features/public/components/source-code-link.tsx";
 import { AnnouncementBanner } from "@/features/announcements/announcement-banner.tsx";
 import {
   shellHeaderHeight,
@@ -58,6 +62,13 @@ import {
 } from "@/features/announcements/use-announcement.ts";
 
 const MemoizedSharedTree = React.memo(SharedTree);
+
+// CCC (wiki-v2 #973): AppShell.Main's content box on the first screen (its `min-height: 100dvh` less the header
+// offset and the top and bottom `padding`).
+const SHARE_CONTENT_MIN_HEIGHT =
+  "calc(100dvh - var(--app-shell-header-offset, 0rem) - 2 * var(--app-shell-padding))";
+// CCC (wiki-v2 #973): room below the source offer for the fixed `ShareBranding` pill (bottom: 20, about 34 tall).
+const SHARE_BRANDING_CLEARANCE = 64;
 
 export default function ShareShell({
   children,
@@ -226,7 +237,14 @@ export default function ShareShell({
       )}
 
       <AppShell.Main id={MAIN_CONTENT_ID} tabIndex={-1}>
-        {children}
+        {/* CCC (wiki-v2 #973): the AGPL §13 source offer, for every reader and never gated on `data`. The scope
+            keeps a nested Error404 from adding a second link. The content box is at least one first screen tall, so
+            the footer starts below the fold and does not jump when the page arrives (no layout shift). The footer
+            stays inside <main>: a sibling of AppShell.Main would land in AppShell's grid beside the navbar and aside. */}
+        <Box mih={SHARE_CONTENT_MIN_HEIGHT}>
+          <SourceOfferScope>{children}</SourceOfferScope>
+        </Box>
+        <SourceCodeFooter pb={SHARE_BRANDING_CLEARANCE} />
 
         {data && shareId && !(data.features?.length > 0) && <ShareBranding />}
       </AppShell.Main>
