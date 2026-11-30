@@ -40,11 +40,11 @@ function fakeProvider() {
 }
 
 /** Open `name` with the real y-indexeddb, run `use`, then close it as an unmounting editor does. */
-async function withCopy(name: string, use: (doc: Y.Doc, local: IndexeddbPersistence) => Promise<void> | void) {
+async function withCopy(name: string, body: (doc: Y.Doc, local: IndexeddbPersistence) => Promise<void> | void) {
   const doc = new Y.Doc();
   const local = new IndexeddbPersistence(name, doc);
   await local.whenSynced;
-  await use(doc, local);
+  await body(doc, local);
   await local.destroy();
 }
 

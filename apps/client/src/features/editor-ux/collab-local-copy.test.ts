@@ -384,7 +384,7 @@ describe("sweepCollabCopiesAtBoot (#867)", () => {
   });
 
   it("C1: a legacy copy that appears later (a rollback's bundle wrote it) gets its own grace", async () => {
-    let now = 1_000_000_000_000;
+    const now = 1_000_000_000_000;
     const storage = memoryStorage({ [COLLAB_LEGACY_SEEN_STORAGE_KEY]: JSON.stringify({ "page.old": now - 2 * LEGACY_COPY_DELETE_GRACE_MS }) });
     const idb = fakeCopyIdb({ "page.new": { marker: 0 } }); // page.old is gone; page.new is new
     await sweepCollabCopiesAtBoot("u1", { idb, storage, now: () => now }).done;
