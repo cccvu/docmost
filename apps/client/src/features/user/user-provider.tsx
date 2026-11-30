@@ -18,6 +18,7 @@ import { useIdentityReconcile } from "@/features/identity-reconcile/use-identity
 import { useSocketAuthProbe } from "@/features/websocket/use-socket-auth-probe";
 import { loginHrefWithReturn } from "@/lib/app-route.ts";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode.ts";
+import { useCollabCopyBootSweep } from "@/features/editor-ux/collab-local-copy"; // CCC (wiki-v2 #867)
 
 export function UserProvider({ children }: React.PropsWithChildren) {
   const [currentUser, setCurrentUser] = useAtom(currentUserAtom);
@@ -59,6 +60,7 @@ export function UserProvider({ children }: React.PropsWithChildren) {
   useNotificationSocket();
   useSocketAuthProbe(); // wiki-v2 #830
   useIdentityReconcile(data?.user?.id); // wiki-v2 #761
+  const swept = useCollabCopyBootSweep(data?.user?.id); // CCC (wiki-v2 #867): before any editor mounts
 
   useEffect(() => {
     if (data && data.user && data.workspace) {
@@ -120,7 +122,8 @@ export function UserProvider({ children }: React.PropsWithChildren) {
   // starts null when nothing is stored (fresh profile, after sign-out) or holds a previous session's copy.
   // Children read `userAtom` as non-null and seed local state from it once, so render them only once it
   // holds the user THIS load stored. Clearing the atom later (sign-out) unmounts them again.
-  if (!stored || !currentUser) {
+  // CCC (wiki-v2 #867): and only after the collab-copy boot sweep for this load's user (bounded).
+  if (!stored || !currentUser || !swept) {
     return <></>;
   }
 

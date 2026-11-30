@@ -13,8 +13,8 @@ import type { CollabAccessController } from "./collab-access-controller";
  * before it answers anything, because two lineages merged would duplicate the page's content. So the editor:
  *   - remembers each page's epoch in localStorage (every access in try/catch; an in-memory value wins over it, so a
  *     browser without storage still switches once per page view instead of looping);
- *   - keeps one IndexedDB copy per epoch: `page.<id>` at epoch 0 (every copy from before #827 stays valid), else
- *     `page.<id>.e<N>`. The Hocuspocus document name stays `page.<id>`;
+ *   - keeps one IndexedDB copy per epoch and per signed-in user (#867): `page.<id>.u<userId>` at epoch 0, else
+ *     `page.<id>.e<N>.u<userId>`. The Hocuspocus document name stays `page.<id>`;
  *   - claims its epoch on the socket (`?cccEpoch=N`; the server reads absent as 0);
  *   - marks a copy dirty in y-indexeddb's own store (`ccc-unsynced`) from a local edit until the server acknowledged
  *     every frame (the provider's unsynced count reached 0). A clean copy switches to the new epoch with a toast, and
@@ -74,18 +74,71 @@ export function writeCollabEpoch(
   }
 }
 
-/** The IndexedDB name of this page's local copy at `epoch` (epoch 0 keeps the pre-#827 name). */
-export function collabLocalCopyName(pageId: string, epoch: number): string {
-  return epoch === 0 ? `page.${pageId}` : `page.${pageId}.e${epoch}`;
+/**
+ * cccvu/wiki-v2#867 — a local copy belongs to the user whose editor wrote it, and only that user's editor ever opens
+ * it, so the next user of a shared browser can never replay (or see) the previous user's copy, whether or not it was
+ * deleted at sign-out. A name without the owner segment (`page.<id>`, `page.<id>.e<N>`, written before #867) has no
+ * recorded owner and is quarantined: never opened, deleted at boot when clean, kept when dirty or unreadable
+ * (collab-local-copy.ts). Ids are UUIDs; any id this scheme cannot carry unambiguously is refused.
+ */
+const NAME_SEGMENT = /^[A-Za-z0-9_-]+$/;
+const COPY_NAME =
+  /^page\.([A-Za-z0-9_-]+)(?:\.e([1-9][0-9]{0,14}))?(?:\.u([A-Za-z0-9_-]+))?$/;
+
+/** A local copy's name, parsed. `owner` is null for a legacy (pre-#867) copy, which no editor may open. */
+export interface CollabLocalCopyNameParts {
+  pageId: string;
+  epoch: number;
+  owner: string | null;
 }
 
-/** Whether `name` is one of this page's local copies, of any epoch. */
-export function isCollabLocalCopyOf(pageId: string, name: string): boolean {
-  const base = `page.${pageId}`;
-  if (name === base) return true;
+/**
+ * The IndexedDB name of `userId`'s local copy of this page at `epoch`. Throws on an id the name cannot carry (an
+ * empty or missing user id among them): the editor never opens an unowned copy.
+ */
+export function collabLocalCopyName(
+  pageId: string,
+  epoch: number,
+  userId: string,
+): string {
+  if (
+    typeof pageId !== "string" ||
+    typeof userId !== "string" ||
+    !NAME_SEGMENT.test(pageId) ||
+    !NAME_SEGMENT.test(userId) ||
+    !Number.isSafeInteger(epoch) ||
+    epoch < 0
+  ) {
+    throw new Error("collab local copy needs a page, an epoch and an owner");
+  }
+  return `page.${pageId}${epoch === 0 ? "" : `.e${epoch}`}.u${userId}`;
+}
+
+/** Parse a database name as a local copy (owned or legacy); null when it is not one. */
+export function parseCollabLocalCopyName(
+  name: string,
+): CollabLocalCopyNameParts | null {
+  const match = typeof name === "string" ? COPY_NAME.exec(name) : null;
+  if (!match) return null;
+  return {
+    pageId: match[1],
+    epoch: match[2] === undefined ? 0 : Number(match[2]),
+    owner: match[3] ?? null,
+  };
+}
+
+/** Whether `name` is one of `userId`'s copies of this page, of any epoch. A legacy (unowned) copy never is. */
+export function isCollabLocalCopyOf(
+  pageId: string,
+  userId: string,
+  name: string,
+): boolean {
+  const parts = parseCollabLocalCopyName(name);
   return (
-    name.startsWith(`${base}.e`) &&
-    COLLAB_EPOCH_PATTERN.test(name.slice(base.length + 2))
+    parts !== null &&
+    parts.owner !== null &&
+    parts.pageId === pageId &&
+    parts.owner === userId
   );
 }
 
@@ -101,17 +154,19 @@ export function withCollabEpoch(url: string, epoch: number): string {
 }
 
 /**
- * Delete this page's local copies of every epoch but `keepEpoch`, best-effort: the names `indexedDB.databases()`
- * lists (where it exists), plus `known`. Never awaits a delete: one another tab holds open completes when it closes.
+ * Delete `userId`'s local copies of this page of every epoch but `keepEpoch`, best-effort: the names
+ * `indexedDB.databases()` lists (where it exists), plus `known`. Never another user's copy or a legacy one (#867).
+ * Never awaits a delete: one another tab holds open completes when it closes.
  */
 export async function deleteStaleCollabCopies(
   pageId: string,
+  userId: string,
   keepEpoch: number,
   known: readonly string[] = [],
   idb: Pick<IDBFactory, "deleteDatabase"> &
     Partial<Pick<IDBFactory, "databases">> = indexedDB,
 ): Promise<void> {
-  const keep = collabLocalCopyName(pageId, keepEpoch);
+  const keep = collabLocalCopyName(pageId, keepEpoch, userId);
   const names = new Set(known);
   try {
     for (const { name } of (await idb.databases?.()) ?? []) {
@@ -121,7 +176,7 @@ export async function deleteStaleCollabCopies(
     // no listing: delete the known names only
   }
   for (const name of names) {
-    if (name === keep || !isCollabLocalCopyOf(pageId, name)) continue;
+    if (name === keep || !isCollabLocalCopyOf(pageId, userId, name)) continue;
     try {
       idb.deleteDatabase(name);
     } catch {
@@ -166,7 +221,7 @@ export interface CollabCopyTracker {
 export const COPY_REPLAY_WAIT_MS = 2_000;
 
 /** True when `p` resolves within `ms`; false when it rejects or is still pending then. */
-function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+export function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(false), ms);
     p.then(
@@ -246,6 +301,7 @@ export function useCollabEpoch(
   access: CollabAccessState,
   controllerRef: { readonly current: Pick<CollabAccessController, "state" | "isCopyDirty"> | null },
   beforeSwitch: () => void,
+  userId: string, // #867: the copies a switch deletes are this user's only
 ): CollabEpochControl {
   const { t } = useTranslation();
   const [current, setCurrent] = useState(() => ({
@@ -269,11 +325,15 @@ export function useCollabEpoch(
       setCompactedTo(null);
       beforeSwitchRef.current();
       setCurrent({ pageId, epoch: next });
-      void deleteStaleCollabCopies(pageId, next, [
-        collabLocalCopyName(pageId, from),
-      ]).catch(() => undefined);
+      void Promise.resolve()
+        .then(() =>
+          deleteStaleCollabCopies(pageId, userId, next, [
+            collabLocalCopyName(pageId, from, userId),
+          ]),
+        )
+        .catch(() => undefined);
     },
-    [pageId],
+    [pageId, userId],
   );
 
   // Once per refusal: keyed on the refusal's epoch alone (a switch changes `epoch`, not this, so it never re-runs it).

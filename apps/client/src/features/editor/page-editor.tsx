@@ -151,13 +151,13 @@ export default function PageEditor({
     useState<CollabAccessState>(initialCollabAccess);
   const collabAccessRef = useRef<CollabAccessController | null>(null);
   // CCC (#827): the page's lineage epoch; a switch rebuilds the providers (features/editor-ux/collab-epoch)
-  const collabEpoch = useCollabEpoch(pageId, collabAccess, collabAccessRef, () => setProvidersReady(false));
+  const collabEpoch = useCollabEpoch(pageId, collabAccess, collabAccessRef, () => setProvidersReady(false), currentUser?.user.id); // CCC (wiki-v2 #867)
 
   useEffect(() => {
     if (!providersRef.current) {
       const documentName = `page.${pageId}`;
       const ydoc = new Y.Doc();
-      const local = new IndexeddbPersistence(collabLocalCopyName(pageId, collabEpoch.epoch), ydoc); // CCC (#827)
+      const local = new IndexeddbPersistence(collabLocalCopyName(pageId, collabEpoch.epoch, currentUser?.user.id), ydoc); // CCC (#827, wiki-v2 #867: owner-scoped)
       const socket = new HocuspocusProviderWebsocket({
         url: withCollabEpoch(collaborationURL, collabEpoch.epoch), // CCC (#827)
       });

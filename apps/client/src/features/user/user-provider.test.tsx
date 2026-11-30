@@ -72,6 +72,8 @@ vi.mock("@/components/ui/error-404.tsx", () => ({
 }));
 
 import { UserProvider } from "./user-provider";
+import { fakeCopyIdb } from "@/features/editor-ux/collab-local-copy.testkit";
+import { BOOT_SWEEP_WAIT_MS, COLLAB_PURGE_STORAGE_KEY } from "@/features/editor-ux/collab-local-copy";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom";
 import PageWidthPref from "./components/page-width-pref";
 import NotificationPref from "./components/notification-pref";
@@ -312,5 +314,50 @@ describe("UserProvider (#917)", () => {
     renderPreferences();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(screen.queryAllByRole("switch")).toHaveLength(0);
+  });
+});
+
+// CCC (wiki-v2 #867): before any child (any editor) mounts, the boot sweep for THIS load's user deletes the clean
+// collab copies that are not that user's and retries pending sign-out deletes. Bounded: it never holds the tree back.
+describe("UserProvider: the collab-copy boot sweep (#867)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    window.localStorage.removeItem(COLLAB_PURGE_STORAGE_KEY);
+  });
+
+  it("children mount only after the sweep for this load's /users/me user, which kept that user's copies", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const idb = fakeCopyIdb({
+      "page.a.uu1": { marker: 0 }, // this load's user (u1): kept
+      "page.a.uu-stale": { marker: 0 }, // the stale stored user's: deleted
+      "page.b.uu-stale": { marker: 1 }, // the stale user's unsaved copy: kept, never opened by u1's editor
+    });
+    const databases = idb.databases!;
+    idb.databases = async () => {
+      await gate;
+      return databases();
+    };
+    vi.stubGlobal("indexedDB", idb);
+    const store = createStore();
+    store.set(currentUserAtom, { user: { id: "u-stale" }, workspace: { id: "w1" } } as never);
+    renderPreferences(store);
+    await act(async () => {});
+    expect(store.get(currentUserAtom)?.user.id).toBe("u1"); // stored ...
+    expect(screen.queryAllByRole("switch")).toHaveLength(0); // ... but nothing mounts before the sweep
+    release();
+    await screen.findByRole("switch", { name: "Toggle full page width" });
+    expect([...idb.dbs.keys()].sort()).toEqual(["page.a.uu1", "page.b.uu-stale"]);
+  });
+
+  it("a sweep that never finishes holds the children back for BOOT_SWEEP_WAIT_MS at most", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("indexedDB", fakeCopyIdb({}, { listing: "hang" }));
+    renderPreferences();
+    await act(() => vi.advanceTimersByTimeAsync(BOOT_SWEEP_WAIT_MS - 1));
+    expect(screen.queryAllByRole("switch")).toHaveLength(0);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.queryAllByRole("switch").length).toBeGreaterThan(0);
   });
 });
