@@ -49,6 +49,17 @@ function makePair() {
   return { a, b, ea: makeEditor(a), eb: makeEditor(b) };
 }
 
+/** A position inside the first text node that contains `text`. */
+function textPos(editor: Editor, text: string): number {
+  let found = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (found < 0 && node.isText && node.text!.includes(text)) found = pos + 1;
+    return found < 0;
+  });
+  if (found < 0) throw new Error(`no text node contains ${text}`);
+  return found;
+}
+
 const roots = (doc: Y.Doc) => Array.from(doc.share.keys()).sort();
 
 /** Moves the top-level block at `from` to sit before the top-level block at `to` in one transaction (a drag-move). */
@@ -74,17 +85,37 @@ describe("the editor's Yjs binding writes only the `default` root (#968, ADR 003
       "<h2>Title</h2><p>first paragraph</p><ul><li><p>one</p></li><li><p>two</p></li></ul><blockquote><p>quote</p></blockquote>",
     );
     // A split: the caret in the middle of "first paragraph", then Enter.
-    ea.chain().setTextSelection(14).splitBlock().insertContent("split ").run();
+    expect(
+      ea
+        .chain()
+        .setTextSelection(14)
+        .splitBlock()
+        .insertContent("split ")
+        .run(),
+    ).toBe(true);
     // Structural edits on the other peer: indent a list item, turn a paragraph into a heading, add a code block.
-    eb.chain()
-      .setTextSelection(eb.state.doc.content.size - 8)
-      .sinkListItem("listItem")
-      .run();
-    eb.chain().setTextSelection(3).setNode("heading", { level: 3 }).run();
-    eb.chain()
-      .focus("end")
-      .insertContent("<pre><code>x = 1</code></pre>")
-      .run();
+    // Each command must apply, or the step would be silently skipped.
+    expect(
+      eb
+        .chain()
+        .setTextSelection(textPos(eb, "two"))
+        .sinkListItem("listItem")
+        .run(),
+    ).toBe(true);
+    expect(
+      eb
+        .chain()
+        .setTextSelection(textPos(eb, "first"))
+        .setNode("heading", { level: 3 })
+        .run(),
+    ).toBe(true);
+    expect(
+      eb
+        .chain()
+        .focus("end")
+        .insertContent("<pre><code>x = 1</code></pre>")
+        .run(),
+    ).toBe(true);
     // A block reorder on each peer.
     moveBlock(ea, 0, 3);
     moveBlock(eb, eb.state.doc.childCount - 1, 0);
@@ -99,6 +130,16 @@ describe("the editor's Yjs binding writes only the `default` root (#968, ADR 003
     // Not vacuous: the edits reached the shared document and both peers converged on it.
     expect(ea.getJSON()).toEqual(eb.getJSON());
     expect(ea.getText()).toContain("split");
+    expect(ea.state.doc.toJSON().content).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "heading",
+          attrs: expect.objectContaining({ level: 3 }),
+        }),
+        expect.objectContaining({ type: "codeBlock" }),
+      ]),
+    );
+    expect(JSON.stringify(ea.getJSON())).toMatch(/"bulletList".*"bulletList"/); // the nested list from the indent
     expect(ea.state.doc.childCount).toBeGreaterThan(3);
 
     expect(roots(a)).toEqual(["default"]);

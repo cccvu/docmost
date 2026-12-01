@@ -1,4 +1,9 @@
-import { NodeViewContent, NodeViewProps, NodeViewWrapper, useEditorState } from "@tiptap/react";
+import {
+  NodeViewContent,
+  NodeViewProps,
+  NodeViewWrapper,
+  useEditorState,
+} from "@tiptap/react";
 import { ActionIcon, Group, Select, Tooltip } from "@mantine/core";
 import { CopyButton } from "@/components/common/copy-button";
 import { useEffect, useState } from "react";
