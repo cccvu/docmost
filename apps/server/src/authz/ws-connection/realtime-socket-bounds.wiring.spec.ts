@@ -4,6 +4,7 @@ import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import { Test } from '@nestjs/testing';
 import { connect, type Socket as NetSocket } from 'node:net';
+import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { WebSocket } from 'ws';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
 import { UserRepo } from '@docmost/db/repos/user/user.repo';
@@ -86,10 +87,11 @@ async function boot(withBounds: boolean) {
   return { app, port, io, engineSockets };
 }
 
-const clients: Array<NetSocket | WebSocket> = [];
+const clients: Array<NetSocket | WebSocket | ClientSocket> = [];
 
-const closeClient = (c: NetSocket | WebSocket): void => {
+const closeClient = (c: NetSocket | WebSocket | ClientSocket): void => {
   if (c instanceof WebSocket) c.terminate();
+  else if ('io' in c) c.disconnect(); // a socket.io-client Socket
   else c.destroy();
 };
 function rawUpgrade(port: number, cookieHeader?: string) {
@@ -123,7 +125,7 @@ describe('#830 the /socket.io bounds in a real Nest boot (main.ts order)', () =>
   it('after listen, engine.io serves upgrades from RealtimeWsServer with the gateway-spread connectTimeout', () => {
     const wss = (rig.io.engine as any).ws;
     expect(wss).toBeInstanceOf(RealtimeWsServer);
-    expect(wss.options).toMatchObject({ autoPong: false, maxFragments: 1024, maxBufferedChunks: 65_536, perMessageDeflate: false, maxPayload: 1e6 });
+    expect(wss.options).toMatchObject({ autoPong: false, maxFragments: 1024, maxBufferedChunks: 10_000, perMessageDeflate: false, maxPayload: 1e6 });
     expect(rig.io.connectTimeout()).toBe(10_000);
   });
 
@@ -205,6 +207,36 @@ describe('#830 the /socket.io bounds in a real Nest boot (main.ts order)', () =>
     await until(() => messages.some((m) => m.startsWith('40{"sid"')), 2000, 'the CONNECT ack');
     ws.terminate();
     await until(() => rig.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
+  });
+
+  it('#996 a real socket.io client: a 900,000-character event (close to maxPayload) is received and acked, and the socket stays connected', async () => {
+    const received: number[] = [];
+    const onConnection = (s: { on: (e: string, fn: (d: string, ack: (n: number) => void) => void) => void }) =>
+      s.on('x', (d, ack) => {
+        received.push(d.length);
+        ack(d.length);
+      });
+    rig.io.on('connection', onConnection);
+    try {
+      const client = ioClient(`http://127.0.0.1:${rig.port}`, {
+        transports: ['websocket'],
+        extraHeaders: { cookie: COOKIE },
+        reconnection: false,
+      });
+      clients.push(client);
+      await new Promise<void>((resolve, reject) => {
+        client.once('connect', () => resolve());
+        client.once('connect_error', reject);
+      });
+      await expect(client.timeout(5000).emitWithAck('x', 'a'.repeat(900_000))).resolves.toBe(900_000);
+      expect(received).toEqual([900_000]);
+      expect(client.connected).toBe(true);
+      expect(rig.io.engine.clientsCount).toBe(1);
+      client.disconnect();
+      await until(() => rig.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
+    } finally {
+      rig.io.off('connection', onConnection);
+    }
   });
 
   it('a ping flood from a client that never reads gets one pong in flight', async () => {

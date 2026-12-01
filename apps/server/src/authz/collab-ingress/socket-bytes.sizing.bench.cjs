@@ -20,6 +20,7 @@ const pausedClient = (port) => new Promise((resolve) => {
   const s = net.connect(port, '127.0.0.1', () => {
     s.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
   });
+  s.on('error', () => {}); // the bench tears the socket down itself; a reset must not crash the run
   s.once('data', () => {
     s.pause();
     resolve(s);
@@ -54,7 +55,9 @@ async function outbound(shared, size) {
   return out;
 }
 async function pongs(autoPong) {
-  const s = await open({ autoPong });
+  // ws >= 8.23 terminates a socket at 60 pending auto-pongs (maxPendingAutoPongs); 0 lifts that cap so this still
+  // measures the heap per queued pong (older ws ignores the option)
+  const s = await open(autoPong ? { autoPong, maxPendingAutoPongs: 0 } : { autoPong });
   await backUp(s.ws);
   let pings = 0;
   s.ws.on('ping', () => pings++);
@@ -63,7 +66,11 @@ async function pongs(autoPong) {
   const m0 = mem();
   const b0 = s.ws.bufferedAmount;
   for (let i = 0; i < N / 1000; i++) s.client.write(batch);
-  while (pings < N) await sleep(10);
+  const deadline = performance.now() + 60000;
+  while (pings < N) {
+    if (performance.now() > deadline) throw new Error(`pongs(${autoPong}): only ${pings} of ${N} pings arrived in 60 s`);
+    await sleep(10);
+  }
   const m1 = mem();
   const out = { kind: autoPong ? 'pong_auto' : 'pong_off', bufferedPerPing: +((s.ws.bufferedAmount - b0) / N).toFixed(2), heapPerPing: per(m0, m1, 'heapUsed', N), arrayBuffersPerPing: per(m0, m1, 'arrayBuffers', N) };
   s.done();

@@ -13,7 +13,7 @@ import * as ts from 'typescript';
  *   `readDocmostAuthCookie`, and verifies it with `verifyJwt(…, JwtType.ACCESS)`; the verifier does the same three calls;
  * - both import `cookie` with the same specifier and form (cookie 0.7 and 1.x disagree on quoted values);
  * - the gateway's `@WebSocketGateway({...})` spreads REALTIME_GATEWAY_OPTIONS, imported from realtime-socket-bounds
- *   (seam §161), so the transport bounds reach engine.io at construction;
+ *   (seam §161), so the transport bounds reach engine.io at construction, and sets `transports: ['websocket']` (#996);
  * - AuthzModule imports RealtimeSocketBoundsModule, which installs the gate.
  */
 const SRC = join(__dirname, '..', '..');
@@ -97,6 +97,20 @@ describe('#830 the upgrade gate authenticates exactly as the gateway does', () =
     expect(imports(gw).find((i) => i.names.includes('REALTIME_GATEWAY_OPTIONS'))?.spec).toBe(
       '../authz/ws-connection/realtime-socket-bounds',
     );
+  });
+
+  it("#996 the gateway's @WebSocketGateway options set transports: ['websocket'] (no engine.io polling)", () => {
+    // This is what keeps engine.io's polling transport, and GHSA-c8pq-854x-25q2's request-body path, unreachable on
+    // /socket.io: engine.io refuses a transport the server does not list. REALTIME_GATEWAY_OPTIONS sets no transports,
+    // so the gateway's own literal is the value engine.io gets.
+    const decorator = find(gw, ts.isDecorator).find(
+      (d) => ts.isCallExpression(d.expression) && d.expression.expression.getText(gw) === 'WebSocketGateway',
+    );
+    const [arg] = (decorator!.expression as ts.CallExpression).arguments as ts.NodeArray<ts.ObjectLiteralExpression>;
+    const transports = arg.properties.filter(
+      (p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText(gw) === 'transports',
+    );
+    expect(transports.map((p) => p.initializer.getText(gw))).toEqual(["['websocket']"]);
   });
 
   it('AuthzModule imports RealtimeSocketBoundsModule (read from its @Module decorator)', () => {
