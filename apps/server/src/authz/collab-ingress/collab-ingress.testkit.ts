@@ -2,7 +2,7 @@
  * CCC authorization integration — NOT upstream Docmost code (#781, ADR 0036).
  *
  * Shared helpers for the collab-ingress specs: Hocuspocus 4.7.1 wire frames, a remote Yjs client, a peer that renders
- * with the editor's own binding (@tiptap/y-tiptap 3.0.5, the library every browser runs), and a fixture holding every
+ * with the editor's own binding (@tiptap/y-tiptap 3.3.1, the library every browser runs), and a fixture holding every
  * node and mark of the server schema. NOT a jest suite and not built (`.testkit.ts`, see tsconfig.build.json).
  */
 import { EventEmitter } from 'node:events';
