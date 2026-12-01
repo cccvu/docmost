@@ -44,8 +44,12 @@ async function load() {
         // (which would append on the refresh transaction itself).
         StarterKit.configure({ codeBlock: false, trailingNode: false }),
         TrailingNode,
-        // No React renderer under a plain Editor: the node view falls back to the schema's toDOM.
-        CustomCodeBlock.configure({ view: null, lowlight: store.lowlight }),
+        // No React renderer under a plain Editor, so no node view: the schema's toDOM renders the block. Since
+        // @tiptap/react 3.31 (wiki-v2 #968) ReactNodeViewRenderer answers an empty <span> without EditorContent
+        // instead of deferring to toDOM, so the React node view is dropped here rather than left unrendered.
+        CustomCodeBlock.extend({ addNodeView: () => null }).configure({
+          lowlight: store.lowlight,
+        }),
         loader.CodeHighlightLoader,
       ],
       content,
