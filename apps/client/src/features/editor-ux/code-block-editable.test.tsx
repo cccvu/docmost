@@ -1,23 +1,18 @@
 // #407 follow-up: the code block view (language picker, mermaid source visibility) follows the editor's editable state. Pages open in
 // Read mode and switch with `editor.setEditable()`, which re-renders no ReactNodeView, so a picker that
 // read `editor.isEditable` at render time stayed disabled after switching to Edit until something inside
-// that block changed. Rendered for real: a minimal Tiptap editor (the mainExtensions barrel throws under
-// jsdom) with CustomCodeBlock({ view: CodeBlockView }) inside EditorContent.
+// that block changed. The view reads it through @tiptap/react's useEditorState, which sees setEditable
+// from 3.29 (wiki-v2 #968 retired the fork's own hook). Rendered for real: a minimal Tiptap editor (the
+// mainExtensions barrel throws under jsdom) with CustomCodeBlock({ view: CodeBlockView }) inside EditorContent.
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { useEffect } from "react";
-import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
-import {
-  Editor,
-  EditorContent,
-  useEditor,
-  useEditorState,
-} from "@tiptap/react";
+import { Editor, EditorContent, useEditor } from "@tiptap/react";
 import { StarterKit } from "@tiptap/starter-kit";
 import { CustomCodeBlock } from "@docmost/editor-ext";
 import { lowlight } from "@/features/editor-ux/code-highlight/lowlight";
 import CodeBlockView from "@/features/editor/components/code-block/code-block-view";
-import { useEditorEditable } from "./use-editor-editable";
 
 // The diagram renderer (mermaid) is not under test; only the source <pre>'s visibility is.
 vi.mock("@/features/editor/components/code-block/mermaid-view.tsx", () => ({
@@ -131,32 +126,6 @@ describe("CodeBlockView follows setEditable (#407 follow-up)", () => {
 
     await act(async () => editor.setEditable(true));
     expect((await pre()).hidden).toBe(false);
-    editor.destroy();
-  });
-});
-
-describe("useEditorEditable", () => {
-  it("re-renders on setEditable, where @tiptap/react's useEditorState does not", () => {
-    const editor = new Editor({
-      element: document.createElement("div"),
-      extensions: [StarterKit],
-      editable: false,
-    });
-    const ours = renderHook(() => useEditorEditable(editor));
-    const tiptap = renderHook(() =>
-      useEditorState({ editor, selector: (ctx) => ctx.editor.isEditable }),
-    );
-    expect(ours.result.current).toBe(false);
-
-    act(() => editor.setEditable(true));
-    expect(ours.result.current).toBe(true);
-    // useEditorState subscribes to 'transaction' only; setEditable emits 'update' with no transaction
-    // (@tiptap/core 3.27.1), so the selector is never re-run. Pinned so an upgrade that changes this
-    // is noticed (the hook could then be replaced by useEditorState).
-    expect(tiptap.result.current).toBe(false);
-
-    act(() => editor.setEditable(false));
-    expect(ours.result.current).toBe(false);
     editor.destroy();
   });
 });
