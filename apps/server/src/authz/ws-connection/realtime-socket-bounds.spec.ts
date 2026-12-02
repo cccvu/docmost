@@ -8,6 +8,7 @@ import { COLLAB_WS_SERVER_OPTIONS } from '../collab-ingress/limits';
 import {
   hardenRealtimeServer,
   REALTIME_GATEWAY_OPTIONS,
+  REALTIME_MAX_BUFFERED_CHUNKS,
   realtimeAccessVerifier,
   RealtimeWsServer,
 } from './realtime-socket-bounds';
@@ -15,7 +16,7 @@ import {
 /**
  * CCC spec (#830, ADR 0036) — NOT upstream Docmost code.
  *
- * The /socket.io bounds against a REAL socket.io 4.8.3 server (engine.io 6.6.2, ws 8.21.0) on a node http server, driven
+ * The /socket.io bounds against a REAL socket.io 4.8.3 server (engine.io 6.6.13, ws 8.23.1) on a node http server, driven
  * by raw TCP and ws clients that behave as an attacker would (never read, ping-flood, fragment, re-send CONNECT). Each
  * case runs once on the hardened server (REALTIME_GATEWAY_OPTIONS + hardenRealtimeServer, as the gateway and
  * RealtimeSocketBoundsModule build it) and, where it is meaningful, once on a stock server as a control that reproduces
@@ -50,10 +51,16 @@ async function until(pred: () => boolean, ms = 2000, what = 'condition'): Promis
 /** One masked client frame (mask 0: the payload as is). */
 function frame(opcode: number, payload: Buffer | string, fin = true): Buffer {
   const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
-  const head =
-    data.length < 126
-      ? Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | data.length])
-      : Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | 126, data.length >> 8, data.length & 0xff]);
+  const b0 = (fin ? 0x80 : 0) | opcode;
+  let head: Buffer;
+  if (data.length < 126) head = Buffer.from([b0, 0x80 | data.length]);
+  else if (data.length < 0x10000) head = Buffer.from([b0, 0x80 | 126, data.length >> 8, data.length & 0xff]);
+  else {
+    head = Buffer.alloc(10);
+    head[0] = b0;
+    head[1] = 0x80 | 127;
+    head.writeBigUInt64BE(BigInt(data.length), 2);
+  }
   return Buffer.concat([head, Buffer.alloc(4), data]);
 }
 const text = (s: string) => frame(0x1, s);
@@ -297,14 +304,15 @@ describe('#830 the upgrade gate on a real socket.io server', () => {
 });
 
 describe('#830 ws transport bounds (RealtimeWsServer)', () => {
-  it('engine.io builds its ws server from RealtimeWsServer: one-in-flight pong, collab fragment caps, engine maxPayload', async () => {
+  it('engine.io builds its ws server from RealtimeWsServer: one-in-flight pong, collab fragment cap, engine.io chunk cap and maxPayload', async () => {
     const r = await rig({ hardened: true });
     const wss = (r.io.engine as any).ws as WebSocketServer;
     expect(wss).toBeInstanceOf(RealtimeWsServer);
+    expect(REALTIME_MAX_BUFFERED_CHUNKS).toBe(10_000); // engine.io 6.6.13's own default (#996), not collab's 65,536
     expect(wss.options).toMatchObject({
       autoPong: false,
       maxFragments: COLLAB_WS_SERVER_OPTIONS.maxFragments,
-      maxBufferedChunks: COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks,
+      maxBufferedChunks: REALTIME_MAX_BUFFERED_CHUNKS,
       perMessageDeflate: false,
       maxPayload: 1e6, // engine.io's maxHttpBufferSize, not collab's 8 MiB
       noServer: true,
@@ -314,6 +322,7 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     expect(r.io.connectTimeout()).toBe(10_000);
   });
 
+  const PINGS = 10_000;
   async function pingFlood(hardened: boolean) {
     const r = await rig({ hardened });
     const c = await openedRaw(r);
@@ -324,26 +333,38 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     const backlog = serverWs.bufferedAmount;
     expect(backlog).toBeGreaterThan(0);
     const pong = jest.spyOn(serverWs, 'pong');
-    const PINGS = 10_000;
     let seen = 0;
     serverWs.on('ping', () => seen++);
     const batch = Buffer.concat(Array.from({ length: 500 }, pingFrame));
     for (let i = 0; i < PINGS / 500; i++) c.sock.write(batch);
-    await until(() => seen >= PINGS, 10_000, 'the server to read every ping');
-    return { pongs: pong.mock.calls.length, growth: serverWs.bufferedAmount - backlog };
+    // every ping read, or the engine connection gone (the stock engine's ws terminates the socket, below)
+    await until(() => seen >= PINGS || r.io.engine.clientsCount === 0, 10_000, 'the server to read every ping or close');
+    return { r, serverWs, seen, pongs: pong.mock.calls.length, growth: serverWs.bufferedAmount - backlog };
   }
 
-  it('a non-reading client ping-flooding holds at most one pong in flight', async () => {
-    const { pongs, growth } = await pingFlood(true);
+  it('a non-reading client ping-flooding holds at most one pong in flight, and stays connected', async () => {
+    const { r, serverWs, seen, pongs, growth } = await pingFlood(true);
+    expect(seen).toBe(PINGS);
     expect(pongs).toBe(1);
     expect(growth).toBeLessThanOrEqual(2 + PING_PAYLOAD);
-  });
+    expect(serverWs.readyState).toBe(WebSocket.OPEN);
+    expect(r.io.engine.clientsCount).toBe(1);
+    expect(r.engineSockets[0].readyState).toBe('open');
+  }, 15_000);
 
-  it('control: the stock engine queues one pong per ping', async () => {
-    const { pongs, growth } = await pingFlood(false);
-    expect(pongs).toBe(10_000);
-    expect(growth).toBeGreaterThanOrEqual(10_000 * (2 + PING_PAYLOAD));
-  });
+  // ws 8.23.0 added `maxPendingAutoPongs` (default 60): with autoPong on, a ping that finds 60 automatic pongs not yet
+  // written terminates the socket. So the stock engine no longer queues one pong per ping; it queues 60 and then drops
+  // the connection, a bound that also ends an honest-but-slow client. The hardened server answers the same flood with
+  // one pong and keeps the socket (above), which is what makes that assertion non-vacuous.
+  it("control: the stock engine queues 60 pongs (ws 8.23's maxPendingAutoPongs default), then terminates the connection", async () => {
+    const { r, serverWs, seen, pongs } = await pingFlood(false);
+    expect(pongs).toBe(60);
+    expect(seen).toBeGreaterThan(60); // ws read the 61st ping, the one that terminated
+    expect(seen).toBeLessThan(PINGS);
+    await until(() => serverWs.readyState === WebSocket.CLOSED, 2000, 'the server ws to close');
+    expect(r.io.engine.clientsCount).toBe(0);
+    expect(r.engineSockets[0].readyState).toBe('closed');
+  }, 15_000);
 
   /** A connected client sends one socket.io event `e` whose message is split into `fragments` ws frames. */
   async function sendFragments(hardened: boolean, fragments: number) {
@@ -375,6 +396,82 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     expect(over.closeCode).toBeNull();
     expect(over.received).toEqual(['x'.repeat(MAX - 1)]);
   });
+
+  /**
+   * #996: a connected client sends one socket.io event `e` as ONE text frame of exactly engine.io's maxPayload (1e6 B,
+   * the largest message the ws server takes), cut into TCP writes of `chunk` bytes. Nagle is off and each write is read
+   * by the server (its own TCP socket's 'data', counted after ws's listener) before the next is sent, so ws holds exactly
+   * one buffered chunk per write for the unfinished frame: the quantity `maxBufferedChunks` bounds.
+   */
+  const ENGINE_MAX_PAYLOAD = 1e6;
+  async function sendFrameInWrites(chunk: number) {
+    const received: string[] = [];
+    const r = await rig({ hardened: true, pingInterval: 60_000, onConnection: (s) => s.on('e', (d: string) => received.push(d)) });
+    const c = await openedRaw(r);
+    c.sock.setNoDelay(true);
+    c.sock.write(text('40'));
+    await until(() => c.rx().includes('40{"sid"'), 2000, 'the CONNECT ack');
+    const serverWs = r.engineSockets[0].transport.socket as WebSocket;
+    expect((serverWs as any)._socket).toBe(r.upgradeSockets[0]); // the TCP socket ws reads from
+    const errors: Array<Error & { code?: string }> = [];
+    serverWs.on('error', (e) => errors.push(e));
+    let reads = 0;
+    let readBytes = 0;
+    let waiting: { bytes: number; resolve: () => void } | null = null;
+    let serverClosed = false;
+    const release = (): void => {
+      const w = waiting;
+      waiting = null;
+      w?.resolve();
+    };
+    r.upgradeSockets[0].on('data', (d: Buffer) => {
+      reads++;
+      readBytes += d.length;
+      if (waiting && readBytes >= waiting.bytes) release();
+    });
+    r.upgradeSockets[0].once('close', () => {
+      serverClosed = true; // a refused frame: stop writing instead of waiting for a read that never comes
+      release();
+    });
+    const body = 'x'.repeat(ENGINE_MAX_PAYLOAD - '42["e",""]'.length);
+    const bytes = frame(0x1, `42["e","${body}"]`);
+    expect(bytes.length).toBe(14 + ENGINE_MAX_PAYLOAD); // 64-bit length + mask
+    let writes = 0;
+    for (let at = 0; at < bytes.length && !serverClosed; at += chunk) {
+      const part = bytes.subarray(at, at + chunk);
+      const want = readBytes + part.length;
+      const read = new Promise<void>((resolve) => (waiting = { bytes: want, resolve }));
+      c.sock.write(part);
+      writes++;
+      await read;
+    }
+    await until(() => received.length > 0 || r.io.engine.clientsCount === 0, 2000, 'the server to receive or close');
+    return { r, c, serverWs, errors, received, writes, reads, body };
+  }
+
+  it('the largest message engine.io takes (1e6 B) in 128-byte reads (7,813 held chunks) is received, and the socket stays open', async () => {
+    const { r, serverWs, errors, received, writes, reads, body } = await sendFrameInWrites(128);
+    expect(errors).toEqual([]);
+    expect(received).toEqual([body]);
+    expect(serverWs.readyState).toBe(WebSocket.OPEN);
+    expect(r.io.engine.clientsCount).toBe(1);
+    expect(writes).toBe(7_813);
+    expect(reads).toBe(writes); // one read per write: the held-chunk count is exact
+    expect(writes).toBeLessThan(REALTIME_MAX_BUFFERED_CHUNKS);
+  }, 30_000);
+
+  it('the same frame in 10,001 reads is refused: ws closes 1008 (Too many buffered chunks), nothing delivered', async () => {
+    const { r, c, errors, received, writes, reads } = await sendFrameInWrites(100);
+    expect(writes).toBe(10_001);
+    expect(reads).toBe(writes);
+    expect(received).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ code: 'WS_ERR_TOO_MANY_BUFFERED_PARTS', message: 'Too many buffered chunks' });
+    await c.closed;
+    expect(c.rx()).toContain('\x88\x02\x03\xf0'); // the server's close frame, code 1008
+    await until(() => r.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
+    expect(writes).toBe(REALTIME_MAX_BUFFERED_CHUNKS + 1);
+  }, 30_000);
 });
 
 describe('#830 a failed namespace auth closes the engine connection', () => {

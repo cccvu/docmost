@@ -350,6 +350,6 @@ describe('#810 release', () => {
     expect(COLLAB_SOCKET_TOTAL_BYTES).toBe(128 * MiB);
     expect(COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES).toBe(112 * MiB);
     expect(OVH).toBe(512);
-    expect(CHUNK).toBe(256);
+    expect(CHUNK).toBe(288);
   });
 });

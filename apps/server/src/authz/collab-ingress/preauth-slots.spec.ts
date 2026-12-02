@@ -320,10 +320,10 @@ describe('#790 CollabPreAuthSlots', () => {
     const OVH = COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES;
 
     it('is the same constant the post-auth budget charges, and covers a socket at maxBufferedChunks', () => {
-      expect(OVH).toBe(256);
-      // a partial frame in 1-byte reads: ws holds up to maxBufferedChunks reads of about 232 B of heap each (about 15 MB,
+      expect(OVH).toBe(288);
+      // a partial frame in 1-byte reads: ws holds up to maxBufferedChunks reads of about 233 B of heap each (about 15 MB,
       // socket-bytes.sizing.spec.ts), now charged as more than that, so no slot holds read heap the total does not see
-      expect(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * (1 + OVH)).toBeGreaterThan(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * 232);
+      expect(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * (1 + OVH)).toBeGreaterThan(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * 233);
     });
 
     it('an honest Auth split into tiny reads is never cut by its own cap: the per-socket count stays bytes only', () => {
@@ -357,7 +357,7 @@ describe('#790 CollabPreAuthSlots', () => {
         t.get(trickler)!.emit('data', Buffer.alloc(1));
         reads += 1;
       }
-      // 3 x (2000 + 256) + n x 257 > 100,000 first at n = 363: cut after 363 bytes, far under its own 10,000-byte cap
+      // 3 x (2000 + 288) + n x 289 > 100,000 first at n = 323: cut after 323 bytes, far under its own 10,000-byte cap
       // and under each honest socket's 2000 bytes, so the one cut is the one charged the most, not the one with most bytes
       expect(trickler.terminated).toBe(1);
       expect(reads).toBe(Math.floor((100_000 - 3 * (2000 + OVH)) / (1 + OVH)) + 1);

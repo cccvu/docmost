@@ -19,16 +19,17 @@ export const COLLAB_MAX_PAYLOAD_BYTES = PAGE_MAX_YDOC_BYTES_CEILING;
 
 /**
  * ws server options (Hocuspocus never configures ws). `maxPayload` bounds one inbound message (close 1009 past it);
- * `maxFragments` and `maxBufferedChunks` replace ws's defaults (131k and 1M, about 100 MB of Buffer objects per
- * socket). @types/ws 8.18.1 does not declare the last two; ws 8.21.0 reads both (`websocket-server.js`).
+ * `maxFragments` and `maxBufferedChunks` replace ws's defaults (16,384 and 262,144 since ws 8.21.1: about 60 MB of
+ * heap per socket at 233 B a read). @types/ws 8.18.1 does not declare the last two; ws 8.23.1 reads both
+ * (`websocket-server.js`).
  */
 export const COLLAB_WS_SERVER_OPTIONS: ServerOptions & { maxFragments: number; maxBufferedChunks: number } = {
   maxPayload: COLLAB_MAX_PAYLOAD_BYTES,
   maxFragments: 1024, // a browser sends each message as one frame
   maxBufferedChunks: 65_536, // one maxPayload message in 128-byte TCP reads
   // #810: ws's own pong answers every ping, and a client that pings without reading queues a pong per 6-byte ping
-  // (about 210 B of heap each, invisible to every bound). The bounds answer pings themselves, one pong in flight
-  // (socket-pong.ts).
+  // (about 160 B of heap each on ws 8.23.1, invisible to every bound). The bounds answer pings themselves, one pong in
+  // flight (socket-pong.ts). ws 8.23's own cap (`maxPendingAutoPongs`, 60) would terminate a slow honest client instead.
   autoPong: false,
   // #810: ws's default, pinned: deflate would queue frames in ws's sender (`_bufferedBytes`) behind an async zlib stage
   // with per-socket zlib memory, which the byte accounting (socket-bytes.ts) does not model.
@@ -61,7 +62,7 @@ export const COLLAB_PREAUTH_TOTAL_BYTES = 128 * 1024 * 1024;
 /**
  * Unauthenticated collab sockets per process (preauth-slots.ts): past it the upgrade is refused 503. Together they hold
  * at most COLLAB_PREAUTH_TOTAL_BYTES of received bytes and per-read heap (their pre-auth queues and partial frames are
- * made of those bytes, and ws holds about 232 B of heap per read of a partial frame, charged 256; #810) plus their
+ * made of those bytes, and ws holds about 233 B of heap per read of a partial frame, charged 288; #810) plus their
  * objects (ws, Hocuspocus, timers: budgeted at 64 KiB each), so at most 128 MiB + 512 x 64 KiB = 160 MiB, part native
  * (the bytes) and part V8 heap (the reads, the objects). The task is 4096 MiB and its V8 and Go heap caps sum to
  * 3072 MiB (docmost 1024, its conversion worker 1024, platform 512, SpiceDB 512; ecs.tf, check-infra-config §27), so
@@ -150,22 +151,24 @@ export const COLLAB_OUTBOUND_BUFFER_FACTOR = 1;
 
 /**
  * Heap a frame queued in ws's send buffer costs on top of the bytes `bufferedAmount` counts (#810): ws's two Writable
- * entries, the header and the payload view. Measured with ws 8.21.0 on a loopback socket the client never reads, on
- * node:22-slim (the production base image, Node 22.23.4): 397 B of heap + 8 B of ArrayBuffer for a distinct payload,
- * 310 + 8 B for one shared with other sockets (a broadcast); Node 24.21: 421 and 326 (socket-bytes.sizing.spec.ts).
+ * entries, the header and the payload view. Measured with ws 8.23.1 on a loopback socket the client never reads, on
+ * node:22-trixie-slim (the production base image, Node 22.23.5): 397 B of heap + 8 B of ArrayBuffer for a distinct
+ * payload, 310 + 8 B for one shared with other sockets (a broadcast); Node 24.23: 421 and 326 (socket-bytes.sizing.spec.ts).
  * 512 covers both with a quarter to spare. Without it a 50-byte frame counts as 52, so a socket fed tiny frames could
  * queue 8 MiB / 52 = 161k of them, about 62 MB of heap, and one account's 31 paused readers past the 1 GiB heap.
  */
 export const COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES = 512;
 /**
  * Heap a TCP read costs on top of its bytes while ws holds it as part of a frame it is still assembling (#810): the
- * Buffer object and ws's chunk list entry. Measured the same way (128-byte reads): 230-232 B on node:22-slim, 238-246 B
- * on Node 24.21. Without it, 65,536 reads of 128 B (`maxBufferedChunks`) hold about 15 MB of heap counted as 8 MiB.
+ * Buffer object and ws's chunk list entry. Measured the same way (128-byte reads): 231-233 B on node:22-trixie-slim
+ * (ws 8.21.0 on the same image: 233 B), 244 B on Node 24.23; 288 covers it with 24% to spare (18% on Node 24). It was
+ * 256 until #996, when the image's 233 B left 256 under its 10% margin. Without it, 65,536 reads of 128 B
+ * (`maxBufferedChunks`) hold about 15 MB of heap counted as 8 MiB.
  * Both byte budgets charge it: COLLAB_SOCKET_TOTAL_BYTES once a socket is authenticated (socket-bytes.ts), and
  * COLLAB_PREAUTH_TOTAL_BYTES before (preauth-slots.ts), so an unauthenticated socket sending a partial frame in 1-byte
- * reads is charged 257 B a read, not 1.
+ * reads is charged 289 B a read, not 1.
  */
-export const COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 256;
+export const COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288;
 /**
  * Bytes ALL collab sockets together may hold once counted (socket-bytes.ts, #810): every socket's queued outbound
  * frames (`bufferedAmount` plus COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES a frame, a payload shared by several sockets
