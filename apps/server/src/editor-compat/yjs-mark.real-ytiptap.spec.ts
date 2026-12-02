@@ -1,22 +1,30 @@
 /**
- * #968: the server's inline-comment mark (`setYjsMark`) against the REAL `@tiptap/y-tiptap`, with nothing mocked.
+ * #968, #1000: the server's inline-comment mark (`setYjsMark`) against the REAL `@tiptap/y-tiptap`, with nothing
+ * mocked.
  *
  * Every other spec that reaches `setYjsMark` mocks it, but it calls y-tiptap's `initProseMirrorDoc` and
  * `relativePositionToAbsolutePosition` directly, so a y-tiptap bump can break comment creation with CI green. The
  * selection is made the way the editor makes it (`absolutePositionToRelativePosition` on the client's mapping, sent
  * as JSON), then resolved and marked by the server function.
  *
- * Pinned: a mark on the first character (absolute position 1, the case y-tiptap 3.0.7–3.0.9's resolver handles
- * differently), a mid-paragraph mark, and a mark whose anchor a co-editor's insert has since shifted. Atom nodes
- * before the selection are left out: that offset is the pre-existing issue 1000.
+ * Pinned (#968): a mark on the first character (absolute position 1, the case y-tiptap 3.0.7–3.0.9's resolver
+ * handles differently), a mid-paragraph mark, and a mark whose anchor a co-editor's insert has since shifted.
+ *
+ * Pinned (#1000): ProseMirror leaf nodes (block atoms such as image, inline atoms such as mention, and hardBreak)
+ * occupy ONE position, so the server's position walk must count them as one, not as an open and a close tag. Named
+ * cases put a leaf before, inside and at the edge of the selection, and an oracle sweep marks every `from < to` pair
+ * of one mixed document and compares the commented text with ProseMirror's own `addMark` on the same document.
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import { getSchema } from '@tiptap/core';
+import { Node as PMNode } from '@tiptap/pm/model';
+import { Transform } from '@tiptap/pm/transform';
 import {
   absolutePositionToRelativePosition,
   initProseMirrorDoc,
   prosemirrorJSONToYDoc,
+  yXmlFragmentToProseMirrorRootNode,
 } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 import { tiptapExtensions } from '../collaboration/collaboration.util';
@@ -25,31 +33,74 @@ import { setYjsMark, YjsSelection } from '../collaboration/yjs.util';
 const schema = getSchema(tiptapExtensions);
 const MARK = { commentId: 'c-1', resolved: false };
 
-/** One paragraph per string. */
-const docOf = (...paras: string[]): Y.Doc =>
+type Json = {
+  type: string;
+  attrs?: Record<string, unknown>;
+  content?: Json[];
+  text?: string;
+};
+
+const text = (t: string): Json => ({ type: 'text', text: t });
+const p = (...content: (string | Json)[]): Json => ({
+  type: 'paragraph',
+  content: content.map((c) => (typeof c === 'string' ? text(c) : c)),
+});
+const mention = (label: string): Json => ({
+  type: 'mention',
+  attrs: {
+    id: `m-${label}`,
+    label,
+    entityType: 'user',
+    entityId: `u-${label}`,
+  },
+});
+const hardBreak: Json = { type: 'hardBreak' };
+const image: Json = { type: 'image', attrs: { src: '/files/a.png', alt: 'a' } };
+const codeBlock = (code: string): Json => ({
+  type: 'codeBlock',
+  content: [text(code)],
+});
+
+/** A Y document of these blocks; a string is a one-text paragraph. */
+const docOf = (...blocks: (string | Json)[]): Y.Doc =>
   prosemirrorJSONToYDoc(
     schema,
     {
       type: 'doc',
-      content: paras.map((text) => ({
-        type: 'paragraph',
-        content: [{ type: 'text', text }],
-      })),
+      content: blocks.map((b) => (typeof b === 'string' ? p(b) : b)),
     },
     'default',
   );
 
-/** The selection as the editor sends it: relative positions from its own mapping, serialized as JSON. */
-const selectionOf = (doc: Y.Doc, from: number, to: number): YjsSelection => {
+/** The relative position of an absolute one, as the editor sends it: from its own mapping, serialized as JSON. */
+const relativeOf = (doc: Y.Doc) => {
   const fragment = doc.getXmlFragment('default');
   const { mapping } = initProseMirrorDoc(fragment, schema);
-  const rel = (pos: number) =>
+  return (pos: number) =>
     JSON.parse(
       JSON.stringify(
         absolutePositionToRelativePosition(pos, fragment, mapping),
       ),
     );
+};
+
+const selectionOf = (doc: Y.Doc, from: number, to: number): YjsSelection => {
+  const rel = relativeOf(doc);
   return { anchor: rel(from), head: rel(to) };
+};
+
+/** The absolute position of the first character of `needle`, found in the document's text nodes. */
+const posOf = (doc: Y.Doc, needle: string): number => {
+  let found = -1;
+  initProseMirrorDoc(doc.getXmlFragment('default'), schema).doc.descendants(
+    (n, pos) => {
+      if (found < 0 && n.isText && n.text!.includes(needle))
+        found = pos + n.text!.indexOf(needle);
+      return found < 0;
+    },
+  );
+  if (found < 0) throw new Error(`"${needle}" is not in the document`);
+  return found;
 };
 
 /** Each paragraph's text runs, with the comment id where the mark landed. */
@@ -69,6 +120,44 @@ const runs = (doc: Y.Doc) =>
         ),
     );
 
+/**
+ * Which text carries the comment: one line per textblock, the commented characters wrapped in «», an inline leaf
+ * shown as ◆ (mention) or ⏎ (hardBreak) and a block leaf as [name]. Only text counts: the server marks text alone,
+ * so a mark ProseMirror puts on an inline atom is not shown.
+ */
+const commented = (root: PMNode): string[] => {
+  const lines: string[] = [];
+  root.descendants((n) => {
+    if (n.isLeaf && n.isBlock) lines.push(`[${n.type.name}]`);
+    if (!n.isTextblock) return true;
+    let line = '';
+    let open = false;
+    n.forEach((child) => {
+      const on =
+        child.isText &&
+        child.marks.some(
+          (m) =>
+            m.type.name === 'comment' && m.attrs.commentId === MARK.commentId,
+        );
+      if (on !== open) line += on ? '«' : '»';
+      open = on;
+      line += child.isText
+        ? child.text
+        : child.type.name === 'hardBreak'
+          ? '⏎'
+          : '◆';
+    });
+    lines.push(open ? `${line}»` : line);
+    return false;
+  });
+  return lines;
+};
+
+const commentedY = (doc: Y.Doc) =>
+  commented(
+    yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment('default'), schema),
+  );
+
 const mark = (doc: Y.Doc, selection: YjsSelection) =>
   // Hocuspocus's `Document` is a `Y.Doc`; `setYjsMark` uses it only as one.
   setYjsMark(
@@ -78,6 +167,10 @@ const mark = (doc: Y.Doc, selection: YjsSelection) =>
     'comment',
     MARK,
   );
+
+/** Marks the text from the first character of `start` to the end of `end`. */
+const markText = (doc: Y.Doc, start: string, end: string) =>
+  mark(doc, selectionOf(doc, posOf(doc, start), posOf(doc, end) + end.length));
 
 describe('setYjsMark on the real y-tiptap (#968)', () => {
   it('marks a selection that starts on the first character (absolute position 1)', () => {
@@ -125,5 +218,145 @@ describe('setYjsMark on the real y-tiptap (#968)', () => {
         ['world', 'c-1'],
       ],
     ]);
+  });
+});
+
+describe('setYjsMark counts a ProseMirror leaf node as one position (#1000)', () => {
+  it('marks the selected text after a block atom (image)', () => {
+    const doc = docOf('Before', image, 'Hello world');
+    markText(doc, 'world', 'world');
+    expect(commentedY(doc)).toEqual(['Before', '[image]', 'Hello «world»']);
+  });
+
+  it('marks the selected text after an inline atom (mention) in the same paragraph', () => {
+    const doc = docOf(p('Hi ', mention('ann'), ' there world'));
+    markText(doc, 'world', 'world');
+    expect(commentedY(doc)).toEqual(['Hi ◆ there «world»']);
+  });
+
+  it('marks the text on both sides of an inline atom inside the selection, to its full extent', () => {
+    const doc = docOf(p('Hello ', mention('ann'), ' world'));
+    markText(doc, 'llo', ' wor');
+    expect(commentedY(doc)).toEqual(['He«llo »◆« wor»ld']);
+  });
+
+  it('marks across a block atom inside a selection that spans two paragraphs', () => {
+    const doc = docOf('First para', image, 'Second para');
+    markText(doc, 'para', 'Second');
+    expect(commentedY(doc)).toEqual([
+      'First «para»',
+      '[image]',
+      '«Second» para',
+    ]);
+  });
+
+  it('marks the selected text after a hardBreak', () => {
+    const doc = docOf(p('line one', hardBreak, 'line two'));
+    markText(doc, 'two', 'two');
+    expect(commentedY(doc)).toEqual(['line one⏎line «two»']);
+  });
+
+  it('marks the text on both sides of a hardBreak inside the selection', () => {
+    const doc = docOf(p('line one', hardBreak, 'next two'));
+    markText(doc, 'one', 'next');
+    expect(commentedY(doc)).toEqual(['line «one»⏎«next» two']);
+  });
+
+  it('stops at a selection that ends right after an inline atom', () => {
+    const doc = docOf(p(mention('bob'), 'Say ', mention('ann'), ' now'));
+    const from = posOf(doc, 'Say');
+    mark(doc, selectionOf(doc, from, from + 'Say '.length + 1)); // "Say " and the mention after it
+    expect(commentedY(doc)).toEqual(['◆«Say »◆ now']);
+  });
+
+  it('leaves a code block inside the selection unmarked', () => {
+    const doc = docOf('Alpha', codeBlock('code()'), 'Omega');
+    markText(doc, 'pha', 'Ome');
+    expect(commentedY(doc)).toEqual(['Al«pha»', 'code()', '«Ome»ga']);
+  });
+});
+
+describe('setYjsMark agrees with ProseMirror addMark on every selection of a mixed document (#1000)', () => {
+  const blocks: Json[] = [
+    { type: 'heading', attrs: { level: 2 }, content: [text('Title')] },
+    p('Hi ', mention('ann'), ' there', hardBreak, 'next line'),
+    image,
+    p('Alpha beta'),
+    codeBlock('code()'),
+    {
+      type: 'bulletList',
+      content: [
+        { type: 'listItem', content: [p('item one')] },
+        {
+          type: 'listItem',
+          content: [p('two', hardBreak, mention('bob'), 'x')],
+        },
+      ],
+    },
+    { type: 'horizontalRule' },
+    p('End'),
+  ];
+
+  it('marks the same characters as ProseMirror for every from < to', () => {
+    const base = docOf(...blocks);
+    const update = Y.encodeStateAsUpdate(base);
+    const pmDoc = initProseMirrorDoc(
+      base.getXmlFragment('default'),
+      schema,
+    ).doc;
+    const leafTypes = new Set<string>();
+    pmDoc.descendants((n) => {
+      if (n.isLeaf && !n.isText) leafTypes.add(n.type.name);
+    });
+    // Anti-vacuity: the document really holds the leaves (block and inline) and the code block under test.
+    expect([...leafTypes].sort()).toEqual([
+      'hardBreak',
+      'horizontalRule',
+      'image',
+      'mention',
+    ]);
+    expect(pmDoc.toJSON().content.map((b: Json) => b.type)).toContain(
+      'codeBlock',
+    );
+
+    const rel = relativeOf(base); // Item ids are the same in every copy made from `update`.
+    const relAt = Array.from({ length: pmDoc.content.size + 1 }, (_, pos) =>
+      rel(pos),
+    );
+    const comment = schema.marks.comment.create(MARK);
+
+    let pairs = 0;
+    const failures: {
+      from: number;
+      to: number;
+      got: string[];
+      want: string[];
+    }[] = [];
+    for (let from = 0; from <= pmDoc.content.size; from++) {
+      for (let to = from + 1; to <= pmDoc.content.size; to++) {
+        pairs++;
+        const want = commented(
+          new Transform(pmDoc).addMark(from, to, comment).doc,
+        );
+        const doc = new Y.Doc();
+        Y.applyUpdate(doc, update);
+        mark(doc, { anchor: relAt[from], head: relAt[to] });
+        const got = commentedY(doc);
+        if (JSON.stringify(got) !== JSON.stringify(want))
+          failures.push({ from, to, got, want });
+      }
+    }
+
+    const size = pmDoc.content.size;
+    expect(pairs).toBe((size * (size + 1)) / 2);
+    expect({
+      pairs,
+      failed: failures.length,
+      first: failures.slice(0, 3),
+    }).toEqual({
+      pairs,
+      failed: 0,
+      first: [],
+    });
   });
 });
