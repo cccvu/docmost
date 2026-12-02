@@ -34,9 +34,10 @@ import {
  * @fastify/send quietly overwrote the policy with its own `public, max-age=0`.
  *
  * The test module also installs an `onRequest` hook that sets `Vary: Origin` on EVERY response through the
- * reply store — a stand-in for a plugin such as @fastify/cors. Fastify writes reply-store headers over raw
- * ones, so a naive raw `res.setHeader('Vary', …)` inside @fastify/static's `setHeaders` would be clobbered
- * by it; the Vary assertions below therefore prove an append-merge, on static files ONLY.
+ * reply store — a stand-in for a plugin such as @fastify/cors. Whoever adds `Accept-Encoding` (@fastify/static
+ * 10.1+ itself, or the module's `onSend` backstop) must append to that value, never replace it; the Vary
+ * assertions below therefore prove an append-merge, on static files ONLY, as a token list (the plugin writes
+ * the token lower-case, the backstop in its canonical case).
  *
  * #409: every HTML document — `/`, `/index.html` and every deep route through the `*` fallback — sends ONE
  * no-store policy (see client-static.ts for the bfcache reasoning). The stand-in fallback below sends the
@@ -250,7 +251,8 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       const res = await inject('/assets/index-abc123.js', { 'accept-encoding': BROWSER_ACCEPT });
       expect(res.statusCode).toBe(200);
       expect(varyTokens(res)).toEqual(['origin', 'accept-encoding']);
-      expect(res.headers['vary']).toBe('Origin, Accept-Encoding');
+      // Exactly one Vary field (no duplicate header line): the token check above covers its members.
+      expect(typeof res.headers['vary']).toBe('string');
     });
 
     it('the SPA fallback (a missing asset) does NOT gain Vary: Accept-Encoding', async () => {
