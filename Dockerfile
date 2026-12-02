@@ -57,6 +57,16 @@ RUN chown -R node:node /app/apps/client/dist \
   && mkdir -p /app/data/storage \
   && chown node:node /app/data/storage
 
+# CCC (wiki-v2 #1004, UPSTREAM_MODIFICATIONS.md): no setuid entry point into util-linux's mount code (Debian: no-dsa).
+# Purge `mount`, strip every setuid/setgid bit and assert both at build; bsdutils' `script` and coreutils' `cat` stay for
+# ECS Exec session logging (#563). It runs after the last apt-get install and before USER node.
+RUN dpkg --purge mount && dpkg --audit \
+  && find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
+  && left="$(find / -xdev -perm /6000 -type f)" && test -z "$left" \
+  && ! command -v mount && ! command -v umount \
+  && command -v script && command -v cat && getent passwd node \
+  && echo "#1004 runtime: mount purged; setuid/setgid files: none"
+
 USER node
 
 VOLUME ["/app/data/storage"]
