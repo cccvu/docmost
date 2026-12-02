@@ -1,4 +1,9 @@
-import { NodeViewContent, NodeViewProps, NodeViewWrapper } from "@tiptap/react";
+import {
+  NodeViewContent,
+  NodeViewProps,
+  NodeViewWrapper,
+  useEditorState,
+} from "@tiptap/react";
 import { ActionIcon, Group, Select, Tooltip } from "@mantine/core";
 import { CopyButton } from "@/components/common/copy-button";
 import { useEffect, useState } from "react";
@@ -8,7 +13,6 @@ import React from "react";
 import { Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { useCodeLanguages } from "@/features/editor-ux/code-highlight/use-code-languages";
-import { useEditorEditable } from "@/features/editor-ux/use-editor-editable";
 
 const MermaidView = React.lazy(
   () => import("@/features/editor/components/code-block/mermaid-view.tsx"),
@@ -23,7 +27,11 @@ export default function CodeBlockView(props: NodeViewProps) {
   );
   const [isSelected, setIsSelected] = useState(false);
   // CCC (#407 follow-up): reactive; a ReactNodeView does not re-render on editor.setEditable().
-  const isEditable = useEditorEditable(editor);
+  // useEditorState sees setEditable from @tiptap/react 3.29 (wiki-v2 #968).
+  const isEditable = useEditorState({
+    editor,
+    selector: ({ editor }) => editor?.isEditable ?? false,
+  });
 
   useEffect(() => {
     const updateSelection = () => {

@@ -1,15 +1,18 @@
 /**
- * wiki-v2 #967: runtime evidence for the accepted `@tiptap/core` advisory GHSA-j95f-988m-3j2f (quadratic ReDoS in
- * tiptap's Markdown attribute parsers, `createAtomBlockMarkdownSpec` / `createBlockMarkdownSpec` and
- * `createInlineMarkdownSpec`; fixed in 3.30.5, the fork is on 3.27.1).
+ * wiki-v2 #967, #968: regression test for `@tiptap/core` advisory GHSA-j95f-988m-3j2f (quadratic ReDoS in tiptap's
+ * Markdown attribute parsers, `createAtomBlockMarkdownSpec` / `createBlockMarkdownSpec` and `createInlineMarkdownSpec`;
+ * fixed in 3.30.5). #967 accepted it on 3.27.1 with this spec as runtime evidence; #968 upgraded past the fix
+ * (3.31.3) and turned the evidence into a regression test.
  *
- * 1. The payloads are real: the advisory's own proofs, run against the installed @tiptap/core, grow with the square of
- *    their length while equal-length controls stay flat. This case goes red once tiptap is upgraded past the fix.
+ * 1. The fix holds: the advisory's own proofs, run against the installed @tiptap/core's real tokenizers at n and 8n,
+ *    grow near-linearly (the median time ratio stays far below the 64x a quadratic parser gives) and the largest one
+ *    stays under a loose absolute ceiling. Against 3.27.1 both assertions fail (#968 measured 56-65x and 0.4-1.2 s).
  * 2. The fork's untrusted Markdown path (`parseUntrustedContent`, `untrustedMarkdownToHtml`: ADR 0031's worker, the
  *    only server path that converts untrusted Markdown) never calls those tokenizers (it converts with `marked`), so the
  *    advisory's payloads at full size settle quickly, inside the deadline, and the main event loop stays free.
- * 3. Even if a tiptap Markdown tokenizer were wired into the worker, the bound holds: a worker that runs the vulnerable
- *    tokenizer is killed at the deadline (422 `content_too_complex`) and the main event loop is never blocked.
+ * 3. A fixed tokenizer wired into the real worker converts the advisory's payloads well inside the deadline: the fix,
+ *    not the ADR 0031 bound, is what makes them safe (against 3.27.1 the worker is killed at the deadline, 422).
+ *    `content-parse.service.spec.ts` keeps proving the deadline kill itself.
  *
  * Run in CI via the `docmost-authz` job's `src/editor-compat` root.
  */
@@ -30,16 +33,40 @@ const STARTUP_MS = 90_000;
 
 /** The advisory's block proof: `n` repeated `__QUOTED_0` prefixes in Pandoc-style attributes. */
 const blockAttack = (n: number) => `:::probe {${'__QUOTED_0'.repeat(n)}__QUOTED_0__} :::\n`;
-const blockControl = (n: number) => `:::probe {${'-'.repeat(n * 10 + 12)}} :::\n`;
 /** The advisory's inline proof: a long word-character run with no `=` in shortcode attributes. */
 const inlineAttack = (n: number) => `[probe ${'0'.repeat(n)}]`;
-const inlineControl = (n: number) => `[probe ${'-'.repeat(n)}]`;
 
 const time = (fn: () => unknown) => {
   const t = performance.now();
   fn();
   return performance.now() - t;
 };
+
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+
+/**
+ * Median per-call time of `fn(input)` over 5 samples. Each sample repeats the call enough times to last about 5 ms
+ * on the small input (calibrated once, then reused for the large one), so a fixed tokenizer's sub-millisecond calls
+ * are measured above timer resolution; a quadratic one calibrates to a single call.
+ */
+const growth = (fn: (s: string) => unknown, small: string, large: string) => {
+  fn(small); // warm the regex engine
+  const once = Math.max(time(() => fn(small)), 0.001);
+  const reps = Math.min(1_000, Math.ceil(5 / once));
+  const sample = (s: string) =>
+    time(() => {
+      for (let i = 0; i < reps; i++) fn(s);
+    }) / reps;
+  const perCall = (s: string) => median(Array.from({ length: 5 }, () => sample(s)));
+  const smallMs = perCall(small);
+  const largeMs = perCall(large);
+  return { smallMs, largeMs, ratio: largeMs / smallMs };
+};
+
+/** 8x the input: linear ~8x the time, quadratic ~64x. */
+const MAX_RATIO = 20;
+/** Per call on the largest payload. #968 measured 0.3-0.4 ms on 3.31.3 and 0.4-1.2 s on 3.27.1 (Apple M-series). */
+const CEILING_MS = 100;
 
 /** The largest gap between main-thread timer ticks while `work` runs. */
 const maxLoopLag = async (work: () => Promise<unknown>): Promise<number> => {
@@ -66,27 +93,19 @@ afterAll(async () => {
 
 const q = (principal: string): ConversionQueue => ({ principal });
 
-describe('GHSA-j95f: the advisory payloads are real against the installed @tiptap/core', () => {
-  it('the block attribute parser is quadratic; its equal-length control is not', () => {
+describe('GHSA-j95f: the advisory payloads stay near-linear against the installed @tiptap/core', () => {
+  it('the block attribute parser: 8x the input stays well under 64x the time', () => {
     const tokenizer = createAtomBlockMarkdownSpec({ nodeName: 'probe' }).markdownTokenizer;
-    const run = (s: string) => time(() => tokenizer.tokenize(s, [] as any, {} as any));
-    run(blockAttack(64)); // warm the regex engine
-    const small = run(blockAttack(512));
-    const large = run(blockAttack(2_048));
-    const control = run(blockControl(2_048));
-    expect(large / small).toBeGreaterThan(6); // 4× the input, ~16× the time
-    expect(large).toBeGreaterThan(50 * Math.max(control, 0.5));
+    const g = growth((s) => tokenizer.tokenize(s, [] as any, {} as any), blockAttack(512), blockAttack(4_096));
+    expect(g.ratio).toBeLessThan(MAX_RATIO);
+    expect(g.largeMs).toBeLessThan(CEILING_MS);
   });
 
-  it('the inline shortcode parser is quadratic; its equal-length control is not', () => {
+  it('the inline shortcode parser: 8x the input stays well under 64x the time', () => {
     const tokenizer = createInlineMarkdownSpec({ nodeName: 'probe', selfClosing: true }).markdownTokenizer;
-    const run = (s: string) => time(() => tokenizer.tokenize(s, [] as any, {} as any));
-    run(inlineAttack(256));
-    const small = run(inlineAttack(4_096));
-    const large = run(inlineAttack(16_384));
-    const control = run(inlineControl(16_384));
-    expect(large / small).toBeGreaterThan(6);
-    expect(large).toBeGreaterThan(50 * Math.max(control, 0.5));
+    const g = growth((s) => tokenizer.tokenize(s, [] as any, {} as any), inlineAttack(4_096), inlineAttack(32_768));
+    expect(g.ratio).toBeLessThan(MAX_RATIO);
+    expect(g.largeMs).toBeLessThan(CEILING_MS);
   });
 });
 
@@ -137,23 +156,31 @@ describe('GHSA-j95f through the fork’s untrusted Markdown path (the ADR 0031 w
   });
 });
 
-describe('GHSA-j95f if a tiptap Markdown tokenizer were wired into the worker: the bound still holds', () => {
+describe('GHSA-j95f: a fixed tiptap Markdown tokenizer wired into the worker converts the advisory payloads', () => {
   const TIPTAP_CORE = require.resolve('@tiptap/core');
-  /** A worker speaking the content-parse protocol whose Markdown → HTML runs the vulnerable block tokenizer. */
+  /** A worker speaking the content-parse protocol whose Markdown → HTML runs both advisory tokenizers. */
   const spawnWiredWorker = (memoryMb: number) =>
     new Worker(
       `const { parentPort } = require('node:worker_threads');
        const core = require(${JSON.stringify(TIPTAP_CORE)});
-       const tokenizer = core.createAtomBlockMarkdownSpec({ nodeName: 'probe' }).markdownTokenizer;
+       const block = core.createAtomBlockMarkdownSpec({ nodeName: 'probe' }).markdownTokenizer;
+       const inline = core.createInlineMarkdownSpec({ nodeName: 'probe', selfClosing: true }).markdownTokenizer;
        parentPort.on('message', (req) => {
-         tokenizer.tokenize(req.content, [], {});
+         block.tokenize(req.content, [], {});
+         inline.tokenize(req.content, [], {});
          parentPort.postMessage({ id: req.id, ok: true, result: '<p>converted</p>' });
        });
        parentPort.postMessage({ ready: true });`,
       { eval: true, resourceLimits: { maxOldGenerationSizeMb: memoryMb, stackSizeMb: 1 } },
     );
 
-  it('an 82 KB block payload (~5 s of regex work) is killed at the deadline: 422, the event loop free', async () => {
+  // Twice the advisory's largest sizes: ~4 s (block) and ~1.5 s (inline) of regex work each on 3.27.1.
+  const WIRED = [
+    ['an 82 KB block payload', blockAttack(8_192)],
+    ['a 64 KB inline payload', inlineAttack(65_536)],
+  ] as const;
+
+  it.each(WIRED)('%s converts well inside a 1 s deadline, the event loop free', async (_name, payload) => {
     const deadlineMs = 1_000;
     const pool = new ContentParsePool({ ...CONTENT_PARSE_LIMITS, deadlineMs, startupMs: STARTUP_MS }, spawnWiredWorker);
     pools.push(pool);
@@ -161,13 +188,14 @@ describe('GHSA-j95f if a tiptap Markdown tokenizer were wired into the worker: t
     const started = performance.now();
     let outcome: unknown;
     const lag = await maxLoopLag(() =>
-      pool.toHtml(blockAttack(8_192), q('user:wired')).then(
+      pool.toHtml(payload, q('user:wired')).then(
         (html) => (outcome = html),
         (err) => (outcome = err),
       ),
     );
-    expect(outcome).toBeInstanceOf(ContentTooComplexException);
-    expect(performance.now() - started).toBeLessThan(deadlineMs + 2_000);
+    // Resolves, never 422: the tokenizer is fixed, so the deadline is never reached.
+    expect(outcome).toBe('<p>converted</p>');
+    expect(performance.now() - started).toBeLessThan(deadlineMs / 2);
     expect(lag).toBeLessThan(250);
   });
 });

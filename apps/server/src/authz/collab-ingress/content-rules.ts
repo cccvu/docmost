@@ -5,10 +5,12 @@
  * reads a Yjs replica) and its HTTP twin (`assertCollabSafeContent`, which reads ProseMirror JSON).
  *
  * The acceptance test is the editor schema itself. Every browser renders the shared document with @tiptap/y-tiptap
- * 3.0.5, and when its `createNodeFromYElement` / `createTextNodesFromYText` cannot build a node (`schema.node` =
- * `NodeType.createChecked`, `schema.text` + `schema.mark`) it DELETES the offending Yjs element or text from the shared
- * document, and that delete syncs to everyone (upstream y-prosemirror policy). `checkElement` runs exactly those checks
- * through ProseMirror's public schema API, so "accepted" means "no browser's y-tiptap deletes anything because of it":
+ * 3.3.1 (re-verified for wiki-v2 #968; its new deletes of a text node holding an embed and of `XmlHook` children are
+ * refused here first, `text-kind` and `content-kind`, and its keep-invalid-content mode stays off), and when its `createNodeFromYElement` / `createTextNodesFromYText` cannot build
+ * a node (`schema.node` = `NodeType.createChecked`, `schema.text` + `schema.mark`) it DELETES the offending Yjs element
+ * or text from the shared document, and that delete syncs to everyone (upstream y-prosemirror policy). `checkElement`
+ * runs exactly those checks through ProseMirror's public schema API, so "accepted" means "no browser's y-tiptap deletes
+ * anything because of it":
  *   - the children as y-tiptap maps them (an XmlElement is a node of its name; an XmlText is one text node per delta run,
  *     adjacent runs with the same marks merged as `Fragment.from` merges them), matched with `contentMatch.matchType`
  *     and `validEnd`;
