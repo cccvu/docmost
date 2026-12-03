@@ -1,6 +1,6 @@
-import type { ServerResponse } from 'node:http';
 import { extname, isAbsolute, relative, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
+import type { FastifyReply } from 'fastify';
 
 /**
  * CCC SPA asset delivery — NOT upstream Docmost code (issue #309).
@@ -89,25 +89,29 @@ export function mergeVary(
  *   the same `DOCUMENT_CACHE_CONTROL` the `/` and `/index.html` routes get here).
  * - `preCompressed: true` — negotiate `Accept-Encoding` and serve the `.br`/`.gz` sibling when it exists,
  *   with `Content-Encoding` set and the ORIGINAL file's content type; a file with no matching sibling is
- *   served as identity (never a 404). The negotiation happens per request, so `Vary` is mandatory below.
+ *   served as identity (never a 404). The negotiation happens per request, so `Vary` is mandatory (below).
  * - `globIgnore` — the siblings and `index-template.html` (upstream's pristine copy of index.html, used to
  *   re-inject `window.CONFIG` on boot) are not routes of their own: `/x.js.br` must not be fetchable as a
  *   nameless octet stream, and the template must never be served in place of the injected index.
- * - `cacheControl: false` — MANDATORY. In @fastify/static 9.1.3 `setHeaders` runs on the RAW response
- *   BEFORE `reply.headers(sendHeaders)` is applied, and Fastify's final `writeHead` lets those reply
- *   headers win over raw ones; with cache control left on, send's own `public, max-age=0` would silently
- *   overwrite the policy set here. Turning it off leaves ETag/Last-Modified/Content-Length to send and the
- *   Cache-Control decision to `cacheControlFor`.
- * - `setHeaders` — receives the raw Node response and the RESOLVED file path (the sibling when one was
- *   picked) and sets ONLY the Cache-Control from `cacheControlFor`. It runs only for a real file, so a
- *   missing asset keeps the fallback's document policy rather than caching a 200 HTML shell for a year. Nothing else sets Cache-Control on these routes, so a raw header is safe here.
+ * - `cacheControl: false` — kept, though no longer load-bearing. Up to @fastify/static 9.x `setHeaders` ran
+ *   on the RAW response BEFORE send's headers were applied through the reply, so send's own
+ *   `public, max-age=0` won and turning it off was mandatory. Since 10.0.0 `setHeaders` receives the
+ *   FastifyReply and runs AFTER `reply.headers(sendHeaders)`, so the policy below would win either way;
+ *   keeping send's Cache-Control off means there is never a second value to win against. ETag,
+ *   Last-Modified and Content-Length stay with send.
+ * - `setHeaders(reply, filePath)` — receives the FastifyReply and the RESOLVED file path (the sibling when
+ *   one was picked) and sets ONLY the Cache-Control from `cacheControlFor`, through the reply store. It runs
+ *   only for a real file, so a missing asset keeps the fallback's document policy rather than caching a 200
+ *   HTML shell for a year.
  *
- * `Vary: Accept-Encoding` is NOT set in `setHeaders`: any plugin that sets Vary through the reply store
- * (`@fastify/cors` does, with `Vary: Origin`) would clobber a raw one, because Fastify writes reply-store
- * headers over raw ones. It is instead append-merged (`mergeVary`) in an `onSend` hook on the instance the
- * seam passes in (Docmost's root, so it RUNS for every response, a sub-microsecond property test) that ACTS
- * only for @fastify/static's per-file routes — recognised by the `config.file` it stamps on each route it
- * registers (`setUpHeadAndGet`) — never for API routes or the `*` fallback. The hook is added BEFORE the plugin is
+ * `Vary: Accept-Encoding`: since 10.1.0 the plugin itself appends a lower-case `vary: accept-encoding` to
+ * every precompressed-route response, through the reply store, keeping any token already there (a
+ * `Vary: Origin` from `@fastify/cors`, say). The `onSend` hook below stays as an idempotent backstop that
+ * does not depend on that plugin behaviour: it append-merges (`mergeVary`) only when the token is missing,
+ * so on 10.1+ it leaves the plugin's value verbatim. It is added on the instance the seam passes in
+ * (Docmost's root, so it RUNS for every response, a sub-microsecond property test) and ACTS only for
+ * @fastify/static's per-file routes — recognised by the `config.file` it stamps on each route it registers
+ * (`setUpHeadAndGet`) — never for API routes or the `*` fallback. The hook is added BEFORE the plugin is
  * registered on purpose: a route context snapshots the instance hooks when avvio runs its `after`, and
  * although in the Nest boot that happens at `ready()` (so the order is not load-bearing today — the
  * spec's mutation check confirms both orders pass), adding it first keeps the guarantee independent of
@@ -130,8 +134,8 @@ export async function registerClientStatic(instance: any, root: string): Promise
     preCompressed: true,
     globIgnore: ['**/*.br', '**/*.gz', 'index-template.html'],
     cacheControl: false,
-    setHeaders(res: ServerResponse, filePath: string) {
-      res.setHeader('Cache-Control', cacheControlFor(root, filePath));
+    setHeaders(reply: FastifyReply, filePath: string) {
+      reply.header('Cache-Control', cacheControlFor(root, filePath));
     },
   });
 }
