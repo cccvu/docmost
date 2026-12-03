@@ -2,7 +2,13 @@
 // successful send it must go to the members page's Invites tab by ABSOLUTE path (a relative "?tab=invites"
 // left /home?tab=invites, which shows nothing), and a refused send must keep the modal open.
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -85,6 +91,9 @@ function renderForm(onClose = vi.fn()) {
 
 function addEmail(email: string) {
   const input = screen.getByPlaceholderText("enter valid emails addresses");
+  // Type into a FOCUSED input, as a person does: since Mantine 9.5.2 a combobox ignores a change to an
+  // unfocused input (its autofill guard, isExternalInputChange), so no tag would be added (wiki-v2 #987).
+  act(() => input.focus());
   fireEvent.change(input, { target: { value: email } });
   fireEvent.keyDown(input, { key: "Enter" });
 }
