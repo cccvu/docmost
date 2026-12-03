@@ -27,11 +27,14 @@
  * page's lease (`TableSequencerLease`, RedisSync); the duplicate detector paused the table; or a WRITABLE connection
  * without `cccTables=1` (an old bundle, which still pads every remote change itself) is connected: two padders loop.
  *
- * Duplicate detector (defence in depth): a row this lifetime padded that later turns overlong, every surplus cell
- * empty, is another writer's pad of the same row (or the one honest overlap, a column delete racing a padded row):
- * logged COLLAB_TABLE_PAD_DUPLICATE, and the other rows are still padded once (one empty column). Three on one table
- * within PAD_DUPLICATE_WINDOW_MS pause that table (COLLAB_TABLE_PAD_LOOP) until PAD_PAUSE_MS pass with no pad there.
- * Monotonic clock (`performance.now()`).
+ * Duplicate detector (defence in depth): each pad records, per table, the rows it padded, the rows it left alone and
+ * the document's state right after it (the last PAD_RECORDS pads). A row a recorded pad padded that is now wider than
+ * every row that pad left alone, its surplus whole empty single-span cells, AND that holds an empty cell another
+ * client inserted after the pad, is another writer's pad of the same row: logged COLLAB_TABLE_PAD_DUPLICATE, the record
+ * is consumed, and the other rows are still padded once (one empty column). Honest edits never match: a column add or
+ * delete lands in every row an editor sees (so the padded row is never wider), and a column delete racing a padded row
+ * leaves the row wider only by the server's own cell. Three on one table within PAD_DUPLICATE_WINDOW_MS pause that
+ * table (COLLAB_TABLE_PAD_LOOP) until PAD_PAUSE_MS pass with no pad there. Monotonic clock (`performance.now()`).
  *
  * Cost: charged to the user whose frame triggered it (the guard's collab CPU budget), and a shadow rebuild the pad
  * causes (it landed between another frame's accept and its apply) is charged to that user too.
@@ -74,6 +77,8 @@ export const TABLE_CAPABILITY_PARAM = 'cccTables';
 export const PAD_DUPLICATE_WINDOW_MS = 10 * 60_000;
 export const PAD_DUPLICATES_TO_PAUSE = 3;
 export const PAD_PAUSE_MS = 10 * 60_000;
+/** Pads per table the duplicate detector remembers (a second writer's pad can land after the server's next one). */
+const PAD_RECORDS = 4;
 /** Lines per token per minute. */
 const LOGS_PER_MINUTE = 30;
 /** Rounds of plan + apply per table in one pad (a collision fix can leave a problem only the next build sees). */
@@ -101,7 +106,9 @@ export interface TableSequencerOptions {
   onBuild?: (cells: number) => void;
 }
 
-type TableState = { known: boolean; dupes: number[]; pausedUntil: number };
+/** One pad of one table, as the duplicate detector reads it. */
+type PadRecord = { padded: Set<Y.XmlElement>; others: Y.XmlElement[]; state: Map<number, number>; at: number };
+type TableState = { known: boolean; dupes: number[]; pausedUntil: number; records: PadRecord[] };
 type DocState = { direct: number; padding: boolean };
 type Trigger = { user: string | null; context: unknown; kind: 'connection' | 'api' };
 
@@ -131,8 +138,6 @@ export { withDirectWriteTablePad } from './table-direct-write';
 export class TableSequencer {
   private readonly docs = new WeakMap<Y.Doc, DocState>();
   private readonly tables = new WeakMap<Y.XmlElement, TableState>();
-  /** Rows this process padded (each is one lifetime's element). */
-  private readonly padded = new WeakSet<Y.XmlElement>();
   private readonly padOrigins = new WeakSet<object>();
   private guard: CollabUpdateGuard | null;
   private lease: TableSequencerLease;
@@ -225,7 +230,7 @@ export class TableSequencer {
 
   private tableState(table: Y.XmlElement): TableState {
     let s = this.tables.get(table);
-    if (!s) this.tables.set(table, (s = { known: false, dupes: [], pausedUntil: Number.NEGATIVE_INFINITY }));
+    if (!s) this.tables.set(table, (s = { known: false, dupes: [], pausedUntil: Number.NEGATIVE_INFINITY, records: [] }));
     return s;
   }
 
@@ -336,14 +341,17 @@ export class TableSequencer {
     let cells = 0;
     let attrs = 0;
     let built = false;
+    const paddedRows = new Map<Y.XmlElement, Set<Y.XmlElement>>();
     state.padding = true;
     const write = () =>
       live.transact(() => {
         for (const w of work) {
           let plan: TablePadPlan | null = w.plan;
+          const rows = new Set<Y.XmlElement>();
+          paddedRows.set(w.table, rows);
           for (let round = 0; plan && round < PAD_ROUNDS; round++) {
             const r = applyTablePad(w.table, plan, applyOpts);
-            for (const row of r.rows) this.padded.add(row);
+            for (const row of r.rows) rows.add(row);
             cells += r.cells;
             attrs += r.attrs;
             built ||= plan.built;
@@ -359,6 +367,7 @@ export class TableSequencer {
     } finally {
       state.padding = false;
     }
+    this.record(live, paddedRows, now);
     this.stats.pads++;
     this.stats.cells += cells;
     this.stats.attrs += attrs;
@@ -367,26 +376,51 @@ export class TableSequencer {
     );
   }
 
+  /** Remember each table's pad for the duplicate detector: its rows, the rows it left alone, the state after it. */
+  private record(live: Y.Doc, paddedRows: Map<Y.XmlElement, Set<Y.XmlElement>>, now: number): void {
+    let state: Map<number, number> | null = null;
+    for (const [table, padded] of paddedRows) {
+      if (padded.size === 0) continue;
+      state ??= stateOf(live);
+      const others = (table.toArray() as Y.XmlElement[]).filter((row) => !padded.has(row));
+      const s = this.tableState(table);
+      s.records.push({ padded, others, state, at: now });
+      if (s.records.length > PAD_RECORDS) s.records.shift();
+    }
+  }
+
   /**
-   * The duplicate signature on a structural change: a row this lifetime padded is now wider than every row it did not
-   * pad, and its surplus is whole empty single-span cells at its end. Records it; true when it is one.
+   * The duplicate signature on a structural change, checked against each remembered pad (newest first): a row the pad
+   * padded is now wider than every row it left alone that is still in the table, its surplus whole empty single-span
+   * cells at its end, and it holds an empty cell another client inserted after the pad. Consumes the matching record;
+   * true when one matched.
    */
   private duplicate(table: Y.XmlElement, shape: YTableShape, s: TableState, pageId: string | undefined, trigger: Trigger, now: number): boolean {
+    s.records = s.records.filter((rec) => now - rec.at < PAD_DUPLICATE_WINDOW_MS);
+    if (s.records.length === 0) return false;
     const rows = table.toArray() as Y.XmlElement[];
-    let others = -1;
-    let anyPadded = false;
-    for (let r = 0; r < rows.length; r++) {
-      if (this.padded.has(rows[r])) anyPadded = true;
-      else others = Math.max(others, shape.widths[r]);
-    }
-    if (!anyPadded || others < 0) return false;
+    const index = new Map<Y.XmlElement, number>();
+    rows.forEach((row, r) => index.set(row, r));
+    const own = table.doc?.clientID ?? -1;
     let dupRows = 0;
     let surplus = 0;
-    for (let r = 0; r < rows.length; r++) {
-      const extra = shape.widths[r] - others;
-      if (extra <= 0 || !this.padded.has(rows[r]) || !emptyTail(rows[r], extra)) continue;
-      dupRows++;
-      surplus = Math.max(surplus, extra);
+    for (let k = s.records.length - 1; k >= 0 && dupRows === 0; k--) {
+      const rec = s.records[k];
+      let others = -1;
+      for (const row of rec.others) {
+        const r = index.get(row);
+        if (r !== undefined) others = Math.max(others, shape.widths[r]);
+      }
+      if (others < 0) continue;
+      for (const row of rec.padded) {
+        const r = index.get(row);
+        if (r === undefined) continue;
+        const extra = shape.widths[r] - others;
+        if (extra <= 0 || !emptyTail(row, extra) || !foreignEmptyCellSince(row, rec.state, own)) continue;
+        dupRows++;
+        surplus = Math.max(surplus, extra);
+      }
+      if (dupRows > 0) s.records.splice(k, 1);
     }
     if (dupRows === 0) return false;
     this.stats.duplicates++;
@@ -504,6 +538,24 @@ function emptyTail(row: Y.XmlElement, columns: number): boolean {
     covered++;
   }
   return covered === columns;
+}
+
+/** Each client's next clock in `doc` now: an item with a clock at or past it was inserted later. O(clients). */
+function stateOf(doc: Y.Doc): Map<number, number> {
+  const state = new Map<number, number>();
+  for (const client of doc.store.clients.keys()) state.set(client, Y.getState(doc.store, client));
+  return state;
+}
+
+/** `row` holds an empty cell a client other than `own` inserted after `state` (another writer's pad cell). */
+function foreignEmptyCellSince(row: Y.XmlElement, state: Map<number, number>, own: number): boolean {
+  for (let i = 0; i < row.length; i++) {
+    const cell = row.get(i) as Y.XmlElement;
+    const id = (cell as { _item?: Y.Item | null })._item?.id;
+    if (!id || id.client === own || id.clock < (state.get(id.client) ?? 0)) continue;
+    if (isEmptyCell(cell)) return true;
+  }
+  return false;
 }
 
 const tableId = (table: Y.XmlElement): string => (table._item ? `${table._item.id.client}:${table._item.id.clock}` : 'root');

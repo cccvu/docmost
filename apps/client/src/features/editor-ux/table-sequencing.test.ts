@@ -275,6 +275,35 @@ describe("the DnD handle snapshot follows document changes", () => {
     expect(st.hoveringCell!.colIndex).toBe(1);
   });
 
+  it("finds the hovered cell again by row and column when a remote edit in an earlier cell moved its offset", () => {
+    const editor = makeEditor();
+    hover(editor, 1, 1);
+    const t = firstTable(editor.state.doc);
+    const json = t.node.toJSON();
+    json.content[0].content[0].content[0].content[0].text = "a much longer remote heading";
+    const replacement = editor.schema.nodeFromJSON(json);
+    editor.view.dispatch(editor.state.tr.replaceWith(t.pos, t.pos + t.node.nodeSize, replacement).setMeta(REMOTE_META, true));
+    const st = TableDndKey.getState(editor.state)!;
+    expect(st.tableNode).toBe(firstTable(editor.state.doc).node);
+    expect(st.hoveringCell).not.toBeNull();
+    expect(st.hoveringCell!.rowIndex).toBe(1);
+    expect(st.hoveringCell!.colIndex).toBe(1);
+    expect(st.hoveringCell!.cellPos).toBe(cellPos(editor.state.doc, 1, 1));
+    expect(editor.state.doc.nodeAt(st.hoveringCell!.cellPos)!.textContent).toBe("a2");
+  });
+
+  it("unfreezes the handles when it clears the snapshot (the open menu unmounts without its onClose)", () => {
+    const editor = makeEditor();
+    hover(editor, 1, 1);
+    editor.view.dispatch(editor.state.tr.setMeta(TableDndKey, { frozen: true }));
+    expect(TableDndKey.getState(editor.state)!.frozen).toBe(true);
+    const t = firstTable(editor.state.doc);
+    editor.view.dispatch(editor.state.tr.delete(t.pos, t.pos + t.node.nodeSize).setMeta(REMOTE_META, true));
+    const st = TableDndKey.getState(editor.state)!;
+    expect(st.hoveringCell).toBeNull();
+    expect(st.frozen).toBe(false);
+  });
+
   it("follows a real y-tiptap remote update into the hovered table", () => {
     const schema = getSchema([StarterKit.configure({ undoRedo: false }), CustomTable, ...cellExtensions()]);
     const ydocA = new Y.Doc();

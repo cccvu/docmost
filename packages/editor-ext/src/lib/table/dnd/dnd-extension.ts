@@ -3,7 +3,7 @@ import { PluginKey, Plugin, PluginSpec, TextSelection, Transaction } from "@tipt
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorProps, EditorView } from "@tiptap/pm/view";
 import { columnResizingPluginKey } from "@tiptap/pm/tables";
-import { cellAround } from "@tiptap/pm/tables";
+import { cellAround, TableMap } from "@tiptap/pm/tables";
 import {
   cellInfoFromResolvedCell,
   DraggingDOMs,
@@ -332,23 +332,31 @@ export type { TableHandlePluginSpec };
  * CCC (#999): the handle snapshot after a document change. The table node and positions were captured at hover time,
  * so after a remote change the menus (sort, clear, move) acted on an old table at an old position. Map both and re-read
  * the table and the hovered cell. A remote change to the table itself replaces it whole (y-tiptap replaces changed
- * top-level nodes), so a replaced table is re-read at the same start only when it keeps its row count and the hovered
- * cell keeps its offset, row and column. Anything else clears all three (the handles reappear on the next hover).
+ * top-level nodes), so a replaced table is re-read at the same start only when it keeps its row count, and the hovered
+ * cell is found again by its row and column through TableMap (an edit in an earlier cell moves its offset). Anything
+ * else clears all three and unfreezes the handles: the open menu unmounts without its onClose, and frozen handles would
+ * not reappear on the next hover.
  */
 function mapHandleSnapshot(tr: Transaction, prev: TableHandleState): TableHandleState {
   if (prev.tablePos == null && prev.hoveringCell == null && prev.tableNode == null) return prev;
-  const cleared = { ...prev, hoveringCell: null, tableNode: null, tablePos: null };
+  const cleared = { ...prev, hoveringCell: null, tableNode: null, tablePos: null, frozen: false };
   if (prev.tablePos == null || prev.hoveringCell == null || prev.tableNode == null) return cleared;
   const table = tr.mapping.mapResult(prev.tablePos, 1);
   if (table.deleted && table.deletedBefore) return cleared; // replaced from before its start: position unknown
   const cell = tr.mapping.mapResult(prev.hoveringCell.cellPos, 1);
   const replaced = table.deleted || cell.deleted;
-  const cellPos = cell.deleted ? table.pos + (prev.hoveringCell.cellPos - prev.tablePos) : cell.pos;
   const tableNode = tr.doc.nodeAt(table.pos);
   if (tableNode?.type.spec.tableRole !== "table") return cleared;
   if (table.deleted && tableNode.childCount !== prev.tableNode.childCount) return cleared;
-  if (tableNode === prev.tableNode && table.pos === prev.tablePos && cellPos === prev.hoveringCell.cellPos) return prev;
   try {
+    let cellPos = cell.pos;
+    if (cell.deleted) {
+      const map = TableMap.get(tableNode);
+      const { rowIndex: row, colIndex: col } = prev.hoveringCell;
+      if (row >= map.height || col >= map.width) return cleared;
+      cellPos = table.pos + 1 + map.map[row * map.width + col];
+    }
+    if (tableNode === prev.tableNode && table.pos === prev.tablePos && cellPos === prev.hoveringCell.cellPos) return prev;
     const $cell = tr.doc.resolve(cellPos);
     const role = $cell.nodeAfter?.type.spec.tableRole;
     if ((role !== "cell" && role !== "header_cell") || $cell.node(-1) !== tableNode) return cleared;
