@@ -12,7 +12,11 @@ import { WorkspaceResolver } from './workspace-resolver';
 export interface RevokeOtherSessionsResult {
   /** The shadow user's fork id, for `/api/collab/force-disconnect-user`; null when there is no shadow user. */
   userId: string | null;
-  /** How many live sessions this call revoked. */
+  /**
+   * How many unrevoked session rows this call revoked, expired ones included
+   * (the upstream predicate has no `expiresAt` filter): an upper bound on the
+   * live sessions it ended (wiki-v2 #864).
+   */
   revoked: number;
   /** True only when `keepToken` named a live session of this user, which was left alone. */
   kept: boolean;
