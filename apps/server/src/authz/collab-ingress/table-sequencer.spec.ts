@@ -426,13 +426,24 @@ describe('#999 table sequencer: the duplicate detector', () => {
     expect(s.seq.isPaused(table)).toBe(false);
   });
 
-  it('a column delete racing the server\'s pad of a row (the row is wider only by the server\'s own cell) is no duplicate', () => {
+  /** An editor's add-row: a row of EMPTY cells (prosemirror-tables' addRow). */
+  const addEmptyRow = (live: Y.Doc, t: number, cells: number) =>
+    clientEdit(live, (ts) => {
+      const row = new Y.XmlElement('tableRow');
+      row.insert(0, Array.from({ length: cells }, () => yCell('')));
+      ts[t].insert(ts[t].length, [row]);
+    });
+
+  it.each([
+    ['text', (live: Y.Doc, width: number, round: number) => addRow(live, 0, width, `R${round}.`)],
+    ['empty', (live: Y.Doc, width: number) => addEmptyRow(live, 0, width)],
+  ] as const)('a column delete racing the server\'s pad of a row (%s cells; the row is wider only by the server\'s own cell) is no duplicate', (_kind, makeRow) => {
     const s = setup([square(3)]);
     const table = tablesOf(s.live)[0];
     for (let round = 0; round < 4; round++) {
       s.clock.t += 30_000;
       const width = yWidth(table);
-      const row = addRow(s.live, 0, width, `R${round}.`); // B saw `width` columns
+      const row = makeRow(s.live, width, round); // B saw `width` columns
       const col = addEmptyColumn(s.live, 0); // A adds one: B's row is now short
       applyFrame(s.live, col, s.a);
       // C has A's column but neither B's row nor the server's pad: it deletes the last column of the rows it sees
@@ -475,6 +486,29 @@ describe('#999 table sequencer: the duplicate detector', () => {
     expect(tokens(s.logs, 'COLLAB_TABLE_PAD_LOOP')).toHaveLength(1);
     expect(s.seq.isPaused(table)).toBe(true);
     expect(Math.max(...widths)).toBeLessThanOrEqual(6); // bounded: it stops growing once paused
+  });
+
+  it('retained detector state is O(padded-row cells), never O(client ids); expired records are dropped at record time', () => {
+    const s = setup(Array.from({ length: 40 }, () => square(2)));
+    const tables = tablesOf(s.live);
+    // 600 client ids on the page: each types one character into table 0 (not a connection frame: no pad, no record)
+    for (let i = 0; i < 600; i++) Y.applyUpdate(s.live, typeInto(s.live, 0, 'x'));
+    expect(s.live.store.clients.size).toBeGreaterThan(600);
+    for (let round = 0; round < 6; round++) {
+      for (let t = 0; t < tables.length; t++) applyFrame(s.live, addRow(s.live, t, yWidth(tables[t]) - 1, `T${t}.${round}.`), s.a);
+      s.clock.t += 1_000;
+    }
+    expect(s.seq.stats.pads).toBeGreaterThanOrEqual(6 * tables.length); // anti-vacuity: every round padded every table
+    for (const table of tables) {
+      const rows = table.toArray() as Y.XmlElement[];
+      const cells = rows.reduce((n, r) => n + r.length, 0);
+      const { records, entries } = s.seq.recordFootprint(table);
+      expect(records).toBeLessThanOrEqual(4);
+      expect(entries).toBeLessThanOrEqual(4 * (rows.length + cells)); // the table's own size, whatever the client count
+    }
+    s.clock.t += PAD_DUPLICATE_WINDOW_MS;
+    applyFrame(s.live, addRow(s.live, 0, yWidth(tables[0]) - 1, 'late.'), s.a);
+    expect(s.seq.recordFootprint(tables[0]).records).toBe(1);
   });
 
   it('duplicates spread wider than the window never pause', () => {
