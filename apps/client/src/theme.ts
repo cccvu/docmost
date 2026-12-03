@@ -141,6 +141,11 @@ export const theme = createTheme({
   autoContrast: true,
   // #145: honour the OS "reduce motion" setting in every Mantine transition.
   respectReducedMotion: true,
+  // wiki-v2 #987: after Mantine 9.3.2 every clickable component (Button, ActionIcon, Anchor, UnstyledButton,
+  // Combobox options, ...) reads `cursor: var(--mantine-cursor-type)` instead of a hard-coded `pointer`, and the
+  // variable defaults to `default`. Keep the hand cursor they had on 9.3.2. Checkbox/Radio/Switch, which already
+  // read the variable, show it too. Pinned by `features/layout/theme-cursor.test.ts`.
+  cursorType: "pointer",
   variantColorResolver,
   colors: {
     brandBlack,
