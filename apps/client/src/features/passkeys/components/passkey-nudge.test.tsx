@@ -52,6 +52,7 @@ vi.mock("./confirm-its-you-dialog.tsx", () => ({
     ) : null,
 }));
 
+import { Helmet } from "react-helmet-async";
 import { PasskeyNudge } from "./passkey-nudge.tsx";
 import { PasskeyError, httpFailure } from "../lib/passkey-errors.ts";
 
@@ -239,5 +240,50 @@ describe("PasskeyNudge", () => {
     expect(
       screen.getByRole("button", { name: /create a passkey/i }),
     ).toBeTruthy();
+  });
+});
+
+// #864 F8 (WCAG 2.4.2): the login page's own title says "Sign in", but by now the person is signed in. React 19 puts
+// a newly mounted <title> in front of the head's first one, so the screen's own title wins while it shows (the real
+// react-helmet-async, no provider needed on React 19).
+describe("PasskeyNudge: the page title (#864 F8)", () => {
+  function renderOnLoginPage() {
+    const onDone = vi.fn();
+    const view = render(
+      <MantineProvider>
+        <Helmet>
+          <title>Sign in — Wiki</title>
+        </Helmet>
+        <PasskeyNudge onDone={onDone} />
+      </MantineProvider>,
+    );
+    return view;
+  }
+
+  it("is the offer's heading, then the ready screen's after a create", async () => {
+    renderOnLoginPage();
+    await waitFor(() =>
+      expect(document.title).toMatch(/^Sign in faster with a passkey — /),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /create a passkey/i }));
+    await screen.findByRole("button", { name: /^continue$/i });
+    await waitFor(() =>
+      expect(document.title).toMatch(/^Your passkey is ready — /),
+    );
+  });
+
+  it("gives the page its own title back when the screen goes", async () => {
+    const view = renderOnLoginPage();
+    await waitFor(() =>
+      expect(document.title).toMatch(/^Sign in faster with a passkey — /),
+    );
+    view.rerender(
+      <MantineProvider>
+        <Helmet>
+          <title>Sign in — Wiki</title>
+        </Helmet>
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(document.title).toBe("Sign in — Wiki"));
   });
 });

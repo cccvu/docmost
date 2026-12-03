@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Button, Stack, Text, Title } from "@mantine/core";
+import { Helmet } from "react-helmet-async";
 import { useTranslation } from "react-i18next";
+import { getAppName } from "@/lib/config.ts";
 import { ConfirmItsYouDialog } from "./confirm-its-you-dialog.tsx";
 
 // wiki-v2 #818 — NOT upstream Docmost code. The full-page "confirm your email" reminder, shown once the wiki session is
@@ -34,8 +36,14 @@ export function PasskeyReminder({ daysLeft, onDone }: PasskeyReminderProps) {
     if (confirmed) doneRef.current?.focus();
   }, [confirmed]);
 
+  const heading = t("Confirm your email to keep your passkey working");
+
   return (
     <Stack gap="md">
+      {/* #864 F8: the person is signed in by now, so the host page's "Sign in" title would be wrong (WCAG 2.4.2). */}
+      <Helmet>
+        <title>{`${heading} — ${getAppName()}`}</title>
+      </Helmet>
       <Title
         order={1}
         size="h2"
@@ -44,7 +52,7 @@ export function PasskeyReminder({ daysLeft, onDone }: PasskeyReminderProps) {
         ref={headingRef}
         tabIndex={-1}
       >
-        {t("Confirm your email to keep your passkey working")}
+        {heading}
       </Title>
       {!confirmed && (
         <Text c="dimmed" ta="center">

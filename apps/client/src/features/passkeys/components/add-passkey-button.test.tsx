@@ -39,6 +39,7 @@ vi.mock("./confirm-its-you-dialog.tsx", async () => {
 });
 
 import { AddPasskeyButton } from "./add-passkey-button.tsx";
+import { PasskeyError } from "../lib/passkey-errors.ts";
 import {
   ceremonyError,
   httpError,
@@ -59,12 +60,17 @@ afterEach(() => {
 function renderButton() {
   const onAdded = vi.fn();
   const onUnsupported = vi.fn();
+  const onChanged = vi.fn();
   render(
     <MantineProvider>
-      <AddPasskeyButton onAdded={onAdded} onUnsupported={onUnsupported} />
+      <AddPasskeyButton
+        onAdded={onAdded}
+        onUnsupported={onUnsupported}
+        onChanged={onChanged}
+      />
     </MantineProvider>,
   );
-  return { onAdded, onUnsupported };
+  return { onAdded, onUnsupported, onChanged };
 }
 
 const addButton = () => screen.getByRole("button", { name: "Add a passkey" });
@@ -212,5 +218,53 @@ describe("AddPasskeyButton", () => {
     expect(
       screen.getByText("This browser can't create passkeys."),
     ).toBeTruthy();
+  });
+});
+
+// #864 B-1: the verify POST can be stored and its answer lost. Every failure that may have come after the platform
+// stored the passkey re-reads the list; a cancel, a step-up and an older platform cannot have stored anything.
+describe("AddPasskeyButton: the list is re-read after an uncertain failure (#864 B-1)", () => {
+  it.each([
+    [
+      "a dropped connection",
+      new PasskeyError({ kind: "network", stage: "request" }),
+    ],
+    ["a 504", httpError(504)],
+    ["a 503", httpError(503)],
+    ["a 429", httpError(429, "rate_limited")],
+  ])("%s asks the section to re-read the list", async (_name, error) => {
+    api.register.mockRejectedValueOnce(error);
+    const { onAdded, onChanged } = renderButton();
+    fireEvent.click(addButton());
+    await screen.findByRole("alert");
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onAdded).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a cancelled prompt", ceremonyError("NotAllowedError")],
+    ["step_up_required", httpError(403, "step_up_required")],
+    ["an older platform", httpError(404, undefined, { stage: "options" })],
+  ])("%s does not", async (_name, error) => {
+    api.register.mockRejectedValueOnce(error);
+    const { onChanged } = renderButton();
+    fireEvent.click(addButton());
+    await waitFor(() =>
+      expect(addButton().hasAttribute("data-loading")).toBe(false),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("re-reads even when the button is gone before the answer", async () => {
+    let fail: (e: unknown) => void = () => undefined;
+    api.register.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject)),
+    );
+    const { onChanged } = renderButton();
+    fireEvent.click(addButton());
+    cleanup();
+    fail(httpError(504));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   });
 });

@@ -119,6 +119,12 @@ function PasskeysPanel() {
   if (hidden) return null;
 
   const live = list?.passkeys.filter((p) => !p.removalPending) ?? [];
+  // The dialog reads the row the list holds NOW (#864 F2): a re-read after a 429, a 504 or a dropped connection can
+  // show the removal half-finished, and the dialog must then offer to finish it. A row the re-read no longer lists
+  // keeps the snapshot: the next select answers 404, which closes the dialog as gone.
+  const removingNow = removing
+    ? (list?.passkeys.find((p) => p.id === removing.id) ?? removing)
+    : null;
 
   return (
     <>
@@ -183,6 +189,7 @@ function PasskeysPanel() {
                   void load();
                 }}
                 onUnsupported={() => setHidden(true)}
+                onChanged={() => void load()}
               />
             </>
           )}
@@ -190,13 +197,13 @@ function PasskeysPanel() {
       </section>
 
       <RemovePasskeyDialog
-        passkey={removing}
-        name={removing ? passkeyName(removing, t) : ""}
+        passkey={removingNow}
+        name={removingNow ? passkeyName(removingNow, t) : ""}
         isLast={
-          removing !== null &&
-          !removing.removalPending &&
+          removingNow !== null &&
+          !removingNow.removalPending &&
           live.length === 1 &&
-          live[0].id === removing.id
+          live[0].id === removingNow.id
         }
         onClose={(outcome) => closeRemove(outcome === "gone")}
         onChanged={() => void load()}
