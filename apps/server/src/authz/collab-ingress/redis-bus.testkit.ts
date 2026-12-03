@@ -5,17 +5,21 @@
  * `FakeRedisBus` is the server, and every `FakeRedisClient` on it (the gateway's `new RedisClient(...)` and RedisSync's
  * `duplicate()`s) shares its pub/sub and its keys. It implements only the commands RedisSync uses
  * (redis-sync.extension.ts): `duplicate`, `subscribe`, `on('messageBuffer' | 'error')`, `publish`, `set` (with
- * `PX`, `NX`, `GET`), `get`, `del` and `disconnect`, with Redis's semantics:
+ * `PX`, `NX`, `GET`), `get`, `del`, `eval` and `disconnect`, with Redis's semantics:
  * - `publish` resolves the number of subscribers it reached, and delivers to each one later, as `(channel, message)`
  *   Buffers: on the REAL `setImmediate` (captured when this module loads, before a spec fakes the clock), as network I/O
  *   would arrive, so a delivery never waits for the fake clock to move (`turn()` lets every pending one land);
  * - `set k v PX ms NX GET` answers the previous value (null when it set the key), and sets only when the key is absent;
  * - a key's `PX` expiry is read on the bus's clock (`now`, `Date.now` by default, so jest's fake clock moves it);
  * - after `disconnect`, a client receives nothing, and its commands reach no server: they resolve to null and are kept
- *   in `bus.dropped`, so a spec can see a DEL that never happened (the residual a lock left behind is).
+ *   in `bus.dropped`, so a spec can see a DEL that never happened (the residual a lock left behind is);
+ * - #999: `eval` runs only the two lease scripts (collab-lease.ts), each as one atomic step modelled on its Lua text
+ *   (any other script throws, so a changed script cannot pass against a stale model); `stall()` holds a client's
+ *   commands and `resume()` sends them in order, as ioredis's offline queue replays a stalled node's renewal late.
  * The live compose run (real Redis 8) covers what this model leaves out.
  */
 import { EventEmitter } from 'node:events';
+import { CLAIM_OR_RENEW_LUA, RELEASE_IF_OWNER_LUA } from './collab-lease';
 
 type Entry = { value: string; expiresAt: number | null };
 
@@ -80,6 +84,10 @@ export class FakeRedisBus {
 export class FakeRedisClient extends EventEmitter {
   private readonly channels = new Set<string>();
   connected = true;
+  /** #999: commands held while stalled, sent in order by `resume()`. */
+  private held: Array<() => void> | null = null;
+  /** Every `eval` this client ran, in order: the script's name and its answer. */
+  readonly evals: Array<{ script: 'claimOrRenew' | 'releaseIfOwner'; key: string; answer: number }> = [];
 
   constructor(readonly bus: FakeRedisBus) {
     super();
@@ -142,6 +150,51 @@ export class FakeRedisClient extends EventEmitter {
   async del(...keys: string[]): Promise<number> {
     if (this.gone('del', keys.join(' '))) return 0;
     return keys.filter((k) => this.bus.remove(k)).length;
+  }
+
+  /**
+   * `EVAL script numKeys key... arg...` for the two lease scripts, one atomic step each:
+   * - claimOrRenew: GET; absent -> SET value PX ttl, 1; our value -> PEXPIRE ttl, 1; else 0;
+   * - releaseIfOwner: GET == value -> DEL (its count); else 0.
+   */
+  async eval(script: string, numKeys: number, ...rest: Array<string | number>): Promise<number | null> {
+    if (this.held) {
+      const queued = this.held;
+      return new Promise((resolve, reject) => queued.push(() => this.eval(script, numKeys, ...rest).then(resolve, reject)));
+    }
+    if (this.gone('eval', String(rest[0]))) return null;
+    if (Number(numKeys) !== 1) throw new Error('FakeRedisClient.eval: the lease scripts take one key');
+    const [key, value, ttl] = rest.map(String);
+    const current = this.bus.read(key);
+    let answer: number;
+    if (script === CLAIM_OR_RENEW_LUA) {
+      if (current === null) {
+        this.bus.write(key, value, Number(ttl));
+        answer = 1;
+      } else if (current === value) {
+        this.bus.write(key, current, Number(ttl)); // PEXPIRE: same value, new TTL
+        answer = 1;
+      } else answer = 0;
+      this.evals.push({ script: 'claimOrRenew', key, answer });
+    } else if (script === RELEASE_IF_OWNER_LUA) {
+      answer = current === value && this.bus.remove(key) ? 1 : 0;
+      this.evals.push({ script: 'releaseIfOwner', key, answer });
+    } else {
+      throw new Error('FakeRedisClient.eval: unknown script');
+    }
+    return answer;
+  }
+
+  /** Hold every later `eval` (a stalled node: its renewals wait in the client's queue). */
+  stall(): void {
+    this.held ??= [];
+  }
+
+  /** Send the held commands, in order. */
+  resume(): void {
+    const queued = this.held ?? [];
+    this.held = null;
+    for (const send of queued) send();
   }
 
   disconnect(): void {

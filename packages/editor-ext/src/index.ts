@@ -45,3 +45,5 @@ export * from "./lib/ccc/typography";
 export * from "./lib/ccc/color"; // CCC #145: render-gated CccColor/CccHighlight (both schemas)
 export * from "./lib/ccc/align"; // CCC #145: render-gated CccTextAlign (both schemas)
 export * from "./lib/ccc/import"; // CCC #716 I7: the shared import page-file limit
+export * from "./lib/ccc/table/table-sequencing"; // CCC (#999): no client normalization of remote tables
+export * from "./lib/ccc/table/y-table-pad"; // CCC (#999): the server's insert-only table pad (pure Yjs)

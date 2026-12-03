@@ -3,6 +3,7 @@ import {
   Extension,
   Hocuspocus,
   IncomingMessage,
+  MessageType,
   onConfigurePayload,
   onLoadDocumentPayload,
   afterUnloadDocumentPayload,
@@ -16,6 +17,14 @@ import {
 } from '@nestjs/common';
 import RedisClient from 'ioredis';
 import { CollabProxySocket } from './collab-proxy-socket';
+// CCC seam (UPSTREAM_MODIFICATIONS.md, wiki-v2 #999): the single-writer lease (claim at load, CAS renewal, owner-only
+// release, monotonic deadline, close on loss, `v2:` values) lives in authz/collab-ingress/collab-lease.
+import {
+  closeDocumentConnections,
+  CollabLeases,
+  leaseLoadRefusal,
+  leaseValue,
+} from '../../../authz/collab-ingress/collab-lease';
 import {
   ClientConnection,
   Configuration,
@@ -54,7 +63,7 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
   private readonly pack: Pack;
   private readonly unpack: Unpack;
   private originConnections: Record<SocketId, OriginConnection> = {};
-  private locks: Record<DocumentName, NodeJS.Timeout> = {};
+  private readonly leases: CollabLeases; // CCC #999
   private lockPromises: Record<DocumentName, Promise<ServerId | null>> = {};
   private proxyConnections: Record<SocketId, ProxyConnection> = {};
   private readonly prefix: string;
@@ -95,10 +104,31 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     this.msgChannel = `${this.prefix}Msg`;
     this.customEvents = (customEvents as any) ?? ({} as any as CustomEvents);
     this.deriveContext = deriveContext ?? (() => ({}));
-    this.sub.subscribe(this.msgChannel, `${this.msgChannel}:${this.serverId}`);
+    // CCC #999: a pre-#999 node routes to the lease value it reads (`v2:<serverId>`), so listen there too.
+    this.sub.subscribe(
+      this.msgChannel,
+      `${this.msgChannel}:${this.serverId}`,
+      `${this.msgChannel}:${leaseValue(this.serverId)}`,
+    );
     this.sub.on('messageBuffer', this.handleRedisMessage);
     this.pub.on('error', () => {});
     this.sub.on('error', () => {});
+    this.leases = new CollabLeases({
+      redis: this.pub,
+      serverId: this.serverId,
+      ttlMs: this.lockTTL,
+      keyOf: (documentName) => this.getKey(documentName),
+      resident: (documentName) =>
+        this.instance.documents.has(documentName) ||
+        this.instance.loadingDocuments.has(documentName),
+      onLost: (documentName) => {
+        delete this.lockPromises[documentName];
+        closeDocumentConnections(
+          this.instance.documents.get(documentName),
+          Object.values(this.proxyConnections),
+        );
+      },
+    });
   }
   private getKey(documentName: string) {
     return `${this.lockPrefix}:${documentName}`;
@@ -164,18 +194,22 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
   }
 
   private getLock(documentName: string) {
-    return this.pub.get(this.getKey(documentName));
+    return this.pub
+      .get(this.getKey(documentName))
+      .then((v) => this.leases.ownerOf(documentName, v)); // CCC #999
   }
 
   private getOrClaimLock(documentName: string) {
-    const lockPromise = this.pub.set(
-      this.getKey(documentName),
-      this.serverId,
-      'PX',
-      this.lockTTL,
-      'NX',
-      'GET',
-    );
+    const lockPromise = this.pub
+      .set(
+        this.getKey(documentName),
+        leaseValue(this.serverId), // CCC #999: `v2:<serverId>`
+        'PX',
+        this.lockTTL,
+        'NX',
+        'GET',
+      )
+      .then((v) => this.leases.ownerOf(documentName, v)); // CCC #999: the owner's serverId (a plain value: pre-#999)
     this.lockPromises[documentName] = lockPromise;
     // Briefly cache the serverId that claimed the doc to reduce load on redis
     // When the claimant unloads the doc, it will send an unload message to immediately clear this
@@ -265,21 +299,21 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     }
   };
 
-  async maintainLock(documentName: string) {
-    this.locks[documentName] = setInterval(() => {
-      this.pub.set(
-        this.getKey(documentName),
-        this.serverId,
-        'PX',
-        this.lockTTL,
-      );
-    }, this.lockTTL / 2);
+  // CCC #999: is this node the document's verified lease holder now (the table sequencer pads only then)?
+  holdsLease(documentName: string): boolean {
+    return this.leases.holds(documentName);
   }
 
   async releaseLock(documentName: string) {
-    clearInterval(this.locks[documentName]);
-    delete this.locks[documentName];
-    return this.pub.del(this.getKey(documentName));
+    return this.leases.release(documentName); // CCC #999: only while the key is still ours
+  }
+
+  /** CCC #999: a document resident here whose lease another node took is routed like one not loaded here. */
+  private servesLocally(documentName: string) {
+    return (
+      this.instance.documents.has(documentName) &&
+      !this.leases.lost(documentName)
+    );
   }
 
   private async handleEventLocally<TName extends Extract<keyof TCE, string>>(
@@ -300,11 +334,10 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     // if true, don't claim the lock. Useful for targeting pages that are currently open
     onlyIfOpen = false,
   ) {
-    const isDocLoadedOnInstance = this.instance.documents.has(documentName);
-
-    if (isDocLoadedOnInstance) {
+    if (this.servesLocally(documentName)) {
       return this.handleEventLocally(eventName, documentName, payload);
     }
+    if (this.instance.documents.has(documentName)) delete this.lockPromises[documentName]; // CCC #999: lost, re-read
 
     const proxyTo = await (onlyIfOpen
       ? this.getLock(documentName)
@@ -347,10 +380,12 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
 
   async lockDocument(documentName: string) {
     const proxyTo = await this.getOrClaimLockThrottled(documentName);
-    if (proxyTo && proxyTo !== this.serverId) {
+    if (
+      (proxyTo && proxyTo !== this.serverId) ||
+      !(await this.leases.acquire(documentName, true)) // CCC #999
+    ) {
       throw new Error(`Could not lock document: ${documentName}`);
     }
-    this.maintainLock(documentName);
     return () => this.releaseLock(documentName);
   }
 
@@ -382,6 +417,7 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
 
     let message: Uint8Array;
     let documentName: string;
+    let isAuth = false;
     try {
       message = new Uint8Array(detachableMsg.slice());
       const tmpMsg = new IncomingMessage(detachableMsg);
@@ -392,15 +428,23 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
         sepIdx === -1
           ? documentNameAndSessionId
           : documentNameAndSessionId.slice(0, sepIdx);
+      try {
+        isAuth = tmpMsg.readVarUint() === MessageType.Auth; // CCC #999: a new document connection
+      } catch {
+        // no type: Hocuspocus refuses it
+      }
     } catch (error) {
       entry.socket.close(Unauthorized.code, Unauthorized.reason);
       return;
     }
-    const isDocLoadedOnInstance = this.instance.documents.has(documentName);
-
-    if (isDocLoadedOnInstance) {
+    if (this.servesLocally(documentName)) {
       clientConnection.handleMessage(message);
       return;
+    }
+    // CCC #999 (W1): a new connection, or a document whose lease this node lost, re-reads the owner: a cached owner may
+    // have unloaded since, and would reload the document without the lease (its load is refused now; this avoids it).
+    if (isAuth || this.instance.documents.has(documentName)) {
+      delete this.lockPromises[documentName];
     }
 
     const proxyTo = await this.getOrClaimLockThrottled(documentName);
@@ -448,12 +492,22 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
 
   async onLoadDocument(data: onLoadDocumentPayload) {
     const { documentName } = data;
-    // Refresh the lock TTL
-    this.maintainLock(documentName);
+    // CCC #999: claim (or renew) the lease; another node's lease refuses the load (the document is destroyed, never
+    // resident), so a proxied or stale-routed load never makes a second live copy.
+    if (!(await this.leases.acquire(documentName))) {
+      throw leaseLoadRefusal(data.requestHeaders);
+    }
   }
 
   async afterUnloadDocument(data: afterUnloadDocumentPayload) {
     const { documentName } = data;
+    // CCC #999: a newer lifetime of the document (re-loaded while this one unloaded) keeps the lease.
+    if (
+      this.instance.documents.has(documentName) ||
+      this.instance.loadingDocuments.has(documentName)
+    ) {
+      return;
+    }
     this.releaseLock(documentName);
     // Broadcast to cluster to immediately remove the cached redis value
     const msg: RSAMessageUnload = { type: 'unload', documentName };
@@ -464,6 +518,7 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
     for (const reply of this.pendingReplies.values()) {
       reply.reject(new Error('Collaboration relay stopped'));
     }
+    this.leases.stopAll(); // CCC #999
     this.pub.disconnect(false);
     this.sub.disconnect(false);
   }

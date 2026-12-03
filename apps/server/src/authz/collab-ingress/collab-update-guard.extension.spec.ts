@@ -521,7 +521,7 @@ async function loadServer(opts: {
     ],
   } as never);
   open.push(hp);
-  const socketRequest = () => new Request('http://localhost/', { headers: { 'sec-websocket-key': 'k' } });
+  const socketRequest = () => new Request('http://localhost/?cccTables=1', { headers: { 'sec-websocket-key': 'k' } }); // #999: a current editor
   const connect = async (token: string) => {
     const sock = new FakeSocket();
     sockets.push(sock);
@@ -647,7 +647,8 @@ describe('#827 joins and loads through a real Hocuspocus 4.7.1', () => {
     // listeners gone: later transactions on the resident document charge nothing
     const live = s.hp.documents.get(DOC_NAME)!;
     const observers = (live as unknown as { _observers: Map<string, Set<unknown>> })._observers;
-    for (const event of ['beforeAllTransactions', 'afterAllTransactions']) expect(observers.get(event)?.size ?? 0).toBe(0);
+    // (#999: the table sequencer's afterAllTransactions hook stays: one listener, never the load's pair)
+    expect([observers.get('beforeAllTransactions')?.size ?? 0, observers.get('afterAllTransactions')?.size ?? 0]).toEqual([0, 1]);
     live.transact(() => live.getXmlFragment('default').insert(0, [new Y.XmlElement('paragraph')]));
     expect(charge).toHaveBeenCalledTimes(1);
     sock.close(1000, 'bye');

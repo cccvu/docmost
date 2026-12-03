@@ -170,7 +170,8 @@ d('#840 T3 + T9: a reload-unstable page through the guard and the store, on real
     const connect = async (token: string, epoch?: number) => {
       const sock = new FakeSocket();
       sockets.push(sock);
-      sock.connect(hocuspocus, new Request(epoch === undefined ? 'http://localhost/' : `http://localhost/?cccEpoch=${epoch}`));
+      // #999: a current editor (`cccTables=1`), so the one-old-writer cap does not apply
+      sock.connect(hocuspocus, new Request(epoch === undefined ? 'http://localhost/?cccTables=1' : `http://localhost/?cccEpoch=${epoch}&cccTables=1`));
       sock.deliver(authFrame(token, DOC));
       const deadline = Date.now() + 5_000;
       while (!sock.closed && !hocuspocus.documents.get(DOC)?.getConnections().some((c) => c.webSocket === (sock as never))) {

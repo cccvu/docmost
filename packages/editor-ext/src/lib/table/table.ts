@@ -1,9 +1,10 @@
-import { Table } from "@tiptap/extension-table";
+import { Table, type TableOptions } from "@tiptap/extension-table";
 import { Editor } from "@tiptap/core";
 import { DOMOutputSpec } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { cellAround } from "@tiptap/pm/tables";
 import { withSafeColwidths } from "../ccc/table/safe-colwidths"; // CCC #145
+import { guardTableCommands, refuseIfSelectionTableUnsettled, withTableSequencing, type IsRemoteTransaction } from "../ccc/table/table-sequencing"; // CCC (#999)
 
 const LIST_TYPES = ["bulletList", "orderedList", "taskList"];
 
@@ -34,7 +35,18 @@ function handleListOutdent(editor: Editor): boolean {
   );
 }
 
-export const CustomTable = Table.extend({
+export const CustomTable = Table.extend<TableOptions & { isRemoteTransaction?: IsRemoteTransaction; onRefused?: () => void }>({ // CCC (#999): table-sequencing options
+  addOptions() {
+    return { ...this.parent?.(), isRemoteTransaction: undefined, onRefused: undefined }; // CCC (#999)
+  },
+
+  addCommands() {
+    return guardTableCommands(this.parent?.() ?? {}); // CCC (#999): no structural change on an unsettled table
+  },
+
+  addProseMirrorPlugins() {
+    return withTableSequencing(this.parent?.() ?? [], this.options.isRemoteTransaction, () => this.options.onRefused?.()); // CCC (#999)
+  },
 
   addKeyboardShortcuts() {
     return {
@@ -77,6 +89,8 @@ export const CustomTable = Table.extend({
         if (this.editor.commands.goToNextCell()) {
           return true;
         }
+
+        if (refuseIfSelectionTableUnsettled(this.editor)) return true; // CCC (#999): no new row on an unsettled table
 
         if (!this.editor.can().addRowAfter()) {
           return false;

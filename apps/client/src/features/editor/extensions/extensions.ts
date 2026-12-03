@@ -112,6 +112,7 @@ import AutoJoiner from "@/features/editor/extensions/autojoiner.ts";
 import GlobalDragHandle from "@/features/editor/extensions/drag-handle.ts";
 import { CleanStyles } from "@/features/editor/extensions/clean-styles.ts";
 import { EmptyDocPlaceholder } from "@/features/editor-ux/placeholder/empty-doc-placeholder";
+import { notifyTableRefused } from "@/features/editor-ux/table-refusal-notice"; // CCC (#999)
 
 // @ts-ignore
 export const mainExtensions = [
@@ -276,6 +277,8 @@ export const mainExtensions = [
     allowTableNodeSelection: true,
     cellMinWidth: 49,
     View: TableView,
+    isRemoteTransaction: isChangeOrigin, // CCC (#999): never normalize a remote table (the collab server pads)
+    onRefused: notifyTableRefused, // CCC (#999)
   }),
   TableRow,
   TableCell,

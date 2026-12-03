@@ -140,9 +140,9 @@ describe("the provider under test", () => {
       join(__dirname, "..", "editor", "page-editor.tsx"),
       "utf8",
     );
-    // #827: the url carries the copy's epoch (collab-epoch.ts), nothing else
+    // #827: the url carries the copy's epoch (collab-epoch.ts) and #999's table capability flag, nothing else
     expect(source).toMatch(
-      /new HocuspocusProviderWebsocket\(\{\s*url: withCollabEpoch\(collaborationURL, collabEpoch\.epoch\), \/\/ CCC \(#827\)\s*\}\)/,
+      /new HocuspocusProviderWebsocket\(\{\s*url: withCollabTables\(withCollabEpoch\(collaborationURL, collabEpoch\.epoch\)\), \/\/ CCC \(#827, #999\)\s*\}\)/,
     );
   });
 

@@ -47,6 +47,18 @@
  * the guard took at the document's destroy. It runs first among the unload hooks (this extension outranks RedisSync,
  * whose `afterUnloadDocument` releases the document's lock) and inside the deploy drain, and NEVER rejects: Hocuspocus
  * chains the hooks, so a rejection here would skip RedisSync's release.
+ *
+ * #999 (table-sequencer.ts): `afterLoadDocument` installs the table sequencer on the live document, synchronously and
+ * before its yield, in every mode (the pad is a server write, not a refusal). And at most ONE old-bundle writer per
+ * document: a writable connection whose collab URL lacks `cccTables=1` still pads every remote table change itself, and
+ * two of them loop. A second one is refused with COLLAB_LOAD_TRY_LATER_REASON (the editor's try-later, which today's
+ * bundle already shows as "Retrying…", editable). Decided synchronously, at whichever comes first of its first frame
+ * (the frame hook; Hocuspocus 4.7.1 drains a socket's queued frames before `connected`) and `connected`; read-only
+ * connections are exempt. The slot is the holder connection itself, per live document: it frees the moment the holder
+ * leaves the document (Hocuspocus removes a closed connection synchronously), so no hook is needed to release it. A
+ * frame refused this way closes only that document's connection (Hocuspocus's CLOSE carries the reason); logged
+ * `COLLAB_SOCKET_LIMIT {"limit":"table_old_writer"}`, rate-limited. The sequencer's lease oracle is RedisSync's
+ * (`setTableSequencerLease`, wired by the gateway).
  */
 import { Logger } from '@nestjs/common';
 import type {
@@ -66,8 +78,9 @@ import { noteLoadRepaired, pageIdOfDocumentName } from '../page-write/compaction
 import { scheduleWedgedStore } from '../page-write/direct-store';
 import { storeGenerationOf } from '../page-write/store-failure-registry';
 import { repairLegacyValues } from './legacy-repair';
-import { RateLimitedWarn, type SocketLimitLogger } from './socket-limit-log';
+import { collabSocketLimitLog, RateLimitedWarn, type SocketLimitLog, type SocketLimitLogger } from './socket-limit-log';
 import { COLLAB_TRY_LATER_CODE, CollabUpdateGuard, type GuardFrame } from './update-guard';
+import { isTableCapable, TableSequencer, type SequencedConnection, type TableSequencerLease } from './table-sequencer';
 
 /** One load being timed: CPU ms of its Yjs transactions so far, and the transaction open now. */
 type LoadTiming = { user: string | null; ms: number; openedAt: number | null; wallStarted: number; detach: () => void };
@@ -88,6 +101,13 @@ function isSocketLoad(headers: unknown): boolean {
 /** Load-repair lines per token a minute. A read-only page repairs (and logs) on every load until a writer stores it. */
 const REPAIR_LOGS_PER_MINUTE = 30;
 
+/** #999: the old-writer refusal (a try-later the pre-#999 editor already handles), thrown or sent as a document CLOSE. */
+const OLD_WRITER_REFUSAL = Object.freeze({ code: COLLAB_TRY_LATER_CODE, reason: COLLAB_LOAD_TRY_LATER_REASON });
+
+/** A Hocuspocus 4.7.1 Connection as the old-writer cap reads it. */
+type CappedConnection = SequencedConnection & { close?(event?: { code?: number; reason?: string }): void };
+type CappedDocument = { hasConnection?(connection: unknown): boolean };
+
 export class CollabUpdateGuardExtension {
   /** Hocuspocus sorts extensions by priority, highest first (RedisSync is 1000; the rest default to 100). */
   readonly priority = 10_000;
@@ -95,11 +115,28 @@ export class CollabUpdateGuardExtension {
   private readonly loads = new WeakMap<object, LoadTiming>();
   private readonly repair: typeof repairLegacyValues;
   private readonly repairLog: RateLimitedWarn<'COLLAB_LEGACY_REPAIRED' | 'COLLAB_LEGACY_REPAIR_FAILED'>;
+  /** #999: the table sequencer every loaded document gets, and each document's one old-bundle writer. */
+  readonly tableSequencer: TableSequencer;
+  private readonly oldWriters = new WeakMap<object, CappedConnection>();
+  private readonly refusedOldWriters = new WeakSet<object>();
+  private readonly limitLog: SocketLimitLog;
 
   constructor(
     readonly guard: CollabUpdateGuard = new CollabUpdateGuard(),
-    opts: { logger?: SocketLimitLogger; repair?: typeof repairLegacyValues; now?: () => number } = {},
+    opts: {
+      logger?: SocketLimitLogger;
+      repair?: typeof repairLegacyValues;
+      now?: () => number;
+      /** #999: specs pass their own sequencer; the lease defaults to always held (no RedisSync). */
+      tableSequencer?: TableSequencer;
+      lease?: TableSequencerLease;
+      limitLog?: SocketLimitLog;
+    } = {},
   ) {
+    this.limitLog = opts.limitLog ?? collabSocketLimitLog;
+    this.tableSequencer = opts.tableSequencer ?? new TableSequencer({ guard });
+    this.tableSequencer.setGuard(guard);
+    if (opts.lease) this.tableSequencer.setLease(opts.lease);
     this.repair = opts.repair ?? repairLegacyValues;
     this.repairLog = new RateLimitedWarn({
       logger: opts.logger ?? new Logger('CollabUpdateGuard'),
@@ -115,7 +152,13 @@ export class CollabUpdateGuardExtension {
    */
   onConfigure({ instance }: onConfigurePayload): Promise<void> {
     this.guard.setWedgedStore((live, context) => scheduleWedgedStore(instance, live as unknown as Document, context));
+    this.tableSequencer.setInstance(instance); // #999: the pad stops while the process drains
     return Promise.resolve();
+  }
+
+  /** #999: RedisSync's lease oracle (the gateway wires it): the sequencer pads only a document this node holds. */
+  setTableSequencerLease(lease: TableSequencerLease | null): void {
+    this.tableSequencer.setLease(lease);
   }
 
   /**
@@ -125,6 +168,7 @@ export class CollabUpdateGuardExtension {
    */
   beforeHandleMessage(payload: beforeHandleMessagePayload): Promise<void> {
     if (collabDraining(payload.instance)) this.guard.refuseWhileDraining(payload as unknown as GuardFrame); // #919
+    if (!this.admitOldWriter(payload.connection, payload.document, payload.requestParameters, payload.context)) throw OLD_WRITER_REFUSAL; // #999
     this.guard.check(payload as unknown as GuardFrame);
     return undefined as unknown as Promise<void>;
   }
@@ -140,6 +184,8 @@ export class CollabUpdateGuardExtension {
       // A socket its queued frames already closed (the frame hook) is not refused or logged twice.
       if (socket && (socket.readyState ?? 1) <= 1 && !this.guard.admitJoin(connection.document, userOf(payload.context))) {
         socket.close(COLLAB_TRY_LATER_CODE, COLLAB_PAGE_COMPACTING_REASON);
+      } else if (!this.admitOldWriter(connection, connection?.document, payload.requestParameters, payload.context)) {
+        (connection as CappedConnection).close?.(OLD_WRITER_REFUSAL); // #999: a document CLOSE carrying the reason
       }
     } catch {
       // never out of this hook
@@ -225,6 +271,7 @@ export class CollabUpdateGuardExtension {
     } catch {
       // never out of this hook
     }
+    this.tableSequencer.install(document as unknown as Y.Doc); // #999: before any yield, in every mode; never throws
     this.adoptSealed(document as unknown as Y.Doc, documentName); // #793: before any yield, in every mode
     if (this.guard.mode !== 'enforce') return;
     const pageId = String(documentName ?? '').replace(/^page\./, '');
@@ -255,6 +302,32 @@ export class CollabUpdateGuardExtension {
       if (lifetime) this.guard.adoptSealed(document, lifetime.restored);
     } catch {
       // never out of this hook: the page then seals and restores nothing, as before #793
+    }
+  }
+
+  /**
+   * #999: may `connection` write to `document`? A read-only or `cccTables=1` connection always; otherwise only while no
+   * other writable old-bundle connection holds the document's slot (a holder that left the document, or became read-only,
+   * frees it). Synchronous, idempotent per connection; a refusal is logged rate-limited. Never throws.
+   */
+  private admitOldWriter(connection: unknown, document: unknown, params: { get(name: string): string | null } | undefined, context: unknown): boolean {
+    try {
+      const c = connection as CappedConnection | undefined;
+      if (!c || !document || typeof document !== 'object' || c.readOnly) return true;
+      if (isTableCapable(c, params ?? null)) return true;
+      if (this.refusedOldWriters.has(c)) return false; // refused at its first frame: `connected` neither logs nor closes again
+      const holder = this.oldWriters.get(document);
+      if (holder === c) return true;
+      const present = (document as CappedDocument).hasConnection;
+      if (holder && !holder.readOnly && typeof present === 'function' && present.call(document, holder)) {
+        this.refusedOldWriters.add(c);
+        this.limitLog.log('table_old_writer', { userId: userOf(context) });
+        return false;
+      }
+      this.oldWriters.set(document, c);
+      return true;
+    } catch {
+      return true; // never out of a hook: the sequencer's own gate still holds the pad back
     }
   }
 

@@ -122,7 +122,21 @@ describe('#781 the collab update guard is wired first, alone and synchronous', (
     // that has not authenticated (a compacting refusal would tell it the page exists and is compacting).
     // #847: onConfigure (synchronous, at configure time only) hands the guard Hocuspocus's store path for a wedged live
     // #793: afterUnloadDocument commits the binding seal the guard took at the destroy (never on a frame's path)
-    expect([...hooks.keys()].sort()).toEqual(['afterLoadDocument', 'afterUnloadDocument', 'beforeHandleMessage', 'connected', 'extensionName', 'onConfigure', 'onLoadDocument', 'priority']);
+    // #999: `tableSequencer` (the sequencer it installs at load) and `setTableSequencerLease` (the gateway's RedisSync
+    // lease oracle) are not Hocuspocus hook names; no hook was added for #999 (the old-writer cap rides the frame hook
+    // and `connected`, and its slot frees when the holder leaves the document).
+    expect([...hooks.keys()].sort()).toEqual([
+      'afterLoadDocument',
+      'afterUnloadDocument',
+      'beforeHandleMessage',
+      'connected',
+      'extensionName',
+      'onConfigure',
+      'onLoadDocument',
+      'priority',
+      'setTableSequencerLease',
+      'tableSequencer',
+    ]);
     // #841's load repair yields a macrotask after #827's load charge (which runs before it); #793's seal commit awaits
     // the database after the document is destroyed
     expect([...hooks].filter(([, isAsync]) => isAsync).map(([name]) => name).sort()).toEqual(['afterLoadDocument', 'afterUnloadDocument']);

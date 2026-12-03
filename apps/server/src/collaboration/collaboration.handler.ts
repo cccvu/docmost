@@ -35,6 +35,7 @@ import {
 } from '../authz/page-write/doc-version';
 // #716 R4 / #790: the direct write's first store, which Hocuspocus 4.x's `transact` no longer runs.
 import { storeDirectWriteNow } from '../authz/page-write/direct-store';
+import { withDirectWriteTablePad } from '../authz/collab-ingress/table-direct-write'; // CCC (#999)
 // #790: the settle waits for every pending store, including one queued behind another (Hocuspocus 4.x).
 import { drainDocumentStores } from '../authz/page-write/settle-drain';
 import {
@@ -473,7 +474,10 @@ export class CollaborationHandler {
       // #716: ONE Yjs transaction around the whole callback (Hocuspocus's DirectConnection.transact does not open
       // one). A nested `applyUpdate` joins it, so a replace's delete + apply — and #429's key record — are one
       // atomic CRDT mutation: one update event, one broadcast, and peers never see the empty fragment between them.
-      await connection.transact((doc) => doc.transact(() => fn(doc)));
+      // CCC (#999): a table the write left ragged is padded in the same task, before the store (authz/collab-ingress/table-sequencer.ts).
+      await withDirectWriteTablePad(connection.document, () =>
+        connection.transact((doc) => doc.transact(() => fn(doc))),
+      );
       // #716 R4 / #790: Hocuspocus 4.x's `transact` does not store; store now, so `disconnect()`'s store stays the retry.
       await storeDirectWriteNow(hocuspocus, connection);
     } finally {
