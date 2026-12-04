@@ -1,9 +1,10 @@
 /**
- * CCC response-header policy — NOT upstream Docmost code (issue #319, #62, #37).
+ * CCC response-header policy — NOT upstream Docmost code (issue #319, #62, #37, #715).
  *
  * The header table, kept separate from the module that installs it so a test can assert the POLICY without
  * booting Fastify, and so adding a header is a one-line data change rather than a wiring change.
  */
+import { DOCUMENT_CACHE_CONTROL } from './client-static';
 
 /**
  * `Referrer-Policy` — why this value and not a stricter one.
@@ -57,3 +58,22 @@ export const RESPONSE_SECURITY_HEADERS: ReadonlyArray<
   ['Referrer-Policy', 'strict-origin-when-cross-origin'],
   ['Content-Security-Policy', "object-src 'none'; base-uri 'none'"],
 ] as const;
+
+/**
+ * The document cache policy for an HTML response that set none of its own (wiki-v2 #715). Every SPA document
+ * is `no-store` (#409, `client-static.ts`): the static `/` and `/index.html` and upstream's `*` fallback set it
+ * themselves, but the public share document (`ShareSeoController`, upstream) sends `text/html` with no
+ * `Cache-Control`, which left it bfcache-eligible after an unpublish or expiry. Pure so a test can assert the
+ * rule without HTTP; returns the value to set, or `undefined` to leave the response alone. A route that sets
+ * its own `Cache-Control` keeps it.
+ */
+export function documentCacheControlFor(
+  contentType: unknown,
+  existingCacheControl: unknown,
+): string | undefined {
+  if (existingCacheControl) return undefined;
+  const type = Array.isArray(contentType) ? contentType[0] : contentType;
+  if (typeof type !== 'string' || !/^\s*text\/html\b/i.test(type))
+    return undefined;
+  return DOCUMENT_CACHE_CONTROL;
+}

@@ -1,9 +1,12 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
-import { RESPONSE_SECURITY_HEADERS } from './response-headers';
+import {
+  documentCacheControlFor,
+  RESPONSE_SECURITY_HEADERS,
+} from './response-headers';
 
 /**
- * CCC response-header seam — NOT upstream Docmost code (issue #319, #62).
+ * CCC response-header seam — NOT upstream Docmost code (issue #319, #62, #715).
  *
  * Installs `RESPONSE_SECURITY_HEADERS` on every response this process emits, via a Fastify `onSend` hook.
  *
@@ -18,7 +21,8 @@ import { RESPONSE_SECURITY_HEADERS } from './response-headers';
  *
  * TIMING: `onModuleInit` runs during `app.init()`, before the adapter's `ready()`/`listen()`, which is the
  * window Fastify allows hooks to be added in. Headers are set only when absent, so a route that deliberately
- * sets its own (the attachment CSP, the frame header) still wins.
+ * sets its own (the attachment CSP, the frame header) still wins. The same hook gives an HTML response that
+ * set no `Cache-Control` the document no-store policy (`documentCacheControlFor`, #715).
  */
 @Module({})
 export class ResponseHeadersModule implements OnModuleInit {
@@ -36,6 +40,11 @@ export class ResponseHeadersModule implements OnModuleInit {
         for (const [name, value] of RESPONSE_SECURITY_HEADERS) {
           if (!reply.getHeader(name)) reply.header(name, value);
         }
+        const documentPolicy = documentCacheControlFor(
+          reply.getHeader('content-type'),
+          reply.getHeader('cache-control'),
+        );
+        if (documentPolicy) reply.header('Cache-Control', documentPolicy);
         done(null, payload);
       },
     );

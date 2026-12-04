@@ -7,6 +7,7 @@ import type { FastifyReply } from 'fastify';
 import { Test } from '@nestjs/testing';
 import { ResponseHeadersModule } from './response-headers.module';
 import { RESPONSE_SECURITY_HEADERS } from './response-headers';
+import { DOCUMENT_CACHE_CONTROL } from './client-static';
 
 /**
  * CCC (#319, #62). Boots a REAL Fastify through Nest so the assertion is behavioural: the header is on the
@@ -37,6 +38,20 @@ class ProbeController {
       "base-uri 'none'; object-src 'self'; default-src 'self'",
     );
     return { ok: true };
+  }
+
+  @Get('html-doc')
+  htmlDoc(@Res() reply: FastifyReply) {
+    // Models the public share document: HTML sent with no Cache-Control of its own.
+    reply.type('text/html').send('<!doctype html><title>x</title>');
+  }
+
+  @Get('html-own-cache')
+  htmlOwnCache(@Res() reply: FastifyReply) {
+    reply
+      .header('Cache-Control', 'private, max-age=60')
+      .type('text/html')
+      .send('<!doctype html><title>x</title>');
   }
 }
 
@@ -98,6 +113,27 @@ describe('ResponseHeadersModule', () => {
     expect(res.headers['content-security-policy']).toBe(
       "base-uri 'none'; object-src 'self'; default-src 'self'",
     );
+  });
+
+  describe('HTML documents get the no-store document policy when they set none (#715)', () => {
+    it('text/html with no Cache-Control gets DOCUMENT_CACHE_CONTROL', async () => {
+      const res = await app.inject({ method: 'GET', url: '/html-doc' });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toMatch(/^text\/html/);
+      expect(res.headers['cache-control']).toBe(DOCUMENT_CACHE_CONTROL);
+    });
+
+    it('text/html with its own Cache-Control keeps it', async () => {
+      const res = await app.inject({ method: 'GET', url: '/html-own-cache' });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['cache-control']).toBe('private, max-age=60');
+    });
+
+    it('a JSON response is left alone', async () => {
+      const res = await app.inject({ method: 'GET', url: '/probe' });
+      expect(res.headers['content-type']).toMatch(/^application\/json/);
+      expect(res.headers['cache-control']).toBeUndefined();
+    });
   });
 
   it('declares Referrer-Policy as strict-origin-when-cross-origin, NOT no-referrer', () => {
