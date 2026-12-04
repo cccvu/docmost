@@ -1,12 +1,13 @@
 import { load } from 'cheerio';
-import { normalizeTableColumnWidths } from '../../integrations/import/utils/table-utils';
+import { deriveColumnWidths, normalizeTableColumnWidths } from '../../integrations/import/utils/table-utils';
 import { COLLAB_LIMITS } from '../../authz/collab-ingress/content-rules';
-import { CELL_SPAN_LIMITS } from '../../../../../packages/editor-ext/src/lib/ccc/table/safe-spans';
+import { CELL_SPAN_LIMITS, parseCellSpan } from '../../../../../packages/editor-ext/src/lib/ccc/table/safe-spans';
 
 /**
  * #1024: the import pre-pass derives `colwidth` from `colspan`, `<colgroup>` and cell widths before the content reaches
- * the conversion worker. Spans are read as a browser reads them (1 when missing, not a number or below 1, at most
- * HTML's 1000), a table wider than 1000 columns keeps the schema default, and a document gets at most 20,000 widths.
+ * the conversion worker. Spans are read as editor-ext's `parseCellSpan` reads them (1 when missing, not a finite number
+ * or below 1, at most HTML's 1000), a table wider than 1000 columns keeps the schema default, and a pass over a document
+ * writes at most 20,000 widths.
  * Honest tables come out as before. Runs in CI via the docmost-authz job's `src/editor-compat` root.
  */
 
@@ -57,6 +58,8 @@ describe('#1024 import table column widths', () => {
     }
     const [[cw]] = firstRowColwidths(normalize(row('<td colspan="&#53;0000000">a</td>')));
     expect(entries(cw)).toBe(COLUMN_LIMIT);
+    // The writer's own read: a cell that already has a colwidth still advances by its clamped span.
+    expect(firstRowColwidths(normalize(row('<td colwidth="77" colspan="-5">a</td><td>b</td>')))).toEqual([['77', '150']]);
   });
 
   it('T4: a table wider than 1000 columns gets no widths; exactly 1000 does', () => {
@@ -82,6 +85,10 @@ describe('#1024 import table column widths', () => {
     expect(widths.slice(0, 20).every((cw) => entries(cw) === COLUMN_LIMIT)).toBe(true);
     expect(widths.slice(20)).toEqual([undefined, undefined]);
     expect(widths.reduce((sum, cw) => sum + entries(cw), 0)).toBeLessThanOrEqual(DOCUMENT_BUDGET);
+
+    // 20 × 999 leaves 20: a table of 21 ends normalization, so the one-column table after it is not written either.
+    const ends = row('<td colspan="999">a</td>').repeat(20) + row('<td colspan="21">b</td>') + row('<td>c</td>');
+    expect(firstRowColwidths(normalize(ends)).map(([cw]) => entries(cw))).toEqual([...Array(20).fill(999), 0, 0]);
   });
 
   it('T6: a second pass (the zip import normalizes twice) is byte-identical', () => {
@@ -124,5 +131,24 @@ describe('#1024 import table column widths', () => {
     expect(firstRowColwidths(normalize(wide(COLLAB_LIMITS.tableWidth + 1)))[0].every((c) => c === undefined)).toBe(
       true,
     );
+  });
+
+  it("T9: a span reads as editor-ext's parseCellSpan reads it", () => {
+    for (const span of ['-5', '0', 'abc', '', '1.5', '7', ' 7', '+3', '0x10', '999', '1000', '1001', '1e6', '1e21', '9'.repeat(400)]) {
+      const [[cw]] = firstRowColwidths(normalize(row(`<td colspan="${span}">a</td>`)));
+      expect([span, entries(cw)]).toEqual([span, parseCellSpan(span, CELL_SPAN_LIMITS.colspan)]);
+    }
+  });
+
+  it('T10: deriveColumnWidths builds no array for a table wider than 1000 columns on its own', () => {
+    const derive = (html: string) => {
+      const $ = load(html);
+      return deriveColumnWidths($, $('table').first());
+    };
+    expect(derive(row('<td colspan="600" width="600">a</td><td colspan="600" width="600">b</td>'))).toBeNull();
+    expect(derive(row('<td colspan="1000" width="1000">a</td>'))).toHaveLength(COLUMN_LIMIT);
+    const colgroup = (n: number) => `<table><colgroup>${'<col width="40">'.repeat(n)}</colgroup><tr><td>a</td></tr></table>`;
+    expect(derive(colgroup(COLUMN_LIMIT + 1))).toBeNull();
+    expect(derive(colgroup(COLUMN_LIMIT))).toHaveLength(COLUMN_LIMIT);
   });
 });
