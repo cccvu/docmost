@@ -42,7 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import * as Y from 'yjs';
 import { sql } from 'kysely';
-import type { KyselyDB } from '@docmost/db/types/kysely.types';
+import type { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { pageCompactingRefusal } from '../collab-ingress/collab-reasons';
 import { C_MAX } from '../collab-ingress/doc-bounds';
 import { RateLimitedWarn } from '../collab-ingress/socket-limit-log';
@@ -139,7 +139,7 @@ export async function commitSealRow(db: KyselyDB, pageId: string, lifetimeId: st
 }
 
 /** In compaction's swap transaction (the epoch moves): the page's row goes with it. */
-export async function deleteSealInTransaction(trx: KyselyDB, pageId: string): Promise<void> {
+export async function deleteSealInTransaction(trx: KyselyTransaction, pageId: string): Promise<void> {
   await sql`delete from ccc_collab_binding_seal where page_id = ${pageId}`.execute(trx);
 }
 
