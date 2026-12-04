@@ -3,6 +3,42 @@ import { CheerioAPI, Cheerio } from 'cheerio';
 const DEFAULT_IMPORT_COL_WIDTH_PX = 150;
 
 /**
+ * HTML's own colspan limit. A table wider than this keeps the schema's
+ * default column widths.
+ */
+const MAX_IMPORT_TABLE_COLUMNS = 1000;
+
+/**
+ * Column widths written per document. Once the next table's widths would
+ * pass it, the remaining tables keep the schema default. Each table is
+ * charged the same on every pass, so re-running stays a no-op.
+ */
+const MAX_IMPORT_COLWIDTH_ENTRIES = 20_000;
+
+/**
+ * A cell's colspan as a browser reads it: 1 when missing, not a number or
+ * below 1, and capped at HTML's limit.
+ */
+function spanOf(cell: Cheerio<any>): number {
+  const n = parseInt(cell.attr('colspan') || '1', 10);
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(n, MAX_IMPORT_TABLE_COLUMNS);
+}
+
+/**
+ * The first row's column count, summed only until it passes
+ * MAX_IMPORT_TABLE_COLUMNS.
+ */
+function firstRowColumnCount($: CheerioAPI, firstRow: Cheerio<any>): number {
+  let count = 0;
+  firstRow.children('td, th').each(function () {
+    count += spanOf($(this));
+    return count <= MAX_IMPORT_TABLE_COLUMNS;
+  });
+  return count;
+}
+
+/**
  * Extracts a pixel-integer width from either the `width` attribute or
  * `style="width: Npx"` on a <col>/<td>/<th>. Returns null when absent,
  * non-numeric, or a non-px unit (em, %).
@@ -48,7 +84,7 @@ function deriveColumnWidths(
   const widths: (number | null)[] = [];
   firstRow.children('td, th').each(function () {
     const cell = $(this);
-    const colspan = parseInt(cell.attr('colspan') || '1', 10) || 1;
+    const colspan = spanOf(cell);
     const w = parsePixelWidth(cell);
     for (let i = 0; i < colspan; i++) {
       widths.push(w !== null ? Math.round(w / colspan) : null);
@@ -70,10 +106,18 @@ export function normalizeTableColumnWidths(
   $: CheerioAPI,
   $root: Cheerio<any>,
 ): void {
+  let budget = MAX_IMPORT_COLWIDTH_ENTRIES;
   $root.find('table').each(function () {
     const table = $(this);
     const firstRow = table.find('> tbody > tr, > thead > tr, > tr').first();
     if (!firstRow.length) return;
+
+    // Checked before any width array is built: a table wider than HTML
+    // allows gets no widths.
+    if (table.find('> colgroup > col').length > MAX_IMPORT_TABLE_COLUMNS)
+      return;
+    const count = firstRowColumnCount($, firstRow);
+    if (count > MAX_IMPORT_TABLE_COLUMNS) return;
 
     let colWidths = deriveColumnWidths($, table);
     if (!colWidths) {
@@ -81,22 +125,23 @@ export function normalizeTableColumnWidths(
       // per-column width so the table's intrinsic width can exceed the
       // editor container, letting .tableWrapper's overflow-x: auto scroll
       // instead of cramming columns into the available width.
-      let count = 0;
-      firstRow.children('td, th').each(function () {
-        count += parseInt($(this).attr('colspan') || '1', 10) || 1;
-      });
       if (count === 0) return;
       colWidths = new Array(count).fill(DEFAULT_IMPORT_COL_WIDTH_PX);
     }
+
+    // Charged before anything is written; a table that would pass the
+    // budget ends normalization.
+    if (colWidths.length > budget) return false;
+    budget -= colWidths.length;
 
     let col = 0;
     firstRow.children('td, th').each(function () {
       const cell = $(this);
       if (cell.attr('colwidth')) {
-        col += parseInt(cell.attr('colspan') || '1', 10) || 1;
+        col += spanOf(cell);
         return;
       }
-      const colspan = parseInt(cell.attr('colspan') || '1', 10) || 1;
+      const colspan = spanOf(cell);
       const slice = colWidths.slice(col, col + colspan);
       col += colspan;
       if (slice.length === 0 || slice.every((w) => w === null)) return;
