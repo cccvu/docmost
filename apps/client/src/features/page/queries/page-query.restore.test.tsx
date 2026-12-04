@@ -60,7 +60,8 @@ describe("useRestorePageMutation — a refused restore says why (#556)", () => {
   });
 
   it("restore_needs_edit (403) shows its sentence too", async () => {
-    const message = "restoring a page needs edit access to it and to every sub-page trashed with it; nothing was restored";
+    const message =
+      "You need edit access to this page and to every sub-page trashed with it, so nothing was restored. Ask someone who can edit all of them to restore it.";
     await restoreFailingWith(httpError(403, { message, code: "restore_needs_edit" }));
     expect(mocks.show).toHaveBeenCalledWith({ message, color: "red" });
   });
