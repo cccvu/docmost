@@ -1,0 +1,31 @@
+<h1>Tables</h1>
+<table>
+  <colgroup><col style="width: 120px"><col style="width: 240px"><col></colgroup>
+  <tbody>
+    <tr><td>a</td><td>b</td><td>c</td></tr>
+    <tr><td>d</td><td>e</td><td>f</td></tr>
+  </tbody>
+</table>
+<p>Colspan and rowspan:</p>
+<table>
+  <tbody>
+    <tr><td colspan="2" style="width: 300px">wide cell</td><td>narrow</td></tr>
+    <tr><td>one</td><td>two</td><td rowspan="2">tall</td></tr>
+    <tr><td>three</td><td>four</td></tr>
+  </tbody>
+</table>
+<p>Cell width attributes:</p>
+<table>
+  <tbody>
+    <tr><th width="100">H1</th><th width="200">H2</th><th>H3</th></tr>
+    <tr><td>x</td><td>y</td><td>z</td></tr>
+  </tbody>
+</table>
+<p>Table without any width hints:</p>
+<table>
+  <tbody><tr><td>p</td><td>q</td></tr></tbody>
+</table>
+<p>Nested table:</p>
+<table>
+  <tbody><tr><td>outer<table><tbody><tr><td colspan="2">inner</td></tr></tbody></table></td><td>side</td></tr></tbody>
+</table>

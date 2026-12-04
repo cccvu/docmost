@@ -2,8 +2,12 @@
  * #643: the per-file import bounds, through the two upstream importer seams that apply them
  * (UPSTREAM_MODIFICATIONS #147 `import.service.ts`, #176 `file-import-task.service.ts`).
  *
- * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`). The conversion functions are the real
- * ones (one test runs the real worker), wrapped so a test can see whether, and how, an importer called them.
+ * wiki-v2 issue 1032: the importers' DOM passes run in the converter child (the `import-format` and
+ * `import-attachments` ops), never on this thread. So the seams are observed at the converter's door: the conversion
+ * functions and `runImportOp` are the real ones (one test runs the real converter), wrapped so a test can see whether,
+ * and how, an importer called them; and loading an HTML parser on this thread is recorded (it must never happen).
+ *
+ * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import { PayloadTooLargeException } from '@nestjs/common';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
@@ -11,8 +15,6 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { Readable } from 'stream';
 import * as JSZip from 'jszip';
-import { setFlagsFromString } from 'v8';
-import { runInNewContext } from 'vm';
 
 jest.mock('./content-parse.service', () => {
   const actual = jest.requireActual('./content-parse.service');
@@ -20,30 +22,28 @@ jest.mock('./content-parse.service', () => {
     ...actual,
     parseUntrustedContent: jest.fn((...a: unknown[]) => actual.parseUntrustedContent(...a)),
     untrustedMarkdownToHtml: jest.fn((...a: unknown[]) => actual.untrustedMarkdownToHtml(...a)),
+    runImportOp: jest.fn((...a: unknown[]) => actual.runImportOp(...a)),
   };
 });
-// The importers' cheerio entry point, observed: whether a DOM was built, and (weakly) the DOM itself. A plain function,
-// not a jest.fn, whose `mock.results` would keep every DOM alive.
-const doms: Array<WeakRef<object>> = [];
-jest.mock('cheerio', () => {
-  const actual = jest.requireActual('cheerio');
+// wiki-v2 issue 1032: cheerio loaded on this thread (by anything the importers load) is recorded: the factory runs only
+// if something in this test's module registry requires it. (import-prepass.fitness.spec.ts checks every parser package
+// for every engine-side import module, in a fresh process.)
+const mockParsersLoaded: string[] = [];
+jest.mock('cheerio', () => (mockParsersLoaded.push('cheerio'), jest.requireActual('cheerio')));
+jest.mock('../../core/page/services/page.service', () => ({ PageService: class {} }));
+// wiki-v2 issue 1032: the backlink cap, lowered by a test (its own spec runs it at the real 1,000,000).
+let mockBacklinkLimit: number | undefined;
+jest.mock('../import/import-format-engine', () => {
+  const actual = jest.requireActual('../import/import-format-engine');
   return {
     ...actual,
-    load: (...a: unknown[]) => {
-      const $ = actual.load(...a);
-      doms.push(new WeakRef($));
-      return $;
+    ImportBacklinkSet: class extends actual.ImportBacklinkSet {
+      constructor(ids: Iterable<string>) {
+        super(ids, mockBacklinkLimit);
+      }
     },
   };
 });
-// `import-formatter` pulls the ESM-only `@sindresorhus/slugify`, which jest does not transform; its passes are not
-// under test here.
-jest.mock('../../integrations/import/utils/import-formatter', () => ({
-  normalizeImportHtml: () => undefined, // not a jest.fn: its recorded arguments would keep the DOM alive
-  formatImportHtml: jest.fn(async ({ html }: { html: string }) => ({ html, backlinks: [], pageIcon: null })),
-  unwrapFromParagraph: jest.fn(),
-}));
-jest.mock('../../core/page/services/page.service', () => ({ PageService: class {} }));
 // #716 I1: the seam computes its levels through the linear helper (its own spec pins it linear and upstream-equal).
 jest.mock('../import/import-page-levels', () => {
   const actual = jest.requireActual('../import/import-page-levels');
@@ -55,9 +55,10 @@ import {
   closeContentParser,
   ContentTooComplexException,
   parseUntrustedContent,
+  runImportOp,
   untrustedMarkdownToHtml,
 } from './content-parse.service';
-import { IMPORT_LIMITS, ImportTaskFailure } from './import-limits';
+import { IMPORT_LIMITS, ImportTaskFailure, MAX_IMPORT_METADATA_BYTES } from './import-limits';
 import { ImportService } from '../../integrations/import/services/import.service';
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
 import { FileTaskProcessor } from '../../integrations/import/processors/file-task.processor';
@@ -70,6 +71,12 @@ afterAll(() => closeContentParser());
 const CAP = IMPORT_LIMITS.maxPageFileBytes;
 const parse = parseUntrustedContent as jest.Mock;
 const toHtml = untrustedMarkdownToHtml as jest.Mock;
+const importOp = runImportOp as jest.Mock;
+/** The import pre-pass ops, as an echo (their own specs run them; one test below runs the real child). */
+const echoImportOp = async (op: string, payload: { html: string }) =>
+  op === 'import-format'
+    ? { html: payload.html, backlinks: [] }
+    : { html: payload.html, uploads: [], linkTargets: [], candidateAliases: [], warnings: {} };
 const DOC = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hi' }] }] };
 
 const actual = jest.requireActual('./content-parse.service');
@@ -77,7 +84,10 @@ beforeEach(() => {
   // mockReset also drops a once-implementation a failed test left unconsumed; then back to the real functions.
   parse.mockReset().mockImplementation((...a: unknown[]) => actual.parseUntrustedContent(...a));
   toHtml.mockReset().mockImplementation((...a: unknown[]) => actual.untrustedMarkdownToHtml(...a));
-  doms.length = 0;
+  importOp.mockReset().mockImplementation(echoImportOp);
+});
+afterEach(() => {
+  expect(mockParsersLoaded).toEqual([]); // wiki-v2 issue 1032: no test here ever loads an HTML parser on this thread
 });
 
 describe('#643 single-file import (seam #147)', () => {
@@ -101,7 +111,7 @@ describe('#643 single-file import (seam #147)', () => {
     expect(err.message).toBe(`File too large. '${name}' is 4.1 MB; each page file in an import is limited to 4 MB`);
     expect(decode).not.toHaveBeenCalled();
     expect(toHtml).not.toHaveBeenCalled();
-    expect(doms).toHaveLength(0); // cheerio never loaded
+    expect(importOp).not.toHaveBeenCalled(); // no DOM pass was queued
   });
 
   it("fastify's 413 from toBuffer() is the 30 MB limit's own message", async () => {
@@ -123,7 +133,12 @@ describe('#643 single-file import (seam #147)', () => {
     parse.mockResolvedValueOnce(DOC);
     const page = await importPage(upload('ok.md', Buffer.alloc(CAP, 97)));
     expect(page).toMatchObject({ id: 'page-1' });
-    expect(toHtml).toHaveBeenCalledWith(expect.any(String), undefined, { maxChars: 2 * CAP });
+    // wiki-v2 issue 1032: one import-class queue for the import's every conversion and DOM pass
+    const queue = toHtml.mock.calls[0][1];
+    expect(queue).toMatchObject({ principal: 'background', class: 'import' });
+    expect(toHtml).toHaveBeenCalledWith(expect.any(String), queue, { maxChars: 2 * CAP });
+    expect(importOp).toHaveBeenCalledWith('import-format', expect.objectContaining({ html: '<p>hi</p>' }), queue);
+    expect(parse).toHaveBeenCalledWith('<p>hi</p>', 'html', queue);
   });
 
   it('Markdown under the cap that expands past 2× the cap is refused by the real worker (422), before cheerio', async () => {
@@ -131,7 +146,7 @@ describe('#643 single-file import (seam #147)', () => {
     expect(md.length).toBeLessThanOrEqual(CAP);
     const err = await importPage(upload('wide.md', md)).catch((e) => e);
     expect(err).toBeInstanceOf(ContentTooComplexException);
-    expect(doms).toHaveLength(0); // cheerio never loaded
+    expect(importOp).not.toHaveBeenCalled(); // no DOM pass was queued
   });
 
   it('HTML with more tags than the bound is 422 before cheerio builds a DOM', async () => {
@@ -139,22 +154,36 @@ describe('#643 single-file import (seam #147)', () => {
     expect(html.length).toBeLessThanOrEqual(CAP);
     const err = await importPage(upload('dense.html', html)).catch((e) => e);
     expect(err).toBeInstanceOf(ContentTooComplexException);
-    expect(doms).toHaveLength(0); // cheerio never loaded
+    expect(importOp).not.toHaveBeenCalled(); // refused before any DOM pass was queued
     expect(parse).not.toHaveBeenCalled();
   });
 
-  it('the cheerio DOM is garbage while the import waits for the worker', async () => {
-    setFlagsFromString('--expose-gc');
-    const gc = runInNewContext('gc') as () => void;
-    let release!: (doc: unknown) => void;
-    parse.mockImplementationOnce(() => new Promise((r) => (release = r)));
-    const pending = service.processHTML(`<div>${'<p>x</p>'.repeat(1000)}</div>`);
-    await new Promise((r) => setTimeout(r, 0)); // past the job that created the WeakRef
-    gc();
-    expect(doms).toHaveLength(1);
-    expect(doms[0].deref()).toBeUndefined();
-    release(DOC);
-    await expect(pending).resolves.toBe(DOC);
+  it('wiki-v2 issue 1032: no DOM is built here — the normalize pass is the child op, then its output is converted', async () => {
+    const out = await service.processHTML('<p>x</p>');
+    expect(out).toBeDefined();
+    expect(importOp).toHaveBeenCalledTimes(1);
+    const [op, payload, queue] = importOp.mock.calls[0];
+    expect(op).toBe('import-format');
+    expect(payload).toEqual({ html: '<p>x</p>', maxChars: expect.any(Number) });
+    expect(payload).not.toHaveProperty('zip'); // the single-file stage only
+    expect(queue).toMatchObject({ class: 'import' });
+    expect(parse).toHaveBeenCalledWith('<p>x</p>', 'html', queue);
+  });
+
+  it('wiki-v2 issue 1032: through the REAL converter child — the pre-pass output is what is converted', async () => {
+    importOp.mockImplementation((...a: unknown[]) => actual.runImportOp(...a));
+    const json = await service.processHTML('<div><p>a <b>b</b></p></div>');
+    expect(importOp).toHaveBeenCalledTimes(1);
+    expect(parse.mock.calls[0][0]).toBe('<html><head></head><body><div><p>a <b>b</b></p></div></body></html>');
+    expect(JSON.stringify(json)).toContain('"text":"b"');
+  });
+
+  it('wiki-v2 issue 1032: a refusal in the child op is the 422 it always was, and nothing is converted', async () => {
+    importOp.mockImplementation((...a: unknown[]) => actual.runImportOp(...a));
+    const err = await service.processHTML('<div>'.repeat(600)).catch((e) => e); // depth 512 in the bounded loader
+    expect(err).toBeInstanceOf(ContentTooComplexException);
+    expect(err.getResponse()).toMatchObject({ code: 'content_too_complex' });
+    expect(parse).not.toHaveBeenCalled();
   });
 });
 
@@ -200,19 +229,26 @@ describe('#643 zip import (seam #176)', () => {
         },
       })),
     };
-    const importAttachmentService = { processAttachments: jest.fn(async ({ html }: { html: string }) => html) };
+    // wiki-v2 issue 1032: the loop calls `rewriteAttachments` (the html, and the paths it links to)
+    const importAttachmentService = {
+      rewriteAttachments: jest.fn(async ({ html }: { html: string }) => ({ html, linkTargets: [] as string[] })),
+    };
+    parse.mockImplementation(async () => DOC); // the page's conversion to JSON
     const importService = {
-      processHTML: jest.fn(async () => DOC),
+      processHTML: jest.fn(async () => {
+        throw new Error('the zip loop converts through the child ops and parseUntrustedContent, never processHTML');
+      }),
       extractTitleAndRemoveHeading: (s: unknown) => ({ title: null, prosemirrorJson: s }),
       createYdoc: async () => null,
     };
     const logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn(), warn: jest.fn() };
     const attachmentQueue = { add: jest.fn(async () => undefined) }; // #716 I2
+    const backlinkRepo = { insertBacklink: jest.fn(async () => undefined) };
     const service = new FileImportTaskService(
       {} as any, // storageService
       importService as any,
       { nextPagePosition: async () => 'a0' } as any,
-      { insertBacklink: jest.fn() } as any,
+      backlinkRepo as any,
       db as any,
       importAttachmentService as any,
       {} as any, // moduleRef
@@ -224,7 +260,7 @@ describe('#643 zip import (seam #176)', () => {
     const fileTask = { id: 'task-1', source: 'generic', spaceId: 'space-1', workspaceId: 'ws-1', creatorId: 'user-1' };
     const run = () => service.processGenericImport({ extractDir, fileTask: fileTask as any });
     const setAudit = (audit: unknown) => ((service as any).auditService = audit);
-    return { db, importAttachmentService, importService, logger, run, attachmentQueue, inserted, setAudit, failCommit };
+    return { db, importAttachmentService, importService, logger, run, attachmentQueue, inserted, setAudit, failCommit, backlinkRepo };
   };
 
   it('refuses an oversize page file by its path in the archive, before the transaction and any upload', async () => {
@@ -236,7 +272,7 @@ describe('#643 zip import (seam #176)', () => {
     expect(err.message).toBe("'docs/big.html' is 4.1 MB; each page file in an import is limited to 4 MB");
     expect(err.message).not.toContain(extractDir);
     expect(db.transaction).not.toHaveBeenCalled();
-    expect(importAttachmentService.processAttachments).not.toHaveBeenCalled();
+    expect(importAttachmentService.rewriteAttachments).not.toHaveBeenCalled();
     expect(toHtml).not.toHaveBeenCalled();
   });
 
@@ -247,7 +283,7 @@ describe('#643 zip import (seam #176)', () => {
     await run();
     expect(db.transaction).toHaveBeenCalledTimes(1);
     expect(toHtml).toHaveBeenCalledWith(expect.any(String), expect.anything(), { maxChars: 2 * CAP });
-    expect(importAttachmentService.processAttachments).toHaveBeenCalledTimes(1);
+    expect(importAttachmentService.rewriteAttachments).toHaveBeenCalledTimes(1);
   });
 
   it('a page with more tags than the bound fails naming the page, before its first cheerio pass', async () => {
@@ -256,14 +292,14 @@ describe('#643 zip import (seam #176)', () => {
     const err = await run().catch((e) => e);
     expect(err).toBeInstanceOf(ImportTaskFailure);
     expect(err.message).toMatch(/^Import failed: docs\/dense\.html: The content is too large or complex/);
-    expect(importAttachmentService.processAttachments).not.toHaveBeenCalled();
+    expect(importAttachmentService.rewriteAttachments).not.toHaveBeenCalled();
   });
 
   it('any other error fails with an authored message naming the page; the extract dir is only in the log', async () => {
     write('docs/a.html', '<p>a</p>');
     const { importAttachmentService, logger, run } = setup();
     const raw = Object.assign(new Error(`EACCES: permission denied, open '${extractDir}/docs/img.png'`), { code: 'EACCES' });
-    importAttachmentService.processAttachments.mockRejectedValueOnce(raw);
+    importAttachmentService.rewriteAttachments.mockRejectedValueOnce(raw);
     const err = await run().catch((e) => e);
     expect(err).toBeInstanceOf(ImportTaskFailure);
     expect(err.message).toBe('Import failed: docs/a.html: it could not be read; try again later');
@@ -280,8 +316,8 @@ describe('#643 zip import (seam #176)', () => {
       new ContentTooComplexException(),
     ];
     for (const failure of failures) {
-      const { importService, run } = setup();
-      importService.processHTML.mockRejectedValueOnce(failure);
+      const { run } = setup();
+      parse.mockRejectedValueOnce(failure);
       toHtml.mockResolvedValueOnce('<p>x</p>');
       const err = await run().catch((e) => e);
       expect(err).toBeInstanceOf(ImportTaskFailure);
@@ -291,15 +327,89 @@ describe('#643 zip import (seam #176)', () => {
     }
   });
 
+  it('wiki-v2 issue 1032: a page file nested more than 64 levels deep is refused by its archive path, before the transaction', async () => {
+    const deep = (n: number) => Array.from({ length: n - 1 }, (_, i) => `d${i}`).join('/');
+    mkdirSync(join(extractDir, deep(64)), { recursive: true });
+    write(`${deep(64)}/ok.md`, '# ok'); // 64 segments: imported
+    const ok = setup();
+    await ok.run();
+    expect(ok.db.transaction).toHaveBeenCalledTimes(1);
+
+    mkdirSync(join(extractDir, deep(65)), { recursive: true });
+    write(`${deep(65)}/deep.md`, '# deep'); // 65 segments
+    const t = setup();
+    const err = await t.run().catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err.message).toMatch(/^Import failed: '…?[^']*\/deep\.md' is nested more than 64 levels deep; an import is limited to 64 levels of folders and files$/);
+    expect(err.message).not.toContain(extractDir);
+    expect(t.db.transaction).not.toHaveBeenCalled();
+    expect(t.importAttachmentService.rewriteAttachments).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 issue 1032: a metadata file over 16 MiB is refused before the transaction; at 16 MiB it is read', async () => {
+    write('docs/a.md', '# a');
+    write('docmost-metadata.json', Buffer.alloc(MAX_IMPORT_METADATA_BYTES, 32)); // whitespace: parses to nothing
+    const ok = setup();
+    await ok.run();
+    expect(ok.db.transaction).toHaveBeenCalledTimes(1);
+
+    write('docmost-metadata.json', Buffer.alloc(MAX_IMPORT_METADATA_BYTES + 1, 32));
+    const t = setup();
+    const err = await t.run().catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err.message).toBe(
+      "Import failed: 'docmost-metadata.json' is 16.1 MB; the metadata file of an import is limited to 16 MB",
+    );
+    expect(t.db.transaction).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 issue 1032: past the backlink cap the import fails inside the transaction (nothing commits), worded', async () => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    write('docs/c.html', '<p>c</p>');
+    mockBacklinkLimit = 2;
+    try {
+      // each page links to itself: three distinct pairs, one past the (lowered) cap
+      importOp.mockImplementation(async (_op: string, payload: { html: string; zip: { sourcePageId: string } }) => ({
+        html: payload.html,
+        backlinks: [{ sourcePageId: payload.zip.sourcePageId, targetPageId: payload.zip.sourcePageId, workspaceId: 'ws-1' }],
+      }));
+      const t = setup();
+      const err = await t.run().catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toBe(
+        'Import failed: this export has more than 2 links between pages; split it into smaller exports and import them one at a time',
+      );
+      expect(t.backlinkRepo.insertBacklink).not.toHaveBeenCalled();
+      expect(t.inserted).toHaveLength(3); // inside the transaction, which never committed
+      expect(t.attachmentQueue.add).toHaveBeenCalledTimes(3); // the rolled-back import's uploads are cleaned up
+      // anti-vacuity: at the cap the same import commits and inserts its pairs
+      mockBacklinkLimit = 3;
+      const ok = setup();
+      await ok.run();
+      expect(ok.backlinkRepo.insertBacklink).toHaveBeenCalledTimes(1);
+      expect((ok.backlinkRepo.insertBacklink.mock.calls[0] as unknown[])[0]).toHaveLength(3);
+    } finally {
+      mockBacklinkLimit = undefined;
+    }
+  });
+
   it('#716 I5: one shared batch queue for the whole import — the creator’s turn, admitted once', async () => {
     write('docs/a.md', '# a');
     write('docs/b.md', '# b');
     write('docs/c.md', '# c');
-    const { importService, run } = setup();
+    const { importAttachmentService, run } = setup();
     await run();
     expect(toHtml).toHaveBeenCalledTimes(3);
-    const queues = new Set([...toHtml.mock.calls.map((c) => c[1]), ...importService.processHTML.mock.calls.map((c: unknown[]) => c[1])]);
-    expect(queues.size).toBe(1); // the SAME object for every conversion of the import
+    expect(parse).toHaveBeenCalledTimes(3);
+    expect(importOp.mock.calls.map((c) => c[0])).toEqual(['import-format', 'import-format', 'import-format']);
+    const queues = new Set([
+      ...toHtml.mock.calls.map((c) => c[1]),
+      ...parse.mock.calls.map((c) => c[2]),
+      ...importOp.mock.calls.map((c) => c[2]),
+      ...importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as unknown as { conversions: unknown }).conversions),
+    ]);
+    expect(queues.size).toBe(1); // the SAME object for every conversion and DOM pass of the import
     const [queue] = [...queues] as Array<{ principal: string; batch: boolean; budgetTurn: { admitted: boolean } }>;
     expect(queue).toMatchObject({ principal: 'user:user-1', batch: true });
     expect(queue.budgetTurn.admitted).toBe(true); // the real pool admitted it, once, and the turn is shared
@@ -324,11 +434,11 @@ describe('#643 zip import (seam #176)', () => {
     write('docs/a.html', '<p>a</p>');
     write('docs/b.html', '<p>b</p>');
     write('docs/c.html', '<p>c</p>');
-    const { importAttachmentService, importService, attachmentQueue, run } = setup();
-    importService.processHTML.mockResolvedValueOnce(DOC).mockRejectedValueOnce(new Error('boom on page 2'));
+    const { importAttachmentService, attachmentQueue, run } = setup();
+    parse.mockResolvedValueOnce(DOC).mockRejectedValueOnce(new Error('boom on page 2'));
     const err = await run().catch((e) => e);
     expect(err).toBeInstanceOf(ImportTaskFailure);
-    const attempted = importAttachmentService.processAttachments.mock.calls.map((c) => (c[0] as unknown as { pageId: string }).pageId);
+    const attempted = importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as unknown as { pageId: string }).pageId);
     expect(attempted).toHaveLength(2); // page 3 was never reached
     expect(attachmentQueue.add.mock.calls).toEqual(
       attempted.map((id: string) => [
@@ -343,7 +453,7 @@ describe('#643 zip import (seam #176)', () => {
     write('docs/a.html', '<p>a</p>');
     const ok = setup();
     await ok.run();
-    expect(ok.importAttachmentService.processAttachments).toHaveBeenCalledTimes(1);
+    expect(ok.importAttachmentService.rewriteAttachments).toHaveBeenCalledTimes(1);
     expect(ok.attachmentQueue.add).not.toHaveBeenCalled();
 
     write('docs/big.html', Buffer.alloc(CAP + 1, 97));
@@ -362,7 +472,7 @@ describe('#643 zip import (seam #176)', () => {
     };
     t.setAudit(audit);
     await t.run().catch(() => undefined);
-    expect(t.importAttachmentService.processAttachments).toHaveBeenCalledTimes(1);
+    expect(t.importAttachmentService.rewriteAttachments).toHaveBeenCalledTimes(1);
     expect(audit.logBatchWithContext).toHaveBeenCalled(); // the transaction committed, then the audit threw
     expect(t.attachmentQueue.add).not.toHaveBeenCalled();
   });
@@ -374,7 +484,7 @@ describe('#643 zip import (seam #176)', () => {
     t.failCommit(new Error('Connection terminated unexpectedly')); // the reset arrived after COMMIT was sent
     const err = await t.run().catch((e) => e);
     expect(err).toBeInstanceOf(ImportTaskFailure);
-    expect(t.importAttachmentService.processAttachments).toHaveBeenCalledTimes(2); // both pages uploaded files
+    expect(t.importAttachmentService.rewriteAttachments).toHaveBeenCalledTimes(2); // both pages uploaded files
     expect(t.attachmentQueue.add).not.toHaveBeenCalled();
     expect(t.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining('IMPORT_ROLLBACK_CLEANUP outcome=unknown cleanup=skipped pages=2'),
@@ -384,7 +494,7 @@ describe('#643 zip import (seam #176)', () => {
   it('#716 I2: a certain rollback decides from the transaction alone, never from a "which pages exist?" read', async () => {
     write('docs/a.html', '<p>a</p>');
     const t = setup();
-    t.importService.processHTML.mockRejectedValueOnce(new Error('boom'));
+    parse.mockRejectedValueOnce(new Error('boom'));
     await expect(t.run()).rejects.toBeInstanceOf(ImportTaskFailure);
     expect(t.attachmentQueue.add).toHaveBeenCalledTimes(1);
     expect(t.db.selectFrom.mock.calls.map((c: unknown[]) => c[0])).not.toContain('pages');
@@ -395,8 +505,8 @@ describe('#643 zip import (seam #176)', () => {
 
   it('#716 I2: a failing queue never masks the import error (logged, best effort)', async () => {
     write('docs/a.html', '<p>a</p>');
-    const { importService, attachmentQueue, logger, run } = setup();
-    importService.processHTML.mockRejectedValueOnce(new Error('boom'));
+    const { attachmentQueue, logger, run } = setup();
+    parse.mockRejectedValueOnce(new Error('boom'));
     attachmentQueue.add.mockRejectedValueOnce(new Error('redis down'));
     const err = await run().catch((e) => e);
     expect(err).toBeInstanceOf(ImportTaskFailure);
@@ -425,19 +535,41 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
       {} as any,
       {} as any,
       db as any,
-      { processAttachments: jest.fn() } as any,
+      { rewriteAttachments: jest.fn() } as any,
       {} as any,
       { emit: jest.fn() } as any,
       {} as any,
       { add: jest.fn(async () => undefined) } as any, // #716 I2: attachment queue
     );
     (service as any).logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn(), warn: jest.fn() };
-    const updateTaskStatus = jest.fn();
+    // wiki-v2 issue 1032: the failure is a compare-and-set on the row (import-task-failure.ts), recorded here
+    const updates: Array<{ set: Record<string, unknown>; where: unknown[][] }> = [];
+    const taskDb = {
+      updateTable: (table: string) => {
+        expect(table).toBe('fileTasks');
+        const u = { set: {} as Record<string, unknown>, where: [] as unknown[][] };
+        updates.push(u);
+        const q: any = {
+          set: (v: Record<string, unknown>) => ((u.set = v), q),
+          where: (...w: unknown[]) => (u.where.push(w), q),
+          executeTakeFirst: async () => ({ numUpdatedRows: 1n }),
+        };
+        return q;
+      },
+    };
+    const updateTaskStatus = (id: string, status: string, message: string) =>
+      expect(updates[updates.length - 1]).toMatchObject({
+        set: { status, errorMessage: message },
+        where: [
+          ['id', '=', id],
+          ['status', '=', 'processing'],
+        ],
+      });
     const processor = new FileTaskProcessor(
-      { updateTaskStatus, getFileTask: async () => null } as any,
+      { getFileTask: async () => null } as any,
       { delete: jest.fn() } as any,
       {} as any,
-      {} as any,
+      taskDb as any,
     );
     (processor as any).logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn() };
     /** Run the task as the queue does, and return the errorMessage it stores (BullMQ's failedReason = err.message). */
@@ -450,7 +582,7 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
       );
       expect(err).toBeInstanceOf(ImportTaskFailure);
       await processor.onFailed({ name: QueueJob.IMPORT_TASK, data: { fileTaskId: TASK.id }, failedReason: err.message } as any);
-      expect(updateTaskStatus).toHaveBeenCalledWith(TASK.id, 'failed', err.message);
+      updateTaskStatus(TASK.id, 'failed', err.message);
       return err.message;
     };
     return { db, service, stored };

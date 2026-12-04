@@ -19,16 +19,27 @@ import { v7 } from 'uuid';
 import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
 import { FileTask, InsertablePage } from '@docmost/db/types/entity.types';
 // CCC #626 (UPSTREAM_MODIFICATIONS, file-import-task.service.ts): Markdown is converted off the event loop.
-import { batchConversion, untrustedMarkdownToHtml } from '../../../editor-compat/content-parse/content-parse.service';
+import {
+  batchConversion,
+  parseUntrustedContent,
+  untrustedMarkdownToHtml,
+} from '../../../editor-compat/content-parse/content-parse.service';
 // CCC #643 (UPSTREAM_MODIFICATIONS, file-import-task.service.ts): per-file caps, and messages that name no server path.
 import {
   assertImportHtmlWithinBounds,
+  assertZipArchiveWithinBounds,
   assertZipPageFilesWithinCap,
   IMPORT_LIMITS,
   importTaskError,
 } from '../../../editor-compat/content-parse/import-limits';
 import { getProsemirrorContent } from '../../../common/helpers/prosemirror/utils';
-import { formatImportHtml } from '../utils/import-formatter';
+// CCC wiki-v2 issue 1032 (UPSTREAM_MODIFICATIONS §176): each page's formatting runs in the converter child, the
+// backlinks are a bounded set of id pairs, and the Notion folder matching is indexed.
+import {
+  formatImportPage,
+  ImportBacklinkSet,
+} from '../../../editor-compat/import/import-format-engine';
+import { NotionFolderIndex } from '../../../editor-compat/import/notion-folder-index';
 import {
   buildAttachmentCandidates,
   collectMarkdownAndHtmlFiles,
@@ -181,6 +192,7 @@ export class FileImportTaskService {
     const isNotion = fileTask.source === FileImportSource.Notion;
     const allFiles = await collectMarkdownAndHtmlFiles(extractDir);
     await assertZipPageFilesWithinCap(extractDir, allFiles); // CCC #643: before the transaction and any upload
+    await assertZipArchiveWithinBounds(extractDir, allFiles); // CCC wiki-v2 issue 1032: path depth, metadata size
     const attachmentCandidates = await buildAttachmentCandidates(extractDir);
     const docmostMetadata = await readDocmostMetadata(extractDir);
 
@@ -259,6 +271,8 @@ export class FileImportTaskService {
           return aHasPartial - bHasPartial;
         })
       : [...foldersWithContent];
+    // CCC wiki-v2 issue 1032: upstream's first-match scan of pagesMap, indexed (same pages, same order)
+    const notionFolders = isNotion ? new NotionFolderIndex(pagesMap) : null;
 
     sortedFolders.forEach((folderPath) => {
       if (
@@ -281,36 +295,20 @@ export class FileImportTaskService {
         if (isNotion) {
           const partialId = extractNotionPartialId(folderName);
           const strippedFolderName = stripNotionID(folderName);
-          const isSameDir = (fileDir: string) =>
-            fileDir === parentDir || (parentDir === '.' && !fileDir.includes('/'));
-
-          for (const [filePath, page] of pagesMap.entries()) {
-            if (!isSameDir(path.dirname(filePath))) continue;
-            if (page.name !== strippedFolderName) continue;
-
-            if (partialId) {
-              // Match partial UUID against the full UUID in the filename
-              const fileBase = path.basename(filePath, path.extname(filePath));
-              const fullIdMatch = fileBase.match(/[a-f0-9]{32}$/i);
-              if (!fullIdMatch) continue;
-              const fullId = fullIdMatch[0].toLowerCase();
-              if (!fullId.startsWith(partialId.prefix) || !fullId.endsWith(partialId.suffix)) {
-                continue;
-              }
-            }
-
-            pagesMap.delete(filePath);
-            page.filePath = mdPath;
-            pagesMap.set(mdPath, page);
-            matched = true;
-            break;
-          }
+          // CCC wiki-v2 issue 1032: the first same-directory, same-name page (matching the partial id) in pagesMap
+          // order, moved to mdPath (delete + set), in O(1) (editor-compat/import/notion-folder-index.ts)
+          matched = notionFolders!.claim({
+            parentDir,
+            strippedName: strippedFolderName,
+            partialId,
+            mdPath,
+          });
         }
 
         if (!matched) {
           const encodedMdPath = encodeFilePath(mdPath);
           const placeholderMetadata = docmostMetadata?.pages[encodedMdPath];
-          pagesMap.set(mdPath, {
+          (notionFolders ?? pagesMap).set(mdPath, { // CCC wiki-v2 issue 1032: kept in the index
             id: v7(),
             slugId: generateSlugId(),
             name: stripNotionID(folderName),
@@ -437,7 +435,10 @@ export class FileImportTaskService {
     if (pagesMap.size < 1) return;
 
     // Process pages level by level sequentially to respect foreign key constraints
-    const allBacklinks: any[] = [];
+    // CCC wiki-v2 issue 1032: compact, de-duplicated id pairs; past 1,000,000 the import fails before it commits
+    const allBacklinks = new ImportBacklinkSet(
+      Array.from(pagesMap.values(), (page) => page.id),
+    );
     const validPageIds = new Set<string>();
     const pageTitles = new Map<string, string>();
     let totalPagesProcessed = 0;
@@ -483,30 +484,36 @@ export class FileImportTaskService {
               }
             }
 
-            assertImportHtmlWithinBounds(content, this.logger); // CCC #643: before the first cheerio pass
+            assertImportHtmlWithinBounds(content, this.logger); // CCC #643: before the first DOM pass
             attempted.add(page.id); // CCC #716 I2
-            const htmlContent =
-              await this.importAttachmentService.processAttachments({
+            // CCC wiki-v2 issue 1032: the attachment pass and the formatting run in the converter child (the import's
+            // turn); this thread performs the uploads and sends each pass only the map entries the page reaches
+            const { html: htmlContent, linkTargets } =
+              await this.importAttachmentService.rewriteAttachments({
                 html: content,
                 pageRelativePath: page.filePath,
                 extractDir,
                 pageId: page.id,
                 fileTask,
                 attachmentCandidates,
+                conversions,
               });
 
-            const { html, backlinks, pageIcon } = await formatImportHtml({
+            const { html, backlinks, pageIcon } = await formatImportPage({
               html: htmlContent,
+              linkTargets,
               currentFilePath: page.filePath,
               filePathToPageMetaMap: filePathToPageMetaMap,
               creatorId: fileTask.creatorId,
               sourcePageId: page.id,
               workspaceId: fileTask.workspaceId,
               spaceSlug: space?.slug,
+              queue: conversions,
+              logger: this.logger,
             });
 
             const pmState = getProsemirrorContent(
-              await this.importService.processHTML(html, conversions),
+              await parseUntrustedContent(html, 'html', conversions), // CCC wiki-v2 issue 1032: pre-passed above
             );
 
             const { title, prosemirrorJson } =
@@ -533,7 +540,7 @@ export class FileImportTaskService {
             // Track valid page IDs, titles, and collect backlinks
             validPageIds.add(insertablePage.id);
             pageTitles.set(insertablePage.id, insertablePage.title);
-            allBacklinks.push(...backlinks);
+            allBacklinks.add(backlinks); // CCC wiki-v2 issue 1032
             totalPagesProcessed++;
 
             // Log progress periodically
@@ -544,25 +551,17 @@ export class FileImportTaskService {
         }
         currentFile = null;
 
-        const filteredBacklinks = allBacklinks.filter(
-          ({ sourcePageId, targetPageId }) =>
-            validPageIds.has(sourcePageId) && validPageIds.has(targetPageId),
-        );
-
         // Insert backlinks in batches
-        if (filteredBacklinks.length > 0) {
-          const BACKLINK_BATCH_SIZE = 100;
-          for (
-            let i = 0;
-            i < filteredBacklinks.length;
-            i += BACKLINK_BATCH_SIZE
-          ) {
-            const backlinkChunk = filteredBacklinks.slice(
-              i,
-              Math.min(i + BACKLINK_BATCH_SIZE, filteredBacklinks.length),
-            );
-            await this.backlinkRepo.insertBacklink(backlinkChunk, trx);
-          }
+        // CCC wiki-v2 issue 1032: the pairs between imported pages, in first-seen order, 100 at a time
+        let insertedBacklinks = 0;
+        const BACKLINK_BATCH_SIZE = 100;
+        for (const backlinkChunk of allBacklinks.batches(
+          fileTask.workspaceId,
+          validPageIds,
+          BACKLINK_BATCH_SIZE,
+        )) {
+          await this.backlinkRepo.insertBacklink(backlinkChunk, trx);
+          insertedBacklinks += backlinkChunk.length;
         }
 
         if (validPageIds.size > 0) {
@@ -573,7 +572,7 @@ export class FileImportTaskService {
         }
 
         this.logger.log(
-          `Successfully imported ${totalPagesProcessed} pages with ${filteredBacklinks.length} backlinks`,
+          `Successfully imported ${totalPagesProcessed} pages with ${insertedBacklinks} backlinks`,
         );
         txBodyFinished = true; // CCC #716 I2: COMMIT is next
       });

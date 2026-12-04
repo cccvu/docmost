@@ -3,9 +3,10 @@
  *
  * Fork-owned. Every write that carries HTML or Markdown (`/api/pages/*` content writes, the `/v1` and MCP page tools
  * relayed to them, validate-content, and both importers) converts it here. The conversion itself is unchanged
- * (`content-parse.worker.ts` runs `markdownToHtml` → `htmlToJson`), but it runs in ONE persistent worker thread,
- * because on the main thread its cost is unbounded: happy-dom spends ~0.1–0.3 ms and ~5–8 KB of heap per element, so
- * 1 MiB of plain block markup blocked the event loop for 8–130 s, or exhausted its heap (see ADR 0031).
+ * (`content-parse.worker.ts` runs `markdownToHtml` → `htmlToJson`), but it runs in ONE warm converter CHILD PROCESS
+ * (wiki-v2 #1032; a worker thread before), because on the main thread its cost is unbounded: happy-dom spends
+ * ~0.1–0.3 ms and ~5–8 KB of heap per element, so 1 MiB of plain block markup blocked the event loop for 8–130 s, or
+ * exhausted its heap (see ADR 0031).
  *
  * Bounds (CONTENT_PARSE_LIMITS), all fail-closed; nothing ever falls back to a parse on the main thread:
  *   - admission: one conversion at a time (`slot`), and at most ONE per principal queued or running (`principals`),
@@ -13,14 +14,29 @@
  *     No slot within `waitMs` → 503 `engine_busy` (retryable; the content was not applied). A principal is a HUMAN
  *     (`user:<id>`) wherever one is known: their requests, the zip imports they start (`batchConversion`, which may
  *     wait `batchWaitMs`) and the platform's validate-content on their behalf all share that one key (#642).
- *   - fairness (#642): `waitMs` > `deadlineMs`, and a principal whose conversion killed the worker keeps its own turn
- *     until the replacement worker is ready, so one principal can delay another by at most one conversion, never
- *     past its wait.
- *   - `deadlineMs` from dispatch, enforced with `terminate()` (it stops a synchronous parse; a Promise race cannot),
- *     `memoryMb` heap via `resourceLimits`, and `maxNodes` nodes / `maxChars` characters in the result → 422
- *     `content_too_complex` (not retryable unchanged). A killed worker is replaced at once, not on the next job.
- *   - a worker that crashes or cannot start → 503 `engine_busy`, logged as an error.
- *   - budget (#642): each human's key has a token bucket of WORKER time (`budgetCapacityMs`, refilled at
+ *   - fairness (#642): `waitMs` > `deadlineMs`, and a principal whose conversion killed the converter keeps its own
+ *     turn until the replacement is ready, so one principal can delay another by at most one conversion, never past
+ *     its wait.
+ *   - the process is the boundary (wiki-v2 #1032): the child runs under a kernel data cap (`dataCapMb`, RLIMIT_DATA via
+ *     `ulimit -d`: the V8 heap AND native memory, refused at allocation time) with its own `memoryMb` old space below
+ *     it, and `oom_score_adj` 1000. `deadlineMs` from dispatch is enforced with SIGKILL (it stops a synchronous parse;
+ *     a Promise race cannot). A memory death or a deadline kill → 422 `content_too_complex` (not retryable
+ *     unchanged), as are `maxNodes` nodes / `maxChars` characters in the result; any other crash, or a child that
+ *     cannot start → 503 `engine_busy`, logged as an error. Every abnormal exit is logged `CONVERTER_CHILD_EXIT`.
+ *   - hot spare (wiki-v2 #1032): `spareChildren` idle, loaded children wait beside the active one. When the active one
+ *     dies or is killed, a ready spare takes over at once (no reload gap for the next request) and a new spare loads in
+ *     the background. Only one child ever converts. Without a ready spare, the #716 reload rules below apply.
+ *   - crash attribution (wiki-v2 #1032): every abnormal exit (memory, deadline kill, crash) is charged to the principal
+ *     whose op was in flight as a strike. Its `crashStrikes`-th strike within `crashCooldownMs` puts it in a cooldown:
+ *     refused 429 `conversion_budget_exhausted` + Retry-After for `crashCooldownMs`. The strikes before that answer
+ *     exactly what a conversion answered before #1032 (422 / 503). A batch (zip import) whose op caused one is refused
+ *     at once on its next conversion, so the import stops at that page.
+ *   - the import class (wiki-v2 #1032): a request is `edit` (default) or `import` (the zip import's `batchConversion`
+ *     queue, and the import pre-pass ops). More than `importBreakerCrashes` abnormal exits caused by import-class ops
+ *     within `importBreakerWindowMs` → import-class requests are refused 503 (+ Retry-After) until the window clears;
+ *     and while the active child's boot canary says its data cap is missing (Linux), import-class requests are refused
+ *     503 (CONVERTER_RLIMIT_MISSING). Edit-class requests are never gated by either. Import-class work is never small.
+ *   - budget (#642): each human's key has a token bucket of CONVERTER time (`budgetCapacityMs`, refilled at
  *     `budgetRefillMsPerMinute`), charged on settle with the conversion's wall time — a killed one up to its kill — plus
  *     the reload it caused. A key whose bucket is empty (≤ 0) is refused at admission, before it queues: 429
  *     `conversion_budget_exhausted` with the seconds until it is positive again. A batch caller (`batchConversion`)
@@ -30,19 +46,19 @@
  *     Actorless keys (`background`, `batch:<id>`) are exempt. The bucket itself is `ConversionBudget`
  *     (conversion-budget.ts, #716 M7); an admitted batch is refused 429 once it overdraws past `batchOverdraftMs`
  *     (#716 I3). A human with no Docmost user converts under `identity:<platform id>` (#716 I6), never `background`.
- *   - small interactive inputs (#716): a non-batch conversion of at most `smallInputBytes` takes the worker ahead of
- *     larger waiters (an urgent turn, aged after `smallAgingMs` so a large waiter is never starved, but never ahead of
- *     a small one that has already waited out a large conversion, #731). That priority is
+ *   - small interactive inputs (#716): a non-batch edit-class conversion of at most `smallInputBytes` takes the
+ *     converter ahead of larger waiters (an urgent turn, aged after `smallAgingMs` so a large waiter is never starved,
+ *     but never ahead of a small one that has already waited out a large conversion, #731). That priority is
  *     all it gets: the same `deadlineMs` and `waitMs` as every other conversion (#716 load run: a 3 s deadline of its
  *     own killed a 17 KB page that took 3.3 s on a contended CPU, a non-retryable 422 for an ordinary edit). A killed
- *     conversion holds the worker until its replacement is ready, and the
+ *     conversion with no ready spare holds the converter until its replacement is ready, and the
  *     waiters' clocks stop for that reload (credited up to `reloadCreditMs` each), so it is bounded and counted once.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { Worker } from 'node:worker_threads';
 import {
   BadRequestException,
   InternalServerErrorException,
@@ -53,7 +69,7 @@ import {
 import { ClsServiceManager } from 'nestjs-cls';
 import { OpSemaphore, OpSemaphoreTimeout } from '../../authz/page-write/op-semaphore';
 import { AUDIT_CONTEXT_KEY, type AuditContext } from '../../common/middlewares/audit-context.middleware';
-import type { ParseFormat, ParseReply, ParseRequest, WorkerMessage } from './content-parse.worker';
+import type { DistributiveOmit, ParseFormat, ParseReply, ParseRequest } from './content-parse.worker';
 import {
   type BatchBudgetTurn,
   ConversionBudget,
@@ -61,8 +77,12 @@ import {
   type ConversionBudgetLimits,
   isBudgetExempt,
 } from './conversion-budget';
+import { type ChildOpName, IMPORT_OP_NAMES } from './converter-protocol';
+import { type ChildInflight, ConverterChild, launchConverter } from './converter-process';
+import { type ImportBoundDetail, importBoundMessage } from '../import/import-bounds';
 
 export type { ParseFormat } from './content-parse.worker';
+export type { ChildOpName } from './converter-protocol';
 // #716 M7: the budget moved to conversion-budget.ts; re-exported so every existing import keeps working.
 export { ConversionBudget, ConversionBudgetExhaustedException, isBudgetExempt };
 export type { BatchBudgetTurn, ConversionBudgetLimits };
@@ -72,20 +92,34 @@ function elapsedSince(from: number): number {
   return performance.now() - from;
 }
 
+/**
+ * wiki-v2 #1032: what a conversion is for. `import` work (the zip import's batch queue, the import pre-pass ops) can be
+ * fenced as a class — by the global import crash breaker, and while the child's data cap is missing — and is never a
+ * small/urgent turn; `edit` work never is.
+ */
+export type ConversionClass = 'edit' | 'import';
+
 export interface ContentParseLimits extends ConversionBudgetLimits {
-  /** Wall-clock limit for one conversion, from the moment it is handed to a ready worker. */
+  /** Wall-clock limit for one conversion, from the moment it is handed to a ready converter. */
   deadlineMs: number;
-  /** How long a request may wait for its turn (its own earlier conversion, then the worker), in total. */
+  /** How long a request may wait for its turn (its own earlier conversion, then the converter), in total. */
   waitMs: number;
-  /** The worker's old-generation heap cap. */
+  /** The converter child's old-generation heap cap (its own `--max-old-space-size`), in MiB. */
   memoryMb: number;
+  /**
+   * wiki-v2 #1032: the converter child's kernel data cap (RLIMIT_DATA, `ulimit -d`), in MiB: heap + native memory,
+   * refused at allocation time. Above `memoryMb`, so an ordinary heap OOM ends the child cleanly first.
+   */
+  dataCapMb: number;
+  /** wiki-v2 #1032: idle, loaded hot spares kept beside the active child (0: none, the #716 reload path). */
+  spareChildren: number;
   /** The most nodes a converted document may have. */
   maxNodes: number;
   /** The most characters a result may carry: every string in the JSON, or the HTML of a Markdown → HTML conversion. */
   maxChars: number;
   /** How long work with no request actor (a queue job, not a caller waiting on a response) may wait for its turn. */
   batchWaitMs: number;
-  /** How long a fresh worker may take to load the parsers. */
+  /** How long a fresh converter may take to load the parsers. */
   startupMs: number;
   /** #716: a non-batch input of at most this many UTF-8 bytes is a small interactive conversion. */
   smallInputBytes: number;
@@ -95,10 +129,21 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
    */
   smallAgingMs: number;
   /**
-   * #716: the most wait a worker reload (after a kill) gives back to one waiter: the reload holds the worker without
-   * converting anything, so a waiter's clock stops for it, up to this much in total.
+   * #716: the most wait a converter reload (after a kill, with no ready spare) gives back to one waiter: the reload
+   * holds the converter without converting anything, so a waiter's clock stops for it, up to this much in total.
    */
   reloadCreditMs: number;
+  /**
+   * wiki-v2 #1032: the strike window, and how long a principal whose ops ended the child `crashStrikes` times within it
+   * is then refused (429). 0: never.
+   */
+  crashCooldownMs: number;
+  /** wiki-v2 #1032: abnormal exits per principal within `crashCooldownMs` that start its cooldown (the K-th does). */
+  crashStrikes: number;
+  /** wiki-v2 #1032: import-class abnormal exits tolerated per window; one more opens the import breaker. */
+  importBreakerCrashes: number;
+  /** wiki-v2 #1032: the import breaker's sliding window. */
+  importBreakerWindowMs: number;
 }
 
 /**
@@ -107,15 +152,16 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
  *     happy-dom 21 (it was ~2.0 s on 20.8.9, which re-parsed every CSS selector on every match), so ≤~1.4 s in
  *     production at idle. Past it is 422 `content_too_complex`.
  *   - wait 8 s, longer than the deadline plus lag (#642): a principal is admitted behind at most one conversion of each
- *     principal ahead of it, a killed conversion's principal waits out the worker's reload (`convert`), and (#716) the
- *     worker is not handed on until that reload is done — but the reload is nobody's conversion, so it stops the
+ *     principal ahead of it, a killed conversion's principal waits out the converter's reload (`convert`), and (#716)
+ *     the converter is not handed on until that reload is done — but the reload is nobody's conversion, so it stops the
  *     waiters' clocks (`reloadCreditMs`, 3.5 s at most per waiter): one principal looping deadline-length conversions
  *     can never make another wait past 7 s + its lag of its own wait time. Worst case, with a reload: 8 + 3.5 + 7 =
  *     18.5 s; without one: 8 + 7 = 15 s (#716 review: folding the reload into an 11.5 s wait had raised the no-reload
- *     worst case to 18.5 s too). That is only the CONVERSION's share of the platform's 20 s content-write relay
- *     timeout: the same relay call also reads the page, runs the edit check and applies + stores the result (the
- *     settle and pageInfo are separate calls, before it). Under load those took the rest and more (#716: 1 write in
- *     12 crossed 20 s), so the margin comes from cutting their main-thread work, not from this budget.
+ *     worst case to 18.5 s too). wiki-v2 #1032: with a ready hot spare a kill costs no reload at all. That is only the
+ *     CONVERSION's share of the platform's 20 s content-write relay timeout: the same relay call also reads the page,
+ *     runs the edit check and applies + stores the result (the settle and pageInfo are separate calls, before it).
+ *     Under load those took the rest and more (#716: 1 write in 12 crossed 20 s), so the margin comes from cutting
+ *     their main-thread work, not from this budget.
  *   - small inputs (#716), ≤ 32 KiB, non-batch: served ahead of larger waiters, and otherwise like any conversion:
  *     deadline 7 s, wait 8 s (a 32 KiB page converts in ~0.25 s here, ≤~1.2 s at Graviton × CFS contention; the #716
  *     load run saw a 17 KB page take 3.3 s on a contended CPU, which a 3 s small deadline answered 422). Worst case,
@@ -132,8 +178,12 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
  *     503). Now a large waiter behind a large conversion also waits out the small writes queued behind that one (at
  *     most one per small principal, each a small conversion), then goes; the small stream's rate never delays it
  *     more, so it still never starves (op-semaphore.ts `agingMs`).
- *   - heap 1 GiB: that page needs ~384 MB; dense 1 MiB markup (99k nodes) 768 MB. The task has 4 GB (ADR 0031), and
- *     this must equal docmost's process-wide `--max-old-space-size` (check-infra-config §27 reads it from here).
+ *   - heap 1 GiB, data cap 1.5 GiB (wiki-v2 #1032 Step-0 spike, the arm64 docmost image): that page needs ~384 MB;
+ *     dense 1 MiB markup (99k nodes) 768 MB; the honest worst case (4 MiB import page, export) peaked at ≤ 1,048 MB of
+ *     data. Oversized inputs still die on V8's 1024 MiB heap limit first; the 1536 MiB data cap bounds what the heap
+ *     cap does not see (ArrayBuffers, malloc, thread stacks). RLIMIT_AS is unusable (Wasm reserves ~10 GB). The child
+ *     idles at ~165 MB, so one hot spare costs that much. check-infra-config §27 reads memoryMb, dataCapMb and
+ *     spareChildren from here: keep each a plain integer literal on its own line.
  *   - nodes 100k: dense 1 MiB markup is 99k nodes, the real 1.25 MiB page 61k. It bounds what the main thread does
  *     with the result (clone, validation, Yjs: ~3 µs a node), independently of how fast the parser is.
  *   - characters 8 Mi: what the node cap cannot bound, one long string repeated in many nodes (a Markdown reference
@@ -142,28 +192,66 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
  *     docs: 1.31 MiB of Markdown → 1.68 Mi), so a 1 MiB body stays ≤~2 Mi; input that would reach 8 Mi does not
  *     convert within the deadline anyway.
  *   - batch wait 60 s: a zip import converts every page inside one transaction with no retry, so one busy answer
- *     failed the whole import. Nobody waits on a response for it, and the worker is ~one job per principal away.
+ *     failed the whole import. Nobody waits on a response for it, and the converter is ~one job per principal away.
  *   - budget 30 s, refilled 15 s a minute (#642): the fairness rerun after the echo fix had one abuser looping
- *     deadline-length conversions on the single worker (7 s + kill + reload > the 8 s wait), and 35% of a second
- *     person's small writes were refused busy. 15 s a minute is a quarter of the worker per human, sustained; the 30 s
- *     burst is four deadline-length conversions with their reloads. A legitimate heavy writer — a ~1 MiB page every
- *     20 s at ~1.4–4 s a conversion — uses 4–12 s a minute and is never refused. An abuser, once spent, gets ~one
- *     deadline-length conversion every 40 s, so the worker is free for everyone else most of the time.
+ *     deadline-length conversions on the single converter (7 s + kill + reload > the 8 s wait), and 35% of a second
+ *     person's small writes were refused busy. 15 s a minute is a quarter of the converter per human, sustained; the
+ *     30 s burst is four deadline-length conversions with their reloads. A legitimate heavy writer — a ~1 MiB page
+ *     every 20 s at ~1.4–4 s a conversion — uses 4–12 s a minute and is never refused. An abuser, once spent, gets ~one
+ *     deadline-length conversion every 40 s, so the converter is free for everyone else most of the time.
  *   - batch overdraft 120 s (#716 I3, `CONTENT_PARSE_BATCH_OVERDRAFT_MS`, clamped 30 s–10 min): an admitted zip import
  *     is refused 429 (and rolls back) once it has been charged this much past the -capacity floor, so one import gets
- *     at most ~2 × 30 s + 120 s + the refill of worker time (~3 min, ~180 s of legit conversions), not unbounded.
+ *     at most ~2 × 30 s + 120 s + the refill of converter time (~3 min, ~180 s of legit conversions), not unbounded.
+ *   - crash strikes 3 in 10 min, then a 10 min cooldown (wiki-v2 #1032, `CONTENT_PARSE_CRASH_STRIKES` clamped 1–20,
+ *     `CONTENT_PARSE_CRASH_COOLDOWN_MS` clamped 1 min–1 h, the window and the cooldown alike): an honest input that is
+ *     simply too big dies the same way an attack does (the heap cap, the deadline), and must keep getting the plain
+ *     422 it always got, so a first offence or two is no penalty. With a ready hot spare one kill costs everyone else
+ *     nothing (no reload), so a few are cheap; what has to be bounded is REPEATED killing, which the strikes catch: one
+ *     account can end the converter at most `crashStrikes` times per window, then is refused for the cooldown. The
+ *     shared `background` key is never struck. The batch stop (above) does not wait for strikes.
+ *   - import breaker 3 per 10 min (wiki-v2 #1032, `CONTENT_PARSE_IMPORT_BREAKER_CRASHES` clamped 1–50,
+ *     `CONTENT_PARSE_IMPORT_BREAKER_WINDOW_MS` clamped 1 min–1 h): against several accounts; a fourth import-class
+ *     abnormal exit within the window refuses import-class work (503 + Retry-After) until the window clears. Editing
+ *     is never gated by it.
  */
+/** A whole-number env knob, clamped to [min, max]; unset or junk is `fallback`. */
+export function clampedIntFromEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const n = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
 /** #716 I3: `CONTENT_PARSE_BATCH_OVERDRAFT_MS`, whole ms, clamped to [30 s, 10 min]; unset or junk is 120 s. */
 export function batchOverdraftFromEnv(raw: string | undefined): number {
-  const n = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
-  if (!Number.isFinite(n)) return 120_000;
-  return Math.min(600_000, Math.max(30_000, Math.floor(n)));
+  return clampedIntFromEnv(raw, 120_000, 30_000, 600_000);
+}
+
+/** wiki-v2 #1032: `CONTENT_PARSE_CRASH_COOLDOWN_MS`, whole ms, clamped to [1 min, 1 h]; unset or junk is 10 min. */
+export function crashCooldownFromEnv(raw: string | undefined): number {
+  return clampedIntFromEnv(raw, 600_000, 60_000, 3_600_000);
+}
+
+/** wiki-v2 #1032: `CONTENT_PARSE_CRASH_STRIKES`, clamped to [1, 20]; unset or junk is 3. */
+export function crashStrikesFromEnv(raw: string | undefined): number {
+  return clampedIntFromEnv(raw, 3, 1, 20);
+}
+
+/** wiki-v2 #1032: `CONTENT_PARSE_IMPORT_BREAKER_CRASHES`, clamped to [1, 50]; unset or junk is 3. */
+export function importBreakerCrashesFromEnv(raw: string | undefined): number {
+  return clampedIntFromEnv(raw, 3, 1, 50);
+}
+
+/** wiki-v2 #1032: `CONTENT_PARSE_IMPORT_BREAKER_WINDOW_MS`, whole ms, clamped to [1 min, 1 h]; unset or junk is 10 min. */
+export function importBreakerWindowFromEnv(raw: string | undefined): number {
+  return clampedIntFromEnv(raw, 600_000, 60_000, 3_600_000);
 }
 
 export const CONTENT_PARSE_LIMITS: Readonly<ContentParseLimits> = Object.freeze({
   deadlineMs: 7_000,
   waitMs: 8_000,
   memoryMb: 1024,
+  dataCapMb: 1536,
+  spareChildren: 1,
   maxNodes: 100_000,
   maxChars: 8 * 1024 * 1024,
   batchWaitMs: 60_000,
@@ -174,24 +262,51 @@ export const CONTENT_PARSE_LIMITS: Readonly<ContentParseLimits> = Object.freeze(
   smallInputBytes: 32 * 1024,
   smallAgingMs: 3_000,
   reloadCreditMs: 3_500,
+  crashCooldownMs: crashCooldownFromEnv(process.env.CONTENT_PARSE_CRASH_COOLDOWN_MS),
+  crashStrikes: crashStrikesFromEnv(process.env.CONTENT_PARSE_CRASH_STRIKES),
+  importBreakerCrashes: importBreakerCrashesFromEnv(process.env.CONTENT_PARSE_IMPORT_BREAKER_CRASHES),
+  importBreakerWindowMs: importBreakerWindowFromEnv(process.env.CONTENT_PARSE_IMPORT_BREAKER_WINDOW_MS),
 });
 
-/** 422: the content is beyond what one write may convert. Deterministic for the same content: split it, never retry. */
+/**
+ * 422: the content is beyond what one write may convert. Deterministic for the same content: split it, never retry.
+ * wiki-v2 #1032: `message` replaces the generic text for a bound whose answer names its limit (the import pre-pass's
+ * per-page attachment cap, `importBoundMessage`); the code is the same.
+ */
 export class ContentTooComplexException extends UnprocessableEntityException {
-  constructor() {
+  constructor(message?: string) {
     super({
       message:
+        message ??
         'The content is too large or complex to convert in one write, so it was not applied. ' +
-        'Split it into smaller pages, or add it in parts with append.',
+          'Split it into smaller pages, or add it in parts with append.',
       code: 'content_too_complex',
     });
   }
 }
 
-/** 503: no conversion could run in time (or the worker is down). The content was not applied; retry shortly. */
+/** 503: no conversion could run in time (or the converter is down). The content was not applied; retry shortly. */
 export class ContentParseBusyException extends ServiceUnavailableException {
-  constructor() {
-    super({ message: 'the wiki engine is busy converting content; the content was not applied — retry shortly', code: 'engine_busy' });
+  constructor(message = 'the wiki engine is busy converting content; the content was not applied — retry shortly') {
+    super({ message, code: 'engine_busy' });
+  }
+}
+
+/**
+ * wiki-v2 #1032: 503 for import-class work only — the import crash breaker is open, or the converter's data cap is
+ * missing. Edits are still served. `retryAfterSeconds` is when it may pass again: the engine's RetryAfterFilter sends
+ * it as the Retry-After.
+ */
+export class ConverterImportsUnavailableException extends ContentParseBusyException {
+  constructor(
+    readonly retryAfterSeconds: number,
+    readonly why: 'breaker' | 'rlimit',
+  ) {
+    super(
+      why === 'breaker'
+        ? 'imports are paused after repeated content-converter failures; nothing was imported — retry later'
+        : 'imports are unavailable: the content converter is not running inside its memory bound; nothing was imported — retry later',
+    );
   }
 }
 
@@ -206,66 +321,104 @@ export function isContentParseRefusal(
   );
 }
 
-export type SpawnWorker = (memoryMb: number) => Worker;
+/** What a converter child is launched with (`env`: added to the engine's, for specs). */
+export interface ConverterSpawnOptions {
+  memoryMb: number;
+  dataCapMb: number;
+  env?: NodeJS.ProcessEnv;
+}
 
-const COMPILED_WORKER = path.join(__dirname, 'content-parse.worker.js');
-const SOURCE_WORKER = path.join(__dirname, 'content-parse.worker.ts');
+/** Starts one converter child process (IPC channel, piped stderr). Injectable for the specs. */
+export type SpawnConverter = (opts: ConverterSpawnOptions) => ChildProcess;
 
-/** The real worker: the compiled file beside this one, or — running from TypeScript sources (jest) — via ts-node. */
-export const spawnContentParseWorker: SpawnWorker = (memoryMb) => {
-  // stackSizeMb 1 ≈ the main thread's own stack (a worker's default is 4). Nesting that overflowed the main thread
-  // still fails fast (→ 422) instead of recursing 4× deeper into parse work that grows with the square of the depth:
-  // 10 KB of nested Markdown quotes held a 4 MB-stack worker past its deadline.
-  const resourceLimits = { maxOldGenerationSizeMb: memoryMb, stackSizeMb: 1 };
-  if (fs.existsSync(COMPILED_WORKER)) return new Worker(COMPILED_WORKER, { resourceLimits });
-  // No compiled worker: this is `src`, not `dist`. Compile it on the fly, as `pnpm test:debug` runs the server.
+const COMPILED_CHILD = path.join(__dirname, 'content-parse.child.js');
+const SOURCE_CHILD = path.join(__dirname, 'content-parse.child.ts');
+
+/**
+ * The real converter child: the compiled entry beside this file, or — running from TypeScript sources (jest) — the
+ * `.ts` entry through ts-node, as `pnpm test:debug` runs the server. Either way under the data cap (converter-process.ts).
+ */
+export const spawnContentParseChild: SpawnConverter = ({ memoryMb, dataCapMb, env }) => {
+  if (fs.existsSync(COMPILED_CHILD)) return launchConverter({ entry: COMPILED_CHILD, memoryMb, dataCapMb, env });
+  // No compiled entry: this is `src`, not `dist`. Compile it on the fly (dev dependencies, never in the image).
   const project = path.resolve(__dirname, '../../../tsconfig.json');
-  return new Worker(
-    `require('ts-node').register({ transpileOnly: true, project: ${JSON.stringify(project)} });` +
-      `require('tsconfig-paths/register');` +
-      `require(${JSON.stringify(SOURCE_WORKER)});`,
-    { eval: true, resourceLimits, env: { ...process.env, TS_NODE_PROJECT: project } },
-  );
+  return launchConverter({
+    entry: SOURCE_CHILD,
+    memoryMb,
+    dataCapMb,
+    nodeArgs: ['-r', require.resolve('ts-node/register/transpile-only'), '-r', require.resolve('tsconfig-paths/register')],
+    env: { TS_NODE_PROJECT: project, ...env },
+  });
 };
 
-/** `Omit` applied to each member of a union (plain `Omit` would merge them). */
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-
-/** What happened to one conversion: the worker's reply, or what the parent saw instead. */
+/** What happened to one conversion: the child's reply, or what the engine saw instead. */
 type Outcome =
   | ParseReply
-  | { ok: false; reason: 'heap' | 'crashed' | 'unavailable' }
+  /** `heap`: a memory death; `crashed`: any other exit; `unavailable`: no child could start; `fenced`: import-class work while the data cap is missing. */
+  | { ok: false; reason: 'heap' | 'crashed' | 'unavailable' | 'fenced' }
   /** #716: `lateMs` is how far past the deadline the kill fired: the main thread's lag at that moment. */
   | { ok: false; reason: 'deadline'; lateMs: number };
 
-/** One conversion's outcome, its own time, and — when it cost the worker — the replacement's load. */
+/** An outcome that ended the child (wiki-v2 #1032: attributed to the principal whose op was in flight). */
+function isAbnormal(outcome: Outcome): boolean {
+  if (outcome.ok) return false;
+  const reason = (outcome as { reason: string }).reason;
+  return reason === 'heap' || reason === 'crashed' || reason === 'deadline';
+}
+
+/** One conversion's outcome, its own time, and — when it cost the converter and no spare was ready — the reload. */
 interface Run {
   outcome: Outcome;
   ms: number;
-  /** Set when this conversion killed or lost the worker: settles once the replacement is ready (or failed to start). */
+  /** Set when this conversion killed or lost the child and no ready spare took over: settles once the replacement is ready (or failed to start). */
   reload: Promise<unknown> | null;
+}
+
+/** wiki-v2 #1032: after a spare fails to start, how long before another is tried (a broken launch must not spin). */
+const SPARE_RETRY_MS = 5_000;
+
+/** Whole seconds for a Retry-After, at least 1. */
+const retryAfterSec = (ms: number): number => Math.max(1, Math.ceil(ms / 1000));
+
+const IMPORT_OPS: ReadonlySet<string> = new Set(IMPORT_OP_NAMES);
+
+export interface ContentParsePoolOptions {
+  /** The platform the canary rule follows (Linux: a child must prove its data cap). Default: this process's. */
+  platform?: NodeJS.Platform;
 }
 
 export class ContentParsePool {
   private readonly logger = new Logger('ContentParse');
-  /** The one worker: one conversion at a time. Small interactive conversions take an urgent turn (#716). */
+  /** The one converter: one conversion at a time. Small interactive conversions take an urgent turn (#716). */
   private readonly slot: OpSemaphore;
   /**
-   * #716: export serializations wait for the worker through this lane of ONE, so at most one of them is ever queued on
-   * (or holding) the worker: a write waits behind at most one export page, however many exports are running.
+   * #716: export serializations wait for the converter through this lane of ONE, so at most one of them is ever queued
+   * on (or holding) it: a write waits behind at most one export page, however many exports are running.
    */
   private readonly serializeLane: OpSemaphore;
   /** One conversion queued or running per principal. Entries are dropped when idle. */
   private readonly principals = new Map<string, OpSemaphore>();
-  private current: Worker | null = null;
-  private starting: Promise<Worker> | null = null;
+  /** wiki-v2 #1032: the child that converts (loading or ready), and the idle hot spares (loading or ready). */
+  private active: ConverterChild | null = null;
+  private spares: ConverterChild[] = [];
+  /** wiki-v2 #1032: no new spare before this (monotonic ms) after one failed to start. */
+  private spareRetryAt = Number.NEGATIVE_INFINITY;
+  /** wiki-v2 #1032: principal → when its crash cooldown ends (monotonic ms). */
+  private readonly cooldowns = new Map<string, number>();
+  /** wiki-v2 #1032: principal → when its recent abnormal exits happened (monotonic ms, oldest first, within the window). */
+  private readonly strikes = new Map<string, number[]>();
+  /** wiki-v2 #1032: when each recent import-class abnormal exit happened (monotonic ms, oldest first). */
+  private readonly importCrashes: number[] = [];
+  private readonly platform: NodeJS.Platform;
   private nextId = 1;
+  private spawnedCount = 0;
 
   constructor(
     private readonly limits: Readonly<ContentParseLimits> = CONTENT_PARSE_LIMITS,
-    private readonly spawn: SpawnWorker = spawnContentParseWorker,
-    /** #642/#716 M7: the per-key worker-time budget (injectable with its own clock, for tests). */
+    private readonly spawn: SpawnConverter = spawnContentParseChild,
+    /** #642/#716 M7: the per-key converter-time budget (injectable with its own clock, for tests). */
     private readonly budget: ConversionBudget = new ConversionBudget(limits),
+    options: ContentParsePoolOptions = {},
   ) {
     // `smallAgingMs`: a large waiter that has waited that long is served before a small one, unless that small one has
     // already waited out a large conversion (#731, see CONTENT_PARSE_LIMITS).
@@ -273,6 +426,7 @@ export class ContentParsePool {
     const pauseCreditMs = limits.reloadCreditMs;
     this.slot = new OpSemaphore(1, limits.waitMs, { agingMs: limits.smallAgingMs, pauseCreditMs });
     this.serializeLane = new OpSemaphore(1, limits.waitMs, { pauseCreditMs });
+    this.platform = options.platform ?? process.platform;
   }
 
   /** HTML or Markdown → ProseMirror JSON, under `queue`'s turn, wait and budget. */
@@ -293,9 +447,10 @@ export class ContentParsePool {
   }
 
   /**
-   * #716: a stored page (ProseMirror JSON) → the native export's HTML or Markdown, in the worker. Never a small/urgent
-   * turn, and through the serialize lane (above). Output past `maxChars` is 422 like any other bound. Stored content
-   * that does not serialize is the server's fault, not the caller's: 500, never the 400 "Invalid content format".
+   * #716: a stored page (ProseMirror JSON) → the native export's HTML or Markdown, in the converter. Never a
+   * small/urgent turn, and through the serialize lane (above). Output past `maxChars` is 422 like any other bound.
+   * Stored content that does not serialize is the server's fault, not the caller's: 500, never the 400 "Invalid
+   * content format".
    */
   async serialize(json: unknown, format: ParseFormat, queue: ConversionQueue): Promise<string> {
     const req = { op: 'serialize', format, json, maxChars: this.limits.maxChars } as const;
@@ -310,7 +465,25 @@ export class ContentParsePool {
     }
   }
 
-  /** #642: the key's worker-time left, in ms, refilled to now (may be negative). Drops a bucket that is full again. */
+  /**
+   * wiki-v2 #1032: run an op a lazily loaded child module serves (`ChildOpName`: the import pre-pass ops), under
+   * `queue`'s turn, wait and budget, like any conversion. An import op is always import class (fenced by the breaker
+   * and the data-cap canary, never small). `payload` crosses to the child with 'advanced' serialization (structured
+   * clone); the result comes back the same way. `maxChars` lowers the op's output cap for this call (never past the
+   * limit). An op whose module is not there (yet) answers 400 "Invalid content format".
+   */
+  async runChildOp(
+    op: ChildOpName,
+    payload: unknown,
+    queue: ConversionQueue,
+    options: { maxChars?: number } = {},
+  ): Promise<unknown> {
+    const cap = Math.min(options.maxChars ?? this.limits.maxChars, this.limits.maxChars);
+    const cls: ConversionClass = IMPORT_OPS.has(op) ? 'import' : (queue.class ?? 'edit');
+    return this.convert({ op, payload, maxChars: cap }, { ...queue, class: cls }, `op=${op}`);
+  }
+
+  /** #642: the key's converter time left, in ms, refilled to now (may be negative). Drops a bucket that is full again. */
   budgetLeft(key: string, now?: number): number {
     return this.budget.left(key, now);
   }
@@ -320,9 +493,47 @@ export class ContentParsePool {
     return this.budget.size;
   }
 
+  /** wiki-v2 #1032: ms until `principal`'s crash cooldown ends (0: none). */
+  cooldownLeft(principal: string, now = performance.now()): number {
+    const until = this.cooldowns.get(principal);
+    if (until === undefined) return 0;
+    if (until <= now) {
+      this.cooldowns.delete(principal);
+      return 0;
+    }
+    return until - now;
+  }
+
+  /** wiki-v2 #1032: `principal`'s abnormal exits within the strike window (`crashCooldownMs`). */
+  strikesOf(principal: string, now = performance.now()): number {
+    const list = this.strikes.get(principal);
+    if (!list) return 0;
+    while (list.length > 0 && list[0] <= now - this.limits.crashCooldownMs) list.shift();
+    if (list.length === 0) this.strikes.delete(principal);
+    return list.length;
+  }
+
+  /** wiki-v2 #1032: ms until the import breaker closes again (0: closed). */
+  importBreakerWaitMs(now = performance.now()): number {
+    const { importBreakerCrashes: tolerated, importBreakerWindowMs: windowMs } = this.limits;
+    while (this.importCrashes.length > 0 && this.importCrashes[0] <= now - windowMs) this.importCrashes.shift();
+    const over = this.importCrashes.length - tolerated;
+    return over > 0 ? Math.max(0, this.importCrashes[over - 1] + windowMs - now) : 0;
+  }
+
+  /** wiki-v2 #1032: how many converter children have been started (tests, diagnostics). */
+  get spawned(): number {
+    return this.spawnedCount;
+  }
+
+  /** wiki-v2 #1032: idle hot spares that have loaded (tests, diagnostics). */
+  get readySpares(): number {
+    return this.spares.filter((s) => s.isReady && !s.dead).length;
+  }
+
   /**
    * One conversion under `queue`: admission against the budget (keyed `queue.budgetKey ?? queue.principal`), the
-   * principal's own turn, then the worker. `what` is for logs only. A new worker op calls this with its request.
+   * principal's own turn, then the converter. `what` is for logs only. A new child op calls this with its request.
    */
   protected async convert(req: DistributiveOmit<ParseRequest, 'id'>, queue: ConversionQueue, what: string): Promise<unknown> {
     const { principal } = queue;
@@ -330,21 +541,26 @@ export class ContentParsePool {
     const batch = queue.batch === true;
     // Not narrowed on `batch`: this project's non-strict compiler settings collapse that union to `never`.
     const turn = batch ? (queue as BatchConversionQueue).budgetTurn : undefined;
+    const cls: ConversionClass = queue.class === 'import' ? 'import' : 'edit';
     // #716: a serialization carries JSON, not `content`: it counts 0 bytes here and is never small (below).
     const serializing = req.op === 'serialize';
     const bytes = Buffer.byteLength(String(('content' in req ? req.content : '') ?? ''), 'utf8');
     // #716: a small interactive input waits ahead of larger ones, and that is all: the same wait and deadline as every
     // conversion (a shorter deadline of its own turned a contended-CPU edit into a non-retryable 422). An export
-    // serialization is never small: its cost is the stored page's, which no input size here measures.
-    const small = !batch && !serializing && bytes <= this.limits.smallInputBytes;
+    // serialization is never small: its cost is the stored page's, which no input size here measures. wiki-v2 #1032:
+    // nor is import-class work.
+    const small = !batch && !serializing && cls === 'edit' && bytes <= this.limits.smallInputBytes;
     const waitMs = queue.waitMs ?? this.limits.waitMs;
     const deadlineMs = this.limits.deadlineMs;
     // wiki-v2 #736: the admission wait is on the monotonic clock too, like the deadline (#734): a wall-clock step
     // backward would otherwise lengthen a queued request's wait past `waitMs` (and a step forward cut it short).
     const admitBy = performance.now() + waitMs;
     const left = () => Math.max(0, admitBy - performance.now());
-    const context = `${what} bytes=${bytes}${small ? ' class=small' : ''}`;
+    const context = `${what} bytes=${bytes}${small ? ' class=small' : ''}${cls === 'import' ? ' class=import' : ''}`;
     const admit = () => this.budget.admit(budgetKey, { batch, turn, left, context });
+    // wiki-v2 #1032: the crash cooldown, a stopped batch, and the import-class fences; checked again at each step.
+    const gate = () => this.gate(principal, cls, turn, context);
+    gate();
     this.budget.prune();
     // #642: refused before it queues — an over-budget key never waits in line, nor holds its own turn.
     await admit();
@@ -362,10 +578,12 @@ export class ContentParsePool {
       const releaseOwn = await own.acquire(left());
       let reload: Promise<unknown> | null = null;
       try {
-        // Again once it is this key's turn: its own previous conversion (just settled) may have spent the budget.
+        // Again once it is this key's turn: its own previous conversion (just settled) may have spent the budget, or
+        // (wiki-v2 #1032) ended the child.
+        gate();
         await admit();
         if (turn) turn.admitted = true; // later conversions of this batch are charged, never gated (bar #716 I3)
-        // #716: an export serialization queues for the worker only through its lane of one (never urgent).
+        // #716: an export serialization queues for the converter only through its lane of one (never urgent).
         const releaseLane = serializing ? await this.serializeLane.acquire(left()) : null;
         let releaseSlot: () => void;
         try {
@@ -375,26 +593,32 @@ export class ContentParsePool {
           throw err;
         }
         const releaseWorker = () => {
-          releaseSlot(); // the worker first: a write already waiting for it goes ahead of the next serialization
+          releaseSlot(); // the converter first: a write already waiting for it goes ahead of the next serialization
           releaseLane?.();
         };
         try {
-          const run = await this.run({ ...req, id: this.nextId++ } as ParseRequest, deadlineMs);
+          // wiki-v2 #1032: the import breaker may have opened while this waited for the converter.
+          gate();
+          const inflight: ChildInflight = { op: req.op, principal, cls };
+          const run = await this.run({ ...req, id: this.nextId++ } as ParseRequest, deadlineMs, inflight);
           reload = run.reload;
           // #642: charged on settle — the conversion's own wall time (a killed one up to its kill)…
           this.budget.charge(budgetKey, run.ms, turn);
           if (reload) {
-            // …and the reload it caused, once the replacement worker is ready.
+            // …and the reload it caused, once the replacement child is ready.
             const reloadFrom = performance.now();
             void reload.then(() => this.budget.charge(budgetKey, Math.ceil(elapsedSince(reloadFrom)), turn));
           }
+          // wiki-v2 #1032: an op that ended the child is charged to its principal (cooldown, batch, import breaker).
+          if (isAbnormal(run.outcome)) this.attribute(principal, cls, turn, req.op, run.outcome);
           return this.settle(run.outcome, run.ms, deadlineMs, `principal=${principal} ${context} ms=${run.ms}`);
         } finally {
-          // #716: a conversion that cost the worker hands the slot on only once the replacement is ready, so the
-          // next caller spends the reload inside its wait (bounded, and counted), never after it. Registered before
-          // the turn's release below, so a waiting newcomer still goes ahead of this principal's next conversion.
-          // The reload is nobody's conversion, so it does not count against the waiters' waits (each is credited up to
-          // `reloadCreditMs`): a wait counts the conversions ahead of it, never a recovery folded into every wait.
+          // #716: a conversion that cost the converter (with no ready spare) hands the slot on only once the
+          // replacement is ready, so the next caller spends the reload inside its wait (bounded, and counted), never
+          // after it. Registered before the turn's release below, so a waiting newcomer still goes ahead of this
+          // principal's next conversion. The reload is nobody's conversion, so it does not count against the waiters'
+          // waits (each is credited up to `reloadCreditMs`): a wait counts the conversions ahead of it, never a
+          // recovery folded into every wait. wiki-v2 #1032: a ready hot spare takes over at once, so there is no reload.
           if (reload) {
             this.slot.pause();
             this.serializeLane.pause();
@@ -407,7 +631,7 @@ export class ContentParsePool {
         }
       } finally {
         if (reload) {
-          // #642: this conversion cost the worker. Its principal keeps its own turn until the replacement is ready,
+          // #642: this conversion cost the converter. Its principal keeps its own turn until the replacement is ready,
           // so the reload is spent by whoever waits for the slot meanwhile, never by this principal's next
           // conversion ahead of them. The answer itself is not held back.
           const sem = own;
@@ -432,12 +656,105 @@ export class ContentParsePool {
     }
   }
 
-  /** Stop the worker (tests, shutdown). The next conversion starts a new one. */
+  /** Stop every converter child (tests, shutdown). The next conversion starts a new one. */
   async close(): Promise<void> {
-    const worker = this.current;
-    this.current = null;
-    this.starting = null;
-    if (worker) await worker.terminate();
+    const children = [this.active, ...this.spares].filter((c): c is ConverterChild => c !== null);
+    this.active = null;
+    this.spares = [];
+    for (const child of children) child.kill('close');
+    // Bounded: a SIGKILLed child is gone at once; never hang a shutdown on one that is not.
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 5_000);
+    });
+    await Promise.race([Promise.all(children.map((child) => child.exited)), bound]);
+    clearTimeout(timer);
+  }
+
+  /**
+   * wiki-v2 #1032: refuse what may not run now. A batch whose op ended the child, or a principal in its crash cooldown:
+   * 429 `conversion_budget_exhausted` + Retry-After. Import-class work while the active child's data cap is missing,
+   * or while the import breaker is open: 503 + Retry-After. Edit-class work passes both class fences.
+   */
+  private gate(principal: string, cls: ConversionClass, turn: BatchBudgetTurn | undefined, context: string): void {
+    const now = performance.now();
+    const cool = this.cooldownLeft(principal, now);
+    if (turn?.crashed) {
+      const retryAfter = retryAfterSec(cool || this.limits.crashCooldownMs);
+      this.logger.warn(
+        `CONVERTER_BATCH_STOPPED principal=${principal} ${context}: an earlier conversion of this batch ended the converter; answered 429 conversion_budget_exhausted retryAfter=${retryAfter}`,
+      );
+      throw new ConversionBudgetExhaustedException(retryAfter);
+    }
+    if (cool > 0) {
+      const retryAfter = retryAfterSec(cool);
+      this.logger.warn(
+        `CONVERTER_CRASH_COOLDOWN principal=${principal} ${context}: an earlier conversion of this principal ended the converter; answered 429 conversion_budget_exhausted retryAfter=${retryAfter}`,
+      );
+      throw new ConversionBudgetExhaustedException(retryAfter);
+    }
+    if (cls !== 'import') return;
+    if (this.active?.isReady && this.fenced(this.active)) {
+      this.logger.warn(`CONVERTER_IMPORTS_FENCED reason=rlimit principal=${principal} ${context}: answered 503 engine_busy`);
+      throw new ConverterImportsUnavailableException(60, 'rlimit');
+    }
+    const wait = this.importBreakerWaitMs(now);
+    if (wait > 0) {
+      const retryAfter = retryAfterSec(wait);
+      this.logger.warn(
+        `CONVERTER_IMPORT_BREAKER_OPEN principal=${principal} ${context}: answered 503 engine_busy retryAfter=${retryAfter}`,
+      );
+      throw new ConverterImportsUnavailableException(retryAfter, 'breaker');
+    }
+  }
+
+  /** wiki-v2 #1032: charge an abnormal exit to the principal (a strike; the K-th starts its cooldown), its batch (stop), and the import breaker. */
+  private attribute(
+    principal: string,
+    cls: ConversionClass,
+    turn: BatchBudgetTurn | undefined,
+    op: string,
+    outcome: Outcome,
+  ): void {
+    const now = performance.now();
+    const failure = outcome as { reason: string };
+    const reason = failure.reason === 'deadline' ? 'deadline' : failure.reason === 'heap' ? 'memory' : 'crash';
+    // A strike; the `crashStrikes`-th within the window starts the cooldown. Honest oversize dies like an attack does,
+    // so the first strikes keep their plain 422/503; repeated killing is what is refused. The shared actorless key is
+    // never struck: one stray failure must not stop every actorless conversion.
+    const windowMs = principal === 'background' ? 0 : this.limits.crashCooldownMs;
+    let strikes = '-';
+    let cooldownMs = 0;
+    if (windowMs > 0) {
+      if (this.strikes.size > 1_024) for (const key of [...this.strikes.keys()]) this.strikesOf(key, now);
+      if (this.cooldowns.size > 1_024) for (const key of [...this.cooldowns.keys()]) this.cooldownLeft(key, now);
+      const count = this.strikesOf(principal, now) + 1;
+      if (count >= this.limits.crashStrikes) {
+        cooldownMs = windowMs;
+        this.cooldowns.set(principal, now + cooldownMs);
+        this.strikes.delete(principal);
+      } else {
+        const list = this.strikes.get(principal) ?? [];
+        list.push(now);
+        this.strikes.set(principal, list);
+      }
+      strikes = `${count}/${this.limits.crashStrikes}`;
+    }
+    if (turn) turn.crashed = true;
+    let importCrashes = '-';
+    if (cls === 'import') {
+      this.importBreakerWaitMs(now); // drop the crashes past the window
+      this.importCrashes.push(now);
+      importCrashes = `${this.importCrashes.length}/${this.limits.importBreakerCrashes}`;
+      if (this.importCrashes.length === this.limits.importBreakerCrashes + 1) {
+        this.logger.error(
+          `CONVERTER_IMPORT_BREAKER_TRIPPED crashes=${this.importCrashes.length} windowMs=${this.limits.importBreakerWindowMs}: import-class conversions are refused 503 until the window clears; edits continue`,
+        );
+      }
+    }
+    this.logger.warn(
+      `CONVERTER_CRASH_ATTRIBUTED principal=${principal} class=${cls} op=${op} reason=${reason} strikes=${strikes} cooldownMs=${cooldownMs}${turn ? ' batch=stopped' : ''} importCrashes=${importCrashes}`,
+    );
   }
 
   /** The caller's answer for one outcome. `context` is for logs only: sizes and ids, never content. */
@@ -462,53 +779,73 @@ export class ContentParsePool {
             : failure.reason === 'deadline'
               ? `deadline lateMs=${(failure as { lateMs: number }).lateMs}`
               : failure.reason;
-        this.logger.warn(`CONTENT_PARSE_TOO_COMPLEX reason=${why} ${context}: answered 422 content_too_complex`);
-        throw new ContentTooComplexException();
+        const limit = failure.reason === 'too_complex' ? (failure as { limit?: number }).limit : undefined;
+        this.logger.warn(
+          `CONTENT_PARSE_TOO_COMPLEX reason=${why}${limit !== undefined ? ` limit=${limit}` : ''} ${context}: answered 422 content_too_complex`,
+        );
+        // wiki-v2 #1032: an import bound that names its limit is worded here, from the detail and the number alone.
+        throw new ContentTooComplexException(
+          failure.reason === 'too_complex' ? importBoundMessage(failure.detail as ImportBoundDetail, limit) : undefined,
+        );
       }
       case 'crashed':
-        this.logger.error(`CONTENT_PARSE_WORKER_CRASHED ${context}: answered 503 engine_busy; the next conversion starts a new worker`);
+        this.logger.error(`CONTENT_PARSE_WORKER_CRASHED ${context}: answered 503 engine_busy; the next conversion gets another converter`);
         throw new ContentParseBusyException();
+      case 'fenced':
+        this.logger.warn(`CONVERTER_IMPORTS_FENCED reason=rlimit ${context}: answered 503 engine_busy`);
+        throw new ConverterImportsUnavailableException(60, 'rlimit');
       case 'unavailable': // already logged as CONTENT_PARSE_WORKER_START_FAILED
         throw new ContentParseBusyException();
     }
   }
 
+  /** wiki-v2 #1032: whether import-class work is refused on this child: on Linux, unless its canary proved the cap. */
+  private fenced(child: ConverterChild): boolean {
+    return this.platform === 'linux' && !(child.canary?.checked === true && child.canary.ok === true);
+  }
+
   /**
-   * Hand one request to the (started) worker and wait for its reply, the deadline, or the worker's death. `ms` is
-   * the conversion's own time, from dispatch: loading a new worker counts toward neither it nor the deadline.
+   * Hand one request to the (started) child and wait for its reply, the deadline, or the child's death. `ms` is the
+   * conversion's own time, from dispatch: loading a new child counts toward neither it nor the deadline.
    */
-  private async run(req: ParseRequest, deadlineMs: number): Promise<Run> {
-    let worker: Worker;
+  private async run(req: ParseRequest, deadlineMs: number, inflight: ChildInflight): Promise<Run> {
+    let child: ConverterChild;
     try {
-      worker = await this.ready();
+      child = await this.ready();
     } catch (err) {
       this.logger.error(`CONTENT_PARSE_WORKER_START_FAILED: ${(err as Error).message}; answered 503 engine_busy`);
       return { outcome: { ok: false, reason: 'unavailable' }, ms: 0, reload: null };
     }
+    // wiki-v2 #1032: the first import-class request after a (re)start learns the canary here.
+    if (inflight.cls === 'import' && this.fenced(child)) return { outcome: { ok: false, reason: 'fenced' }, ms: 0, reload: null };
     // #734: one MONOTONIC clock for the deadline and the charge. The wall clock can step backward (NTP/chrony
-    // makestep, a host correction), which would postpone the kill by the step and hold the one worker past ADR 0031's
-    // bound, and would undercharge the conversion.
+    // makestep, a host correction), which would postpone the kill by the step and hold the one converter past ADR
+    // 0031's bound, and would undercharge the conversion.
     const dispatched = performance.now();
+    child.inflight = inflight;
     return new Promise((resolve) => {
+      let settled = false;
       const finish = (outcome: Outcome, discard: boolean) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
-        worker.off('message', onMessage);
-        worker.off('error', onError);
-        worker.off('exit', onExit);
-        worker.unref();
-        const reload = discard ? this.replace(worker) : null;
+        offMessage();
+        offExit();
+        // A deadline kill is recorded with the request it was for, before the request lets go of the child.
+        if (!outcome.ok && (outcome as { reason: string }).reason === 'deadline') child.kill('deadline');
+        child.inflight = null;
+        const reload = discard ? this.replace(child) : null;
         resolve({ outcome, ms: Math.ceil(elapsedSince(dispatched)), reload });
       };
-      const onMessage = (m: WorkerMessage) => {
+      const offMessage = child.onMessage((m) => {
         if ('id' in m && m.id === req.id) finish(m, false);
-      };
-      const onError = (err: Error & { code?: string }) =>
-        finish({ ok: false, reason: err.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'heap' : 'crashed' }, true);
-      const onExit = () => finish({ ok: false, reason: 'crashed' }, true);
+      });
+      // Its death, once its stderr has been read: a memory signature (or the kernel's SIGKILL) is `heap`, else `crashed`.
+      const offExit = child.onExit((exit) => finish({ ok: false, reason: exit.reason === 'memory' ? 'heap' : 'crashed' }, true));
       // The timer runs on this (main) thread, so it fires late by the event loop's lag; `lateMs` logs by how much.
       // #734: it can also fire about 1 ms EARLY (libuv starts it from its cached, ms-truncated loop time), so it
       // re-arms for the remainder: a conversion is never killed, or charged, before its full deadline, and, the clock
-      // being monotonic, never killed later than the deadline plus that lag.
+      // being monotonic, never killed later than the deadline plus that lag. The kill is SIGKILL (wiki-v2 #1032).
       let timer: NodeJS.Timeout;
       const arm = (ms: number) => {
         timer = setTimeout(() => {
@@ -518,80 +855,153 @@ export class ContentParsePool {
         }, ms);
       };
       arm(deadlineMs);
-      worker.on('message', onMessage);
-      worker.on('error', onError);
-      worker.on('exit', onExit);
-      worker.ref(); // keep the process alive while a caller waits on this worker
-      worker.postMessage(req);
+      child.send(req, () => finish({ ok: false, reason: 'crashed' }, true));
     });
-  }
-
-  /** The loaded worker, starting one if there is none. */
-  private ready(): Promise<Worker> {
-    if (this.starting) return this.starting;
-    const worker = this.spawn(this.limits.memoryMb);
-    this.current = worker;
-    // Always listened to, so an 'error' after a job's own listener is gone can never become an uncaught exception.
-    worker.on('error', () => undefined);
-    // An idle worker that dies is replaced on the next conversion.
-    worker.once('exit', () => {
-      if (this.current === worker) {
-        this.current = null;
-        this.starting = null;
-      }
-    });
-    this.starting = new Promise<Worker>((resolve, reject) => {
-      const cleanup = () => {
-        clearTimeout(timer);
-        worker.off('message', onMessage);
-        worker.off('error', onError);
-        worker.off('exit', onExit);
-      };
-      const fail = (err: Error) => {
-        cleanup();
-        this.discard(worker);
-        reject(err);
-      };
-      const onMessage = (m: WorkerMessage) => {
-        if ('ready' in m) {
-          cleanup();
-          worker.unref(); // an idle worker never holds the process open
-          resolve(worker);
-        }
-      };
-      const onError = (err: Error) => fail(err);
-      const onExit = (code: number) => fail(new Error(`the worker exited with code ${code} while loading`));
-      const timer = setTimeout(
-        () => fail(new Error(`the worker did not load within ${this.limits.startupMs} ms`)),
-        this.limits.startupMs,
-      );
-      worker.on('message', onMessage);
-      worker.on('error', onError);
-      worker.on('exit', onExit);
-    });
-    return this.starting;
   }
 
   /**
-   * Drop a worker a job killed or lost, and start its replacement now, so the next caller does not pay the load
-   * (~0.5–3.5 s) inside its own request. A replacement that cannot start is logged, and the next conversion tries again.
-   * Resolves (never rejects) once the replacement is ready or has failed to start, bounded by `startupMs`.
+   * The active child, loaded: the current one, else a hot spare promoted at once (wiki-v2 #1032), else a new one.
+   * Never throws (a launch failure is a rejected promise). Keeps the spares topped up beside a ready active child.
    */
-  private replace(worker: Worker): Promise<void> {
-    this.discard(worker);
-    return this.ready().then(
+  private ready(): Promise<ConverterChild> {
+    const current = this.active;
+    if (current && !current.dead) {
+      if (current.isReady) this.ensureSpares();
+      return current.ready;
+    }
+    let chosen: ConverterChild;
+    try {
+      chosen = this.promoteSpare() ?? this.spawnChild('active');
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    this.active = chosen;
+    chosen.ready.then(
+      () => {
+        if (this.active === chosen) this.ensureSpares();
+      },
       () => undefined,
-      (err: Error) =>
-        this.logger.error(`CONTENT_PARSE_WORKER_START_FAILED: ${err.message}; the next conversion tries again`),
+    );
+    return chosen.ready;
+  }
+
+  /** wiki-v2 #1032: take a spare out of the pool to be the active child: a loaded one first, else the oldest loading. */
+  private promoteSpare(): ConverterChild | null {
+    this.spares = this.spares.filter((s) => !s.dead);
+    if (this.spares.length === 0) return null;
+    const loaded = this.spares.findIndex((s) => s.isReady);
+    const [spare] = this.spares.splice(loaded >= 0 ? loaded : 0, 1);
+    this.logger.log(`CONVERTER_SPARE_PROMOTED pid=${spare.pid} ready=${spare.isReady}`);
+    return spare;
+  }
+
+  /** wiki-v2 #1032: start spares up to `spareChildren`, only beside a loaded active child (never two loads at once at boot). */
+  private ensureSpares(): void {
+    if (!this.active?.isReady || performance.now() < this.spareRetryAt) return;
+    this.spares = this.spares.filter((s) => !s.dead);
+    while (this.spares.length < this.limits.spareChildren) {
+      try {
+        this.spares.push(this.spawnChild('spare'));
+      } catch (err) {
+        this.logger.error(`CONTENT_PARSE_WORKER_START_FAILED role=spare: ${(err as Error).message}`);
+        this.spareRetryAt = performance.now() + SPARE_RETRY_MS;
+        return;
+      }
+    }
+  }
+
+  /** Launch one child and watch it load (its ready message and canary, within `startupMs`) and exit. */
+  private spawnChild(role: 'active' | 'spare'): ConverterChild {
+    const { memoryMb, dataCapMb, startupMs } = this.limits;
+    const proc = this.spawn({ memoryMb, dataCapMb });
+    this.spawnedCount++;
+    const child = new ConverterChild(proc, (line) => this.logger.warn(`CONVERTER_STDERR pid=${proc.pid} ${line}`));
+    child.ready = new Promise<ConverterChild>((resolve, reject) => {
+      const fail = (err: Error) => {
+        clearTimeout(timer);
+        offMessage();
+        offExit();
+        this.discard(child);
+        reject(err);
+      };
+      const offMessage = child.onMessage((m) => {
+        if (!('ready' in m) || m.ready !== true) return;
+        clearTimeout(timer);
+        offMessage();
+        offExit();
+        child.isReady = true;
+        child.canary = m.canary ?? null;
+        this.reportCanary(child);
+        resolve(child);
+      });
+      const offExit = child.onExit((exit) =>
+        fail(
+          Object.assign(new Error(`the converter exited (code ${exit.code}, signal ${exit.signal}) while loading`), {
+            retired: exit.retired, // stopped on purpose (close()): nothing to report
+          }),
+        ),
+      );
+      const timer = setTimeout(() => fail(new Error(`the converter did not load within ${startupMs} ms`)), startupMs);
+    });
+    child.ready.catch((err: Error & { retired?: boolean }) => {
+      // An active child's failure is answered (and logged) by the request awaiting it; a retired one is not a failure.
+      if (role !== 'spare' || err.retired) return;
+      this.logger.error(`CONTENT_PARSE_WORKER_START_FAILED role=spare: ${err.message}`);
+      this.spareRetryAt = performance.now() + SPARE_RETRY_MS;
+    });
+    child.onExit((exit) => {
+      if (this.active === child) this.active = null;
+      this.spares = this.spares.filter((s) => s !== child);
+      if (exit.retired) return;
+      const blame = exit.blame;
+      const line =
+        `CONVERTER_CHILD_EXIT reason=${exit.reason} op=${blame?.op ?? 'idle'} principal=${blame?.principal ?? '-'}` +
+        ` class=${blame?.cls ?? '-'} role=${role} pid=${child.pid} code=${exit.code} signal=${exit.signal}`;
+      if (blame) this.logger.error(line);
+      else this.logger.warn(line);
+    });
+    return child;
+  }
+
+  /** wiki-v2 #1032: log the child's canary once per spawn: CONVERTER_RLIMIT_MISSING on Linux, debug elsewhere. */
+  private reportCanary(child: ConverterChild): void {
+    const canary = child.canary;
+    if (this.platform !== 'linux') {
+      this.logger.debug(`CONVERTER_RLIMIT_UNCHECKED platform=${this.platform} pid=${child.pid}: the data cap is enforced on Linux only`);
+      return;
+    }
+    if (canary?.checked === true && canary.ok === true) return;
+    this.logger.error(
+      `CONVERTER_RLIMIT_MISSING pid=${child.pid} dataCapMb=${this.limits.dataCapMb} reason=${canary?.reason ?? 'no canary report'}: import-class conversions are refused 503 while this child is active; edits continue`,
     );
   }
 
-  private discard(worker: Worker): void {
-    if (this.current === worker) {
-      this.current = null;
-      this.starting = null;
+  /**
+   * Drop a child a job killed or lost, and put its replacement in place now: a loaded hot spare at once (wiki-v2
+   * #1032: returns null, no reload), else a child loading — the promise settles once it is ready or has failed to
+   * start, bounded by `startupMs` (never rejects), so the next caller does not pay the load (~0.5–3.5 s) after its wait.
+   */
+  private replace(child: ConverterChild): Promise<void> | null {
+    this.discard(child);
+    if (child.retired) return null; // stopped by close(): no replacement
+    const next = this.ready();
+    if (this.active?.isReady) {
+      next.catch(() => undefined);
+      return null;
     }
-    void worker.terminate();
+    return next.then(
+      () => undefined,
+      (err: Error & { retired?: boolean }) => {
+        if (!err.retired) this.logger.error(`CONTENT_PARSE_WORKER_START_FAILED: ${err.message}; the next conversion tries again`);
+      },
+    );
+  }
+
+  /** Forget a child and SIGKILL it (a deadline kill was already recorded as such). */
+  private discard(child: ConverterChild): void {
+    if (this.active === child) this.active = null;
+    this.spares = this.spares.filter((s) => s !== child);
+    child.kill('discard');
   }
 }
 
@@ -607,6 +1017,12 @@ interface ConversionQueueBase {
    * `user:<id>:export`, so a human's exports spend their own bucket but still take that human's one turn.
    */
   budgetKey?: string;
+  /**
+   * wiki-v2 #1032: what the conversion is for (default `edit`). `import` work is fenced as a class — refused 503 while
+   * the import crash breaker is open or the converter's data cap is missing — and is never a small/urgent turn. The
+   * zip import's `batchConversion` queue is import class; a single-file import passes `requestQueue({ class: 'import' })`.
+   */
+  class?: ConversionClass;
 }
 
 /** An interactive conversion: an empty budget is refused at once (429). */
@@ -649,7 +1065,8 @@ export function humanConversionKey(userId?: string | null, identityId?: string |
 /**
  * The queue for work nobody waits on a response for (the zip import's queue job), with the batch wait. It takes the
  * turn of the human who started it (`userId`), so their import and their requests are one principal, not two; work
- * no human started names its own unit (`id`, e.g. `file-task:<id>`).
+ * no human started names its own unit (`id`, e.g. `file-task:<id>`). wiki-v2 #1032: import class, and its turn is
+ * stopped (429) once one of its conversions ends the converter.
  */
 export function batchConversion(id: string, userId?: string | null): BatchConversionQueue {
   return {
@@ -657,6 +1074,7 @@ export function batchConversion(id: string, userId?: string | null): BatchConver
     waitMs: CONTENT_PARSE_LIMITS.batchWaitMs,
     batch: true,
     budgetTurn: { admitted: false, overdraftMs: 0 },
+    class: 'import',
   };
 }
 
@@ -672,16 +1090,18 @@ export function convertOnBehalfOf<T>(key: string | null | undefined, fn: () => P
 
 /**
  * A request's queue: its actor, with the interactive wait — or the human an east-west caller named
- * (`convertOnBehalfOf`). Only work with neither shares the one `background` key.
+ * (`convertOnBehalfOf`). Only work with neither shares the one `background` key. wiki-v2 #1032: `options.class` marks
+ * the request's conversions (`import` for a single-file import); absent, they are edits.
  */
-export function requestQueue(): ConversionQueue {
+export function requestQueue(options: { class?: ConversionClass } = {}): ConversionQueue {
+  const cls = options.class === 'import' ? ({ class: 'import' } as const) : {};
   const named = onBehalfOf.getStore();
-  if (named) return { principal: named, waitMs: CONTENT_PARSE_LIMITS.waitMs };
+  if (named) return { principal: named, waitMs: CONTENT_PARSE_LIMITS.waitMs, ...cls };
   const ctx = ClsServiceManager.getClsService()?.get<AuditContext>(AUDIT_CONTEXT_KEY);
   // #716 M8: the ONE key helper, whatever `actorType` says, so a human's requests can never split from their imports
   // and validations into two turns and two buckets.
   const principal = ctx?.actorId ? userConversionKey(ctx.actorId) : 'background';
-  return { principal, waitMs: CONTENT_PARSE_LIMITS.waitMs };
+  return { principal, waitMs: CONTENT_PARSE_LIMITS.waitMs, ...cls };
 }
 
 /**
@@ -718,7 +1138,21 @@ export function serializePageContent(json: unknown, format: ParseFormat, queue: 
   return pool.serialize(json, format, queue);
 }
 
-/** Stop the shared worker (tests). */
+/**
+ * wiki-v2 #1032: run an import pre-pass op (`import-attachments`, `import-format`) in the converter child, with the
+ * same bounds and errors as a conversion (`ContentParsePool.runChildOp`). Always import class. The zip import passes
+ * its `batchConversion` queue; a single-file import its request queue (the default).
+ */
+export function runImportOp(
+  op: ChildOpName,
+  payload: unknown,
+  queue: ConversionQueue = requestQueue({ class: 'import' }),
+  options: { maxChars?: number } = {},
+): Promise<unknown> {
+  return pool.runChildOp(op, payload, queue, options);
+}
+
+/** Stop the shared converter children (tests). */
 export function closeContentParser(): Promise<void> {
   return pool.close();
 }

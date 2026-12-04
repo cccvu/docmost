@@ -26,6 +26,7 @@ import {
   type ConversionQueue,
   isContentParseRefusal,
   parseUntrustedContent,
+  requestQueue,
   untrustedMarkdownToHtml,
 } from '../../../editor-compat/content-parse/content-parse.service';
 // CCC #643 (UPSTREAM_MODIFICATIONS #147): what one imported page file may cost the main thread, and honest 413s.
@@ -47,8 +48,8 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { QueueJob, QueueName } from '../../queue/constants';
 import { ModuleRef } from '@nestjs/core';
-import { load } from 'cheerio';
-import { normalizeImportHtml } from '../utils/import-formatter';
+// CCC wiki-v2 issue 1032 (UPSTREAM_MODIFICATIONS #147): the import pre-pass runs in the converter child, never here.
+import { prepassImportHtml } from '../../../editor-compat/import/import-format-engine';
 
 @Injectable()
 export class ImportService {
@@ -163,27 +164,27 @@ export class ImportService {
   async processMarkdown(markdownInput: string): Promise<any> {
     try {
       // CCC #643: the worker refuses HTML past 2× the per-file cap (422) before any cheerio pass sees it.
-      const html = await untrustedMarkdownToHtml(markdownInput, undefined, {
+      // CCC wiki-v2 issue 1032: one import, one conversion class (import), from its first conversion on.
+      const queue = requestQueue({ class: 'import' });
+      const html = await untrustedMarkdownToHtml(markdownInput, queue, {
         maxChars: IMPORT_LIMITS.maxMarkdownHtmlChars,
       });
-      return this.processHTML(html);
+      return this.processHTML(html, queue);
     } catch (err) {
       throw err;
     }
   }
 
-  // CCC #626: `queue` — the zip import's own batch queue; a request's import uses its actor's (the default).
+  // CCC #626: `queue` — the import's conversion turn; a request's import uses its actor's (the default), import class.
   async processHTML(htmlInput: string, queue?: ConversionQueue): Promise<any> {
     try {
-      // CCC #643: bound the markup before cheerio loads it, and keep the DOM inside a synchronous scope: an async
-      // frame keeps `$` alive across the await below, so every import waiting for the worker would hold its DOM.
+      // CCC #643: bound the markup before any DOM pass (a cheap linear count, refused 422 before anything is queued).
       assertImportHtmlWithinBounds(htmlInput, this.logger);
-      const html = ((): string => {
-        const $ = load(htmlInput);
-        normalizeImportHtml($, $.root());
-        return $.html() || '';
-      })();
-      return await parseUntrustedContent(html, 'html', queue);
+      // CCC wiki-v2 issue 1032: the normalize pass (bounded loader, `normalizeImportHtml`) runs in the converter
+      // child; this thread never builds a DOM of the import.
+      const conversions = queue ?? requestQueue({ class: 'import' });
+      const html = await prepassImportHtml(htmlInput, conversions);
+      return await parseUntrustedContent(html, 'html', conversions);
     } catch (err) {
       throw err;
     }

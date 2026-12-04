@@ -1,6 +1,6 @@
 /**
  * #626 + #716 fitness function: untrusted HTML/Markdown is converted, and stored pages are serialized back to
- * HTML/Markdown, ONLY inside the conversion worker.
+ * HTML/Markdown, ONLY inside the conversion worker (wiki-v2 issue 1032: and the importers' DOM passes run only in it).
  *
  * On the main thread these conversions have no bound (seconds to minutes of blocked event loop, or an exhausted
  * heap, for one write). `parseUntrustedContent` / `untrustedMarkdownToHtml` run them in the bounded worker; a new
@@ -36,6 +36,23 @@ const ALLOWED: Record<string, string[]> = {
   htmlToMarkdownReleasingDom: ['editor-compat/content-parse/content-parse.worker.ts', 'collaboration/collaboration.util.ts'],
   // jsonToHtml's own first step.
   generateHTML: ['collaboration/collaboration.util.ts'],
+  // wiki-v2 issue 1032: the importers' DOM passes over untrusted HTML run only in the converter child, as the import
+  // pre-pass ops (`IMPORT_PREPASS_OPS` in import-prepass.ts); the engine reaches them only through `runImportOp`.
+  // import-prepass.fitness.spec.ts checks the same at runtime (no parser package loaded on the engine).
+  formatImportHtml: ['editor-compat/import/import-prepass.ts'],
+  normalizeImportHtml: ['editor-compat/import/import-prepass.ts', 'integrations/import/utils/import-formatter.ts'],
+  loadImportHtml: [
+    'editor-compat/import/import-prepass.ts',
+    'editor-compat/import/attachment-rewrite.ts',
+    'integrations/import/utils/import-formatter.ts',
+  ],
+  runImportFormat: ['editor-compat/import/import-prepass.ts'],
+  runImportAttachments: [
+    'editor-compat/import/import-prepass.ts',
+    // the name of the service's runner seam (a property holding attachment-engine's child-op runner), not a call
+    'integrations/import/services/import-attachment.service.ts',
+  ],
+  rewriteImportAttachments: ['editor-compat/import/attachment-rewrite.ts'],
 };
 
 const walk = (dir: string, out: string[]): string[] => {
@@ -71,6 +88,7 @@ const usesIn = (file: string, text = readFileSync(file, 'utf8')): Array<{ name: 
 };
 
 describe('#626/#716 untrusted content is converted, and pages serialized, only in the bounded worker', () => {
+  // (and wiki-v2 issue 1032: the import pre-pass's DOM passes only in the converter child's import ops)
   const files = walk(SRC_ROOT, []);
   const uses = files.flatMap((file) =>
     usesIn(file).map((u) => ({ ...u, file: relative(SRC_ROOT, file).split(sep).join('/') })),

@@ -21,11 +21,13 @@ import { engineBusy } from '../../service-bridge/resource-version';
 import {
   ContentParseBusyException,
   ConversionBudgetExhaustedException,
+  ConverterImportsUnavailableException,
 } from '../../editor-compat/content-parse/content-parse.service';
 import { RetryAfterModule } from './retry-after.module';
 import { AuthzModule } from '../authz.module';
 import {
   defaultRetryAfterSec,
+  ownRetryAfterSec,
   RETRY_AFTER_MAX_SEC,
   RETRY_AFTER_MIN_SEC,
   RetryAfterFilter,
@@ -75,6 +77,13 @@ class ProbeController {
   ): never {
     res.header('Retry-After', '99');
     throw new ConversionBudgetExhaustedException(17);
+  }
+  @Get('imports-paused') importsPaused(): never {
+    throw new ConverterImportsUnavailableException(420, 'breaker'); // wiki-v2 #1032: the breaker clears in 7 min
+  }
+  @Get('imports-paused-preset') importsPausedPreset(@Res({ passthrough: true }) res: FastifyReply): never {
+    res.header('Retry-After', '30');
+    throw new ConverterImportsUnavailableException(420, 'breaker');
   }
   @Get('not-found') nf(): never {
     throw new NotFoundException('gone');
@@ -194,6 +203,29 @@ describe('RetryAfterFilter (wiki-v2#696): every engine 503 says when to come bac
         'retry-after'
       ],
     ).toBe('99');
+  });
+
+  it('wiki-v2 #1032: a 503 that knows when it may pass (the converter import fence) carries its own Retry-After', async () => {
+    const res = await app.inject({ method: 'GET', url: '/imports-paused' });
+    const ref = await bare.inject({ method: 'GET', url: '/imports-paused' });
+    expect(res.statusCode).toBe(503);
+    expect(res.headers['retry-after']).toBe('420');
+    expect(ref.headers['retry-after']).toBeUndefined();
+    expect(res.body).toBe(ref.body);
+    expect(res.json()).toMatchObject({ code: 'engine_busy' });
+    // Never over a value already set.
+    expect((await app.inject({ method: 'GET', url: '/imports-paused-preset' })).headers['retry-after']).toBe('30');
+  });
+
+  it('wiki-v2 #1032: only a usable own value counts (finite, ≥ 1, whole seconds rounded up); else the default', () => {
+    expect(ownRetryAfterSec(new ConverterImportsUnavailableException(60, 'rlimit'))).toBe(60);
+    expect(ownRetryAfterSec(new ConversionBudgetExhaustedException(17))).toBe(17);
+    expect(ownRetryAfterSec({ retryAfterSeconds: 2.1 })).toBe(3);
+    for (const bad of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, '30', undefined]) {
+      expect(ownRetryAfterSec({ retryAfterSeconds: bad })).toBeUndefined();
+    }
+    expect(ownRetryAfterSec(new ContentParseBusyException())).toBeUndefined(); // the plain busy 503 keeps the jitter
+    expect(ownRetryAfterSec(null)).toBeUndefined();
   });
 
   it('never on another status', async () => {

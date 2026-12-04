@@ -1,0 +1,67 @@
+{
+  "attachments": {
+    "html": "<html><head></head><body><h1>Confluence-style page</h1>\n<div data-type=\"drawio\" data-src=\"/api/files/id-1/diagram.drawio.svg\" data-title=\"diagram\" data-width=\"100%\" data-align=\"center\" data-attachment-id=\"id-1\"></div><p>Diagram: </p>\n<div data-type=\"pdf\" src=\"/api/files/id-2/report.pdf\" data-attachment-id=\"id-2\" width=\"800\" height=\"600\" data-size=\"21\"></div><p>Report: </p>\n<audio src=\"/api/files/id-3/song.mp3\" data-attachment-id=\"id-3\" data-size=\"20\"></audio><p>Server numeric id alias: </p>\n<div data-type=\"attachment\" data-attachment-url=\"/api/files/id-4/notes.txt\" data-attachment-name=\"notes.txt\" data-attachment-mime=\"text/plain; charset=utf-8\" data-attachment-id=\"id-4\" data-attachment-size=\"12\"></div><p>Download prefix: </p>\n</body></html><div data-type=\"attachment\" data-attachment-url=\"/api/files/id-5/extra.txt\" data-attachment-name=\"extra.txt\" data-attachment-mime=\"text/plain\" data-attachment-id=\"id-5\" data-attachment-size=\"19\"></div>",
+    "uploads": [
+      {
+        "abs": null,
+        "storageFilePath": "workspace-1/files/id-1/diagram.drawio.svg",
+        "attachmentId": "id-1",
+        "fileNameWithExt": "diagram.drawio.svg",
+        "ext": ".svg",
+        "fileSize": 444,
+        "mimeType": "image/svg+xml",
+        "generatedContent": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n      <svg xmlns=\"http://www.w3.org/2000/svg\" \n      xmlns:xlink=\"http://www.w3.org/1999/xlink\"\n      width=\"600\"\n      height=\"400\"\n      viewBox=\"0 0 600 400\"\n      content=\"PG14ZmlsZT48ZGlhZ3JhbT5jb25mPC9kaWFncmFtPjwvbXhmaWxlPgo=\"><image href=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAGCAIAAAB4jOjWAAAAEUlEQVR4nGM4ISdHEDEMVUUA519JIf6/bwgAAAAASUVORK5CYII=\" width=\"100%\" height=\"100%\"/></svg>"
+      },
+      {
+        "abs": "attachments/100/extra.txt",
+        "storageFilePath": "workspace-1/files/id-5/extra.txt",
+        "attachmentId": "id-5",
+        "fileNameWithExt": "extra.txt",
+        "ext": ".txt",
+        "fileSize": 19,
+        "mimeType": "text/plain; charset=utf-8"
+      },
+      {
+        "abs": "attachments/100/notes.txt",
+        "storageFilePath": "workspace-1/files/id-4/notes.txt",
+        "attachmentId": "id-4",
+        "fileNameWithExt": "notes.txt",
+        "ext": ".txt",
+        "fileSize": 12,
+        "mimeType": "text/plain; charset=utf-8"
+      },
+      {
+        "abs": "attachments/100/report.pdf",
+        "storageFilePath": "workspace-1/files/id-2/report.pdf",
+        "attachmentId": "id-2",
+        "fileNameWithExt": "report.pdf",
+        "ext": ".pdf",
+        "fileSize": 21,
+        "mimeType": "application/pdf"
+      },
+      {
+        "abs": "attachments/200/201",
+        "storageFilePath": "workspace-1/files/id-3/song.mp3",
+        "attachmentId": "id-3",
+        "fileNameWithExt": "song.mp3",
+        "ext": ".mp3",
+        "fileSize": 20,
+        "mimeType": "audio/mpeg"
+      }
+    ]
+  },
+  "format": {
+    "html": "<html><head></head><body><h1>Confluence-style page</h1>\n<div data-type=\"drawio\" data-src=\"/api/files/id-1/diagram.drawio.svg\" data-title=\"diagram\" data-width=\"100%\" data-align=\"center\" data-attachment-id=\"id-1\"></div><p>Diagram: </p>\n<div data-type=\"pdf\" src=\"/api/files/id-2/report.pdf\" data-attachment-id=\"id-2\" width=\"800\" height=\"600\" data-size=\"21\"></div><p>Report: </p>\n<audio src=\"/api/files/id-3/song.mp3\" data-attachment-id=\"id-3\" data-size=\"20\"></audio><p>Server numeric id alias: </p>\n<div data-type=\"attachment\" data-attachment-url=\"/api/files/id-4/notes.txt\" data-attachment-name=\"notes.txt\" data-attachment-mime=\"text/plain; charset=utf-8\" data-attachment-id=\"id-4\" data-attachment-size=\"12\"></div><p>Download prefix: </p>\n<div data-type=\"attachment\" data-attachment-url=\"/api/files/id-5/extra.txt\" data-attachment-name=\"extra.txt\" data-attachment-mime=\"text/plain\" data-attachment-id=\"id-5\" data-attachment-size=\"19\"></div></body></html>",
+    "backlinks": []
+  },
+  "candidateKeysAfter": [
+    "attachments/100/diagram.drawio",
+    "attachments/100/diagram.drawio.png",
+    "attachments/100/extra.txt",
+    "attachments/100/notes.txt",
+    "attachments/100/report.pdf",
+    "attachments/100/~drawio~scratch.tmp",
+    "attachments/200/201",
+    "attachments/200/song.mp3"
+  ]
+}

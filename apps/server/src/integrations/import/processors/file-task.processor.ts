@@ -8,8 +8,14 @@ import { StorageService } from '../../storage/storage.service';
 import { ModuleRef } from '@nestjs/core';
 import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
+// CCC wiki-v2 issue 1032: a failed import only ever replaces `processing`, with a message we wrote (UPSTREAM_MODIFICATIONS §326)
+import {
+  importJobFailureMessage,
+  markImportTaskFailed,
+} from '../../../editor-compat/import/import-task-failure';
 
-@Processor(QueueName.FILE_TASK_QUEUE)
+// CCC wiki-v2 issue 1032: a stalled job is failed, never re-run (a second run would import the archive again)
+@Processor(QueueName.FILE_TASK_QUEUE, { maxStalledCount: 0 })
 export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   private readonly logger = new Logger(FileTaskProcessor.name);
 
@@ -108,13 +114,9 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   private async handleFailedImportJob(job: Job) {
     try {
       const fileTaskId = job.data.fileTaskId;
-      const reason = job.failedReason || 'Unknown error';
+      const reason = importJobFailureMessage(job.failedReason); // CCC wiki-v2 issue 1032
 
-      await this.fileTaskService.updateTaskStatus(
-        fileTaskId,
-        FileTaskStatus.Failed,
-        reason,
-      );
+      await markImportTaskFailed(this.db, fileTaskId, reason); // CCC wiki-v2 issue 1032: compare-and-set
 
       const fileTask = await this.fileTaskService.getFileTask(fileTaskId);
       if (fileTask) {

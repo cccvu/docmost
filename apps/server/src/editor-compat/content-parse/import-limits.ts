@@ -1,11 +1,11 @@
 /**
- * #643 — what one imported page file may cost the engine's main thread.
+ * #643 — what one imported page file may cost the engine.
  *
- * Fork-owned. The conversion itself runs in the bounded worker (`content-parse.service.ts`, #626), but each importer
- * still runs cheerio passes over the page's HTML on the MAIN thread first: one for a single-file import
- * (`ImportService.processHTML`), three for a zip page (attachments, formatting, `processHTML`). Their cost grows with
- * the markup, and the main heap is capped at 1 GiB with one engine task (ADR 0031), so an unbounded page file was an
- * engine restart — a full outage — that any space editor could cause.
+ * Fork-owned. The conversion runs in the bounded converter (`content-parse.service.ts`, #626), and since wiki-v2 issue
+ * 1032 so do the importers' DOM passes over the page's HTML (the import pre-pass ops, `editor-compat/import`: one for
+ * a single-file import, two for a zip page). Before that they ran on the engine's MAIN thread, where an unbounded page
+ * file was an engine restart — a full outage — that any space editor could cause. These bounds still decide what is
+ * handed to the converter at all, and they are the refusals the engine answers before any conversion is queued.
  *
  * Bounds, each measured on a dev laptop with `--max-old-space-size=1024` (production Graviton is ~2–2.5× slower):
  *   - `maxPageFileBytes` 4 MiB per .md/.html file, checked on the raw bytes before they are decoded: the single-file
@@ -27,29 +27,12 @@
 import { HttpException, type Logger, PayloadTooLargeException } from '@nestjs/common';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { IMPORT_PAGE_FILE_BYTES } from '@docmost/editor-ext';
 import { ContentTooComplexException } from './content-parse.service';
+import { exceedsTagCount } from '../import/import-bounds';
+import { IMPORT_LIMITS } from './import-caps';
 
-export interface ImportLimits {
-  /** The single-file import's upload limit: `import.controller.ts` passes `bytes('30mb')` to `req.file()` (pinned). */
-  singleFileBytes: number;
-  /** The most bytes one .md/.html page file may have, single-file or in a zip. */
-  maxPageFileBytes: number;
-  /** The most characters of HTML one imported Markdown file may become. */
-  maxMarkdownHtmlChars: number;
-  /** The most tags (`<`) in HTML that an importer loads into cheerio. */
-  maxHtmlTags: number;
-}
-
-// #716 I7: one number for the engine and the SPA's import modal (packages/editor-ext lib/ccc/import).
-const MAX_PAGE_FILE_BYTES = IMPORT_PAGE_FILE_BYTES;
-
-export const IMPORT_LIMITS: Readonly<ImportLimits> = Object.freeze({
-  singleFileBytes: 30 * 1024 * 1024,
-  maxPageFileBytes: MAX_PAGE_FILE_BYTES,
-  maxMarkdownHtmlChars: 2 * MAX_PAGE_FILE_BYTES,
-  maxHtmlTags: 200_000,
-});
+// wiki-v2 issue 1032: the numbers live in a module with no Nest import, which the converter child loads too.
+export { IMPORT_LIMITS, type ImportLimits } from './import-caps';
 
 /** The page formats whose bytes become HTML on the main thread. */
 export function isImportPageFile(fileNameOrExt: string): boolean {
@@ -121,14 +104,11 @@ export function assertImportPageFileSize(bytes: number, name: string): void {
  * cheerio; it is one linear scan (~1.5 ms per MiB) and never parses.
  */
 export function assertImportHtmlWithinBounds(html: string, logger?: Pick<Logger, 'warn'>): void {
-  let tags = 0;
-  for (let i = html.indexOf('<'); i !== -1; i = html.indexOf('<', i + 1)) {
-    if (++tags > IMPORT_LIMITS.maxHtmlTags) {
-      logger?.warn(
-        `IMPORT_TOO_COMPLEX reason=tags chars=${html.length}: more than ${IMPORT_LIMITS.maxHtmlTags} tags; answered 422 content_too_complex`,
-      );
-      throw new ContentTooComplexException();
-    }
+  if (exceedsTagCount(html, IMPORT_LIMITS.maxHtmlTags)) {
+    logger?.warn(
+      `IMPORT_TOO_COMPLEX reason=tags chars=${html.length}: more than ${IMPORT_LIMITS.maxHtmlTags} tags; answered 422 content_too_complex`,
+    );
+    throw new ContentTooComplexException();
   }
 }
 
@@ -156,6 +136,47 @@ export async function assertZipPageFilesWithinCap(extractDir: string, pageFiles:
   const named = over.slice(0, 3).map((f) => pageFileTooLargeText(f.rel, f.size));
   const more = over.length > 3 ? `, and ${over.length - 3} more` : '';
   throw new PayloadTooLargeException(`${named.join(', ')}${more}; ${PAGE_FILE_LIMIT_TEXT()}`);
+}
+
+/** wiki-v2 issue 1032: the most path segments (folders + the file) of one page file in a zip import. */
+export const MAX_IMPORT_PATH_SEGMENTS = 64;
+
+/** wiki-v2 issue 1032: the most bytes of a zip import's `docmost-metadata.json` (read and parsed on the main thread). */
+export const MAX_IMPORT_METADATA_BYTES = 16 * 1024 * 1024;
+
+/** The metadata file a Docmost export carries (import.utils.ts `readDocmostMetadata` reads it). */
+export const IMPORT_METADATA_FILE = 'docmost-metadata.json';
+
+/**
+ * wiki-v2 issue 1032 — the rest of the zip pre-flight, before the import's transaction and any upload: refuse the
+ * whole import if a page file is nested more than `MAX_IMPORT_PATH_SEGMENTS` deep (the page tree's ancestor walks
+ * repeat once per level), or if the export's metadata file is larger than `MAX_IMPORT_METADATA_BYTES` (it is read and
+ * parsed whole, on the main thread). Each refusal names its limit and only archive-relative paths.
+ */
+export async function assertZipArchiveWithinBounds(extractDir: string, pageFiles: readonly string[]): Promise<void> {
+  for (const absPath of pageFiles) {
+    const rel = importRelativePath(extractDir, absPath);
+    if (rel.split('/').length > MAX_IMPORT_PATH_SEGMENTS) {
+      throw new ImportTaskFailure(
+        `Import failed: '${shown(rel)}' is nested more than ${MAX_IMPORT_PATH_SEGMENTS} levels deep; ` +
+          `an import is limited to ${MAX_IMPORT_PATH_SEGMENTS} levels of folders and files`,
+      );
+    }
+  }
+  let size: number;
+  try {
+    const st = await fs.stat(path.join(extractDir, IMPORT_METADATA_FILE));
+    if (!st.isFile()) return;
+    size = st.size;
+  } catch {
+    return; // none (an export from elsewhere), or unreadable: `readDocmostMetadata` then reads none either
+  }
+  if (size > MAX_IMPORT_METADATA_BYTES) {
+    throw new ImportTaskFailure(
+      `Import failed: '${IMPORT_METADATA_FILE}' is ${formatImportSize(size, true)}; ` +
+        `the metadata file of an import is limited to ${formatImportSize(MAX_IMPORT_METADATA_BYTES)}`,
+    );
+  }
 }
 
 /** A failure we have already worded for the user. Its message is shown as is. */

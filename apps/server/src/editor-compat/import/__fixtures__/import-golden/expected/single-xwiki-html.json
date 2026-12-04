@@ -1,0 +1,101 @@
+{
+  "prepassHtml": "\n<h1 id=\"HSamplePage\">Sample XWiki Page</h1>\n<p>Body text of the page with a <a href=\"https://example.com/wiki\">remote link</a>.</p>\n<ul><li>Item A</li><li>Item B</li></ul>\n",
+  "json": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "attrs": {
+          "id": "uid-1",
+          "indent": 0,
+          "textAlign": null,
+          "level": 1
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Sample XWiki Page"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "attrs": {
+          "id": "uid-2",
+          "indent": 0,
+          "textAlign": null
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Body text of the page with a "
+          },
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com/wiki",
+                  "target": "_blank",
+                  "rel": "noopener noreferrer nofollow",
+                  "class": null,
+                  "title": null,
+                  "internal": false
+                }
+              }
+            ],
+            "text": "remote link"
+          },
+          {
+            "type": "text",
+            "text": "."
+          }
+        ]
+      },
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "uid-3",
+                  "indent": 0,
+                  "textAlign": null
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Item A"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "id": "uid-4",
+                  "indent": 0,
+                  "textAlign": null
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Item B"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

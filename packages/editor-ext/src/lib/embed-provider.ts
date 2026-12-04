@@ -60,8 +60,10 @@ export const embedProviders: IEmbedProvider[] = [
   {
     id: "youtube",
     name: "YouTube",
+    // CCC wiki-v2 issue 1032: `([\w\-]+)(?![\w\-])(\S*)$` replaces `([\w\-]+)(\S+)?$`. Same match[5] (the id), at linear
+    // cost: the old tail re-split every id prefix against the rest whenever the URL did not match to the end.
     regex:
-      /^((?:https?:)?\/\/)?((?:www|m|music)\.)?((?:youtube\.com|youtu.be))(\/(?:[\w\-]+\?v=|embed\/|v\/)?)([\w\-]+)(\S+)?$/,
+      /^((?:https?:)?\/\/)?((?:www|m|music)\.)?((?:youtube\.com|youtu.be))(\/(?:[\w\-]+\?v=|embed\/|v\/)?)([\w\-]+)(?![\w\-])(\S*)$/,
     getEmbedUrl: (match, url) => {
       if (url.includes("/embed/")) {
         return url;

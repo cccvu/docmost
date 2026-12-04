@@ -16,8 +16,10 @@ import { ConversionBudgetExhaustedException } from '../../editor-compat/content-
  * them retryable, and all of them used to leave without a `Retry-After`. The platform prefers the engine's own value
  * when it relays one, so this is also what a `/v1` caller is told.
  *
- * Rules: a `Retry-After` already on the reply is kept (export admission sets its own 30 s); otherwise the jittered PDP
- * brown-out window, 2–5 s, so retrying clients do not return in step.
+ * Rules: a `Retry-After` already on the reply is kept (export admission sets its own 30 s); otherwise an exception
+ * that knows when it may pass carries its own whole `retryAfterSeconds` (wiki-v2 #1032: the content converter's import
+ * fence, `ConverterImportsUnavailableException`, whose import crash breaker clears at a known time), and that is
+ * used; otherwise the jittered PDP brown-out window, 2–5 s, so retrying clients do not return in step.
  *
  * Also the one 429 the engine raises itself (#642): `ConversionBudgetExhaustedException` carries the seconds until the
  * caller's converter budget is positive again, and that is its `Retry-After` (again, never over a value already set). The body is untouched: the response is then
@@ -58,6 +60,16 @@ function isUnkeyedCreate(req: FastifyRequest | undefined): boolean {
   );
 }
 
+/**
+ * wiki-v2 #1032: an exception's own `retryAfterSeconds`, when it carries a usable one (a finite number ≥ 1, rounded up
+ * to whole seconds), else undefined. `ConversionBudgetExhaustedException` (429) and
+ * `ConverterImportsUnavailableException` (503) carry one.
+ */
+export function ownRetryAfterSec(exception: unknown): number | undefined {
+  const own = (exception as { retryAfterSeconds?: unknown } | null)?.retryAfterSeconds;
+  return typeof own === 'number' && Number.isFinite(own) && own >= 1 ? Math.ceil(own) : undefined;
+}
+
 export function defaultRetryAfterSec(
   random: () => number = Math.random,
 ): number {
@@ -89,10 +101,12 @@ export class RetryAfterFilter extends BaseExceptionFilter {
       typeof reply?.getHeader === 'function' &&
       reply.getHeader('retry-after') === undefined
     ) {
+      // #642: the budget 429's refill time; wiki-v2 #1032: any 503 that knows when it may pass; else the default.
       const seconds =
-        exception instanceof ConversionBudgetExhaustedException
-          ? exception.retryAfterSeconds
-          : defaultRetryAfterSec();
+        ownRetryAfterSec(exception) ??
+        (exception instanceof ConversionBudgetExhaustedException
+          ? Math.max(1, exception.retryAfterSeconds)
+          : defaultRetryAfterSec());
       reply.header('Retry-After', String(seconds));
     }
     super.catch(exception, host);
