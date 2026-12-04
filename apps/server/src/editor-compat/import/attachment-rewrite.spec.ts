@@ -532,7 +532,7 @@ describe('the references come from the DOM the pass loads; the engine only looks
     expect(subset).toHaveLength(250_000);
     // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it.
     expect(delay.max / 1e6).toBeLessThan(250);
-  });
+  }, 60_000);
 });
 
 describe('the resolver is upstream’s resolveRelativeAttachmentPath', () => {

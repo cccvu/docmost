@@ -115,6 +115,18 @@ describe('ImportAttachmentService through the runner seam', () => {
     expect(rows.find((r) => r.fileName === 'diagram.drawio.svg').fileSize).toBe(Buffer.byteLength(svg.content!));
     expect(uploads).toHaveLength(seen[0].req.candidates.length - 1); // the PNG preview is part of the SVG
     expect(out.linkTargets).toEqual(expect.any(Array));
+
+    // the next page finds the alias: the map's cached key filter learned it (a filter missing it would drop the entry)
+    await svc.rewriteAttachments({
+      html: '<p><audio src="attachments/200/song.mp3"></audio></p>',
+      pageRelativePath: 'Next.html',
+      extractDir,
+      pageId: 'page-2',
+      fileTask: FILE_TASK,
+      attachmentCandidates,
+      conversions: queue,
+    });
+    expect(seen[1].req.candidates).toEqual([['attachments/200/song.mp3', attachmentCandidates.get('attachments/200/201')]]);
   });
 
   it('a refusal from the pass plans nothing', async () => {

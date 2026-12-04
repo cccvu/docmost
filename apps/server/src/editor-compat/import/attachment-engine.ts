@@ -47,8 +47,9 @@ export const importRefsRunner: ImportRefsRunner = async (req, queue) =>
   (await runImportOp('import-refs', req, queue ?? requestQueue({ class: 'import' }))) as ImportRefsResult;
 
 /**
- * A key filter of `map`'s keys, built once per map (in slices, so a 250,000-entry archive never holds the event loop)
- * and rebuilt only when the map has grown (the alias loop adds entries through `applyCandidateAliases` only).
+ * A key filter of `map`'s keys, built once per map (in slices, so a 250,000-entry archive never holds the event loop).
+ * Its size is recorded: the aliases `planImportAttachments` applies are added to it, and a map that grew any other way
+ * gets a new filter (a filter that missed a key would drop that entry from a page's subset).
  */
 const filters = new WeakMap<ReadonlyMap<string, unknown>, { size: number; filter: KeyFilter }>();
 export async function keyFilterOf(map: ReadonlyMap<string, unknown>, slicer = new ImportSlicer()): Promise<KeyFilter> {
@@ -139,7 +140,14 @@ export async function planImportAttachments(
       maxLinkTargets: linkFilter ? (opts.linkTargetMap as ReadonlyMap<string, unknown>).size + 4 * IMPORT_LIMITS.maxHtmlTags : 0,
     },
   );
+  const before = attachmentCandidates.size;
   applyCandidateAliases(attachmentCandidates, plan.candidateAliases);
+  // The map's cached filter learns the aliases too, so the next page needs no rebuild.
+  const cached = filters.get(attachmentCandidates);
+  if (cached && cached.size === before && attachmentCandidates.size !== before) {
+    for (const [key] of plan.candidateAliases) addKey(cached.filter, key);
+    cached.size = attachmentCandidates.size;
+  }
   return plan;
 }
 
