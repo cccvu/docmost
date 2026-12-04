@@ -202,7 +202,7 @@ export function PageByline({
         <Popover position="bottom-start" shadow="md" width={280} withArrow>
           <Popover.Target>
             <UnstyledButton aria-label={bylineLabel}>
-              <Group gap={6}>
+              <Group gap={6} wrap="nowrap">
                 <CustomAvatar
                   avatarUrl={editor.avatarUrl}
                   name={editor.name}
