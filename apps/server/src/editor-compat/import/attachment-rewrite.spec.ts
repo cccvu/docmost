@@ -11,6 +11,7 @@ jest.mock('uuid', () => {
   };
 });
 
+import * as nodeFs from 'fs';
 import { promises as fsp, mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,7 +29,6 @@ import {
 import { attachmentCandidateSubset, attachmentPathKeys, resolveAttachmentPath } from './attachment-refs';
 import { ImportBoundError, importHtmlBoundDetail } from './bounded-html';
 import { importBoundReply } from './import-bounds';
-import { imageHeadStats, readImageSize } from './image-head';
 import { collectAttributeValues, collectAttributeValuesSliced, collectLinkTargets } from './link-targets';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
@@ -162,158 +162,13 @@ describe('the per-page attachment reference cap', () => {
 });
 
 // ───────────────────────────── bounded image reads ─────────────────────────────
+// image-head.spec.ts pins the 1 MiB read bound itself; here, that the pass reads each image once.
 
-/** A JPEG whose SOF0 segment follows `appSegments` APP1 segments of `appLength` bytes each. */
-function jpegLayout(appSegments: number, appLength: number, width: number, height: number) {
-  const parts: Array<{ at: number; bytes: Buffer }> = [{ at: 0, bytes: Buffer.from([0xff, 0xd8]) }];
-  let offset = 2;
-  for (let i = 0; i < appSegments; i++) {
-    parts.push({ at: offset, bytes: Buffer.from([0xff, 0xe1, appLength >> 8, appLength & 0xff]) });
-    offset += 2 + appLength;
-  }
-  const sof = Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 0xff, width >> 8, width & 0xff, 0x03]);
-  parts.push({ at: offset, bytes: sof });
-  return { parts, end: offset + sof.length };
-}
-
-async function writeSparse(name: string, size: number, parts: Array<{ at: number; bytes: Buffer }>): Promise<string> {
-  const abs = path.join(SCRATCH, name);
-  const fh = await fsp.open(abs, 'w');
-  try {
-    await fh.truncate(size); // sparse where the file system supports it
-    for (const p of parts) await fh.write(p.bytes, 0, p.bytes.length, p.at);
-  } finally {
-    await fh.close();
-  }
-  return abs;
-}
-
-/**
- * Counts the bytes every `FileHandle.read` returns, and every whole-file read, while `fn` runs: independent of
- * image-head.ts' own counters.
- */
-async function countFileBytes<T>(fn: () => Promise<T>): Promise<{ result: T; bytes: number; reads: number; wholeFileReads: number }> {
-  const probe = await fsp.open(__filename, 'r');
-  const proto = Object.getPrototypeOf(probe);
-  await probe.close();
-  let bytes = 0;
-  let reads = 0;
-  const realRead = proto.read;
-  const readSpy = jest.spyOn(proto, 'read').mockImplementation(async function (this: unknown, ...args: unknown[]) {
-    const out = await realRead.apply(this, args);
-    bytes += out.bytesRead;
-    reads++;
-    return out;
-  });
-  const readFileSpy = jest.spyOn(fsp, 'readFile');
-  const handleReadFileSpy = jest.spyOn(proto, 'readFile');
-  try {
-    const result = await fn();
-    return { result, bytes, reads, wholeFileReads: readFileSpy.mock.calls.length + handleReadFileSpy.mock.calls.length };
-  } finally {
-    readSpy.mockRestore();
-    readFileSpy.mockRestore();
-    handleReadFileSpy.mockRestore();
-  }
-}
-
-describe('image sizes are read from at most 1 MiB of the file', () => {
-  const MiB = 1024 * 1024;
-  const measure = async (abs: string) => {
-    const before = { ...imageHeadStats };
-    const counted = await countFileBytes(() => readImageSize(abs));
-    expect(counted.wholeFileReads).toBe(0);
-    expect(counted.bytes).toBe(imageHeadStats.bytesRead - before.bytesRead); // the module's own count is honest
-    return { size: counted.result, bytes: counted.bytes, reads: counted.reads };
-  };
-
-  it('a 200 MB JPEG whose SOF lies past 1.6 MB of APP segments: found, reading only the segment headers', async () => {
-    const { parts } = jpegLayout(25, 0xffff, 1110, 291);
-    const abs = await writeSparse('big.jpg', 200 * MiB, parts);
-    const { size, bytes } = await measure(abs);
-    expect(size).toEqual({ width: 1110, height: 291 });
-    expect(bytes).toBeLessThanOrEqual(MiB);
-    expect(bytes).toBeLessThan(256 * 1024); // the head and one small window per segment, never a payload
-  });
-
-  it('a 200 MB file of any other kind: never more than 1 MiB', async () => {
-    const zeros = await writeSparse('zeros.bin', 200 * MiB, []);
-    const ftyp = Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0, 0, 0, 0, 0x6d, 0x69, 0x66, 0x31, 0x68, 0x65, 0x69, 0x63]);
-    const heic = await writeSparse('big.heic', 200 * MiB, [{ at: 0, bytes: ftyp }]);
-    const sof = jpegLayout(400, 0xffff, 10, 10).parts; // 400 segment windows exceed the budget: no answer, no longer read
-    const deep = await writeSparse('deep.jpg', 200 * MiB, sof);
-    for (const abs of [zeros, heic, deep]) {
-      const { size, bytes } = await measure(abs);
-      expect(size).toBeUndefined();
-      expect(bytes).toBeLessThanOrEqual(MiB);
-    }
-  });
-
-  it('a 200 MB PNG: the first read only', async () => {
-    const header = Buffer.from('89504e470d0a1a0a0000000d49484452000003e8000002bc08060000', 'hex');
-    const abs = await writeSparse('big.png', 200 * MiB, [{ at: 0, bytes: header }]);
-    const { size, bytes, reads } = await measure(abs);
-    expect(size).toEqual({ width: 1000, height: 700 });
-    expect(bytes).toBe(64 * 1024);
-    expect(reads).toBe(1);
-  });
-
-  it('the golden JPEG (SOF past 128 KB of APP segments): the same width, also through the segment walk', async () => {
-    const abs = path.join(FIXTURES, 'zip-generic', 'assets', 'big-exif.jpg');
-    const whole = imageDimensionsFromData(new Uint8Array(readFileSync(abs)))!;
-    expect(whole.width).toBe(80);
-    expect(await readImageSize(abs)).toEqual({ width: whole.width, height: whole.height });
-    // A budget smaller than the file forces the walk.
-    const before = imageHeadStats.bytesRead;
-    const walked = await readImageSize(abs, { headBytes: 1024, maxBytesPerFile: 16 * 1024, windowBytes: 64 });
-    expect(walked).toEqual({ width: whole.width, height: whole.height });
-    expect(imageHeadStats.bytesRead - before).toBeLessThanOrEqual(16 * 1024);
-  });
-
-  it('the segment walk gives image-dimensions’ answer on random JPEG layouts (lengths 0..2000, truncations)', async () => {
-    let seed = 1032;
-    const rand = (n: number) => {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      return seed % n;
-    };
-    const limits = { headBytes: 64, maxBytesPerFile: 8 * 1024, windowBytes: 16 };
-    let found = 0;
-    for (let i = 0; i < 300; i++) {
-      const chunks: number[] = [0xff, 0xd8];
-      const segments = 5 + rand(40);
-      for (let s = 0; s < segments; s++) {
-        const len = rand(10) === 0 ? rand(2) : 2 + rand(2000);
-        const marker = rand(25) === 0 ? 0xc0 + rand(4) : 0xe0 + rand(16);
-        chunks.push(0xff, marker, len >> 8, len & 0xff);
-        for (let k = 2; k < len; k++) chunks.push(rand(256));
-      }
-      let bytes = Buffer.from(chunks);
-      if (rand(4) === 0) bytes = bytes.subarray(0, Math.max(3, rand(bytes.length)));
-      if (bytes.length <= limits.maxBytesPerFile) continue; // the walk is for files past the budget
-      const abs = scratchFile(`rand-${i}.jpg`, bytes);
-      const expected = imageDimensionsFromData(new Uint8Array(bytes));
-      const ours = await readImageSize(abs, limits);
-      expect(ours).toEqual(expected ? { width: expected.width, height: expected.height } : undefined);
-      if (expected) found++;
-    }
-    expect(found).toBeGreaterThan(10); // the corpus exercises the SOF branch, not only the misses
-
-    // A file cut at every byte around its SOF segment (the library's EOF refusals, one by one).
-    const { parts, end } = jpegLayout(3, 4000, 321, 123);
-    const full = Buffer.alloc(end);
-    for (const part of parts) part.bytes.copy(full, part.at);
-    for (let cut = end - 12; cut <= end; cut++) {
-      const bytes = full.subarray(0, cut);
-      const abs = scratchFile(`cut-${cut}.jpg`, bytes);
-      const expected = imageDimensionsFromData(new Uint8Array(bytes));
-      expect(await readImageSize(abs, limits)).toEqual(expected ? { width: expected.width, height: expected.height } : undefined);
-    }
-  });
-
+describe('image sizes', () => {
   it('the pass reads each image once per page, however often it is referenced', async () => {
     const abs = path.join(FIXTURES, 'zip-generic', 'assets', 'big-exif.jpg');
     const map = new Map([['big.jpg', abs]]);
-    const opens = jest.spyOn(fsp, 'open');
+    const opens = jest.spyOn(nodeFs, 'createReadStream');
     try {
       const out = await runImportAttachments(request('<p><img src="big.jpg"></p>'.repeat(50), map));
       expect(out.html.match(/width="80"/g)).toHaveLength(50);
