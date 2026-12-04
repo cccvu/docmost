@@ -75,8 +75,22 @@ export function spaceArchived(): ConflictException {
 /** 403: a restore needs edit access to every page it brings back (the human's, and any delegated service account's). */
 export function restoreNeedsEdit(): ForbiddenException {
   return new ForbiddenException({
-    message: 'restoring a page needs edit access to it and to every sub-page trashed with it; nothing was restored',
+    message:
+      'You need edit access to this page and to every sub-page trashed with it, so nothing was restored. Ask someone who can edit all of them to restore it.',
     code: 'restore_needs_edit',
+  });
+}
+
+/**
+ * 409: the restore root's parent is live in ANOTHER space (it was moved there after this page was trashed, and a move
+ * takes only live pages). Restoring would bring the page back in its own space under a parent in another one, where
+ * no page tree shows it. Same case as the platform `/v1` restore's `cross_space_parent` refusal; fixed text, no page.
+ */
+export function restoreCrossSpaceParent(): ConflictException {
+  return new ConflictException({
+    message:
+      'The page this one was under has moved to another space, so nothing was restored. Move that page back to this space first.',
+    code: 'cross_space_parent',
   });
 }
 
