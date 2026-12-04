@@ -734,9 +734,6 @@ importers:
       p-limit:
         specifier: 7.3.0
         version: 7.3.0
-      parse5:
-        specifier: 7.3.0
-        version: 7.3.0
       parse5-htmlparser2-tree-adapter:
         specifier: 7.1.0
         version: 7.1.0
