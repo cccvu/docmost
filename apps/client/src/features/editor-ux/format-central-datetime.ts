@@ -11,6 +11,12 @@
 // The upstream helpers in `lib/time.ts` render in the browser-local zone with
 // no timezone label, so they cannot express this; this lives in a fork-owned
 // module to keep those upstream files pristine.
+//
+// It is the wiki-wide Central-Time formatter, not an editor-only one: callers
+// are the page byline (features/editor/full-editor.tsx) and the site
+// announcement strip (features/announcements/announcement-format.ts). It stays
+// under editor-ux/ because no generic fork-owned client prefix exists; move it
+// only if a third caller appears (wiki-v2 #474).
 
 // A single reusable formatter instance — constructing `Intl.DateTimeFormat`
 // is comparatively expensive, so build it once at module load.

@@ -64,6 +64,23 @@ function PageContent({ pageSlug }: { pageSlug: string | undefined }) {
   const canComment =
     canEdit ||
     (space?.settings?.comments?.allowViewerComments === true);
+  // CCC (wiki-v2 #474): the byline's fields as one FullEditor prop, memoized so React.memo(FullEditor) holds.
+  const byline = React.useMemo(
+    () => ({
+      creator: page?.creator,
+      contributors: page?.contributors,
+      lastUpdatedBy: page?.lastUpdatedBy,
+      createdAt: page?.createdAt,
+      updatedAt: page?.updatedAt,
+    }),
+    [
+      page?.creator,
+      page?.contributors,
+      page?.lastUpdatedBy,
+      page?.createdAt,
+      page?.updatedAt,
+    ],
+  );
 
   if (isLoading) {
     return <></>;
@@ -174,10 +191,7 @@ function PageContent({ pageSlug }: { pageSlug: string | undefined }) {
           slugId={page.slugId}
           spaceSlug={page?.space?.slug}
           editable={canEdit}
-          creator={page.creator}
-          contributors={page.contributors}
-          lastUpdatedBy={page.lastUpdatedBy}
-          updatedAt={page.updatedAt}
+          byline={byline}
           canComment={canComment}
         />
         <MemoizedHistoryModal pageId={page.id} />

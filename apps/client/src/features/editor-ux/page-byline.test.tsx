@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 
 // The byline lives in an upstream-authored component (full-editor.tsx). We keep
@@ -35,7 +35,7 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-import { PageByline } from "@/features/editor/full-editor";
+import { PageByline, type PageBylineData } from "@/features/editor/full-editor";
 
 // Mantine's Popover needs matchMedia + ResizeObserver in jsdom.
 beforeAll(() => {
@@ -68,10 +68,12 @@ const creator = { id: "u-creator", name: "Bob Creator", avatarUrl: "" };
 const editor = { id: "u-editor", name: "Alice Editor", avatarUrl: "" };
 // 2026-09-17T20:48:00Z → 15:48 America/Chicago (CDT).
 const UPDATED_AT = new Date("2026-09-17T20:48:00Z");
+const CREATED_EARLIER = new Date("2026-09-01T14:00:00Z");
 
+// env="test": no Popover transitions or portal timing, so an opened dropdown is in the DOM at once.
 function renderByline(props: Parameters<typeof PageByline>[0]) {
   return render(
-    <MantineProvider>
+    <MantineProvider env="test">
       <PageByline {...props} />
     </MantineProvider>,
   );
@@ -114,5 +116,106 @@ describe("PageByline", () => {
       updatedAt: UPDATED_AT,
     });
     expect(screen.queryByText(/Updated by/)).toBeNull();
+  });
+
+  // wiki-v2 #474: the page row arrives as JSON, so the timestamps are ISO strings at runtime.
+  it("accepts updatedAt as the ISO string the API sends", () => {
+    renderByline({
+      creator,
+      lastUpdatedBy: editor,
+      updatedAt: UPDATED_AT.toISOString(),
+    });
+    expect(
+      screen.getByText(/Updated by Alice Editor · .*3:48.*PM.*CDT/),
+    ).toBeTruthy();
+  });
+});
+
+// wiki-v2 #474: a page nobody has changed since it was created says so. Every create path stamps the creator as last
+// updater and leaves updated_at == created_at (both default to now() in the insert); any later write moves updated_at.
+describe("PageByline — never-edited wording (#474)", () => {
+  it("createdAt equal to updatedAt (Date vs ISO string): 'Created by {creator} · when'", () => {
+    renderByline({
+      creator,
+      lastUpdatedBy: creator,
+      createdAt: UPDATED_AT.toISOString(),
+      updatedAt: UPDATED_AT,
+    });
+    expect(
+      screen.getByRole("button", {
+        name: /^Created by Bob Creator · .*3:48.*PM.*CDT$/,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Updated by/)).toBeNull();
+  });
+
+  it("updatedAt after createdAt: 'Updated by {editor} · when'", () => {
+    renderByline({
+      creator,
+      lastUpdatedBy: editor,
+      createdAt: CREATED_EARLIER,
+      updatedAt: UPDATED_AT,
+    });
+    expect(
+      screen.getByRole("button", {
+        name: /^Updated by Alice Editor · .*3:48.*PM.*CDT$/,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Created by/)).toBeNull();
+  });
+
+  it("the creator edited it later: still 'Updated by'", () => {
+    renderByline({
+      creator,
+      lastUpdatedBy: creator,
+      createdAt: CREATED_EARLIER,
+      updatedAt: UPDATED_AT,
+    });
+    expect(screen.getByText(/^Updated by Bob Creator · /)).toBeTruthy();
+  });
+
+  it("no createdAt (an older cached row): 'Updated by', as before", () => {
+    renderByline({ creator, lastUpdatedBy: creator, updatedAt: UPDATED_AT });
+    expect(screen.getByText(/^Updated by Bob Creator · /)).toBeTruthy();
+  });
+});
+
+// wiki-v2 #474: the popover's contents. Opened by the byline trigger; queried inside the dropdown only.
+describe("PageByline — popover dropdown (#474)", () => {
+  const carol = { id: "u-carol", name: "Carol", avatarUrl: "" };
+
+  function openDropdown(props: PageBylineData) {
+    renderByline(props);
+    fireEvent.click(screen.getByRole("button", { name: /Updated by/ }));
+    return within(screen.getByRole("dialog"));
+  }
+
+  it("names the last editor once, the Owner once, and other contributors without repeats", () => {
+    const dropdown = openDropdown({
+      creator,
+      lastUpdatedBy: editor,
+      updatedAt: UPDATED_AT,
+      contributors: [creator, editor, carol],
+    });
+
+    expect(dropdown.getAllByText("Alice Editor")).toHaveLength(1);
+    expect(dropdown.getByText(/^Last updated · .*3:48.*PM.*CDT$/)).toBeTruthy();
+    expect(dropdown.getAllByText("Bob Creator")).toHaveLength(1);
+    expect(dropdown.getByText("Owner")).toBeTruthy();
+    expect(dropdown.getByText("Contributors")).toBeTruthy();
+    expect(dropdown.getAllByText("Carol")).toHaveLength(1);
+  });
+
+  it("the creator is the last editor: no Owner row, named once", () => {
+    const dropdown = openDropdown({
+      creator,
+      lastUpdatedBy: creator,
+      updatedAt: UPDATED_AT,
+      contributors: [creator, carol],
+    });
+
+    expect(dropdown.queryByText("Owner")).toBeNull();
+    expect(dropdown.getAllByText("Bob Creator")).toHaveLength(1);
+    expect(dropdown.getAllByText("Carol")).toHaveLength(1);
   });
 });
