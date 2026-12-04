@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as bcrypt from 'bcrypt';
 import sanitize = require('sanitize-filename');
 import { FastifyRequest } from 'fastify';
-import { Readable, Transform } from 'stream';
+import { pipeline, Readable, Transform } from 'stream';
 
 export const envPath = path.resolve(process.cwd(), '..', '..', '.env');
 
@@ -199,8 +199,13 @@ export function createByteCountingStream(source: Readable) {
     },
   });
 
-  source.pipe(stream);
-  source.on('error', (err) => stream.emit('error', err));
+  // wiki-v2 #1025: pipeline(), not .pipe() + a re-emitted 'error'. The source is a multipart file stream
+  // that @fastify/multipart may already have destroyed (a truncated body, a client disconnect) while the
+  // handler awaited its auth checks; .pipe() never sees that, so the storage upload waited forever. pipeline()
+  // reports an already-errored or prematurely closed source and destroys `stream` with the error.
+  pipeline(source, stream, (err) => {
+    if (err) stream.destroy(err);
+  });
 
   return { stream, getBytesRead: () => bytesRead };
 }
