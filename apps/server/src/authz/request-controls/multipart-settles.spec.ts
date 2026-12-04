@@ -2,6 +2,8 @@ import { HttpStatus } from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import fastifyMultipart from '@fastify/multipart';
+import { PassThrough, Writable } from 'stream';
+import { pipeline } from 'stream/promises';
 
 // Factory mocks (as in authz/mode/workspace-ability-http.spec.ts) keep the controller's import graph off the
 // database, storage drivers, queues and JWT config. Each is replaced by a value below.
@@ -45,6 +47,7 @@ import { AUDIT_SERVICE } from '../../integrations/audit/audit.service';
 import SpaceAbilityFactory from '../../core/casl/abilities/space-ability.factory';
 import WorkspaceAbilityFactory from '../../core/casl/abilities/workspace-ability.factory';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { createByteCountingStream } from '../../common/helpers/utils';
 
 /**
  * #1025 (wiki-v2): a malformed multipart body must SETTLE an upload request, never hang it. NOT upstream code.
@@ -79,9 +82,11 @@ function settleWithin<T>(p: Promise<T>, label: string): Promise<T> {
 
 describe('native upload settles on malformed multipart bodies (#1025: busboy pvmq / 5mv5 / wh8h)', () => {
   let app: NestFastifyApplication;
-  // Drain the file stream like the real service does, so a well-formed request completes.
+  // Consume the file stream as the real service does (`skipBuffer: true`): createByteCountingStream, then the
+  // storage driver's pipeline (local.driver.ts). A plain toBuffer() would hide a hang in that consumer.
   const uploadFile = jest.fn(async ({ filePromise }: { filePromise: any }) => {
-    await filePromise.toBuffer();
+    const { stream } = createByteCountingStream(filePromise.file);
+    await pipeline(stream, new Writable({ write: (_chunk, _enc, cb) => cb() }));
     return { id: 'att-1025', fileName: 'a.txt' };
   });
   const uncaught: unknown[] = [];
@@ -165,6 +170,30 @@ describe('native upload settles on malformed multipart bodies (#1025: busboy pvm
     const res = await settleWithin(post(body), '5mv5');
     expect(res.statusCode).toBe(HttpStatus.BAD_REQUEST);
     expect(uploadFile).not.toHaveBeenCalled();
+  });
+
+  it('a body that ends inside the file part settles (the streaming consumer sees the parser error)', async () => {
+    // Complete Content-Length, no closing boundary: multipart destroys the file stream with "Unexpected end of
+    // multipart data" while the handler awaits its page checks, before the service attaches its consumer.
+    const body =
+      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="pageId"\r\n\r\n${PAGE_ID}\r\n` +
+      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n` +
+      `Content-Type: text/plain\r\n\r\nhello partial`;
+    const res = await settleWithin(post(body), 'truncated file part');
+    expect(res.statusCode).toBe(HttpStatus.BAD_REQUEST);
+    expect(uploadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('createByteCountingStream errors on a source destroyed before it is wrapped (a client disconnect)', async () => {
+    const source = new PassThrough();
+    source.write('partial');
+    source.destroy();
+    await new Promise((r) => setImmediate(r));
+    const { stream } = createByteCountingStream(source);
+    const consumed = pipeline(stream, new Writable({ write: (_chunk, _enc, cb) => cb() }));
+    await expect(settleWithin(consumed, 'destroyed source')).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
+    });
   });
 
   it('GHSA-wh8h-qr34-3rj3: a body ending inside a part skipped past the parts limit settles, no unhandled error', async () => {
