@@ -16,6 +16,7 @@ import {
   unclaimedLifetime,
   type SealEntry,
 } from './binding-seal';
+import * as compactionRegistry from './compaction-registry';
 import { LINEAGE_ROOT } from './compaction-registry';
 import { loadStableYdoc } from './heal-image';
 import { memoryHealStore, type MemoryHealStore } from './heal-image.testkit';
@@ -222,6 +223,70 @@ describe('the commit at unload', () => {
     // through the store's own insert-if-absent (the boot handle's statements are pinned on Postgres)
     expect(await store.commitSeal(PAGE, lifetime.lifetimeId, false, { epoch: 0, rowSha: sha(bytes), entries: [[V, 'u', clocks.v]] })).toBe(1);
     expect(await store.commitSeal(PAGE, 'other', false, { epoch: 0, rowSha: sha(bytes), entries: [] })).toBe(0);
+    expect(store.seals.get(PAGE)!.entries).toEqual([[V, 'u', clocks.v]]);
+  });
+});
+
+/**
+ * The guard's `sealAtUnload` (update-guard.ts, live's `destroy` handler) leaves out two things beyond what the load and
+ * commit paths decide: a WEDGED live seals nothing (its later edits were never cleaned up, stored or broadcast, so its
+ * clocks name structs no row holds), and the server's own ids are never sealed. Neither can reach the sealable set
+ * through the guard's own paths today (`adoptSealed` and the announce path skip a bound id), so these put them there
+ * directly to pin the exclusions themselves.
+ */
+describe('the seal at unload (the guard)', () => {
+  /** A loaded, claimed lifetime under a guard that has seen it; V restored (so sealable). */
+  async function guarded() {
+    const { bytes, clocks } = row();
+    const store = memoryHealStore({ ydoc: bytes });
+    sealed(store, [[V, 'u', clocks.v]], { bytes });
+    const doc = (await load(store, bytes)) as Y.Doc & { name: string };
+    doc.name = DOC;
+    const guard = new CollabUpdateGuard({ mode: 'enforce', logger: { warn: () => undefined } });
+    const ext = new CollabUpdateGuardExtension(guard, { repair: () => ({ attrs: 0, marks: 0, spills: 0, skipped: 0, rules: [] }) as never });
+    await ext.afterLoadDocument({ document: doc, documentName: DOC } as never);
+    const internal = (guard as unknown as { docs: Map<object, { sealable: Set<number>; bindings: Map<number, string> }> }).docs.get(doc)!;
+    return { store, doc, clocks, internal };
+  }
+
+  it('control: a clean unload seals the restored id with live\'s clock', async () => {
+    const { store, doc, clocks } = await guarded();
+    doc.destroy();
+    expect(await commitPendingSeal(DOC)).toBe(1);
+    expect(store.seals.get(PAGE)!.entries).toEqual([[V, 'u', clocks.v]]);
+  });
+
+  it('a WEDGED live seals nothing: the row keeps only this lifetime\'s claim', async () => {
+    const { store, doc } = await guarded();
+    jest.spyOn(compactionRegistry, 'liveWedged').mockImplementation((d) => d === doc);
+    doc.destroy();
+    expect(await commitPendingSeal(DOC)).toBe(0);
+    expect(store.seals.get(PAGE)!.entries).toBeNull();
+  });
+
+  it('never seals live\'s own client id (bound to the server): two independent exclusions, red only with both removed', async () => {
+    const { store, doc, clocks, internal } = await guarded();
+    internal.sealable.add(doc.clientID); // the server's binding of its own id, made sealable
+    doc.destroy();
+    expect(await commitPendingSeal(DOC)).toBe(1);
+    expect(store.seals.get(PAGE)!.entries).toEqual([[V, 'u', clocks.v]]);
+  });
+
+  it.each([
+    ['live\'s own client id bound to a user (the client-id exclusion alone)', 'own'],
+    ['another id bound to the server (the server-binding exclusion alone)', 'server'],
+  ])('%s is never sealed', async (_name, kind) => {
+    const { store, doc, clocks, internal } = await guarded();
+    const server = internal.bindings.get(doc.clientID)!; // the guard's server binding
+    if (kind === 'own') {
+      internal.bindings.set(doc.clientID, 'someone');
+      internal.sealable.add(doc.clientID);
+    } else {
+      internal.bindings.set(4242, server);
+      internal.sealable.add(4242);
+    }
+    doc.destroy();
+    expect(await commitPendingSeal(DOC)).toBe(1);
     expect(store.seals.get(PAGE)!.entries).toEqual([[V, 'u', clocks.v]]);
   });
 });
