@@ -182,6 +182,21 @@ describe('wiki-v2 issue 1032: NotionFolderIndex is upstream’s matching, exactl
     expect(snapshot(b)).toEqual(snapshot(a));
     expect([...b.keys()]).toEqual(['Deep/X/Loose 4444.html', 'Loose.md']);
   });
+
+  it('inputs the import never produces are refused, never answered: a key already present, a partial id not 4 + 4', () => {
+    const pagesMap = new Map<string, Page>([['A/Note 0123456789abcdef0123456789abcdef.html', { name: 'Note', filePath: '', id: 0 }]]);
+    const index = new NotionFolderIndex(pagesMap);
+    expect(() => index.set('A/Note 0123456789abcdef0123456789abcdef.html', { name: 'Note', filePath: '', id: 1 })).toThrow(
+      /already in pagesMap/,
+    );
+    expect(() =>
+      index.claim({ parentDir: 'A', strippedName: 'Note', partialId: { prefix: '012', suffix: 'cdef' }, mdPath: 'A/Note.md' }),
+    ).toThrow(/4 \+ 4/);
+    expect(() =>
+      index.claim({ parentDir: 'A', strippedName: 'Note', partialId: null, mdPath: 'A/Note 0123456789abcdef0123456789abcdef.html' }),
+    ).toThrow(/already in pagesMap/);
+    expect([...pagesMap.keys()]).toEqual(['A/Note 0123456789abcdef0123456789abcdef.html']); // nothing changed
+  });
 });
 
 describe('wiki-v2 issue 1032: NotionFolderIndex is linear', () => {

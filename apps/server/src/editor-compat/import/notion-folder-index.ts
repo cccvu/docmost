@@ -21,8 +21,10 @@
  * (directory, name, first 4, last 4) — plus the same two keyed without the directory when its directory has no `/`.
  * A bucket is a `Set`, kept in `pagesMap`'s relative order: built in that order, a removal deletes, and a (re)insert
  * appends, exactly as `pagesMap.delete` + `pagesMap.set` move an entry to its end. The bucket's first entry is the
- * answer. A partial id that is not 4 + 4 characters falls back to upstream's scan (never produced by
- * `extractNotionPartialId`, kept for exact parity), as does every lookup after `set` replaced an existing key.
+ * answer. Two inputs upstream's loop accepted are never produced by the import, and are refused here with an internal
+ * error instead of being answered: a partial id that is not 4 + 4 characters (`extractNotionPartialId` only matches
+ * `{4 hex}-{4 hex}`), and a `set` or a move onto a key `pagesMap` already holds (the caller handles only folders whose
+ * `.md`/`.html` page is absent).
  */
 import * as path from 'path';
 
@@ -39,26 +41,16 @@ const SEP = '\u0000';
 export class NotionFolderIndex<P extends NotionFolderPage> {
   private readonly byDir = new Map<string, Set<string>>();
   private readonly byRoot = new Map<string, Set<string>>();
-  /** Bucket operations performed (lookups, inserts, removals, scan steps): what the linear-time spec counts. */
+  /** Bucket operations performed (lookups, inserts, removals): what the linear-time spec counts. */
   ops = 0;
-  /** Set once `set` replaced an existing key: from then on every lookup is upstream's scan. */
-  private scanOnly = false;
 
   constructor(private readonly pagesMap: Map<string, P>) {
     for (const [key, page] of pagesMap) this.insert(key, page);
   }
 
-  /**
-   * `pagesMap.set(key, page)`, kept in the index: a new key (a placeholder page) is appended. Replacing an existing
-   * key keeps its place in `pagesMap` but not in a bucket, so the index then answers by upstream's scan for good
-   * (the import never does this: it sets a placeholder only for a key `pagesMap` does not have).
-   */
+  /** `pagesMap.set(key, page)` for a new key (a placeholder page), appended in the index too. */
   set(key: string, page: P): void {
-    if (this.pagesMap.has(key)) {
-      this.pagesMap.set(key, page);
-      this.scanOnly = true;
-      return;
-    }
+    assertNewKey(this.pagesMap, key);
     this.pagesMap.set(key, page);
     this.insert(key, page);
   }
@@ -75,6 +67,7 @@ export class NotionFolderIndex<P extends NotionFolderPage> {
   }): boolean {
     const key = this.findFirst(folder.parentDir, folder.strippedName, folder.partialId);
     if (key === null) return false;
+    assertNewKey(this.pagesMap, folder.mdPath);
     const page = this.pagesMap.get(key)!;
     this.remove(key, page);
     this.pagesMap.delete(key);
@@ -89,8 +82,8 @@ export class NotionFolderIndex<P extends NotionFolderPage> {
     name: string,
     partialId: { prefix: string; suffix: string } | null,
   ): string | null {
-    if (this.scanOnly || (partialId && (partialId.prefix.length !== 4 || partialId.suffix.length !== 4))) {
-      return this.scan(parentDir, name, partialId);
+    if (partialId && (partialId.prefix.length !== 4 || partialId.suffix.length !== 4)) {
+      throw new Error('NotionFolderIndex: a partial id must be 4 + 4 characters');
     }
     // As given: upstream compares the partial id with the LOWER-cased full id, so an upper-case one never matches.
     const id = partialId ? `${SEP}${partialId.prefix}${SEP}${partialId.suffix}` : '';
@@ -100,24 +93,6 @@ export class NotionFolderIndex<P extends NotionFolderPage> {
     const bucket = buckets.get(bucketKey);
     if (!bucket || bucket.size === 0) return null;
     return bucket.values().next().value as string;
-  }
-
-  /** Upstream's own loop (the fallback, see `findFirst`). */
-  private scan(parentDir: string, name: string, partialId: { prefix: string; suffix: string } | null): string | null {
-    const isSameDir = (fileDir: string) => fileDir === parentDir || (parentDir === '.' && !fileDir.includes('/'));
-    for (const [filePath, page] of this.pagesMap.entries()) {
-      this.ops++;
-      if (!isSameDir(path.dirname(filePath))) continue;
-      if (page.name !== name) continue;
-      if (!partialId) return filePath;
-      const fileBase = path.basename(filePath, path.extname(filePath));
-      const fullIdMatch = fileBase.match(FULL_ID);
-      if (!fullIdMatch) continue;
-      const fullId = fullIdMatch[0].toLowerCase();
-      if (!fullId.startsWith(partialId.prefix) || !fullId.endsWith(partialId.suffix)) continue;
-      return filePath;
-    }
-    return null;
   }
 
   private keysOf(key: string, page: P): Array<[Map<string, Set<string>>, string]> {
@@ -151,4 +126,9 @@ export class NotionFolderIndex<P extends NotionFolderPage> {
       if (bucket.size === 0) buckets.delete(bucketKey);
     }
   }
+}
+
+/** The import never moves or adds a page onto a key `pagesMap` already holds; the index's order would not follow. */
+function assertNewKey(pagesMap: ReadonlyMap<string, unknown>, key: string): void {
+  if (pagesMap.has(key)) throw new Error('NotionFolderIndex: the key is already in pagesMap');
 }
