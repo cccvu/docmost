@@ -24,6 +24,7 @@ import {
   brotliSize,
   checkBudget,
   compressSiblings,
+  findInlinedFonts,
   findLazyViolations,
   gzipBytes,
   gzipSize,
@@ -348,6 +349,37 @@ describe("checkBudget", () => {
   });
 });
 
+// #715: the vite.config `assetsInlineLimit` rule keeps webfonts out of the CSS as base64. KaTeX's Size3 woff2
+// (about 3.6 KB, under Vite's 4 KiB default) is the case that would inline without it.
+describe("findInlinedFonts", () => {
+  const woff2 = "url(data:font/woff2;base64,d09GMgABAAAAAA) format('woff2')";
+  it("flags a CSS asset with a base64 woff/woff2 font, lazy or initial", () => {
+    const bundle: BundleLike = {
+      "assets/katex-a.css": asset("assets/katex-a.css", `@font-face{src:${woff2}}`),
+      "assets/index-b.css": {
+        type: "asset",
+        fileName: "assets/index-b.css",
+        source: new TextEncoder().encode("@font-face{src:url(data:font/woff;base64,AAAA)}"),
+      },
+    };
+    const found = findInlinedFonts(bundle);
+    expect(found).toHaveLength(2);
+    expect(found[0]).toMatch(/^assets\/katex-a\.css: .*data:font\/woff2/);
+    expect(found[1]).toMatch(/^assets\/index-b\.css: .*data:font\/woff/);
+  });
+  it("passes fonts referenced as files, other data URIs, and non-CSS outputs", () => {
+    const bundle: BundleLike = {
+      "assets/index-a.css": asset(
+        "assets/index-a.css",
+        "@font-face{src:url(/assets/KaTeX_Size3-Regular-abc.woff2)}.i{background:url(data:image/svg+xml;base64,AA)}",
+      ),
+      "assets/index-a.js": chunk({ fileName: "assets/index-a.js", code: `"${woff2}"` }),
+      "assets/x.svg": asset("assets/x.svg", woff2),
+    };
+    expect(findInlinedFonts(bundle)).toEqual([]);
+  });
+});
+
 describe("precompressAndBudget (plugin factory)", () => {
   it("is a build-only Vite plugin named ccc:precompress", () => {
     const plugin = precompressAndBudget();
@@ -484,6 +516,37 @@ describe("precompressAndBudget strict mode", () => {
       expect(thrown, `strict=${strict}`).toBeUndefined();
       expect(ctx.warn, `strict=${strict}`).not.toHaveBeenCalled();
       expect(ctx.error, `strict=${strict}`).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an inlined webfont in emitted CSS is a violation (fails strict, warns otherwise)", () => {
+    for (const strict of [true, false]) {
+      const plugin = precompressAndBudget({
+        strict,
+        budget: { initialJsBrotli: 1_000_000, initialCssBrotli: 1_000_000 },
+      });
+      const hooks = pluginHooks(plugin);
+      const ctx = hookCtx();
+      hooks.configResolved.call(ctx, fakeConfig(root));
+      const bundle: BundleLike = {
+        ...oneEntryBundle(),
+        "assets/katex-a.css": asset(
+          "assets/katex-a.css",
+          "@font-face{src:url(data:font/woff2;base64,d09GMgAB)}",
+        ),
+      };
+      let thrown: unknown;
+      try {
+        hooks.generateBundle.call(ctx, {}, bundle);
+      } catch (e) {
+        thrown = e;
+      }
+      const sink = strict ? ctx.error : ctx.warn;
+      expect(sink, `strict=${strict}`).toHaveBeenCalledTimes(1);
+      expect(String(sink.mock.calls[0][0])).toMatch(
+        /assets\/katex-a\.css: .*inlined as a data: URI/,
+      );
+      expect(thrown instanceof Error, `strict=${strict}`).toBe(strict);
     }
   });
 

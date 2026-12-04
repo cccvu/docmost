@@ -129,3 +129,39 @@ describe("CodeBlockView follows setEditable (#407 follow-up)", () => {
     editor.destroy();
   });
 });
+
+// #715: the picker shows the block's own language before (or without) the grammar load, names itself,
+// follows attribute changes that do not come from the picker (undo, a collaborator), and the icon-only
+// Copy button has a name. The grammars are never loaded here, so the registry stays empty throughout.
+describe("CodeBlockView picker and copy button (#715)", () => {
+  it("shows the block's language before the grammars load", async () => {
+    const { editor, query } = await mount("python", true);
+    expect((await query<HTMLInputElement>(".codeBlock input")).value).toBe(
+      "python",
+    );
+    editor.destroy();
+  });
+
+  it("the picker and the Copy button have accessible names", async () => {
+    const { editor, query } = await mount("python", true);
+    const picker = await query<HTMLInputElement>(".codeBlock input");
+    expect(picker.getAttribute("aria-label")).toBe("Language");
+    const copy = await query<HTMLButtonElement>(".codeBlock button");
+    expect(copy.getAttribute("aria-label")).toBe("Copy");
+    editor.destroy();
+  });
+
+  it("follows a language change made outside the picker, and its undo", async () => {
+    const { editor, query } = await mount("python", true);
+    const picker = () => query<HTMLInputElement>(".codeBlock input");
+
+    await act(async () =>
+      editor.commands.updateAttributes("codeBlock", { language: "javascript" }),
+    );
+    expect((await picker()).value).toBe("javascript");
+
+    await act(async () => editor.commands.undo());
+    expect((await picker()).value).toBe("python");
+    editor.destroy();
+  });
+});
