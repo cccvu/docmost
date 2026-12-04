@@ -96,19 +96,29 @@ export function requestErrorMessage(
 // sentence (the fork's fixed texts, e.g. a restore refused because it would take a page out of its restricted
 // section: "nothing was restored") — is shown in the server's words, bounded. Anything else (a bare 403, a 5xx, the
 // network) gets requestErrorMessage's answer, so a toast never shows an unexplained server string.
+// wiki-v2 #870: a 503 whose JSON body carries a machine `code` (`restore_unconfirmed`, `engine_busy`) is the engine's
+// "refused, nothing changed", so it says so in the client's own words. An uncoded 503 can be an unknown outcome
+// (the native create's), so it keeps the bare answer.
 export function refusalMessage(
   error: unknown,
   t: Translate,
   fallback: string,
 ): string {
   const status = errorStatus(error);
-  if (isAxiosError(error) && (status === 403 || status === 409)) {
+  if (
+    isAxiosError(error) &&
+    (status === 403 || status === 409 || status === 503)
+  ) {
     const data: unknown = error.response?.data;
     const body =
       data && typeof data === "object"
         ? (data as { code?: unknown; message?: unknown })
         : {};
-    if (
+    if (status === 503) {
+      if (typeof body.code === "string") {
+        return `${requestErrorMessage(error, t, fallback)}. ${t("Nothing changed. Try again in a moment.")}`;
+      }
+    } else if (
       typeof body.code === "string" &&
       typeof body.message === "string" &&
       body.message.trim()

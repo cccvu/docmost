@@ -183,7 +183,11 @@ describe("refusalMessage (#556)", () => {
     ["403 with an array message -> generic + status", httpError(403, { message: ["a"], code: "x" }), `${FALLBACK} (HTTP 403)`],
     ["409 HTML body -> generic + status", httpError(409, "<html/>"), `${FALLBACK} (HTTP 409)`],
     ["404 with a code -> generic + status", httpError(404, { message: SENTENCE, code: "x" }), `${FALLBACK} (HTTP 404)`],
-    ["503 with a code -> generic + status", httpError(503, { message: SENTENCE, code: "engine_busy" }), `${FALLBACK} (HTTP 503)`],
+    // wiki-v2 #870: a coded 503 is the fork's "refused, nothing changed"; an uncoded 503 may be an unknown outcome.
+    ["503 with a code -> generic + status + nothing changed", httpError(503, { message: SENTENCE, code: "engine_busy" }), `${FALLBACK} (HTTP 503). Nothing changed. Try again in a moment.`],
+    ["503 restore_unconfirmed -> generic + status + nothing changed", httpError(503, { message: SENTENCE, code: "restore_unconfirmed" }), `${FALLBACK} (HTTP 503). Nothing changed. Try again in a moment.`],
+    ["503 without a code -> generic + status only", httpError(503, { message: SENTENCE }), `${FALLBACK} (HTTP 503)`],
+    ["503 HTML body -> generic + status only", httpError(503, "<html/>"), `${FALLBACK} (HTTP 503)`],
     ["429 Nest body -> the wait text, not the bare server text", httpError(429, { message: "Too many requests" }), "Too many requests. Please wait a minute, then try again."],
     ["network error", networkError(), "Can't reach the wiki. Check your connection and try again."],
   ])("%s", (_name, error, expected) => {
