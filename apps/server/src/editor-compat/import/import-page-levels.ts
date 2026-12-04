@@ -10,12 +10,40 @@
  * below it in map order, a page whose parent is not in the archive (or that sits in a cycle) at level 0, and every
  * level's pages in map order.
  */
+import type { ImportSlicer } from './import-slices';
+
 export interface ImportLevelPage {
   id: string;
   parentPageId?: string | null;
 }
 
-export function importPageLevels<P extends ImportLevelPage>(pagesMap: Map<string, P>): Map<number, Array<[string, P]>> {
+export function importPageLevels<P extends ImportLevelPage>(pagesMap: Map<string, P>): Map<number, Array<[string, P]>>;
+/**
+ * wiki-v2 issue 1032: the same levels, computed in slices (`slicer`, import-slices.ts) with a turn of the event loop
+ * between them, for the zip import's tree build on the engine's main thread.
+ */
+export function importPageLevels<P extends ImportLevelPage>(
+  pagesMap: Map<string, P>,
+  slicer: ImportSlicer,
+): Promise<Map<number, Array<[string, P]>>>;
+export function importPageLevels<P extends ImportLevelPage>(
+  pagesMap: Map<string, P>,
+  slicer?: ImportSlicer,
+): Map<number, Array<[string, P]>> | Promise<Map<number, Array<[string, P]>>> {
+  const steps = levelSteps(pagesMap);
+  if (!slicer) {
+    for (let step = steps.next(); ; step = steps.next()) if (step.done) return step.value;
+  }
+  return (async () => {
+    for (let step = steps.next(); ; step = steps.next()) {
+      if (step.done) return step.value;
+      if (slicer.due()) await slicer.pause();
+    }
+  })();
+}
+
+/** The BFS, yielding once per page in each of its three passes and once per child link (a unit of work each). */
+function* levelSteps<P extends ImportLevelPage>(pagesMap: Map<string, P>): Generator<void, Map<number, Array<[string, P]>>> {
   const children = new Map<string, Array<[string, P]>>();
   const queue: Array<{ filePath: string; level: number }> = [];
   const pageLevel = new Map<string, number>();
@@ -28,6 +56,7 @@ export function importPageLevels<P extends ImportLevelPage>(pagesMap: Map<string
       if (!list) children.set(page.parentPageId, (list = []));
       list.push([filePath, page]);
     }
+    yield;
   }
   for (let i = 0; i < queue.length; i++) {
     const { filePath, level } = queue[i];
@@ -37,7 +66,9 @@ export function importPageLevels<P extends ImportLevelPage>(pagesMap: Map<string
         pageLevel.set(childPath, level + 1);
         queue.push({ filePath: childPath, level: level + 1 });
       }
+      yield;
     }
+    yield;
   }
   const pagesByLevel = new Map<number, Array<[string, P]>>();
   for (const [filePath, page] of pagesMap) {
@@ -45,6 +76,7 @@ export function importPageLevels<P extends ImportLevelPage>(pagesMap: Map<string
     let list = pagesByLevel.get(level);
     if (!list) pagesByLevel.set(level, (list = []));
     list.push([filePath, page]);
+    yield;
   }
   return pagesByLevel;
 }

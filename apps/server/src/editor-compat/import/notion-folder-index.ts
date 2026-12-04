@@ -27,6 +27,7 @@
  * `.md`/`.html` page is absent).
  */
 import * as path from 'path';
+import type { ImportSlicer } from './import-slices';
 
 export interface NotionFolderPage {
   /** Notion's stripped page name (`stripNotionID`). */
@@ -44,8 +45,24 @@ export class NotionFolderIndex<P extends NotionFolderPage> {
   /** Bucket operations performed (lookups, inserts, removals): what the linear-time spec counts. */
   ops = 0;
 
-  constructor(private readonly pagesMap: Map<string, P>) {
-    for (const [key, page] of pagesMap) this.insert(key, page);
+  constructor(
+    private readonly pagesMap: Map<string, P>,
+    fill = true,
+  ) {
+    if (fill) for (const [key, page] of pagesMap) this.insert(key, page);
+  }
+
+  /**
+   * wiki-v2 issue 1032: the index of `pagesMap`, built in slices (import-slices.ts) with a turn of the event loop
+   * between them: the import's tree build runs on the engine's main thread. Same buckets as the constructor's.
+   */
+  static async build<P extends NotionFolderPage>(pagesMap: Map<string, P>, slicer: ImportSlicer): Promise<NotionFolderIndex<P>> {
+    const index = new NotionFolderIndex(pagesMap, false);
+    for (const [key, page] of pagesMap) {
+      index.insert(key, page);
+      if (slicer.due()) await slicer.pause();
+    }
+    return index;
   }
 
   /** `pagesMap.set(key, page)` for a new key (a placeholder page), appended in the index too. */

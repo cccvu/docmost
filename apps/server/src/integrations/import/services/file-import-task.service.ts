@@ -33,7 +33,7 @@ import {
   importTaskError,
 } from '../../../editor-compat/content-parse/import-limits';
 import { getProsemirrorContent } from '../../../common/helpers/prosemirror/utils';
-// CCC wiki-v2 issue 1032 (UPSTREAM_MODIFICATIONS §176): each page's formatting runs in the converter child, the
+// CCC #1032 (UPSTREAM_MODIFICATIONS §176): each page's formatting runs in the converter child, the
 // backlinks are a bounded set of id pairs, and the Notion folder matching is indexed.
 import {
   formatImportPage,
@@ -68,6 +68,11 @@ import { Queue } from 'bullmq';
 import { QueueName } from '../../queue/constants';
 import { importPageLevels } from '../../../editor-compat/import/import-page-levels';
 import { queueRolledBackImportAttachmentDeletion } from '../../../editor-compat/import/import-rollback';
+// CCC #1032: the tree build below runs in bounded slices with a turn of the event loop between them
+import {
+  ImportSlicer,
+  sortSliced,
+} from '../../../editor-compat/import/import-slices';
 
 @Injectable()
 export class FileImportTaskService {
@@ -86,6 +91,9 @@ export class FileImportTaskService {
     // CCC #716 I2: the queue PageService.forceDelete uses for a page's attachment files and rows
     @InjectQueue(QueueName.ATTACHMENT_QUEUE) private readonly attachmentQueue: Queue,
   ) {}
+
+  // CCC #1032: the tree build's slices (editor-compat/import/import-slices.ts); replaced in specs
+  importSlicer: () => ImportSlicer = () => new ImportSlicer();
 
   async processZIpImport(fileTaskId: string): Promise<void> {
     const fileTask = await this.db
@@ -192,9 +200,10 @@ export class FileImportTaskService {
     const isNotion = fileTask.source === FileImportSource.Notion;
     const allFiles = await collectMarkdownAndHtmlFiles(extractDir);
     await assertZipPageFilesWithinCap(extractDir, allFiles); // CCC #643: before the transaction and any upload
-    await assertZipArchiveWithinBounds(extractDir, allFiles); // CCC wiki-v2 issue 1032: path depth, metadata size
+    await assertZipArchiveWithinBounds(extractDir, allFiles); // CCC #1032: path depth, metadata size
     const attachmentCandidates = await buildAttachmentCandidates(extractDir);
     const docmostMetadata = await readDocmostMetadata(extractDir);
+    const slicer = this.importSlicer(); // CCC #1032: every long loop below pauses once a slice's budget is spent
 
     const space = await this.db
       .selectFrom('spaces')
@@ -224,12 +233,13 @@ export class FileImportTaskService {
         filePath: relPath,
         icon: pageMetadata?.icon ?? null,
       });
+      if (slicer.due()) await slicer.pause(); // CCC #1032
     }
 
     // Create placeholder pages for folders without corresponding files
     const foldersWithContent = new Set<string>();
 
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032: a loop that can pause
       const segments = page.filePath.split('/');
       segments.pop(); // remove filename
 
@@ -239,23 +249,31 @@ export class FileImportTaskService {
         currentPath = currentPath ? `${currentPath}/${segment}` : segment;
         foldersWithContent.add(currentPath); // All ancestor folders have content
       }
-    });
+      if (slicer.due(segments.length + 1)) await slicer.pause();
+    }
 
     // Determine if there's a single root container folder
     const rootLevelItems = new Set<string>();
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032
       const firstSegment = page.filePath.split('/')[0];
       rootLevelItems.add(firstSegment);
-    });
+      if (slicer.due()) await slicer.pause();
+    }
 
     // If all files are in a single root folder and no files at root level exist
     let skipRootFolder: string | null = null;
     if (rootLevelItems.size === 1) {
       const onlyRootItem = Array.from(rootLevelItems)[0];
       // Check if this is a folder (not a file at root)
-      const hasRootFiles = Array.from(pagesMap.keys()).some(
-        (filePath) => !filePath.includes('/'),
-      );
+      // CCC #1032: the same first-match scan, as a loop that can pause
+      let hasRootFiles = false;
+      for (const filePath of pagesMap.keys()) {
+        if (!filePath.includes('/')) {
+          hasRootFiles = true;
+          break;
+        }
+        if (slicer.due()) await slicer.pause();
+      }
       if (!hasRootFiles) {
         skipRootFolder = onlyRootItem;
       }
@@ -264,22 +282,27 @@ export class FileImportTaskService {
     // For each folder with content, create a placeholder page if no corresponding .md or .html exists
     // Process folders with partial UUIDs first so they claim their specific files
     // before plain folders (without partial UUIDs) take whatever remains.
-    const sortedFolders = isNotion
-      ? [...foldersWithContent].sort((a, b) => {
-          const aHasPartial = extractNotionPartialId(path.basename(a)) ? 0 : 1;
-          const bHasPartial = extractNotionPartialId(path.basename(b)) ? 0 : 1;
-          return aHasPartial - bHasPartial;
-        })
-      : [...foldersWithContent];
-    // CCC wiki-v2 issue 1032: upstream's first-match scan of pagesMap, indexed (same pages, same order)
-    const notionFolders = isNotion ? new NotionFolderIndex(pagesMap) : null;
+    // CCC #1032: upstream's stable sort on a 0/1 key (partial id first) is this stable partition, in one pass
+    const sortedFolders: string[] = [];
+    const plainFolders: string[] = [];
+    for (const folderPath of foldersWithContent) {
+      const hasPartial = isNotion && extractNotionPartialId(path.basename(folderPath));
+      (hasPartial ? sortedFolders : plainFolders).push(folderPath);
+      if (slicer.due()) await slicer.pause();
+    }
+    for (const folderPath of plainFolders) sortedFolders.push(folderPath);
+    // CCC #1032: upstream's first-match scan of pagesMap, indexed (same pages, same order)
+    const notionFolders = isNotion
+      ? await NotionFolderIndex.build(pagesMap, slicer)
+      : null;
 
-    sortedFolders.forEach((folderPath) => {
+    for (const folderPath of sortedFolders) { // CCC #1032: a loop that can pause
+      if (slicer.due()) await slicer.pause();
       if (
         skipRootFolder &&
         folderPath?.toLowerCase() === skipRootFolder?.toLowerCase()
       ) {
-        return;
+        continue;
       }
 
       const mdPath = `${folderPath}.md`;
@@ -295,7 +318,7 @@ export class FileImportTaskService {
         if (isNotion) {
           const partialId = extractNotionPartialId(folderName);
           const strippedFolderName = stripNotionID(folderName);
-          // CCC wiki-v2 issue 1032: the first same-directory, same-name page (matching the partial id) in pagesMap
+          // CCC #1032: the first same-directory, same-name page (matching the partial id) in pagesMap
           // order, moved to mdPath (delete + set), in O(1) (editor-compat/import/notion-folder-index.ts)
           matched = notionFolders!.claim({
             parentDir,
@@ -308,7 +331,7 @@ export class FileImportTaskService {
         if (!matched) {
           const encodedMdPath = encodeFilePath(mdPath);
           const placeholderMetadata = docmostMetadata?.pages[encodedMdPath];
-          (notionFolders ?? pagesMap).set(mdPath, { // CCC wiki-v2 issue 1032: kept in the index
+          (notionFolders ?? pagesMap).set(mdPath, { // CCC #1032: kept in the index
             id: v7(),
             slugId: generateSlugId(),
             name: stripNotionID(folderName),
@@ -320,12 +343,13 @@ export class FileImportTaskService {
           });
         }
       }
-    });
+    }
 
     // parent/child linking
-    pagesMap.forEach((page, filePath) => {
+    for (const [filePath, page] of pagesMap) { // CCC #1032: a loop that can pause
       const segments = filePath.split('/');
       segments.pop();
+      if (slicer.due(segments.length + 1)) await slicer.pause();
       let parentPage = null;
       while (segments.length) {
         const tryMd = segments.join('/') + '.md';
@@ -341,28 +365,31 @@ export class FileImportTaskService {
         segments.pop();
       }
       if (parentPage) page.parentPageId = parentPage.id;
-    });
+    }
 
     // generate position keys
     const siblingsMap = new Map<string | null, ImportPageNode[]>();
 
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032
       const group = siblingsMap.get(page.parentPageId) ?? [];
       group.push(page);
       siblingsMap.set(page.parentPageId, group);
-    });
+      if (slicer.due()) await slicer.pause();
+    }
 
     const encodedPathsMap = new Map<string, string>();
     if (docmostMetadata) {
-      pagesMap.forEach((_, filePath) => {
+      for (const filePath of pagesMap.keys()) { // CCC #1032
         encodedPathsMap.set(filePath, encodeFilePath(filePath));
-      });
+        if (slicer.due()) await slicer.pause();
+      }
     }
 
     // Sort siblings by metadata position if available, otherwise alphabetically
-    const sortSiblings = (siblings: ImportPageNode[]) => {
+    // CCC #1032: `sortSliced` is `siblings.sort(cmp)` (stable, the same order), in slices
+    const sortSiblings = async (siblings: ImportPageNode[]) => {
       if (docmostMetadata) {
-        siblings.sort((a, b) => {
+        await sortSliced(siblings, (a, b) => {
           const posA =
             docmostMetadata.pages[encodedPathsMap.get(a.filePath)]?.position;
           const posB =
@@ -374,9 +401,9 @@ export class FileImportTaskService {
             return 0;
           }
           return a.name.localeCompare(b.name);
-        });
+        }, slicer);
       } else {
-        siblings.sort((a, b) => a.name.localeCompare(b.name));
+        await sortSliced(siblings, (a, b) => a.name.localeCompare(b.name), slicer);
       }
     };
 
@@ -384,7 +411,7 @@ export class FileImportTaskService {
     const rootSibs = siblingsMap.get(null);
 
     if (rootSibs?.length) {
-      sortSiblings(rootSibs);
+      await sortSiblings(rootSibs);
 
       // get first position key from the server
       const nextPosition = await this.pageService.nextPagePosition(
@@ -392,50 +419,53 @@ export class FileImportTaskService {
       );
 
       let prevPos: string | null = null;
-      rootSibs.forEach((page, idx) => {
+      for (const [idx, page] of rootSibs.entries()) { // CCC #1032: a loop that can pause
         if (idx === 0) {
           page.position = nextPosition;
         } else {
           page.position = generateJitteredKeyBetween(prevPos, null);
         }
         prevPos = page.position;
-      });
+        if (slicer.due()) await slicer.pause();
+      }
     }
 
     // non-root buckets (children & deeper levels)
-    siblingsMap.forEach((sibs, parentId) => {
-      if (parentId === null) return; // root already done
+    for (const [parentId, sibs] of siblingsMap) { // CCC #1032: a loop that can pause
+      if (parentId === null) continue; // root already done
 
-      sortSiblings(sibs);
+      await sortSiblings(sibs);
 
       let prevPos: string | null = null;
       for (const page of sibs) {
         page.position = generateJitteredKeyBetween(prevPos, null);
         prevPos = page.position;
+        if (slicer.due()) await slicer.pause();
       }
-    });
+    }
 
     // internal page links
     const filePathToPageMetaMap = new Map<
       string,
       { id: string; title: string; slugId: string }
     >();
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032
       filePathToPageMetaMap.set(page.filePath, {
         id: page.id,
         title: page.name,
         slugId: page.slugId,
       });
-    });
+      if (slicer.due()) await slicer.pause();
+    }
 
     // Group pages by level (topological sort for parent-child relationships)
     // CCC #716 I1: the same BFS in linear time (upstream rescanned every page for each page, O(N²)).
-    const pagesByLevel = importPageLevels(pagesMap);
+    const pagesByLevel = await importPageLevels(pagesMap, slicer); // CCC #1032: in slices
 
     if (pagesMap.size < 1) return;
 
     // Process pages level by level sequentially to respect foreign key constraints
-    // CCC wiki-v2 issue 1032: compact, de-duplicated id pairs; past 1,000,000 the import fails before it commits
+    // CCC #1032: compact, de-duplicated id pairs; past 1,000,000 the import fails before it commits
     const allBacklinks = new ImportBacklinkSet(
       Array.from(pagesMap.values(), (page) => page.id),
     );
@@ -486,7 +516,7 @@ export class FileImportTaskService {
 
             assertImportHtmlWithinBounds(content, this.logger); // CCC #643: before the first DOM pass
             attempted.add(page.id); // CCC #716 I2
-            // CCC wiki-v2 issue 1032: the attachment pass and the formatting run in the converter child (the import's
+            // CCC #1032: the attachment pass and the formatting run in the converter child (the import's
             // turn); this thread performs the uploads and sends each pass only the map entries the page reaches
             const { html: htmlContent, linkTargets } =
               await this.importAttachmentService.rewriteAttachments({
@@ -513,7 +543,7 @@ export class FileImportTaskService {
             });
 
             const pmState = getProsemirrorContent(
-              await parseUntrustedContent(html, 'html', conversions), // CCC wiki-v2 issue 1032: pre-passed above
+              await parseUntrustedContent(html, 'html', conversions), // CCC #1032: pre-passed above
             );
 
             const { title, prosemirrorJson } =
@@ -540,7 +570,7 @@ export class FileImportTaskService {
             // Track valid page IDs, titles, and collect backlinks
             validPageIds.add(insertablePage.id);
             pageTitles.set(insertablePage.id, insertablePage.title);
-            allBacklinks.add(backlinks); // CCC wiki-v2 issue 1032
+            allBacklinks.add(backlinks); // CCC #1032
             totalPagesProcessed++;
 
             // Log progress periodically
@@ -552,7 +582,7 @@ export class FileImportTaskService {
         currentFile = null;
 
         // Insert backlinks in batches
-        // CCC wiki-v2 issue 1032: the pairs between imported pages, in first-seen order, 100 at a time
+        // CCC #1032: the pairs between imported pages, in first-seen order, 100 at a time
         let insertedBacklinks = 0;
         const BACKLINK_BATCH_SIZE = 100;
         for (const backlinkChunk of allBacklinks.batches(
