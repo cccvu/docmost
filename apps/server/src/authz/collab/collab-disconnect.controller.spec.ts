@@ -29,7 +29,9 @@ import {
   ForceDisconnectUserDto,
 } from './collab-disconnect.controller';
 import { CollabServiceSecretGuard } from './service-secret.guard';
+import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { SKIP_TRANSFORM_KEY } from '../../common/decorators/skip-transform.decorator';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 
 /**
  * CCC authorization integration test (part of the fork's compatibility suite).
@@ -248,5 +250,29 @@ describe('CollabDisconnectController wire shape (incident #181)', () => {
     expect(
       Reflect.getMetadata(SKIP_TRANSFORM_KEY, CollabDisconnectController.prototype.revalidate),
     ).toBe(true);
+  });
+});
+
+// wiki-v2 #651: in native mode RemoteOnlyGuard must 404 these routes BEFORE the secret guard is consulted
+// (remote-only.guard.ts). Nest runs class guards in declaration order and a handler's own guards after them,
+// so pin the class order and that no handler adds guards of its own (collab-quiesce.controller.spec.ts pins its twin).
+describe('CollabDisconnectController guards (#651)', () => {
+  it('is gated RemoteOnlyGuard then the service secret, on the class', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, CollabDisconnectController)).toEqual([
+      RemoteOnlyGuard,
+      CollabServiceSecretGuard,
+    ]);
+  });
+
+  it('no handler carries guards of its own', () => {
+    const handlers = Object.getOwnPropertyNames(CollabDisconnectController.prototype).filter(
+      (name) => name !== 'constructor',
+    );
+    expect(handlers).toEqual(expect.arrayContaining(['revalidate', 'forceDisconnectUser']));
+    for (const name of handlers) {
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, (CollabDisconnectController.prototype as any)[name]),
+      ).toBeUndefined();
+    }
   });
 });

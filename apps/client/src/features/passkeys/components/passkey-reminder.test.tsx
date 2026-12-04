@@ -32,6 +32,7 @@ vi.mock("./confirm-its-you-dialog.tsx", () => ({
     ) : null,
 }));
 
+import { Helmet } from "react-helmet-async";
 import { PasskeyReminder } from "./passkey-reminder.tsx";
 
 beforeAll(() => {
@@ -109,5 +110,25 @@ describe("PasskeyReminder", () => {
       screen.getByRole("button", { name: /confirm my email/i }),
     ).toBeTruthy();
     expect(onDone).not.toHaveBeenCalled();
+  });
+});
+
+// #864 F8 (WCAG 2.4.2): the screen's own title wins over the login page's "Sign in" while it shows (React 19 puts a
+// newly mounted <title> in front of the head's first one).
+describe("PasskeyReminder: the page title (#864 F8)", () => {
+  it("is the reminder's heading", async () => {
+    render(
+      <MantineProvider>
+        <Helmet>
+          <title>Sign in — Wiki</title>
+        </Helmet>
+        <PasskeyReminder daysLeft={12} onDone={vi.fn()} />
+      </MantineProvider>,
+    );
+    await waitFor(() =>
+      expect(document.title).toMatch(
+        /^Confirm your email to keep your passkey working — /,
+      ),
+    );
   });
 });

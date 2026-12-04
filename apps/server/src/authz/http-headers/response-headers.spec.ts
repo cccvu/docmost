@@ -73,7 +73,8 @@ describe('ResponseHeadersModule', () => {
   });
 
   it('declares Referrer-Policy as strict-origin-when-cross-origin, NOT no-referrer', () => {
-    // no-referrer would strip the same-origin Referer the platform's OriginCheckGuard falls back to.
+    // no-referrer would send a same-origin form POST as `Origin: null` and strip the Referer that both origin
+    // checks (the platform's OriginCheckGuard and this engine's authz/origin-check) read (#657).
     const map = new Map(RESPONSE_SECURITY_HEADERS.map(([k, v]) => [k, v]));
     expect(map.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
   });

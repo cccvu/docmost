@@ -385,6 +385,41 @@ describe("no client-side revoke (#818: the platform signs the other devices out)
   });
 });
 
+// #864 F3: an irreversible action that also signs out every other device opens on the least destructive control
+// (APG). After a "Confirm it's you" round trip, or on a removal that did not finish, the action is the next step,
+// so it is focused instead: the reason #866 recorded for focusing it.
+describe("RemovePasskeyDialog: initial focus (#864 F3)", () => {
+  it("a first open focuses Cancel, not the action and not Close", async () => {
+    renderDialog();
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(document.activeElement).not.toBe(confirmButton());
+    expect(document.activeElement).not.toBe(
+      screen.getByRole("button", { name: "Close" }),
+    );
+  });
+
+  it("after a Confirm-it's-you round trip the action is focused", async () => {
+    api.remove.mockRejectedValueOnce(httpError(403, "step_up_required"));
+    renderDialog();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove passkey" }),
+    );
+    fireEvent.click(await screen.findByText("stub-confirm"));
+    await screen.findByRole("status");
+    const action = await screen.findByRole("button", {
+      name: "Remove passkey",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(action));
+  });
+
+  it("a row whose removal did not finish focuses the action", async () => {
+    renderDialog({ target: passkey({ removalPending: true }) });
+    const action = await screen.findByRole("button", { name: "Try again" });
+    await waitFor(() => expect(document.activeElement).toBe(action));
+  });
+});
+
 // #907: a loading Button is disabled, and a browser drops focus from a disabled element to <body>. jsdom does not
 // (and cannot blur a disabled element), so each case leaves focus on <body> by hand before the select.
 describe("RemovePasskeyDialog: focus after a failed DELETE (#907)", () => {

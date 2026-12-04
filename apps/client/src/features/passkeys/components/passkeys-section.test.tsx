@@ -54,6 +54,7 @@ vi.mock("@/features/auth-native/lib/auth-mode.ts", () => ({
 }));
 
 import PasskeysSection from "./passkeys-section.tsx";
+import { PasskeyError } from "../lib/passkey-errors.ts";
 import {
   httpError,
   installMatchMedia,
@@ -312,6 +313,102 @@ describe("PasskeysSection: add and remove", () => {
       screen.getByRole("button", { name: "Remove passkey iCloud Keychain" }),
     );
     expect(await screen.findByText("Remove your only passkey?")).toBeTruthy();
+  });
+
+  // #864 F2: the dialog reads the row the list holds NOW, not the one that was clicked.
+  it.each([
+    ["a 504", httpError(504)],
+    [
+      "a dropped connection",
+      new PasskeyError({ kind: "network", stage: "request" }),
+    ],
+    ["a 429", httpError(429, "rate_limited")],
+  ])(
+    "after %s, a re-read that shows the removal half-finished turns the open dialog into Finish removing",
+    async (_name, error) => {
+      api.remove.mockRejectedValueOnce(error);
+      renderSection();
+      await table();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove passkey Passkey" }),
+      );
+      expect(await screen.findByText("Remove passkey Passkey?")).toBeTruthy();
+      api.list.mockImplementation(async () =>
+        listResponse([ICLOUD, passkey({ ...KEY, removalPending: true })]),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Remove passkey" }));
+      expect(
+        await screen.findByText("Finish removing passkey Passkey"),
+      ).toBeTruthy();
+      expect(screen.queryByText("Remove passkey Passkey?")).toBeNull();
+      expect(screen.queryByText(/will stop working/)).toBeNull();
+      // The same dialog: it still holds the failure's message.
+      expect(
+        within(screen.getByRole("dialog")).getByRole("alert"),
+      ).toBeTruthy();
+      expect(api.list).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("after a 504, a re-read that shows the row unchanged keeps the opening wording", async () => {
+    api.remove.mockRejectedValueOnce(httpError(504));
+    renderSection();
+    await table();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove passkey Passkey" }),
+    );
+    expect(await screen.findByText("Remove passkey Passkey?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove passkey" }));
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    await within(screen.getByRole("dialog")).findByRole("alert");
+    expect(screen.getByText("Remove passkey Passkey?")).toBeTruthy();
+    expect(screen.queryByText(/Finish removing/)).toBeNull();
+    expect(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Remove passkey",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("after a 504 whose removal went through, the row the re-read no longer lists keeps the dialog open", async () => {
+    api.remove.mockRejectedValueOnce(httpError(504));
+    renderSection();
+    await table();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove passkey Passkey" }),
+    );
+    expect(await screen.findByText("Remove passkey Passkey?")).toBeTruthy();
+    api.list.mockImplementation(async () => listResponse([ICLOUD]));
+    fireEvent.click(screen.getByRole("button", { name: "Remove passkey" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Remove passkey Passkey" }),
+      ).toBeNull(),
+    );
+    // The dialog stays on its snapshot; the next select answers 404 and closes it as gone.
+    expect(screen.getByText("Remove passkey Passkey?")).toBeTruthy();
+  });
+
+  // #864 B-1: a stored passkey whose verify answer was lost must show without a page reload.
+  it("Add: after a lost answer, the list is re-read and shows the passkey the platform stored", async () => {
+    const STORED = passkey({ id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" });
+    api.list.mockImplementation(async () => listResponse([ICLOUD]));
+    api.register.mockRejectedValueOnce(
+      new PasskeyError({ kind: "network", stage: "request" }),
+    );
+    renderSection();
+    expect(within(await table()).getAllByRole("row")).toHaveLength(2);
+    api.list.mockImplementation(async () => listResponse([ICLOUD, STORED]));
+    fireEvent.click(screen.getByRole("button", { name: "Add a passkey" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /Couldn't reach the server/,
+    );
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("table")).getAllByRole("row"),
+      ).toHaveLength(3),
+    );
+    expect(api.list).toHaveBeenCalledTimes(2);
   });
 
   it("Remove can be cancelled without any request", async () => {

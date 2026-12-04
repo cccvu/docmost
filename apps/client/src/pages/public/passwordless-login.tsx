@@ -130,6 +130,10 @@ export default function PasswordlessLogin() {
   // Set while the code step is the 90-day email re-confirmation of a passkey (`email_confirmation_required`): an
   // email sign-in for that address must not then offer to "create a passkey". Cleared by any other way into a send.
   const confirmingPasskeyFor = useRef<string | null>(null);
+  // The step's passkey button (step 1 and the code step show one each, never both) and the notice's "Try again".
+  const passkeyButtonRef = useRef<HTMLButtonElement>(null);
+  const passkeyRetryRef = useRef<HTMLButtonElement>(null);
+  const wasPasskeyBusy = useRef(false);
   const onFirstStep = !sent && !haveCode && !postSignIn;
 
   function showBridgeFailure() {
@@ -278,6 +282,22 @@ export default function PasswordlessLogin() {
     if (address && cooldown.remaining === 0) void sendCode(address);
     else otpRef.current?.focus();
   }
+
+  // #864 F4, the #907 pattern: a loading Button is disabled, so the browser dropped focus to <body> while the ceremony
+  // ran (and a "Try again" that was selected unmounted with its notice). When it failed, put focus back: the notice's
+  // "Try again", else the step's own passkey button (a post-sign-in screen mounts neither). Focus that already moved
+  // (the code step's field, a person who tabbed away) is left alone.
+  useEffect(() => {
+    if (passkeyBusy) {
+      wasPasskeyBusy.current = true;
+      return;
+    }
+    if (!wasPasskeyBusy.current) return;
+    wasPasskeyBusy.current = false;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    (passkeyRetryRef.current ?? passkeyButtonRef.current)?.focus();
+  }, [passkeyBusy]);
 
   // The autofill callbacks fire long after arming; they read this render's handlers through a ref, never a stale
   // closure (the address, the step).
@@ -458,12 +478,15 @@ export default function PasswordlessLogin() {
                     </Button>
                   </form>
                   {!passkeysOff && (
+                    // Busy for a click's ceremony, and (#864 F5) while an autofill sign-in completes: on step 1 only
+                    // the autofill sets `isVerifying` without a click, and the hook always clears it.
                     <Button
+                      ref={passkeyButtonRef}
                       variant="default"
                       fullWidth
                       mt="sm"
                       onClick={onPasskeySignIn}
-                      loading={passkeyBusy}
+                      loading={passkeyBusy || isVerifying}
                     >
                       {t("Sign in with a passkey")}
                     </Button>
@@ -629,6 +652,7 @@ export default function PasswordlessLogin() {
                   {!passkeysOff && (
                     <Group justify="center" mt="xs">
                       <Button
+                        ref={passkeyButtonRef}
                         variant="subtle"
                         size="xs"
                         onClick={onPasskeySignIn}
@@ -655,7 +679,12 @@ export default function PasswordlessLogin() {
               (passkeyNotice.retry || passkeyNotice.offerEmail) ? (
                 <Group justify="center" mt="xs" gap="xs">
                   {passkeyNotice.retry && !passkeysOff ? (
-                    <Button variant="light" size="xs" onClick={onPasskeySignIn}>
+                    <Button
+                      ref={passkeyRetryRef}
+                      variant="light"
+                      size="xs"
+                      onClick={onPasskeySignIn}
+                    >
                       {t("Try again")}
                     </Button>
                   ) : null}

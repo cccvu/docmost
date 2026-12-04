@@ -68,6 +68,8 @@ const pk = vi.hoisted(() => ({
     onFailure: (f: unknown) => void;
     onExpired?: () => void;
   },
+  // The hook's own `isVerifying` (#864 F5): false unless a test's completeSignInWith sets it, as the real hook does.
+  setVerifying: (_v: boolean) => {},
 }));
 vi.mock("@/features/passkeys/lib/capabilities.ts", () => ({
   passkeysSupported: () => pk.supported,
@@ -117,17 +119,24 @@ vi.mock("@/features/public/components/public-shell.tsx", () => ({
     <div>{children}</div>
   ),
 }));
-vi.mock("@/features/public/hooks/use-passwordless.ts", () => ({
-  usePasswordless: () => ({
-    requestEmail,
-    completeSignIn,
-    completeSignInWith,
-    continueAfterSignIn,
-    postSignIn: pk.postSignIn,
-    isRequesting: false,
-    isVerifying: false,
-  }),
-}));
+vi.mock("@/features/public/hooks/use-passwordless.ts", async () => {
+  const { useState } = await import("react");
+  return {
+    usePasswordless: () => {
+      const [isVerifying, setIsVerifying] = useState(false);
+      pk.setVerifying = setIsVerifying;
+      return {
+        requestEmail,
+        completeSignIn,
+        completeSignInWith,
+        continueAfterSignIn,
+        postSignIn: pk.postSignIn,
+        isRequesting: false,
+        isVerifying,
+      };
+    },
+  };
+});
 
 import PasswordlessLogin from "./passwordless-login";
 
@@ -843,6 +852,116 @@ describe("PasswordlessLogin — passkeys (#818)", () => {
     expect(screen.queryByRole("alert")).toBeNull(); // polite, never an alert
     fireEvent.click(screen.getByRole("button", { name: /^try again$/i }));
     expect(pk.signIn).toHaveBeenCalledTimes(2);
+  });
+
+  // #864 F4, the #907 pattern: a loading Button is disabled, and a browser drops focus from a disabled element to
+  // <body>; so does a "Try again" that unmounts with its notice. jsdom does not blur a disabled element, so each case
+  // leaves focus on <body> by hand before the select.
+  describe("focus after a failed ceremony (#864 F4)", () => {
+    function pendingCeremony() {
+      let fail: (e: unknown) => void = () => undefined;
+      pk.signIn.mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = reject)),
+      );
+      return (e: unknown) => act(async () => fail(e));
+    }
+    const tryAgain = () => screen.getByRole("button", { name: /^try again$/i });
+
+    it("focus lands on the notice's 'Try again', and again after a 'Try again' that fails", async () => {
+      const fail = pendingCeremony();
+      renderLogin();
+      passkeyButton().focus();
+      passkeyButton().blur();
+      fireEvent.click(passkeyButton());
+      expect(document.activeElement).toBe(document.body);
+      await fail(refused(401, { code: "passkey_failed" }));
+      await waitFor(() => expect(document.activeElement).toBe(tryAgain()));
+
+      const failAgain = pendingCeremony();
+      fireEvent.click(tryAgain());
+      // The notice and its button are gone with the click: focus is on <body>.
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: /^try again$/i }),
+        ).toBeNull(),
+      );
+      expect(document.activeElement).toBe(document.body);
+      await failAgain(refused(401, { code: "passkey_failed" }));
+      await waitFor(() => expect(document.activeElement).toBe(tryAgain()));
+      expect(pk.signIn).toHaveBeenCalledTimes(2);
+    });
+
+    it("with no 'Try again' on offer, focus lands on the step's passkey button", async () => {
+      const fail = pendingCeremony();
+      renderLogin();
+      fireEvent.click(passkeyButton());
+      expect(document.activeElement).toBe(document.body);
+      await fail(refused(401, { code: "passkey_not_recognized" }));
+      await screen.findByRole("button", { name: /email me a code instead/i });
+      await waitFor(() => expect(document.activeElement).toBe(passkeyButton()));
+    });
+
+    it("the code step's passkey button gets it back too", async () => {
+      await openCodeStep();
+      const fail = pendingCeremony();
+      const codeStepPasskey = screen.getByRole("button", {
+        name: /didn't get a code\? sign in with a passkey/i,
+      });
+      codeStepPasskey.focus();
+      codeStepPasskey.blur();
+      fireEvent.click(codeStepPasskey);
+      expect(document.activeElement).toBe(document.body);
+      await fail(refused(401, { code: "passkey_not_recognized" }));
+      await screen.findByRole("button", { name: /email me a code instead/i });
+      await waitFor(() => expect(document.activeElement).toBe(codeStepPasskey));
+    });
+
+    it("focus that already moved elsewhere is left alone", async () => {
+      const fail = pendingCeremony();
+      renderLogin();
+      fireEvent.click(passkeyButton());
+      const field = screen.getByLabelText(/email/i);
+      field.focus();
+      await fail(refused(401, { code: "passkey_failed" }));
+      await screen.findByRole("button", { name: /^try again$/i });
+      expect(document.activeElement).toBe(field);
+    });
+  });
+
+  // #864 F5: an autofill sign-in has no click, so it sets no passkeyBusy; the hook's isVerifying covers the mint,
+  // the screen probe and the navigation, and the hook always clears it, so the button can never stay busy.
+  it("autofill: the passkey button is busy while the sign-in completes, and idle again after it fails", async () => {
+    let finish: (e?: unknown) => void = () => undefined;
+    completeSignInWith.mockImplementationOnce(async (verify) => {
+      pk.setVerifying(true);
+      try {
+        await verify();
+        await new Promise((resolve, reject) => {
+          finish = (e?: unknown) => (e ? reject(e) : resolve(undefined));
+        });
+      } finally {
+        pk.setVerifying(false);
+      }
+    });
+    renderLogin();
+    await waitFor(() => expect(pk.handlers).toBeTruthy());
+    act(() =>
+      pk.handlers!.onSignedIn({ id: "i", email: "a@b.test", workspaceId: "w" }),
+    );
+    await waitFor(() =>
+      expect(passkeyButton().hasAttribute("data-loading")).toBe(true),
+    );
+    expect(passkeyButton().hasAttribute("disabled")).toBe(true);
+    await act(async () =>
+      finish(
+        Object.assign(new Error("session-bridge-failed"), { stage: "bridge" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(passkeyButton().hasAttribute("data-loading")).toBe(false),
+    );
+    expect(passkeyButton().hasAttribute("disabled")).toBe(false);
+    expect(showNotification).toHaveBeenCalledTimes(1);
   });
 
   it("401 passkey_not_recognized → says so and offers email, but no 'Try again'", async () => {

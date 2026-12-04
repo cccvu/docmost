@@ -127,8 +127,9 @@ describe('audit client-IP wiring (#320)', () => {
    *
    * Both were previously asserted only by a code comment, and every other test here injects a FAKE
    * `ClsService`. So if either lapsed, `clientEvidence()` would return `undefined` on every event, the
-   * sink would fall back to the forgeable legacy `ipAddress`, and the whole suite would stay green —
-   * the exact silent-regression shape this change exists to remove. Pinned here instead.
+   * sink would record no client address at all (it no longer reads the legacy `ipAddress`, wiki-v2 #327), and
+   * the whole suite would stay green — the exact silent-regression shape this change exists to remove.
+   * Pinned here instead.
    */
   describe('the preconditions that make CLS_REQ readable', () => {
     it('app.module.ts still mounts ClsModule as middleware', () => {
@@ -221,7 +222,7 @@ describe('audit client-IP wiring (#320)', () => {
     it('sends NOTHING when there is no socket peer, so a torn-down socket is not mislabelled a forgery', () => {
       // Together-or-neither: the platform treats supplied evidence as authoritative and records
       // `ipAddressRejected` when it cannot resolve a peer. forwardedFor alone would flag an infrastructure
-      // condition as an attack, so we fall back to the legacy field instead.
+      // condition as an attack, so we send no evidence and the platform records no address (wiki-v2 #327).
       const { service, client } = makeService({ socket: {}, headers: { 'x-forwarded-for': CLIENT } });
       service.log(payload);
       expect(forwarded(client).clientEvidence).toBeUndefined();

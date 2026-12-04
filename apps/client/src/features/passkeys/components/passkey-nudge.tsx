@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Button, Stack, Text, Title } from "@mantine/core";
+import { Helmet } from "react-helmet-async";
 import { useTranslation } from "react-i18next";
+import { getAppName } from "@/lib/config.ts";
 import { dismissPasskeyNudge } from "../lib/nudge-storage.ts";
 import { passkeyUiAction, toPasskeyFailure } from "../lib/passkey-errors.ts";
 import { registerPasskey } from "../services/passkey-api.ts";
@@ -80,8 +82,17 @@ export function PasskeyNudge({ onDone }: PasskeyNudgeProps) {
     }
   }
 
+  const heading =
+    phase === "created"
+      ? t("Your passkey is ready")
+      : t("Sign in faster with a passkey");
+
   return (
     <Stack gap="md">
+      {/* #864 F8: the person is signed in by now, so the host page's "Sign in" title would be wrong (WCAG 2.4.2). */}
+      <Helmet>
+        <title>{`${heading} — ${getAppName()}`}</title>
+      </Helmet>
       <Title
         order={1}
         size="h2"
@@ -90,9 +101,7 @@ export function PasskeyNudge({ onDone }: PasskeyNudgeProps) {
         ref={headingRef}
         tabIndex={-1}
       >
-        {phase === "created"
-          ? t("Your passkey is ready")
-          : t("Sign in faster with a passkey")}
+        {heading}
       </Title>
       {phase !== "created" && (
         <>

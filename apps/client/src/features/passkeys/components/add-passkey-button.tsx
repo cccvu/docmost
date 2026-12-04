@@ -19,11 +19,14 @@ export interface AddPasskeyButtonProps {
   onAdded: (passkey: PasskeyView) => void;
   /** The platform has no passkey routes (an older platform task): hide the section. */
   onUnsupported: () => void;
+  /** The list on screen may be stale: the platform may have stored the passkey before the failure (#864 B-1). */
+  onChanged: () => void;
 }
 
 export function AddPasskeyButton({
   onAdded,
   onUnsupported,
+  onChanged,
 }: AddPasskeyButtonProps) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -58,9 +61,18 @@ export function AddPasskeyButton({
     try {
       added = await registerPasskey();
     } catch (failure) {
+      const action = passkeyUiAction("add", toPasskeyFailure(failure), t);
+      // The verify can be stored and its answer lost (a dropped connection, a 504): anything but a cancel, a step-up
+      // or an older platform re-reads the list, even when this button is already gone (#864 B-1).
+      if (
+        action.kind !== "none" &&
+        action.kind !== "confirm" &&
+        action.kind !== "hide"
+      ) {
+        onChanged();
+      }
       if (!mounted.current) return;
       setBusy(false);
-      const action = passkeyUiAction("add", toPasskeyFailure(failure), t);
       switch (action.kind) {
         case "none":
           return;
