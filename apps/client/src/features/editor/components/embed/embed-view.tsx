@@ -103,7 +103,7 @@ export default function EmbedView(props: NodeViewProps) {
               className={classes.embedIframe}
               src={sanitizeUrl(embedUrl)}
               title={t("Embed {{provider}}", {
-                provider: getEmbedProviderById(provider)?.name,
+                provider: provider ? getEmbedProviderById(provider)?.name : undefined,
               })}
               allow="encrypted-media; clipboard-read; clipboard-write; picture-in-picture;"
               loading="lazy"

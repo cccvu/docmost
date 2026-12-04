@@ -79,6 +79,13 @@ describe("frame titles (#144)", () => {
     );
     expect(iframe.getAttribute("title")).toBe("Embed YouTube");
   });
+
+  it("an embed stored with no provider still renders its frame (the title must not throw)", () => {
+    const iframe = frame(
+      <EmbedView {...props({ src: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", provider: null })} />,
+    );
+    expect(iframe.getAttribute("title")).toMatch(/^Embed/);
+  });
 });
 
 describe("every <iframe> in the client source has a title (#144)", () => {
