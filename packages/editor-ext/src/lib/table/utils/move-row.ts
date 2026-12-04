@@ -10,6 +10,7 @@ import { convertTableNodeToArrayOfRows } from './convert-table-node-to-array-of-
 import { getSelectionRangeInRow } from './get-selection-range-in-row'
 import { moveRowInArrayOfRows } from './move-row-in-array-of-rows'
 import { findTable } from './query'
+import { isTableUnsettled } from '../../ccc/table/table-sequencing' // CCC (#999)
 
 export interface MoveRowParams {
   tr: Transaction
@@ -29,6 +30,7 @@ export function moveRow(moveRowParams: MoveRowParams): boolean {
   const $pos = tr.doc.resolve(pos)
   const table = findTable($pos)
   if (!table) return false
+  if (isTableUnsettled(table.node)) return false // CCC (#999): TableMap misplaces cells of an unsettled table
 
   const indexesOriginRow = getSelectionRangeInRow(tr, originIndex)?.indexes
   const indexesTargetRow = getSelectionRangeInRow(tr, targetIndex)?.indexes
