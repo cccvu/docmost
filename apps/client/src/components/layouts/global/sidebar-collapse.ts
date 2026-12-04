@@ -27,11 +27,17 @@ export interface SidebarCollapseState {
   railsWhenCollapsed: boolean;
   /** This route is currently showing its 52px icon rail. */
   isRail: boolean;
+  /**
+   * wiki-v2 #125: the rail as displayed — `isRail` at the desktop breakpoint. Below it the navbar is the full-width
+   * mobile overlay with every label shown, so the sidebars' `collapsed` (rail tooltips) follows this, not `isRail`.
+   */
+  railActive: boolean;
 }
 
 export function getSidebarCollapseState(
   routes: SidebarRouteFlags,
   desktopOpened: boolean,
+  isDesktopViewport = true,
 ): SidebarCollapseState {
   const showGlobalSidebar =
     !routes.isSpaceRoute && !routes.isSettingsRoute && !routes.isAiRoute;
@@ -44,5 +50,6 @@ export function getSidebarCollapseState(
     routes.isSpaceRoute ||
     routes.isAiRoute;
   const isRail = railsWhenCollapsed && !desktopOpened;
-  return { showGlobalSidebar, railsWhenCollapsed, isRail };
+  const railActive = isRail && isDesktopViewport;
+  return { showGlobalSidebar, railsWhenCollapsed, isRail, railActive };
 }
