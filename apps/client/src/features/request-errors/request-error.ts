@@ -53,11 +53,20 @@ function clampServerMessage(server: string): string {
 function rateLimitMessage(error: unknown, t: Translate): string {
   // Only a string `message` is a human sentence (the WAF's is); an array is a validation shape, and an HTML
   // body has no `message` at all. getApiErrorMessage still does the blank-safe read.
-  const message = isAxiosError(error)
-    ? error.response?.data?.message
-    : undefined;
+  // wiki-v2 #715: and only next to a machine `code` or `error` string (the WAF's `error`, the conversion budget's
+  // `code`), as in refusalMessage. Nest's bare `{statusCode, message: "Too many requests"}` would only repeat the
+  // toast's title, so it gets the localized wait text below.
+  const data: unknown = isAxiosError(error) ? error.response?.data : undefined;
+  const body =
+    data && typeof data === "object"
+      ? (data as { code?: unknown; error?: unknown; message?: unknown })
+      : {};
+  const explained =
+    typeof body.code === "string" || typeof body.error === "string";
   const server =
-    typeof message === "string" ? getApiErrorMessage(error, "").trim() : "";
+    explained && typeof body.message === "string"
+      ? getApiErrorMessage(error, "").trim()
+      : "";
   if (server) return clampServerMessage(server);
   const ms = retryAfterMs(error);
   if (ms === null) {

@@ -101,13 +101,26 @@ describe("requestErrorMessage (#384)", () => {
       WAF_MESSAGE,
     ],
     [
-      "429 Nest body -> its string message",
+      // #715: the bare Nest text would repeat the toast's "Too many requests" title and drop the wait hint.
+      "429 Nest body (message, no code/error) -> the wait-N-seconds text",
       httpError(
         429,
         { statusCode: 429, message: "Too many requests" },
         { "Retry-After": "10" },
       ),
-      "Too many requests",
+      "Too many requests. Please wait about 10 seconds, then try again.",
+    ],
+    [
+      "429 conversion budget (code + message) -> its own sentence",
+      httpError(
+        429,
+        {
+          code: "conversion_budget_exhausted",
+          message: "conversion budget spent; retry in 12 s",
+        },
+        { "Retry-After": "12" },
+      ),
+      "conversion budget spent; retry in 12 s",
     ],
     [
       "429 HTML body + Retry-After -> the wait-N-seconds text",
@@ -151,7 +164,7 @@ describe("requestErrorMessage (#384)", () => {
   it("clamps a long 429 server message to 200 characters", () => {
     const long = "x".repeat(500);
     const out = requestErrorMessage(
-      httpError(429, { message: long }),
+      httpError(429, { error: "rate_limited", message: long }),
       t,
       FALLBACK,
     );
@@ -171,7 +184,7 @@ describe("refusalMessage (#556)", () => {
     ["409 HTML body -> generic + status", httpError(409, "<html/>"), `${FALLBACK} (HTTP 409)`],
     ["404 with a code -> generic + status", httpError(404, { message: SENTENCE, code: "x" }), `${FALLBACK} (HTTP 404)`],
     ["503 with a code -> generic + status", httpError(503, { message: SENTENCE, code: "engine_busy" }), `${FALLBACK} (HTTP 503)`],
-    ["429 -> the rate-limit text", httpError(429, { message: "Too many requests" }), "Too many requests"],
+    ["429 Nest body -> the wait text, not the bare server text", httpError(429, { message: "Too many requests" }), "Too many requests. Please wait a minute, then try again."],
     ["network error", networkError(), "Can't reach the wiki. Check your connection and try again."],
   ])("%s", (_name, error, expected) => {
     expect(refusalMessage(error, t, FALLBACK)).toBe(expected);
