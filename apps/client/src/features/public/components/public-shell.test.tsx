@@ -36,10 +36,13 @@ vi.mock("@/features/announcements/use-announcement.ts", () => ({
 vi.mock("@/features/announcements/announcement-banner.tsx", () => ({
   AnnouncementBanner: () => null,
 }));
+// Error404 sets the document title.
+vi.mock("react-helmet-async", () => ({ Helmet: () => null }));
 
 import { PublicShell } from "./public-shell";
 import { SOURCE_CODE_FOOTER_HEIGHT, SourceCodeLink } from "./source-code-link";
 import { SOURCE_CODE_URL } from "../source-offer";
+import { Error404 } from "@/components/ui/error-404";
 
 beforeAll(() => {
   if (!window.matchMedia) {
@@ -59,12 +62,15 @@ beforeAll(() => {
 const DEFAULT_FOOTER = <Container component="footer">© 2026 Wiki</Container>;
 
 // `null` = pass no footer at all (the sign-in pages).
-function renderShell(footer: ReactNode | null = DEFAULT_FOOTER) {
+function renderShell(
+  footer: ReactNode | null = DEFAULT_FOOTER,
+  body: ReactNode = <p>body content</p>,
+) {
   return render(
     <MantineProvider>
       <MemoryRouter>
         <PublicShell {...(footer === null ? {} : { footer })}>
-          <p>body content</p>
+          {body}
         </PublicShell>
       </MemoryRouter>
     </MantineProvider>,
@@ -96,7 +102,7 @@ describe("PublicShell — the source offer footer (#973)", () => {
     expect(document.querySelector("main")?.contains(footer)).toBe(false);
     expect(links[0].getAttribute("href")).toBe(SOURCE_CODE_URL);
     expect(links[0].getAttribute("target")).toBe("_blank");
-    expect(links[0].getAttribute("rel")).toContain("noopener");
+    expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it("with the default footer, <main> leaves the footer bar's height of the first screen free", () => {
@@ -120,5 +126,30 @@ describe("PublicShell — the source offer footer (#973)", () => {
     );
     expect(sourceLinks()).toHaveLength(1);
     expect(screen.getAllByRole("contentinfo")).toHaveLength(1);
+  });
+
+  // wiki-v2 #986: any falsy footer (e.g. `footer={cond && <X />}` with cond false) means "none passed", so the offer
+  // still renders.
+  it("footer={false} still renders the offer in a contentinfo landmark", () => {
+    renderShell(false);
+    const links = sourceLinks();
+    expect(links).toHaveLength(1);
+    expect(screen.getByRole("contentinfo").contains(links[0])).toBe(true);
+  });
+
+  // wiki-v2 #986: the shell renders the offer in both branches, so it scopes its children: a 404 inside it does not
+  // add a second one.
+  it.each([
+    ["the default footer", null],
+    [
+      "a footer passed in",
+      <Container component="footer" key="f">
+        <SourceCodeLink />
+      </Container>,
+    ],
+  ])("with %s, a 404 rendered inside shows the offer exactly once", (_, footer) => {
+    renderShell(footer, <Error404 />);
+    expect(screen.getByText("404 page not found")).toBeTruthy();
+    expect(sourceLinks()).toHaveLength(1);
   });
 });

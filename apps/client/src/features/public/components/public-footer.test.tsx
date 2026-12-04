@@ -58,7 +58,7 @@ describe("PublicFooter", () => {
       });
       expect(source.getAttribute("href")).toBe(SOURCE_CODE_URL);
       expect(source.getAttribute("target")).toBe("_blank");
-      expect(source.getAttribute("rel")).toContain("noopener");
+      expect(source.getAttribute("rel")).toBe("noopener noreferrer");
       unmount();
     }
   });
