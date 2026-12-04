@@ -27,3 +27,19 @@ describe("logout() in native (standalone) mode", () => {
     expect(platformApi.post).not.toHaveBeenCalled();
   });
 });
+
+// wiki-v2 #125: a native sign-out is an identity boundary too, so it bumps the same-origin identity epoch.
+describe("logout() in native mode bumps the identity epoch (#125)", () => {
+  it("bumps after the Docmost session ended", async () => {
+    localStorage.setItem("ccc-identity-epoch", "before");
+    await logout();
+    expect(localStorage.getItem("ccc-identity-epoch")).not.toBe("before");
+  });
+
+  it("does not bump when the sign-out failed", async () => {
+    localStorage.setItem("ccc-identity-epoch", "before");
+    vi.mocked(api.post).mockRejectedValueOnce(new Error("offline"));
+    await expect(logout()).rejects.toThrow();
+    expect(localStorage.getItem("ccc-identity-epoch")).toBe("before");
+  });
+});

@@ -113,3 +113,32 @@ describe("auth-service platform routing (issue #46)", () => {
     });
   });
 });
+
+// wiki-v2 #125: a sign-out is an identity boundary for the admin console (same origin), which reloads when the
+// identity epoch changes. It changes whenever the PLATFORM session ended (the console's identity), even when the wiki
+// leg failed and logout() throws; a sign-out that ended no platform session leaves it alone.
+describe("logout() bumps the identity epoch (#125)", () => {
+  const KEY = "ccc-identity-epoch";
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.setItem(KEY, "before");
+  });
+
+  it("both sessions ended: bumped", async () => {
+    await logout();
+    expect(localStorage.getItem(KEY)).not.toBe("before");
+  });
+
+  it("the platform session ended (401 counts) but the wiki leg failed: bumped, and still throws", async () => {
+    vi.mocked(platformApi.post).mockRejectedValueOnce({ response: { status: 401 } });
+    vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 500 } });
+    await expect(logout()).rejects.toThrow();
+    expect(localStorage.getItem(KEY)).not.toBe("before");
+  });
+
+  it("the platform session did not end: not bumped", async () => {
+    vi.mocked(platformApi.post).mockRejectedValueOnce({ response: { status: 503 } });
+    await expect(logout()).rejects.toThrow();
+    expect(localStorage.getItem(KEY)).toBe("before");
+  });
+});

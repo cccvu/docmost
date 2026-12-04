@@ -609,3 +609,60 @@ describe("usePasswordless().completeSignInWith — pluggable verifier and post-s
     },
   );
 });
+
+// wiki-v2 #125: a verified sign-in is an identity boundary. It bumps the same-origin identity epoch the console
+// watches, right after the verify (before the bridge, so a bridge failure or an OAuth resume still counts), and a
+// refused credential changes nothing.
+describe("usePasswordless().completeSignInWith — identity epoch (#125)", () => {
+  const KEY = "ccc-identity-epoch";
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.setItem(KEY, "before");
+  });
+  afterEach(() => localStorage.removeItem(KEY));
+
+  it("an email sign-in bumps the epoch", async () => {
+    const { result } = renderHook(() => usePasswordless());
+    await act(async () => {
+      await result.current.completeSignIn({ email: "a@b.edu", otp: "123456" });
+    });
+    expect(localStorage.getItem(KEY)).not.toBe("before");
+    expect(localStorage.getItem(KEY)).toBeTruthy();
+  });
+
+  it("a passkey sign-in bumps the epoch", async () => {
+    const { result } = renderHook(() => usePasswordless());
+    await act(async () => {
+      await result.current.completeSignInWith(
+        async () =>
+          ({ id: "u1", email: "a@b.edu", workspaceId: "ws" }) as VerifiedSignIn,
+        { method: "passkey" },
+      );
+    });
+    expect(localStorage.getItem(KEY)).not.toBe("before");
+  });
+
+  it("a verified sign-in whose bridge fails still bumps (the platform identity changed)", async () => {
+    (openDocmostSession as any).mockRejectedValueOnce(new Error("bridge down"));
+    const { result } = renderHook(() => usePasswordless());
+    await act(async () => {
+      await expect(
+        result.current.completeSignIn({ email: "a@b.edu", otp: "123456" }),
+      ).rejects.toThrow();
+    });
+    expect(localStorage.getItem(KEY)).not.toBe("before");
+  });
+
+  it("a refused credential leaves the epoch alone", async () => {
+    const { result } = renderHook(() => usePasswordless());
+    await act(async () => {
+      await expect(
+        result.current.completeSignInWith(
+          async () => Promise.reject(new Error("refused")),
+          { method: "passkey" },
+        ),
+      ).rejects.toThrow();
+    });
+    expect(localStorage.getItem(KEY)).toBe("before");
+  });
+});
