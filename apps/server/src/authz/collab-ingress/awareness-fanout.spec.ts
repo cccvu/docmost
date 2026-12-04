@@ -72,7 +72,7 @@ describe('#810 the awareness byte bucket, through the real gateway and Hocuspocu
     adapter = new CollabWsAdapter(bounds);
     adapter.handleUpgrade('/collab', http).on('connection', (ws, req) => gateway.handleConnection(ws as never, req));
     await new Promise<void>((r) => http.listen(0, '127.0.0.1', () => r()));
-    url = `ws://127.0.0.1:${(http.address() as AddressInfo).port}/collab`;
+    url = `ws://127.0.0.1:${(http.address() as AddressInfo).port}/collab?cccTables=1`; // #999: current editors (two writers)
   });
 
   afterAll(async () => {

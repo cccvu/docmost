@@ -106,6 +106,10 @@ export class CollaborationGateway {
       this.hocuspocus.configuration.extensions.push(this.redisSync);
       // @ts-ignore
       this.redisSync.onConfigure({ instance: this.hocuspocus });
+      // CCC #999: the table sequencer pads only while this node holds the document's lease (without Redis: always).
+      this.hocuspocus.configuration.extensions
+        .find((e): e is CollabUpdateGuardExtension => e instanceof CollabUpdateGuardExtension)
+        ?.setTableSequencerLease(this.redisSync);
     }
   }
 

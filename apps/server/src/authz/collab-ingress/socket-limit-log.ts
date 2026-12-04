@@ -50,6 +50,7 @@ export const SOCKET_LIMITS = [
   'page_compacting',
   'collab_draining', // #919: a frame or a load refused while the process drains (a quiesce or the shutdown)
   'load_debt',
+  'table_old_writer', // #999: a second writable pre-#999 editor on a document refused try-later (table-sequencer.ts)
   'order_divergence',
   'order_strikes',
   'user_connections',

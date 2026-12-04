@@ -154,6 +154,24 @@ export function withCollabEpoch(url: string, epoch: number): string {
 }
 
 /**
+ * CCC (wiki-v2 #999): this bundle never normalizes a remote table (packages/editor-ext `ccc/table/table-sequencing.ts`),
+ * so the collab server may pad tables while it is connected. A socket without the flag is an older bundle: the server
+ * pads none of that page's tables while one is writing, and admits at most one such writer per page.
+ */
+export const COLLAB_TABLES_QUERY = "cccTables";
+
+/** The collab socket URL declaring the #999 table capability (`?cccTables=1`). */
+export function withCollabTables(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set(COLLAB_TABLES_QUERY, "1");
+    return parsed.toString();
+  } catch {
+    return `${url}${url.includes("?") ? "&" : "?"}${COLLAB_TABLES_QUERY}=1`;
+  }
+}
+
+/**
  * Delete `userId`'s local copies of this page of every epoch but `keepEpoch`, best-effort: the names
  * `indexedDB.databases()` lists (where it exists), plus `known`. Never another user's copy or a legacy one (#867).
  * Never awaits a delete: one another tab holds open completes when it closes.
