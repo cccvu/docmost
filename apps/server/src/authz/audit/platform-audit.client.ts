@@ -51,8 +51,8 @@ export interface AuditIngestEvent {
   workspaceId?: string;
   /**
    * LEGACY. Docmost's own `request.ip`, which at middleware time is the unvalidated leftmost
-   * `X-Forwarded-For` token. Still sent so an older platform build keeps working; the platform ignores
-   * it whenever `clientEvidence` is present.
+   * `X-Forwarded-For` token. Still sent so an older platform build keeps working; since wiki-v2 #327 the
+   * platform never reads it (an older build read it only when `clientEvidence` was absent).
    */
   ipAddress?: string;
   clientEvidence?: AuditClientEvidence;

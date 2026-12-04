@@ -14,6 +14,9 @@ import {
   FlushPageContentDto,
 } from './collab-flush.controller';
 import { SKIP_TRANSFORM_KEY } from '../../common/decorators/skip-transform.decorator';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { RemoteOnlyGuard } from '../mode/remote-only.guard';
+import { CollabServiceSecretGuard } from './service-secret.guard';
 
 /**
  * CCC authorization integration test (part of the fork's compatibility suite).
@@ -127,5 +130,31 @@ describe('CollabFlushController.flushPageContent', () => {
         CollabFlushController.prototype.flushPageContent,
       ),
     ).toBe(true);
+  });
+});
+
+// wiki-v2 #651: in native mode RemoteOnlyGuard must 404 this route BEFORE the secret guard is consulted
+// (remote-only.guard.ts). Nest runs class guards in declaration order and a handler's own guards after them,
+// so pin the class order and that no handler adds guards of its own (collab-quiesce.controller.spec.ts pins its twin).
+describe('CollabFlushController guards (#651)', () => {
+  it('is gated RemoteOnlyGuard then the service secret, on the class', () => {
+    expect(Reflect.getMetadata(GUARDS_METADATA, CollabFlushController)).toEqual(
+      [RemoteOnlyGuard, CollabServiceSecretGuard],
+    );
+  });
+
+  it('no handler carries guards of its own', () => {
+    const handlers = Object.getOwnPropertyNames(
+      CollabFlushController.prototype,
+    ).filter((name) => name !== 'constructor');
+    expect(handlers).toEqual(expect.arrayContaining(['flushPageContent']));
+    for (const name of handlers) {
+      expect(
+        Reflect.getMetadata(
+          GUARDS_METADATA,
+          (CollabFlushController.prototype as any)[name],
+        ),
+      ).toBeUndefined();
+    }
   });
 });

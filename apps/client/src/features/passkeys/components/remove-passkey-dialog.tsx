@@ -239,23 +239,27 @@ function RemoveFlow({
             </Alert>
           )}
           <Group justify="flex-end">
+            {/* Initial focus (#864 F3): Cancel, the least destructive control (APG), on a first open. After a "Confirm
+                it's you" round trip, or on a removal that did not finish, the action is the next step, so it is focused
+                instead and the select lands where the status line points (#907, #866). The Modal reopens after the
+                confirm dialog, so its focus trap applies this again. Cancel carries it explicitly: with no
+                data-autofocus, Mantine would focus the header's Close button. */}
             <Button
               ref={cancelRef}
               variant="default"
               onClick={() => onClose()}
               disabled={busy}
+              data-autofocus={confirmed || resuming ? undefined : true}
             >
               {t("Cancel")}
             </Button>
-            {/* Opens focused on the action, not Cancel (APG suggests the least destructive one): deliberate, so the
-                second select after a "Confirm it's you" round trip lands where the status line points (#907). */}
             <Button
               ref={actionRef}
               color="red"
               loading={busy}
               disabled={cooldown.remaining > 0}
               onClick={() => void remove()}
-              data-autofocus
+              data-autofocus={confirmed || resuming ? true : undefined}
             >
               {cooldown.remaining > 0
                 ? t("Try again ({{seconds}}s)", { seconds: cooldown.remaining })
