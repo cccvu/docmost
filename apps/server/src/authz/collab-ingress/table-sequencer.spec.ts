@@ -1,4 +1,6 @@
 import * as Y from 'yjs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TableMap } from '@tiptap/pm/tables';
 import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap';
 import { isTransactionOrigin } from '@hocuspocus/server';
@@ -488,7 +490,7 @@ describe('#999 table sequencer: the duplicate detector', () => {
     expect(Math.max(...widths)).toBeLessThanOrEqual(6); // bounded: it stops growing once paused
   });
 
-  it('retained detector state is O(padded-row cells), never O(client ids); expired records are dropped at record time', () => {
+  it('retained detector state is O(padded-row cells), never O(client ids); expired records do not survive a later pad', () => {
     const s = setup(Array.from({ length: 40 }, () => square(2)));
     const tables = tablesOf(s.live);
     // 600 client ids on the page: each types one character into table 0 (not a connection frame: no pad, no record)
@@ -509,6 +511,12 @@ describe('#999 table sequencer: the duplicate detector', () => {
     s.clock.t += PAD_DUPLICATE_WINDOW_MS;
     applyFrame(s.live, addRow(s.live, 0, yWidth(tables[0]) - 1, 'late.'), s.a);
     expect(s.seq.recordFootprint(tables[0]).records).toBe(1);
+  });
+
+  it('walks rows with toArray, never get(i) (a Y.XmlElement has no search marker: get(i) is O(i), a loop is quadratic)', () => {
+    const src = readFileSync(join(__dirname, 'table-sequencer.ts'), 'utf8');
+    expect(src).not.toMatch(/\.get\(\s*i\s*\)/);
+    expect(src).toMatch(/row\.toArray\(\)/); // anti-vacuity: the row walks exist
   });
 
   it('duplicates spread wider than the window never pause', () => {

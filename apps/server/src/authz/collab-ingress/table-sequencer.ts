@@ -387,8 +387,8 @@ export class TableSequencer {
       const cells = new WeakSet<object>();
       let cellCount = 0;
       for (const row of padded) {
-        for (let i = 0; i < row.length; i++) {
-          const cell = row.get(i);
+        // toArray, never get(i): a Y.XmlElement has no search marker, so get(i) walks from the start (quadratic)
+        for (const cell of row.toArray()) {
           if (cell && typeof cell === 'object') {
             cells.add(cell);
             cellCount++;
@@ -553,8 +553,9 @@ function extentAfter(table: Y.XmlElement, shape: YTableShape, plan: TablePadPlan
 /** The last cells of `row` covering exactly `columns` columns are empty single-span cells. */
 function emptyTail(row: Y.XmlElement, columns: number): boolean {
   let covered = 0;
-  for (let i = row.length - 1; i >= 0 && covered < columns; i--) {
-    const cell = row.get(i);
+  const cells = row.toArray(); // never get(i): it walks from the start
+  for (let i = cells.length - 1; i >= 0 && covered < columns; i--) {
+    const cell = cells[i];
     if (!isEmptyCell(cell)) return false;
     const el = cell as Y.XmlElement;
     if (ySpanOf(el.getAttribute('colspan')) !== 1 || ySpanOf(el.getAttribute('rowspan')) !== 1) return false;
@@ -565,8 +566,7 @@ function emptyTail(row: Y.XmlElement, columns: number): boolean {
 
 /** `row` holds an empty cell a client other than `own` inserted after the pad that recorded `before` (another writer's pad cell). */
 function foreignEmptyCellSince(row: Y.XmlElement, before: WeakSet<object>, own: number): boolean {
-  for (let i = 0; i < row.length; i++) {
-    const cell = row.get(i) as Y.XmlElement;
+  for (const cell of row.toArray() as Y.XmlElement[]) { // never get(i): it walks from the start
     if (!cell || before.has(cell)) continue;
     const id = (cell as { _item?: Y.Item | null })._item?.id;
     if (!id || id.client === own) continue;
