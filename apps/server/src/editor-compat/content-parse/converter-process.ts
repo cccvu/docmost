@@ -36,7 +36,7 @@ export interface ConverterLaunch {
   dataCapMb: number;
   /** Node flags before the entry (ts-node's `-r` when running from sources). */
   nodeArgs?: readonly string[];
-  /** Added to the engine's environment for the child. */
+  /** Added to the child's environment, after the allowlisted engine variables (`converterEnv`). */
   env?: NodeJS.ProcessEnv;
 }
 
@@ -55,13 +55,36 @@ export function converterArgv(launch: ConverterLaunch): string[] {
   ];
 }
 
-/** The child's environment: the engine's, the configured cap, the launch's own; test ops only under NODE_ENV=test. */
+/**
+ * The engine variables a converter child inherits, and nothing else (wiki-v2 issue 1032). The child converts untrusted
+ * content and needs no configuration: never the engine's credentials (APP_SECRET, DATABASE_URL, REDIS_URL, AWS_*,
+ * SES_*, …), never NODE_OPTIONS (its own flags are on its command line; a `--require` there would run in it), and never
+ * BASH_ENV or exported shell functions (bash would read them before `exec`). Closed list: a new variable stays out until
+ * it is added here.
+ *   - PATH: `spawn('bash')` looks bash up in the child's PATH.
+ *   - NODE_ENV: the child's libraries read it, and the test-only ops are gated on it.
+ *   - TZ, LANG, LANGUAGE, LC_ALL, LC_CTYPE: dates and text the same in the child as in the engine.
+ * Node adds the IPC channel's own variables (NODE_CHANNEL_FD, NODE_CHANNEL_SERIALIZATION_MODE) at spawn.
+ */
+export const CONVERTER_ENV_ALLOWLIST: readonly string[] = Object.freeze([
+  'PATH',
+  'NODE_ENV',
+  'TZ',
+  'LANG',
+  'LANGUAGE',
+  'LC_ALL',
+  'LC_CTYPE',
+]);
+
+/**
+ * The child's environment: the allowlisted engine variables (above), the configured cap, then the launch's own
+ * (`launch.env`: ts-node's project when running from sources, a spec's fixture mode). Test ops only under NODE_ENV=test.
+ */
 export function converterEnv(launch: ConverterLaunch, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...base,
-    [CONVERTER_DATA_CAP_ENV]: String(Math.floor(launch.dataCapMb * 1024) * 1024),
-    ...launch.env,
-  };
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of CONVERTER_ENV_ALLOWLIST) if (base[name] !== undefined) env[name] = base[name];
+  env[CONVERTER_DATA_CAP_ENV] = String(Math.floor(launch.dataCapMb * 1024) * 1024);
+  Object.assign(env, launch.env);
   if (env.NODE_ENV !== 'test') delete env[CONVERTER_TEST_OPS_ENV];
   return env;
 }

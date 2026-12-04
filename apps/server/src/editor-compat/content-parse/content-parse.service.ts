@@ -322,7 +322,7 @@ export function isContentParseRefusal(
   );
 }
 
-/** What a converter child is launched with (`env`: added to the engine's, for specs). */
+/** What a converter child is launched with (`env`: added to the child's allowlisted environment, for specs). */
 export interface ConverterSpawnOptions {
   memoryMb: number;
   dataCapMb: number;

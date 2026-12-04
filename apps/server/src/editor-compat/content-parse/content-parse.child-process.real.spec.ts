@@ -1,7 +1,8 @@
 /**
  * wiki-v2 issue 1032 — the REAL converter child (content-parse.child.ts, loaded through ts-node from `src` as `dist` loads
  * the compiled file) under the real launcher: isolation (a heap-limit exit, a native spike against the kernel data cap, the
- * deadline's SIGKILL, another abnormal exit), IPC disconnect, the boot canary, the op table and its gates. The deaths are produced
+ * deadline's SIGKILL, another abnormal exit), IPC disconnect, its environment (an allowlist: no engine secret reaches
+ * it), the boot canary, the op table and its gates. The deaths are produced
  * by test-only ops, registered only under NODE_ENV=test AND CCC_CONVERTER_TEST_OPS=1 (pinned below). Linux-only
  * cases (the data cap is a Linux mechanism; macOS cannot lower RLIMIT_DATA) are skipped elsewhere, saying why.
  * Gated (src/editor-compat).
@@ -23,7 +24,8 @@ import {
 } from './content-parse.service';
 import { classifyThrown, type ParseRequest } from './content-parse.worker';
 import { CONVERTER_DATA_CAP_ENV, CONVERTER_TEST_OPS_ENV } from './converter-protocol';
-import { CONVERTER_SHELL, classifyChildExit, converterArgv, converterEnv } from './converter-process';
+import { CONVERTER_ENV_ALLOWLIST, CONVERTER_SHELL, classifyChildExit, converterArgv, converterEnv } from './converter-process';
+import { readFileSync } from 'node:fs';
 
 const LINUX = process.platform === 'linux';
 const onLinux = LINUX ? it : it.skip;
@@ -166,6 +168,42 @@ describe('wiki-v2 issue 1032 the real child: lifecycle and canary', () => {
     await expect(exited).resolves.toBe(0);
   });
 
+  onLinux('a secret in the engine\'s environment never reaches the real child (its /proc environ)', async () => {
+    const planted = { APP_SECRET: 'planted-app-secret-1032', DATABASE_URL: 'postgres://planted', CCC_PLANTED_UNKNOWN: 'x' };
+    Object.assign(process.env, planted);
+    let proc: ReturnType<typeof spawnContentParseChild> | undefined;
+    try {
+      proc = spawnContentParseChild({ memoryMb: 384, dataCapMb: CONTENT_PARSE_LIMITS.dataCapMb });
+      await new Promise<void>((resolve, reject) => {
+        proc?.once('message', () => resolve());
+        proc?.once('exit', () => reject(new Error('exited before ready')));
+      });
+      // Node's own: after `exec`, the environment node was started with (bash adds its PWD/SHLVL/_ bookkeeping).
+      const environ = readFileSync(`/proc/${proc.pid}/environ`, 'utf8').split('\0').filter(Boolean);
+      const names = environ.map((kv) => kv.slice(0, kv.indexOf('=')));
+      for (const [name, value] of Object.entries(planted)) {
+        expect(names).not.toContain(name);
+        expect(environ.join('\n')).not.toContain(value);
+      }
+      const expected = new Set([
+        ...CONVERTER_ENV_ALLOWLIST,
+        CONVERTER_DATA_CAP_ENV,
+        'TS_NODE_PROJECT', // the launch's own (running from sources)
+        'NODE_CHANNEL_FD', // the IPC channel's, added by Node at spawn
+        'NODE_CHANNEL_SERIALIZATION_MODE',
+        'PWD', // bash's own
+        'OLDPWD',
+        'SHLVL',
+        '_',
+      ]);
+      expect(names.filter((n) => !expected.has(n))).toEqual([]);
+      expect(names).toContain(CONVERTER_DATA_CAP_ENV); // anti-vacuity: it is the child's environment being read
+    } finally {
+      for (const name of Object.keys(planted)) delete process.env[name];
+      proc?.kill('SIGKILL');
+    }
+  });
+
   onLinux('a child whose data cap is not the configured one fails its canary: imports 503, edits served', async () => {
     // The launcher sets one cap; the child is told to expect another, as if `ulimit -d` had not taken effect.
     const wrongCap: SpawnConverter = (opts) =>
@@ -227,11 +265,44 @@ describe('wiki-v2 issue 1032 the launcher and the death classifier', () => {
 
   it('hands the child its cap, and strips the test-op flag outside NODE_ENV=test', () => {
     const launch = { entry: '/e', memoryMb: 1, dataCapMb: 2 };
-    expect(converterEnv(launch, { NODE_ENV: 'production', [CONVERTER_TEST_OPS_ENV]: '1' })).toEqual({
+    const flag = { [CONVERTER_TEST_OPS_ENV]: '1' };
+    expect(converterEnv({ ...launch, env: flag }, { NODE_ENV: 'production' })).toEqual({
       NODE_ENV: 'production',
       [CONVERTER_DATA_CAP_ENV]: String(2 * 1024 * 1024),
     });
-    expect(converterEnv(launch, { NODE_ENV: 'test', [CONVERTER_TEST_OPS_ENV]: '1' })[CONVERTER_TEST_OPS_ENV]).toBe('1');
+    expect(converterEnv({ ...launch, env: flag }, { NODE_ENV: 'test' })[CONVERTER_TEST_OPS_ENV]).toBe('1');
+    // The engine's own copy of the flag is never passed on: only a launch names it.
+    expect(converterEnv(launch, { NODE_ENV: 'test', ...flag })[CONVERTER_TEST_OPS_ENV]).toBeUndefined();
+  });
+
+  it('the environment is a closed allowlist: no engine secret, no unknown variable, no NODE_OPTIONS or BASH_ENV', () => {
+    const engine: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin:/bin',
+      NODE_ENV: 'production',
+      TZ: 'UTC',
+      LANG: 'C.UTF-8',
+      APP_SECRET: 'planted-app-secret',
+      DATABASE_URL: 'postgres://u:planted@db/x',
+      REDIS_URL: 'redis://:planted@redis',
+      AWS_SECRET_ACCESS_KEY: 'planted',
+      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: '/v2/credentials/planted',
+      SES_SMTP_PASSWORD: 'planted',
+      NODE_OPTIONS: '--require /planted.js',
+      BASH_ENV: '/planted.sh',
+      'BASH_FUNC_x%%': '() { :; }',
+      SOME_FUTURE_VARIABLE: 'x',
+    };
+    const env = converterEnv({ entry: '/e', memoryMb: 1, dataCapMb: 2, env: { TS_NODE_PROJECT: '/p/tsconfig.json' } }, engine);
+    expect(env).toEqual({
+      PATH: '/usr/bin:/bin',
+      NODE_ENV: 'production',
+      TZ: 'UTC',
+      LANG: 'C.UTF-8',
+      [CONVERTER_DATA_CAP_ENV]: String(2 * 1024 * 1024),
+      TS_NODE_PROJECT: '/p/tsconfig.json',
+    });
+    // The list itself: a reviewed, closed set (a new entry is a deliberate change here).
+    expect([...CONVERTER_ENV_ALLOWLIST].sort()).toEqual(['LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'NODE_ENV', 'PATH', 'TZ']);
   });
 
   it.each([
