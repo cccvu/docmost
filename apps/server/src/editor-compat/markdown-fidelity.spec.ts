@@ -269,6 +269,50 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     const page = doc(para(text('==x== ~y~', [{ type: 'code' }])));
     expect(jsonToMarkdown(page)).toBe('`==x== ~y~`');
   });
+
+  // marked's GFM autolink takes a bare URL before strikethrough or the highlight reader, and never unescapes it: an
+  // escape inside one would land in the link text and the href (`/~smith` → `/%5C~smith`).
+  it.each<[string, string, string]>([
+    ['a ~ path', 'see https://people.example.edu/~smith/x now', 'https://people.example.edu/~smith/x'],
+    ['www. with several ~', 'www.example.com/~a/~b/ and', 'http://www.example.com/~a/~b/'],
+    ['a base64 == and a /== in the query', 'q https://x.com/?t=abc==&y=/==z ok', 'https://x.com/?t=abc==&y=/==z'],
+    ['a trailing ~ that the autolink trims', 'home https://x.com/~ and', 'https://x.com/'],
+  ])('a bare URL with %s keeps its href and its text over two round trips', (_name, line, href) => {
+    let page = doc(para(text(line)));
+    for (let pass = 0; pass < 2; pass++) {
+      const html = md(jsonToMarkdown(page));
+      expect(html).toContain(`href="${href}"`);
+      expect(html).not.toContain('%5C');
+      page = htmlToJson(html) as Json;
+      expect(plain(page)).toBe(line);
+      expect(marksOf(page).filter((m) => m === 'highlight' || m === 'strike')).toEqual([]);
+    }
+  });
+
+  it('text outside a URL in the same node is still escaped', () => {
+    expect(jsonToMarkdown(doc(para(text('a ~b~ https://x.com/~c ==d== e'))))).toBe('a \\~b\\~ https://x.com/~c \\==d== e');
+  });
+
+  // The toggle title is written inside a raw `<summary>` HTML block, which marked passes through unread: an escape
+  // there would gain a backslash on every round trip.
+  it('a toggle title keeps its ~ and == over two round trips', () => {
+    const title = 'T ~x~ and ==y== ok';
+    let page = doc({
+      type: 'details',
+      content: [
+        { type: 'detailsSummary', content: [text(title)] },
+        { type: 'detailsContent', content: [para(text('body ~z~'))] },
+      ],
+    });
+    for (let pass = 0; pass < 2; pass++) {
+      const markdown = jsonToMarkdown(page);
+      expect(markdown).toContain(`<summary>${title}</summary>`);
+      expect(markdown).toContain('body \\~z\\~');
+      page = htmlToJson(md(markdown)) as Json;
+      expect(plain(findAll(page, 'detailsSummary')[0])).toBe(title);
+      expect(plain(findAll(page, 'detailsContent')[0])).toBe('body ~z~');
+    }
+  });
 });
 
 describe('underline stays lossy on Markdown (ADR 0012 §4, owner decision #145)', () => {
