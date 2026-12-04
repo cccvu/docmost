@@ -235,7 +235,7 @@ const CASES: Case[] = [
     full: true,
     file: () => ({ name: 'dense.md', content: `# Dense\n\n${`${'word '.repeat(16)}\n\n`.repeat(48_000)}` }),
   },
-  // zip-only: attachments, folders, paths (F5, #1033, the Notion folder matching)
+  // zip-only: attachments, folders, paths (F5, wiki-v2 issue 1033, the Notion folder matching)
   {
     name: 'zip: 10k images in one <p> (+1 real image)',
     kind: 'zip',

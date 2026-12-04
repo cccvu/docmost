@@ -20,7 +20,7 @@ import type { ChildMessage, ParseRequest, RlimitCanary } from './content-parse.w
 import { CONVERTER_DATA_CAP_ENV, CONVERTER_TEST_OPS_ENV } from './converter-protocol';
 
 /**
- * V8's stack limit for the child, in KiB: the main thread's own default (984). The worker thread before #1032 had a
+ * V8's stack limit for the child, in KiB: the main thread's own default (984). The worker thread before wiki-v2 issue 1032 had a
  * 1 MiB thread stack for the same reason: nesting that overflows the main thread fails fast (→ 422 `depth`) instead
  * of recursing deeper into parse work that grows with the square of the depth.
  */

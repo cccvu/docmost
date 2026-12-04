@@ -37,7 +37,7 @@ export function exitOf(proc: ChildProcess): Promise<void> {
 }
 
 /**
- * The #1032 limits a pre-#1032 spec runs with: no hot spare (the #716 reload path those specs pin), no exit cooldown
+ * The limits (from wiki-v2 issue 1032) an older spec runs with: no hot spare (the #716 reload path those specs pin), no exit cooldown
  * and no import breaker (they test other mechanisms, and reuse a principal after its op killed the converter).
  */
 export const NO_SPARE_NO_BREAKERS = {

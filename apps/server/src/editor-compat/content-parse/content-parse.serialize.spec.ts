@@ -1,7 +1,7 @@
 /**
  * #716 — export serialization in the conversion worker: the pool's `serialize` op, its lane of one, its class (never
  * small/urgent) and its budget key. Against the scripted fixture child (`__fixtures__/scripted.child.cjs`, wiki-v2
- * #1032), so the order of completions is the converter's own (one job at a time); the real converter's output is pinned in
+ * wiki-v2 issue 1032), so the order of completions is the converter's own (one job at a time); the real converter's output is pinned in
  * content-parse.real-worker.spec.ts. Gated (src/editor-compat).
  */
 import { InternalServerErrorException, Logger } from '@nestjs/common';

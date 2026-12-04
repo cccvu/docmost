@@ -163,7 +163,7 @@ describe('wiki-v2 issue 1032 the hot spare', () => {
     expect([...logs.error, ...logs.warn].join('\n')).not.toContain('SECRET-MARKER');
   });
 
-  it('with no spare (spareChildren 0) a kill is followed by a load, as before #1032', async () => {
+  it('with no spare (spareChildren 0) a kill is followed by a load, as before wiki-v2 issue 1032', async () => {
     const { pool, spawned } = makePool({ spareChildren: 0 });
     await pool.parse('warm', 'html', q('user:W'));
     expect(spawned).toHaveLength(1);

@@ -2,7 +2,7 @@
  * #626: the bounds around untrusted-content conversion, tested against a scripted fixture child (no parsers
  * loaded) so each failure mode is deterministic. The real converter is covered in content-parse.real-worker.spec.ts.
  * wiki-v2 issue 1032: the fixture is a child PROCESS started through the real launcher (content-parse.testkit.ts); these
- * specs run with no hot spare and no exit breakers (`NO_SPARE_NO_BREAKERS`), which pin the pre-#1032 paths; the
+ * specs run with no hot spare and no exit breakers (`NO_SPARE_NO_BREAKERS`), which pin the paths from before wiki-v2 issue 1032; the
  * spare, the cooldown and the import breaker have their own spec (content-parse.child-process.spec.ts).
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).

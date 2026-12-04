@@ -30,7 +30,7 @@
  *     deadline kill, any other exit of the child) while an import-class op was in flight is a strike on its principal.
  *     The `exitStrikes`-th strike within `exitCooldownMs` puts that principal's IMPORT work in a cooldown: refused 429
  *     `conversion_budget_exhausted` + Retry-After for `exitCooldownMs`. The strikes before that answer exactly what a
- *     conversion answered before #1032 (422 / 503). A batch (zip import) whose op caused one is refused at once on its
+ *     conversion answered before wiki-v2 issue 1032 (422 / 503). A batch (zip import) whose op caused one is refused at once on its
  *     next conversion, so the import stops at that page. Edits are never struck or cooled down: an edit-class exit is
  *     bounded by the budget (its time and the reload are charged), and editing is never refused for a past exit. Two
  *     endings are not the input's doing and are never attributed (503, no strike, no breaker): a SIGKILL the engine did
@@ -1051,7 +1051,7 @@ export class ContentParsePool {
 
   /**
    * Drop a child a job killed or lost, and put its replacement in place now: a loaded hot spare at once (wiki-v2
-   * #1032: returns null, no reload), else a child loading — the promise settles once it is ready or has failed to
+   * wiki-v2 issue 1032: returns null, no reload), else a child loading — the promise settles once it is ready or has failed to
    * start, bounded by `startupMs` (never rejects), so the next caller does not pay the load (~0.5–3.5 s) after its wait.
    */
   private replace(child: ConverterChild): Promise<void> | null {
