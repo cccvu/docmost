@@ -53,12 +53,8 @@ export function PublicContentList() {
                 padding="lg"
                 radius="md"
               >
+                {/* wiki-v2 #405: a stored page emoji is data only; cards show no page icon. */}
                 <Group gap="xs" wrap="nowrap" align="flex-start">
-                  {p.icon && (
-                    <Text component="span" aria-hidden>
-                      {p.icon}
-                    </Text>
-                  )}
                   <Text fw={600} lineClamp={2}>
                     {p.title || t("Untitled")}
                   </Text>

@@ -3,7 +3,7 @@ import { Loader, Popover } from "@mantine/core";
 import {
   IconChevronDown,
   IconCornerDownLeft,
-  IconFile,
+  IconFileDescription,
   IconInfoCircle,
 } from "@tabler/icons-react";
 import { Link } from "react-router-dom";
@@ -154,7 +154,7 @@ export default function SyncBlockReferencesDropdown({
                     >
                       {/* CCC (issue: UI polish): single default page icon — no emoji. */}
                       <span className={classes.rowIcon}>
-                        <IconFile size={16} stroke={1.6} />
+                        <IconFileDescription size={16} stroke={1.6} />
                       </span>
                       <span className={classes.rowTitle} title={title}>
                         {title}
