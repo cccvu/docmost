@@ -17,7 +17,7 @@ overrides:
   nanoid@^3: 3.3.8
   socket.io-parser: 4.2.7
   engine.io: 6.6.13
-  '@fastify/busboy': 3.2.2
+  '@fastify/busboy': 3.2.7
   serialize-javascript: 7.0.3
   lodash-es: 4.18.1
   lodash: 4.18.1
@@ -558,8 +558,8 @@ importers:
         specifier: ^11.0.2
         version: 11.0.2
       '@fastify/multipart':
-        specifier: ^10.1.1
-        version: 10.1.1
+        specifier: ^10.1.9
+        version: 10.1.9
       '@fastify/static':
         specifier: ^10.1.12
         version: 10.1.12
@@ -2381,8 +2381,8 @@ packages:
   '@fastify/ajv-compiler@4.0.5':
     resolution: {integrity: sha512-KoWKW+MhvfTRWL4qrhUwAAZoaChluo0m0vbiJlGMt2GXvL4LVPQEjt8kSpHI3IBq5Rez8fg+XeH3cneztq+C7A==}
 
-  '@fastify/busboy@3.2.2':
-    resolution: {integrity: sha512-yXSS27qPExaXeuLvMRMXOLtpipzfQYNjG3FkunDWKGfMYjKuhFXko9CVzqxm8jcF+lmtS9Fd89QNdh9XDjnbNg==}
+  '@fastify/busboy@3.2.7':
+    resolution: {integrity: sha512-IVR+ecpSAJX1VOn0VsDccT8dIqgekrpzxgDrZxdZoz+DCYh3OyYyaBS52zsz+qu6ruPeMrFo2fjZoMvp8SLYnQ==}
 
   '@fastify/cookie@11.0.2':
     resolution: {integrity: sha512-GWdwdGlgJxyvNv+QcKiGNevSspMQXncjMZ1J8IvuDQk0jvkzgWWZFNC2En3s+nHndZBGV8IbLwOI/sxCZw/mzA==}
@@ -2411,8 +2411,8 @@ packages:
   '@fastify/middie@9.3.10':
     resolution: {integrity: sha512-+VDtPh5QfVILJGgyEdn1PLDD6KbdtlPajbaOJsouTUFwnuv9LBf+W6Ox3+8sxh9O/4iOs7Llif95eAN95DnEDA==}
 
-  '@fastify/multipart@10.1.1':
-    resolution: {integrity: sha512-jyRHgnFVdchZRKjJRf6kGPEiDp3Bg4MLo4d6/krt8Z4RutLrqL5IYWihx8a4tnv7Tu7JfuHcyC+dU9zPzTxiSg==}
+  '@fastify/multipart@10.1.9':
+    resolution: {integrity: sha512-zAQfAo9m9e6uENaPsYuNgcNptxn9DgQnASZXgNK9gQwJVP6IdV2rBGPLc6Y8SSAYWoWoCFhya5OajO8QD5fKOQ==}
 
   '@fastify/proxy-addr@5.0.0':
     resolution: {integrity: sha512-37qVVA1qZ5sgH7KpHkkC4z9SK6StIsIcOmpjvMPXNb3vx2GQxhZocogVYbr2PbbeLCQxYIPDok307xEvRZOzGA==}
@@ -12280,7 +12280,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.18.0)
       fast-uri: 3.1.9
 
-  '@fastify/busboy@3.2.2': {}
+  '@fastify/busboy@3.2.7': {}
 
   '@fastify/cookie@11.0.2':
     dependencies:
@@ -12319,9 +12319,9 @@ snapshots:
       path-to-regexp: 9.0.0
       reusify: 1.1.0
 
-  '@fastify/multipart@10.1.1':
+  '@fastify/multipart@10.1.9':
     dependencies:
-      '@fastify/busboy': 3.2.2
+      '@fastify/busboy': 3.2.7
       '@fastify/deepmerge': 3.1.0
       '@fastify/error': 4.0.0
       fastify-plugin: 6.0.0
