@@ -141,4 +141,30 @@ describe("CodeHighlightLoader (#407)", { timeout: 30_000 }, () => {
     expect(result.current).toContain("mermaid");
     expect(result.current).toEqual([...result.current].sort());
   });
+
+  // #715: a block's own language stays selectable before the load, after a failed load, and when it is
+  // never registered (e.g. authored over the API), so the picker shows it instead of "auto".
+  it("useCodeLanguages(current) keeps the block's language in the list until it is registered", async () => {
+    const { store, useCodeLanguages } = await load();
+    const { result, rerender } = renderHook(
+      ({ current }: { current: string | null }) => useCodeLanguages(current),
+      { initialProps: { current: "python" as string | null } },
+    );
+    expect(result.current).toEqual(["python"]);
+    const before = result.current;
+    rerender({ current: "python" });
+    expect(result.current).toBe(before);
+
+    gate.release();
+    await act(() => store.loadCodeGrammars());
+    expect(result.current.filter((l) => l === "python")).toEqual(["python"]);
+    expect(result.current).toBe(store.getCodeLanguages());
+
+    rerender({ current: "not-a-registered-language" });
+    expect(result.current[0]).toBe("not-a-registered-language");
+    expect(result.current.slice(1)).toEqual(store.getCodeLanguages());
+
+    rerender({ current: null });
+    expect(result.current).toBe(store.getCodeLanguages());
+  });
 });

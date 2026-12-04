@@ -294,6 +294,27 @@ d('RemoteRestoreService on real Postgres (#556)', () => {
       expect(await state(uuid(1), uuid(2))).toEqual({ [uuid(1)]: 'trashed under root', [uuid(2)]: 'live under root' });
     });
 
+    it('a page whose parent is live in ANOTHER space now → 409 cross_space_parent; NOTHING changes (#870)', async () => {
+      // P (1) → C (2). C is trashed; then P moves to S2, which moves only live pages, so C stays in S1 under P. Before
+      // #870 the restore brought C back live in S1 under a parent in S2: in no sidebar at all.
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1), [LATER, USER]);
+      // Control: the same shape with the parent still in this space restores under it.
+      await page(uuid(3), null);
+      await page(uuid(4), uuid(3), [LATER, USER]);
+      await pg`update pages set space_id = ${S2} where id = ${uuid(1)}`; // the move-to-space of P (its live rows)
+      await project();
+      const outboxBefore = await outboxCount();
+      expect(await outcome(restore.restore(ACTOR, uuid(2), WS))).toBe('409:cross_space_parent');
+      expect(await state(uuid(1), uuid(2))).toEqual({ [uuid(1)]: 'live under root', [uuid(2)]: `trashed under ${uuid(1)}` });
+      expect(audits).toEqual([]);
+      expect(restoredEvents()).toEqual([]);
+      expect(await outboxCount()).toBe(outboxBefore);
+
+      expect(await outcome(restore.restore(ACTOR, uuid(4), WS))).toBe('applied');
+      expect(await state(uuid(4))).toEqual({ [uuid(4)]: `live under ${uuid(3)}` });
+    });
+
     it('the batch is the EXACT stamp: same time with another actor, or another time, is not in it; a null actor matches a null actor', async () => {
       await page(uuid(1), null, [LATER, USER]);
       await page(uuid(2), uuid(1), [LATER, OTHER]); // same millisecond, another actor

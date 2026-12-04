@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
+import { MantineProvider, Notification, type NotificationProps } from "@mantine/core";
 import type { ReactNode } from "react";
 
 const show = vi.fn();
@@ -67,6 +67,27 @@ describe("showNewVersionNotification", () => {
     expect(screen.getByText("A new version is available")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("showNewVersionNotification close button (#756)", () => {
+  it("names the close button", () => {
+    showNewVersionNotification(vi.fn());
+    const opts = show.mock.calls[0][0] as {
+      withCloseButton: boolean;
+      closeButtonProps?: NotificationProps["closeButtonProps"];
+    };
+    render(
+      <MantineProvider>
+        <Notification
+          withCloseButton={opts.withCloseButton}
+          closeButtonProps={opts.closeButtonProps}
+        >
+          x
+        </Notification>
+      </MantineProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
   });
 });
 

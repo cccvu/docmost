@@ -45,6 +45,17 @@ type PageUser = {
   avatarUrl: string;
 };
 
+// CCC (wiki-v2 #474): everything the byline shows, passed through FullEditor as ONE prop. Add a byline field here,
+// never as another FullEditor prop. The timestamps arrive as ISO strings from the API (IPage types them Date).
+export type PageBylineData = {
+  creator?: PageUser;
+  contributors?: IContributor[];
+  // CCC: the byline surfaces the last editor + when, falling back to the creator.
+  lastUpdatedBy?: PageUser;
+  createdAt?: Date | string;
+  updatedAt?: Date | string;
+};
+
 // Module-level flag: survives component unmount/remount on page navigation,
 // reset only on full page reload (i.e. a new app session).
 let defaultEditModeApplied = false;
@@ -56,11 +67,7 @@ export interface FullEditorProps {
   content: string;
   spaceSlug: string;
   editable: boolean;
-  creator?: PageUser;
-  contributors?: IContributor[];
-  // CCC: the byline surfaces the last editor + when, falling back to the creator.
-  lastUpdatedBy?: PageUser;
-  updatedAt?: Date;
+  byline?: PageBylineData;
   canComment?: boolean;
 }
 
@@ -71,10 +78,7 @@ export function FullEditor({
   content,
   spaceSlug,
   editable,
-  creator,
-  contributors,
-  lastUpdatedBy,
-  updatedAt,
+  byline,
   canComment,
 }: FullEditorProps) {
   const [user] = useAtom(userAtom);
@@ -122,13 +126,7 @@ export function FullEditor({
         spaceSlug={spaceSlug}
         editable={editable}
       />
-      <PageByline
-        creator={creator}
-        contributors={contributors}
-        lastUpdatedBy={lastUpdatedBy}
-        updatedAt={updatedAt}
-        readOnly={!editable}
-      />
+      <PageByline {...byline} readOnly={!editable} />
       <MemoizedPageEditor
         pageId={pageId}
         editable={editable}
@@ -140,19 +138,28 @@ export function FullEditor({
   );
 }
 
-type PageBylineProps = {
-  creator?: PageUser;
-  contributors?: IContributor[];
-  lastUpdatedBy?: PageUser;
-  updatedAt?: Date;
+type PageBylineProps = PageBylineData & {
   readOnly?: boolean;
 };
+
+// CCC (wiki-v2 #474): never updated since it was created. Every create path stamps the creator as last updater and
+// leaves updated_at == created_at (both from the insert); any later write moves updated_at. Compared as instants, so
+// a Date and its ISO string match.
+function isNeverUpdated(
+  createdAt: Date | string | undefined,
+  updatedAt: Date | string | undefined,
+): boolean {
+  if (!createdAt || !updatedAt) return false;
+  const created = new Date(createdAt).getTime();
+  return Number.isFinite(created) && created === new Date(updatedAt).getTime();
+}
 
 // Exported for the fork-owned byline test (features/editor-ux/page-byline.test.tsx).
 export function PageByline({
   creator,
   contributors,
   lastUpdatedBy,
+  createdAt,
   updatedAt,
   readOnly,
 }: PageBylineProps) {
@@ -166,10 +173,16 @@ export function PageByline({
   // One source for BOTH the visible byline and the trigger's accessible name,
   // so the accessible name always carries the timestamp too (WCAG 2.5.3
   // Label-in-Name: the accessible name must contain the visible text).
+  // wiki-v2 #474: a never-updated page reads "Created by", not an update that never happened.
+  const who = editor
+    ? isNeverUpdated(createdAt, updatedAt)
+      ? t("Created by {{name}}", { name: editor.name })
+      : t("Updated by {{name}}", { name: editor.name })
+    : "";
   const bylineLabel = editor
     ? updatedAtLabel
-      ? `${t("Updated by {{name}}", { name: editor.name })} · ${updatedAtLabel}`
-      : t("Updated by {{name}}", { name: editor.name })
+      ? `${who} · ${updatedAtLabel}`
+      : who
     : "";
 
   // The popover already names the creator (Owner) and the last editor (header

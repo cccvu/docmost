@@ -39,16 +39,132 @@ function opensAfter(prev: string | undefined): boolean {
   return prev === undefined || !WORD_OR_EQ_RE.test(prev);
 }
 
+/** The number of backslashes right before `text[index]`: odd means that character is escaped. */
+function backslashesBefore(text: string, index: number): number {
+  let n = 0;
+  while (index - n - 1 >= 0 && text[index - n - 1] === "\\") n++;
+  return n;
+}
+
+/**
+ * The writer half of this rule (#756): escapes every `==` in a run of literal text that could open a highlight, so a
+ * Markdown read-then-write never turns literal `==x==` into a highlight. Turndown calls it on each text node's
+ * already-escaped value (see literal-escape.ts). A run of two or more `=` is escaped where `opensAfter` would let it
+ * open, whatever follows it: the closer may sit in a later text node (`a ==**b**x== c`), and the end of this node is
+ * not the end of the line. A run already escaped (an odd number of backslashes before it, as Turndown writes a
+ * line-start `=`) is left alone, so nothing gains a second backslash. Linear: one pass.
+ */
+export function escapeHighlightOpeners(text: string): string {
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < text.length; ) {
+    if (text[i] !== "=") {
+      i++;
+      continue;
+    }
+    let end = i;
+    while (text[end] === "=") end++;
+    if (end - i >= 2 && backslashesBefore(text, i) % 2 === 0 && opensAfter(i === 0 ? undefined : text[i - 1])) {
+      out += text.slice(from, i) + "\\";
+      from = i;
+    }
+    i = end;
+  }
+  return out === "" ? text : out + text.slice(from);
+}
+
 /** Whether `src` (starting at `==`) opens a highlight: something other than a space or `=` follows. */
 function opensHere(src: string): boolean {
   return src.startsWith("==") && src.length > 2 && !SPACE_RE.test(src[2]) && src[2] !== "=";
 }
 
 /**
+ * Every backtick run of one inline run's source, found by ONE forward scan shared by every `closingIndex` call on that
+ * run (#756). A code span's closer is the next run of exactly the same length; searching for it with `indexOf` scanned
+ * to the end of the text for every unmatched run, once per opener, so runs of distinct lengths cost O(L^1.5). Here the
+ * scan only moves forward (`frontier`), each run is recorded once by length, and a lookup is a binary search.
+ *
+ * Positions are kept as distances from the END of the text, so they stay valid for every later call: marked hands the
+ * tokenizer suffixes of the same string (see `lastSrc`). A call with a longer text than the first one starts a new
+ * index (`runsFor`). Whatever the input, `next` returns an index at or after `from` and inside `src`, so the caller
+ * always makes progress.
+ */
+export class BacktickRuns {
+  /** Run starts by run length, as distances from the end, in scan order (so decreasing). */
+  private readonly starts = new Map<number, number[]>();
+  /** Distance from the end of the first character not scanned yet (0: all of it). */
+  private frontier: number;
+
+  constructor(readonly length: number) {
+    this.frontier = length;
+  }
+
+  /** The index in `src` of the first run of exactly `n` backticks starting at or after `from`, or -1. */
+  next(src: string, from: number, n: number): number {
+    const want = src.length - from;
+    const list = this.starts.get(n);
+    if (list && list.length > 0) {
+      // the first recorded start at or after `from` (distance <= want)
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid] <= want) hi = mid;
+        else lo = mid + 1;
+      }
+      if (lo < list.length) return src.length - list[lo];
+    }
+    while (this.frontier > 0) {
+      const before = this.frontier;
+      this.scanRun(src);
+      const recorded = this.starts.get(n);
+      const last = recorded?.[recorded.length - 1];
+      if (last !== undefined && last <= want && last <= before) return src.length - last;
+    }
+    return -1;
+  }
+
+  /**
+   * Moves the frontier past the next backtick run (or to the end), recording that run. Returns the number of
+   * characters it scanned, which over the life of the index adds up to at most the text's length.
+   */
+  scanRun(src: string): number {
+    let j = src.length - this.frontier;
+    if (j < 0) j = 0; // `src` starts after the frontier: nothing before it is ever asked for
+    const begin = j;
+    while (j < src.length && src[j] !== "`") j++;
+    if (j === src.length) {
+      this.frontier = 0;
+      return j - begin;
+    }
+    let end = j;
+    while (src[end] === "`") end++;
+    const n = end - j;
+    let list = this.starts.get(n);
+    if (!list) this.starts.set(n, (list = []));
+    list.push(src.length - j);
+    this.frontier = src.length - end;
+    return end - begin;
+  }
+}
+
+/** The shared backtick index for this inline run (marked's token array for it); see `BacktickRuns`. */
+const backtickRuns = new WeakMap<Token[], BacktickRuns>();
+
+function runsFor(tokens: Token[], src: string): BacktickRuns {
+  let runs = backtickRuns.get(tokens);
+  if (!runs || src.length > runs.length) {
+    runs = new BacktickRuns(src.length);
+    backtickRuns.set(tokens, runs);
+  }
+  return runs;
+}
+
+/**
  * Index of the closing `==` for `src` (which opens at 0), or -1. Skips escapes and code spans, and gives up at the next
  * `==` that could open a highlight (which the tokenizer then tries on its own), so each character is scanned once.
  */
-function closingIndex(src: string): number {
+function closingIndex(src: string, runs: BacktickRuns): number {
   let i = 2;
   while (i < src.length) {
     const ch = src[i];
@@ -59,14 +175,8 @@ function closingIndex(src: string): number {
     if (ch === "`") {
       let n = 1;
       while (src[i + n] === "`") n++;
-      const run = "`".repeat(n);
-      let close = src.indexOf(run, i + n);
       // a closing run must be exactly n backticks long
-      while (close !== -1 && src[close + n] === "`") {
-        let end = close;
-        while (src[end] === "`") end++;
-        close = src.indexOf(run, end);
-      }
+      const close = runs.next(src, i + n, n);
       i = close === -1 ? i + n : close + n;
       continue;
     }
@@ -118,7 +228,7 @@ export const highlightExtension = {
     lastSrc.set(tokens, src);
     if (!opensHere(src)) return undefined;
     if (!opensAfter(charBefore(src, earlier, tokens))) return undefined;
-    const close = closingIndex(src);
+    const close = closingIndex(src, runsFor(tokens, src));
     if (close === -1) return undefined;
     const text = src.slice(2, close);
     return {

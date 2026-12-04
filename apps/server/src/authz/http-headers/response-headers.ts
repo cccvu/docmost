@@ -1,9 +1,10 @@
 /**
- * CCC response-header policy — NOT upstream Docmost code (issue #319, #62).
+ * CCC response-header policy — NOT upstream Docmost code (issue #319, #62, #37, #715).
  *
  * The header table, kept separate from the module that installs it so a test can assert the POLICY without
  * booting Fastify, and so adding a header is a one-line data change rather than a wiring change.
  */
+import { DOCUMENT_CACHE_CONTROL } from './client-static';
 
 /**
  * `Referrer-Policy` — why this value and not a stricter one.
@@ -27,7 +28,52 @@
  * This is defense in depth, not the sign-in fix. Modern browsers already default to this value; the header
  * makes it explicit for clients that do not, and states the intent for the next reader. The magic-link token
  * is out of the URL entirely (#319) — a fragment is never sent in `Referer` at all.
+ *
+ * `Content-Security-Policy` — a baseline of two directives, not a full allowlist (wiki-v2 #37).
+ *
+ * `object-src 'none'` refuses plugin content (`<object>`/`<embed>`) and `base-uri 'none'` refuses an
+ * injected `<base>` that would re-point every relative URL the page loads. Neither reaches a surface this
+ * engine serves: the SPA, its editor packages, the Excalidraw and draw.io integrations and `index.html`
+ * hold no `<object>`, `<embed>` or `<base>`. So the header ships enforcing, with no report-only phase.
+ *
+ * Set only when absent, like every row here, and that is load-bearing: the attachment route sends its own
+ * CSP with `object-src 'self'`, because a browser's built-in PDF viewer renders an inline file as a plugin.
+ * The same rule means that if `IFRAME` embedding is ever enabled with allowed origins, `main.ts`'s
+ * frame-ancestors CSP is set first and this baseline is dropped on those responses (unused today).
+ *
+ * A full allowlist (`default-src`, `script-src`, `style-src`, `frame-src`, `font-src`, ...) is declined for
+ * now, for these reasons:
+ * - Scripts: upstream's `static.module.ts` injects an inline `<script>window.CONFIG=…</script>` into
+ *   `index.html` at boot, so `script-src` would need a per-boot hash computed from a fork-owned hook (or
+ *   `'unsafe-inline'`, which defeats it), kept in step with the share document's meta-tag rewrite.
+ * - Styles: Mantine writes inline `style` attributes and `<style>` tags, so `style-src` needs
+ *   `'unsafe-inline'`.
+ * - Frames and fonts: the generic iframe embed accepts any URL (so `frame-src` would be `https:` anyway),
+ *   draw.io loads `embed.diagrams.net`, and Excalidraw loads its fonts from its CDN by default.
+ * The capped value would not justify the breakage risk across embeds, draw.io and Excalidraw.
  */
 export const RESPONSE_SECURITY_HEADERS: ReadonlyArray<
   readonly [string, string]
-> = [['Referrer-Policy', 'strict-origin-when-cross-origin']] as const;
+> = [
+  ['Referrer-Policy', 'strict-origin-when-cross-origin'],
+  ['Content-Security-Policy', "object-src 'none'; base-uri 'none'"],
+] as const;
+
+/**
+ * The document cache policy for an HTML response that set none of its own (wiki-v2 #715). Every SPA document
+ * is `no-store` (#409, `client-static.ts`): the static `/` and `/index.html` and upstream's `*` fallback set it
+ * themselves, but the public share document (`ShareSeoController`, upstream) sends `text/html` with no
+ * `Cache-Control`, which left it bfcache-eligible after an unpublish or expiry. Pure so a test can assert the
+ * rule without HTTP; returns the value to set, or `undefined` to leave the response alone. A route that sets
+ * its own `Cache-Control` keeps it.
+ */
+export function documentCacheControlFor(
+  contentType: unknown,
+  existingCacheControl: unknown,
+): string | undefined {
+  if (existingCacheControl) return undefined;
+  const type = Array.isArray(contentType) ? contentType[0] : contentType;
+  if (typeof type !== 'string' || !/^\s*text\/html\b/i.test(type))
+    return undefined;
+  return DOCUMENT_CACHE_CONTROL;
+}

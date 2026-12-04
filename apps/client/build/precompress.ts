@@ -4,9 +4,10 @@
 //
 //  1. `generateBundle` — measure the INITIAL SET (the entry chunk + the transitive closure of its
 //     STATIC imports + the CSS those chunks reference) and print a `file | raw | gzip | br | initial?`
-//     table for every JS/CSS output. Then enforce two invariants: (a) no `mustStayLazy` package may
+//     table for every JS/CSS output. Then enforce three invariants: (a) no `mustStayLazy` package may
 //     land in an initial chunk (a lazy feature that leaks into the eager graph silently re-inflates the
-//     first paint), and (b) the initial JS / CSS brotli totals stay under `budget`. In strict mode
+//     first paint), (b) the initial JS / CSS brotli totals stay under `budget`, and (c) no emitted CSS
+//     carries a base64-inlined woff/woff2 font (vite.config's `assetsInlineLimit` rule). In strict mode
 //     (`strict: true` or `BUNDLE_BUDGET_STRICT=1`) a violation FAILS the build; otherwise it warns.
 //
 //  2. `closeBundle` — after Vite has written `dist`, write `<file>.br` + `<file>.gz` siblings for every
@@ -261,6 +262,31 @@ export function findLazyViolations(
   return violations;
 }
 
+/** A webfont base64-inlined into CSS: `data:font/woff2;…`, `data:font/woff;…` or the legacy `application/font-woff`. */
+const INLINED_FONT =
+  /data:(?:font\/woff2?|application\/(?:x-)?font-woff2?)[;,]/i;
+
+/**
+ * Report every emitted CSS asset, initial or lazy, that carries a base64-inlined woff/woff2 font. vite.config's
+ * `assetsInlineLimit` keeps fonts as files (fetched on demand, cached `immutable`); this fails the build if that
+ * rule is dropped or bypassed. KaTeX's Size3 woff2 (about 3.6 KB) is under Vite's 4 KiB default today.
+ */
+export function findInlinedFonts(bundle: BundleLike): string[] {
+  const found: string[] = [];
+  for (const [fileName, out] of Object.entries(bundle)) {
+    if (out.type !== "asset" || extname(fileName).toLowerCase() !== ".css")
+      continue;
+    const css = toBuffer(out.source).toString("utf8");
+    const match = INLINED_FONT.exec(css);
+    if (match) {
+      found.push(
+        `${fileName}: a webfont is inlined as a data: URI (${match[0].slice(0, -1)}); keep woff/woff2 out of assetsInlineLimit`,
+      );
+    }
+  }
+  return found;
+}
+
 export interface BundleBudget {
   /** Brotli bytes allowed for the initial JS set (entry + static-import closure). */
   initialJsBrotli: number;
@@ -312,6 +338,7 @@ export interface BundleReport {
   };
   lazyViolations: string[];
   budgetViolations: string[];
+  inlinedFonts: string[];
   budget?: BundleBudget;
   strict: boolean;
 }
@@ -457,6 +484,7 @@ export function precompressAndBudget(opts: PrecompressOptions = {}): Plugin {
               opts.budget,
             )
           : [],
+        inlinedFonts: findInlinedFonts(like),
         budget: opts.budget,
         strict,
       };
@@ -493,7 +521,11 @@ export function precompressAndBudget(opts: PrecompressOptions = {}): Plugin {
         }
       }
 
-      const problems = [...report.lazyViolations, ...report.budgetViolations];
+      const problems = [
+        ...report.lazyViolations,
+        ...report.budgetViolations,
+        ...report.inlinedFonts,
+      ];
       if (problems.length) {
         const message = `[ccc:precompress] ${problems.length} bundle invariant violation(s):\n  - ${problems.join("\n  - ")}`;
         if (strict) {

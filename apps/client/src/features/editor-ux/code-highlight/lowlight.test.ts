@@ -140,6 +140,41 @@ describe("prefetchCodeGrammarsWhenIdle (#407)", () => {
     expect(store.lowlight.listLanguages().sort()).toEqual(["bash", "python"]);
   });
 
+  // #715: the data-saver preference skips the speculative fetch; the editor-mount trigger still loads on demand.
+  it("skips the idle prefetch when the browser asks to save data", async () => {
+    const ric = vi.fn<Ric>(() => 1);
+    window.requestIdleCallback = ric;
+    vi.useFakeTimers();
+    Object.defineProperty(navigator, "connection", {
+      value: { saveData: true },
+      configurable: true,
+    });
+    try {
+      store.prefetchCodeGrammarsWhenIdle();
+      expect(ric).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      await store.loadCodeGrammars();
+      expect(grammars.register).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (navigator as { connection?: unknown }).connection;
+    }
+  });
+
+  it("still prefetches when saveData is off", () => {
+    const ric = vi.fn<Ric>(() => 1);
+    window.requestIdleCallback = ric;
+    Object.defineProperty(navigator, "connection", {
+      value: { saveData: false },
+      configurable: true,
+    });
+    try {
+      store.prefetchCodeGrammarsWhenIdle();
+      expect(ric).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (navigator as { connection?: unknown }).connection;
+    }
+  });
+
   it("swallows a failed load (no unhandled rejection); the next load retries", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const unhandled = vi.fn();

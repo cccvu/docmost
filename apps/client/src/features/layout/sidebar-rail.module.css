@@ -1,0 +1,59 @@
+/* CCC (wiki-v2 #125): the collapsed 52px icon rail, shared by every navbar sidebar (home, settings, the space
+   sidebar). DESKTOP ONLY: the sidebars always render their full markup (labels stay in the DOM for a11y and for the
+   mobile overlay); these rules apply only at sm+ when the navbar carries [data-collapsed]. Each sidebar's own CSS
+   module `composes` these classes onto its local ones (navbar, the nav item, its icon, railHidden), so its TSX is
+   unchanged; rules that only one sidebar needs stay in that sidebar's module. Labels surface as hover tooltips (see
+   each sidebar's TSX).
+
+   Plain CSS only: a file reached through `composes … from` is inlined into each consumer WITHOUT the project's
+   PostCSS plugins, so postcss-preset-mantine's `$mantine-breakpoint-sm` and `rem()` would ship unresolved. The values
+   below are what those compile to (sm = 48em; rem(N px) = calc(N/16 rem * var(--mantine-scale))), and
+   sidebar-rail-css.test.ts pins both the plain-CSS rule and the composition. */
+@media (min-width: 48em) {
+    .navbar[data-collapsed] {
+        padding-left: calc(0.5rem * var(--mantine-scale));
+        padding-right: calc(0.5rem * var(--mantine-scale));
+    }
+
+    /* Center the single icon dead-center regardless of element type or how the browser lays out <button> content.
+       Items render as <a> (Link) or <button> (UnstyledButton); rather than fight the button's content-alignment
+       quirks (flex/grid/text-align all left those off-center), take the icon out of flow and position it absolutely
+       at the item's centre, immune to the container's layout mode. A <button> is shrink-to-fit; without
+       `width: 100%` it collapses to 0 width (its icon + label are out of flow) and pins the icon to the rail's left
+       edge, so both <a> and <button> fill the rail and the centre is the rail's centre. */
+    .navbar[data-collapsed] .item {
+        display: block;
+        position: relative;
+        width: 100%;
+        padding: 0;
+        min-height: calc(2.5rem * var(--mantine-scale));
+    }
+
+    .navbar[data-collapsed] .itemIcon {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        margin: 0;
+        width: calc(1.25rem * var(--mantine-scale));
+        height: calc(1.25rem * var(--mantine-scale));
+    }
+
+    /* Keep the label as the accessible name, but hide it visually (sr-only). */
+    .navbar[data-collapsed] .item span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+    }
+
+    /* Sections that can't reduce to a single icon (each sidebar marks its own). */
+    .navbar[data-collapsed] .railHidden {
+        display: none;
+    }
+}

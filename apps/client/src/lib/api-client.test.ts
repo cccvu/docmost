@@ -36,6 +36,7 @@ vi.mock("@/lib/config.ts", () => ({ isCloud: () => false }));
 
 import { AxiosError } from "axios";
 import api from "@/lib/api-client";
+import platformApi from "@/lib/platform-client";
 import { shouldRetryCollabToken } from "@/features/auth/queries/auth-query";
 
 const RESP_URL = "https://wiki.example/api/pages/info";
@@ -149,6 +150,105 @@ describe("api-client 401 self-heal (#310)", () => {
 
     expect(openDocmostSession).not.toHaveBeenCalled();
     expect(window.location.href).toBe(""); // public experience renders; no /login bounce
+  });
+
+  // A page load fires parallel queries. When the wiki token has expired behind a live platform session, each one
+  // gets a 401; they must wait on ONE re-mint (every mint is a new session row), not start one each. The adapter is
+  // keyed on the request's own retry flag, and the mint stays pending until all three requests reached the
+  // interceptor, so the requests cannot settle one after another.
+  //
+  // A mint is counted where it leaves the browser, at the platform client's `POST /bff/docmost/session`: under
+  // vitest, concurrent dynamic imports of a vi.mock'ed module can resolve to the real module, so the mocked
+  // `openDocmostSession` below also posts there, and the real one does anyway.
+  async function concurrentWave(
+    settle: (mint: {
+      resolve: () => void;
+      reject: (e: unknown) => void;
+    }) => void,
+  ) {
+    const mint = {} as { resolve: () => void; reject: (e: unknown) => void };
+    const pending = new Promise<void>((resolve, reject) => {
+      mint.resolve = resolve;
+      mint.reject = reject;
+    });
+    const counts = { first: 0, retries: 0, mints: 0 };
+    const originalPlatformAdapter = platformApi.defaults.adapter;
+    platformApi.defaults.adapter = (async (config: any) => {
+      expect(config.url).toBe("/bff/docmost/session");
+      counts.mints += 1;
+      await pending;
+      return { data: {}, status: 200, statusText: "OK", headers: {}, config };
+    }) as unknown as typeof platformApi.defaults.adapter;
+    openDocmostSession.mockImplementation(async () => {
+      await platformApi.post("/bff/docmost/session");
+    });
+    setAdapter(async (config) => {
+      if (config._docmostRetry) {
+        counts.retries += 1;
+        return ok(config);
+      }
+      counts.first += 1;
+      return unauthorized(config);
+    });
+
+    try {
+      const wave = Promise.allSettled([
+        api.get("/pages/info"),
+        api.get("/pages/info"),
+        api.get("/pages/info"),
+      ]);
+      await vi.waitFor(() => {
+        expect(counts.first).toBe(3);
+        expect(counts.mints).toBeGreaterThan(0);
+      });
+      // Drain the microtasks so every 401 has run its interceptor up to the mint before it settles.
+      await new Promise((r) => setTimeout(r, 0));
+      settle(mint);
+      return { results: await wave, counts };
+    } finally {
+      platformApi.defaults.adapter = originalPlatformAdapter;
+      openDocmostSession.mockImplementation(async () => {});
+    }
+  }
+
+  it("concurrent 401s share ONE in-flight re-mint, and every request retries once", async () => {
+    const { results, counts } = await concurrentWave((mint) => mint.resolve());
+
+    expect(counts.mints).toBe(1);
+    expect(counts.retries).toBe(3);
+    expect(results).toEqual([
+      { status: "fulfilled", value: { ok: true } },
+      { status: "fulfilled", value: { ok: true } },
+      { status: "fulfilled", value: { ok: true } },
+    ]);
+    expect(window.location.href).toBe("");
+  });
+
+  it("a shared re-mint that fails sends every waiter to the login wall, after one mint", async () => {
+    const { results, counts } = await concurrentWave((mint) =>
+      mint.reject(new Error("re-mint failed")),
+    );
+
+    expect(counts.mints).toBe(1);
+    expect(counts.retries).toBe(0);
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    expect(window.location.href).toContain("/login");
+  });
+
+  it("a 401 on a /share/ page never re-mints and never redirects (resolves undefined)", async () => {
+    // The /share/ early return runs before the re-mint block: an anonymous share reader has no platform session,
+    // so a re-mint would only add a failing POST per 401. The real isPublicRoutePath does not cover /share/.
+    Object.defineProperty(window, "location", {
+      value: { pathname: "/share/abc", href: "" },
+      writable: true,
+      configurable: true,
+    });
+    setAdapter(async (config) => unauthorized(config));
+
+    await expect(api.get("/pages/info")).resolves.toBeUndefined();
+
+    expect(openDocmostSession).not.toHaveBeenCalled();
+    expect(window.location.href).toBe("");
   });
 });
 

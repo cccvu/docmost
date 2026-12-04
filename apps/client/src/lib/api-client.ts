@@ -43,6 +43,8 @@ api.interceptors.response.use(
           // falls through to the login wall if the re-mint also fails (the platform session is truly gone).
           // wiki-v2 #755: the collab-token request takes the same one re-mint (the editor's token refetch then
           // succeeds), but never the login wall (see the break below).
+          // wiki-v2 #430: concurrent 401s share one in-flight re-mint (remintDocmostSession), so a page load's parallel
+          // queries mint one session, not one each; each request still retries once.
           const config = error.config as
             | (InternalAxiosRequestConfig & { _docmostRetry?: boolean })
             | undefined;
@@ -55,10 +57,7 @@ api.interceptors.response.use(
           ) {
             config._docmostRetry = true;
             try {
-              const { openDocmostSession } = await import(
-                "@/features/auth/services/auth-service.ts"
-              );
-              await openDocmostSession();
+              await remintDocmostSession();
               return api(config);
             } catch (e) {
               // re-mint failed → fall through to the login wall below
@@ -120,6 +119,19 @@ api.interceptors.response.use(
     return Promise.reject(error);
   },
 );
+
+// wiki-v2 #430: ONE in-flight re-mint shared by every concurrent 401 (each mint creates a session row). The whole
+// import + mint chain is memoized so the check is synchronous, and it is cleared when it settles, so a later 401 mints
+// again. A failed mint rejects every waiter, and each falls to the login wall on its own.
+let inflightRemint: Promise<void> | null = null;
+function remintDocmostSession(): Promise<void> {
+  inflightRemint ??= import("@/features/auth/services/auth-service.ts")
+    .then(({ openDocmostSession }) => openDocmostSession())
+    .finally(() => {
+      inflightRemint = null;
+    });
+  return inflightRemint;
+}
 
 // wiki-v2 #755: the token query's own retryable set (shouldRetryCollabToken), for an axios error only.
 function isTransientHttpFailure(error: unknown): boolean {

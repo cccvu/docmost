@@ -65,13 +65,15 @@ export default function Trash() {
   } | null>(null);
   const [modalOpened, setModalOpened] = useState(false);
 
-  const handleRestorePage = async (pageId: string) => {
-    await restorePageMutation.mutateAsync(pageId);
+  // CCC (wiki-v2 #870): `.mutate`, not `mutateAsync`: the confirm modals drop onConfirm's promise, and both
+  // mutations toast a refusal in onError, so an awaited rejection was only an unhandled one.
+  const handleRestorePage = (pageId: string) => {
+    restorePageMutation.mutate(pageId);
   };
 
-  const handleDeletePage = async (pageId: string) => {
+  const handleDeletePage = (pageId: string) => {
     armFocusFallback();
-    await deletePageMutation.mutateAsync(pageId);
+    deletePageMutation.mutate(pageId);
   };
 
   const openDeleteModal = (pageId: string, pageTitle: string) => {

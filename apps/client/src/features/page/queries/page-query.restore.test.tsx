@@ -60,7 +60,8 @@ describe("useRestorePageMutation — a refused restore says why (#556)", () => {
   });
 
   it("restore_needs_edit (403) shows its sentence too", async () => {
-    const message = "restoring a page needs edit access to it and to every sub-page trashed with it; nothing was restored";
+    const message =
+      "You need edit access to this page and to every sub-page trashed with it, so nothing was restored. Ask someone who can edit all of them to restore it.";
     await restoreFailingWith(httpError(403, { message, code: "restore_needs_edit" }));
     expect(mocks.show).toHaveBeenCalledWith({ message, color: "red" });
   });
@@ -70,8 +71,17 @@ describe("useRestorePageMutation — a refused restore says why (#556)", () => {
     expect(mocks.show).toHaveBeenCalledWith({ message: "Failed to restore page (HTTP 403)", color: "red" });
   });
 
-  it("a 503 keeps the generic text with its status", async () => {
+  // wiki-v2 #870: a coded 503 is "refused, nothing changed", and says so in the client's words (never the server's).
+  it("a coded 503 keeps the generic text with its status and adds that nothing changed", async () => {
     await restoreFailingWith(httpError(503, { message: "the resource is busy; retry shortly", code: "engine_busy" }));
+    expect(mocks.show).toHaveBeenCalledWith({
+      message: "Failed to restore page (HTTP 503). Nothing changed. Try again in a moment.",
+      color: "red",
+    });
+  });
+
+  it("an uncoded 503 keeps the generic text with its status only", async () => {
+    await restoreFailingWith(httpError(503, { message: "Service Unavailable", statusCode: 503 }));
     expect(mocks.show).toHaveBeenCalledWith({ message: "Failed to restore page (HTTP 503)", color: "red" });
   });
 });

@@ -64,9 +64,18 @@ interface HarnessProps {
   show?: boolean;
   disabled?: Partial<Record<"a" | "b" | "c", boolean>>;
   onExit?: () => void;
+  /** #756: a control added to (D) or removed from (B) the toolbar after mount. */
+  withD?: boolean;
+  withoutB?: boolean;
 }
 
-function Harness({ show = true, disabled = {}, onExit }: HarnessProps) {
+function Harness({
+  show = true,
+  disabled = {},
+  onExit,
+  withD = false,
+  withoutB = false,
+}: HarnessProps) {
   const ref = useRef<HTMLDivElement>(null);
   useRovingToolbar(ref, onExit);
   // Mirrors FixedToolbar: the hook runs on every render, the toolbar element only once ready.
@@ -74,8 +83,9 @@ function Harness({ show = true, disabled = {}, onExit }: HarnessProps) {
   return (
     <div role="toolbar" ref={ref}>
       <button disabled={disabled.a}>A</button>
-      <button disabled={disabled.b}>B</button>
+      {!withoutB && <button disabled={disabled.b}>B</button>}
       <button disabled={disabled.c}>C</button>
+      {withD && <button>D</button>}
     </div>
   );
 }
@@ -243,5 +253,39 @@ describe("useRovingToolbar", () => {
     rerender(<Harness disabled={{ a: true }} />);
     fireEvent.keyDown(document.body, { key: "F10", altKey: true });
     expect(document.activeElement).toBe(button("B"));
+  });
+
+  // #756: the cleanup and the observer's add/remove paths.
+  it("after unmount, Alt+F10 is no longer handled", () => {
+    const { unmount } = render(<Harness />);
+    // Handled while mounted: the shortcut's default is prevented.
+    expect(fireEvent.keyDown(document.body, { key: "F10", altKey: true })).toBe(
+      false,
+    );
+    button("A").blur();
+    unmount();
+    expect(fireEvent.keyDown(document.body, { key: "F10", altKey: true })).toBe(
+      true,
+    );
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("a control added after mount does not become a second tab stop", async () => {
+    const { rerender } = render(<Harness />);
+    expect(tabStops()).toEqual(["A"]);
+
+    rerender(<Harness withD />);
+    await flushObservers();
+    expect(tabStops()).toEqual(["A"]);
+  });
+
+  it("removing the active control moves the tab stop to the first control", async () => {
+    const { rerender } = render(<Harness />);
+    button("B").focus();
+    expect(tabStops()).toEqual(["B"]);
+
+    rerender(<Harness withoutB />);
+    await flushObservers();
+    expect(tabStops()).toEqual(["A"]);
   });
 });

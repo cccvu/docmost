@@ -842,7 +842,7 @@ export function kyselyCompactionStore(db: KyselyDB): CompactionStore {
           // same transaction (heal-image.ts).
           await sql`delete from ccc_page_heal_image where page_id = ${pageId}`.execute(trx);
           // #793: the epoch moves, so no binding sealed against the replaced bytes may be restored
-          await deleteSealInTransaction(trx as unknown as KyselyDB, pageId);
+          await deleteSealInTransaction(trx, pageId);
           if (stillCurrent && !stillCurrent()) throw new StillCurrentRollback();
           const before = rows[0].before === null ? null : Number(rows[0].before);
           return { swapped: true, beforeBytes: before };

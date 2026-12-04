@@ -22,9 +22,7 @@ export default function CodeBlockView(props: NodeViewProps) {
   const { t } = useTranslation();
   const { node, updateAttributes, extension, editor, getPos } = props;
   const { language } = node.attrs;
-  const [languageValue, setLanguageValue] = useState<string | null>(
-    language || null,
-  );
+  const languages = useCodeLanguages(language);
   const [isSelected, setIsSelected] = useState(false);
   // CCC (#407 follow-up): reactive; a ReactNodeView does not re-render on editor.setEditable().
   // useEditorState sees setEditable from @tiptap/react 3.29 (wiki-v2 #968).
@@ -51,7 +49,6 @@ export default function CodeBlockView(props: NodeViewProps) {
   }, [editor, getPos(), node.nodeSize]);
 
   function changeLanguage(language: string) {
-    setLanguageValue(language);
     updateAttributes({
       language: language,
     });
@@ -66,9 +63,10 @@ export default function CodeBlockView(props: NodeViewProps) {
       >
         <Select
           placeholder="auto"
+          aria-label={t("Language")}
           checkIconPosition="right"
-          data={useCodeLanguages()}
-          value={languageValue}
+          data={languages}
+          value={language || null}
           onChange={changeLanguage}
           searchable
           style={{ maxWidth: "130px" }}
@@ -87,6 +85,7 @@ export default function CodeBlockView(props: NodeViewProps) {
                 color={copied ? "teal" : "gray"}
                 variant="subtle"
                 onClick={copy}
+                aria-label={t("Copy")}
               >
                 {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
               </ActionIcon>

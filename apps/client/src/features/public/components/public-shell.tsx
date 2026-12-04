@@ -10,6 +10,7 @@ import { PublicAuthButtons } from "./public-auth-buttons.tsx";
 import {
   SOURCE_CODE_FOOTER_HEIGHT,
   SourceCodeFooter,
+  SourceOfferScope,
 } from "./source-code-link.tsx";
 import { HEADER_HEIGHT } from "@/features/layout/layout-tokens.ts";
 import { AnnouncementBanner } from "@/features/announcements/announcement-banner.tsx";
@@ -31,7 +32,8 @@ export function PublicShell({
   // Rendered as a SIBLING of <AppShell.Main> (outside <main>) so a <footer> here is exposed as a
   // `contentinfo` landmark rather than a generic element nested in main (#29). Optional: with none (the
   // sign-in, verify and request-access pages) the shell renders the AGPL §13 source offer footer (#973). A
-  // footer passed here replaces it, so it must carry the offer itself (the landing's `PublicFooter` does).
+  // footer passed here replaces it, so it must carry the offer itself (the landing's `PublicFooter` does). Any
+  // falsy value (`cond && <X />` with cond false) counts as none passed (wiki-v2 #986).
   footer?: ReactNode;
 }) {
   const { data: workspace } = useWorkspacePublicDataQuery();
@@ -39,7 +41,7 @@ export function PublicShell({
   // wiki-v2 #939: the site announcement strip (the sign-in pages are where a maintenance notice matters most).
   const announcement = useAnnouncement();
   // wiki-v2 #973: no footer passed means the source offer footer renders in its place.
-  const usesDefaultFooter = footer === undefined || footer === null;
+  const usesDefaultFooter = !footer;
 
   return (
     <>
@@ -88,7 +90,8 @@ export function PublicShell({
               : undefined
           }
         >
-          {children}
+          {/* wiki-v2 #986: the offer renders in both footer branches, so a nested Error404 must not add a second. */}
+          <SourceOfferScope>{children}</SourceOfferScope>
         </AppShell.Main>
       </AppShell>
 

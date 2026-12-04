@@ -92,10 +92,12 @@ export default defineConfig(({ mode }) => {
       }),
     ],
     build: {
-      // #409: never base64-inline a webfont (a small unicode-range subset is under Vite's 4 KiB default).
-      // Inlined, it would land in the render-blocking initial CSS for every visitor whether the page uses
-      // that subset or not; as a file it is fetched only on demand and cached `immutable` under /assets/.
-      // `undefined` keeps Vite's default for everything else.
+      // #409: never base64-inline a webfont. KaTeX's Size3 woff2 (about 3.6 KB, in the lazy KaTeX CSS) is
+      // under Vite's 4 KiB default today, and a small unicode-range subset could be. Inlined, a font is paid
+      // for by every load of that CSS (the render-blocking initial CSS, for an app font) whether the page
+      // uses it or not; as a file it is fetched only on demand and cached `immutable` under /assets/.
+      // `undefined` keeps Vite's default for everything else. build/precompress.ts fails the strict build
+      // if emitted CSS carries an inlined woff/woff2 (#715).
       assetsInlineLimit: (filePath: string) =>
         /\.woff2?$/i.test(filePath) ? false : undefined,
       rolldownOptions: {

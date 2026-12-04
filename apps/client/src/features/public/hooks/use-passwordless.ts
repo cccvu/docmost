@@ -6,6 +6,7 @@ import {
   logout,
   openDocmostSession,
 } from "@/features/auth/services/auth-service";
+import { bumpIdentityEpoch } from "@/features/identity-reconcile/identity-epoch.ts";
 import {
   requestPasswordless,
   verifyPasswordless,
@@ -163,6 +164,9 @@ export function usePasswordless() {
     let redirecting = false;
     try {
       const res = await verify(); // throws => the credential was refused
+      // wiki-v2 #125: the platform session now belongs to whoever just verified, whatever happens next (resume,
+      // bridge failure): tell other same-origin tabs (the admin console) so they reload.
+      bumpIdentityEpoch();
 
       // OAuth resume (#302): this browser began an MCP OAuth flow before signing in. The pending
       // /oauth/authorize request is parked server-side; we must return to it with a FULL-PAGE navigation

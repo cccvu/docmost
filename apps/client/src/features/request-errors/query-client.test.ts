@@ -121,6 +121,8 @@ describe("createAppQueryClient (#384)", () => {
       429,
       { "Retry-After": "60" },
       {
+        error:
+          "rate limited: too many requests from this address, retry shortly",
         message:
           "Too many requests from your network. Please wait a minute, then try again.",
       },
@@ -137,6 +139,26 @@ describe("createAppQueryClient (#384)", () => {
       "Too many requests from your network. Please wait a minute, then try again.",
     );
     expect(toasts[0].title).toBe("Too many requests");
+  });
+
+  it("a bare Nest 429 toasts the wait hint, never its title again (#715)", async () => {
+    const client = createAppQueryClient();
+    const nest = httpError(
+      429,
+      { "Retry-After": "60" },
+      { statusCode: 429, message: "Too many requests" },
+    );
+    await client
+      .fetchQuery({ queryKey: ["n"], queryFn: () => Promise.reject(nest) })
+      .catch(() => {});
+
+    const toasts = shownRateLimitToasts();
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].title).toBe("Too many requests");
+    expect(toasts[0].message).toBe(
+      "Too many requests. Please wait about 60 seconds, then try again.",
+    );
+    expect(toasts[0].message).not.toBe(toasts[0].title);
   });
 
   it("does not toast a non-429 failure (the page's own error text covers it)", async () => {
