@@ -45,6 +45,6 @@ export const NO_SPARE_NO_BREAKERS = {
   spareChildren: 0,
   exitCooldownMs: 0,
   exitStrikes: 3,
-  importBreakerExits: 1_000_000,
+  importBreakerPrincipals: 1_000_000,
   importBreakerWindowMs: 600_000,
 } as const;

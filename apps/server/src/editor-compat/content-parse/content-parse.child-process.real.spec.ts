@@ -311,7 +311,8 @@ describe('wiki-v2 issue 1032 the launcher and the death classifier', () => {
     [{ signal: 'SIGTRAP', stderr: '# Fatal error in , line 0\n# Check failed: (result.ptr) != nullptr.', killedFor: null }, 'memory'],
     [{ signal: 'SIGABRT', stderr: 'Fatal process out of memory: Zone Allocation failed', killedFor: null }, 'memory'],
     [{ signal: 'SIGABRT', stderr: "terminate called after throwing an instance of 'std::bad_alloc'", killedFor: null }, 'memory'],
-    [{ signal: 'SIGKILL', stderr: '', killedFor: null }, 'memory'], // the kernel killing it under memory pressure
+    [{ signal: 'SIGKILL', stderr: '', killedFor: null }, 'killed'], // from outside: the kernel under the task's memory pressure, an operator
+    [{ signal: 'SIGKILL', stderr: 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory', killedFor: null }, 'memory'],
     [{ signal: 'SIGKILL', stderr: '', killedFor: 'discard' }, 'exit'],
     [{ signal: null, stderr: 'Error: boom', killedFor: null }, 'exit'],
   ] as const)('classifies %o as %s', (exit, reason) => {

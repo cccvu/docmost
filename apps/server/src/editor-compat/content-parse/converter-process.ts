@@ -7,11 +7,13 @@
  * quoted by hand. `exec` keeps the pid and the IPC channel (an inherited fd + env), so the engine talks to node itself.
  * A failed `ulimit` does not stop the launch: the child's boot canary reports it (on Linux), and the pool then refuses
  * import-class work while editing carries on. (macOS cannot lower RLIMIT_DATA at all: dev only, never checked.)
+ * Its environment is a closed allowlist (`CONVERTER_ENV_ALLOWLIST`), never the engine's: no credential reaches it.
  *
  * Death: the engine pipes the child's stderr, keeps its head and tail (bounded), forwards it line by line to the log
- * (bounded), and classifies an exit it did not order as `memory` (a V8 or allocator memory-limit signature, or a
- * SIGKILL nobody here sent: the kernel killing it under memory pressure, which `oom_score_adj` 1000 points at the child) or `exit`.
- * A deadline kill is `deadline`.
+ * (bounded), and classifies an exit it did not order as `memory` (a V8 or allocator memory-limit signature), `killed`
+ * (a SIGKILL nobody here sent, with no such signature: the kernel ending it under the task's memory pressure, which
+ * `oom_score_adj` 1000 points at the child, or an operator; with the data cap in force the child alone cannot cause
+ * that, so it is not the input's doing) or `exit`. A deadline kill is `deadline`.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import type { ChildMessage, ParseRequest, RlimitCanary } from './content-parse.worker';
@@ -98,7 +100,7 @@ export function launchConverter(launch: ConverterLaunch): ChildProcess {
   });
 }
 
-export type ChildExitReason = 'memory' | 'deadline' | 'exit';
+export type ChildExitReason = 'memory' | 'deadline' | 'killed' | 'exit';
 
 /** Stderr signatures of a memory death: V8's heap-limit exit, an allocation the data cap refused inside V8, the allocator's. */
 export const MEMORY_DEATH_SIGNATURES: readonly RegExp[] = [
@@ -117,8 +119,9 @@ export function classifyChildExit(exit: {
 }): ChildExitReason {
   if (exit.killedFor === 'deadline') return 'deadline';
   if (MEMORY_DEATH_SIGNATURES.some((re) => re.test(exit.stderr))) return 'memory';
-  // A SIGKILL the engine did not send: the kernel killing it under memory pressure (oom_score_adj 1000 makes the child its first pick).
-  if (exit.signal === 'SIGKILL' && exit.killedFor === null) return 'memory';
+  // A SIGKILL the engine did not send, with no memory-limit signature: from outside the child (the kernel under the
+  // task's memory pressure, oom_score_adj 1000 making the child its first pick; an operator). Not the input's doing.
+  if (exit.signal === 'SIGKILL' && exit.killedFor === null) return 'killed';
   return 'exit';
 }
 

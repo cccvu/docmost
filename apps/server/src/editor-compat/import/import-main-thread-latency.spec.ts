@@ -26,11 +26,11 @@
  * `IMPORT_LATENCY_REPORT=1` prints the per-case table; `IMPORT_LATENCY_ONLY=<regex>` runs only the cases it names. From docmost/apps/server:
  *   pnpm exec jest --config ../../../scripts/ci/docmost-server-jest.config.cjs src/editor-compat/import/import-main-thread-latency.spec.ts
  *
- * The import breaker (3 import-class child exits per 10 min, then imports 503) is raised for this run, before the
- * converter module loads, so every case reaches the converter: several cases here end the child on purpose (deadline,
- * heap). The breaker itself is pinned in content-parse.service.spec.ts.
+ * The import breaker (import-class child exits from 3 distinct principals per 10 min, then imports 503) is raised for
+ * this run, before the converter module loads, so every case reaches the converter: several cases here, each its own
+ * principal, end the child on purpose (deadline, heap). The breaker itself is pinned in content-parse.child-process.spec.ts.
  */
-process.env.CONTENT_PARSE_IMPORT_BREAKER_EXITS = '50';
+process.env.CONTENT_PARSE_IMPORT_BREAKER_PRINCIPALS = '50';
 
 jest.mock('@sindresorhus/slugify', () => ({
   __esModule: true,
@@ -545,7 +545,7 @@ beforeAll(async () => {
     expect(`${warm.name}: ${r.outcome}`).toBe(`${warm.name}: completed`);
   }
   gaps.length = 0;
-  expect(CONTENT_PARSE_LIMITS.importBreakerExits).toBe(50); // set before the module loaded (see the header)
+  expect(CONTENT_PARSE_LIMITS.importBreakerPrincipals).toBe(50); // set before the module loaded (see the header)
 
   for (const c of ACTIVE) await prepare(c);
 
