@@ -1,23 +1,12 @@
 /**
- * CCC #145 — convert one element of a document Turndown is already converting, without parsing a new one. Fork-owned.
+ * CCC #145 — `<details>` helpers that never parse a new document. Fork-owned.
  *
- * The `<details>` rule converts its summary and each child separately. Upstream passed them as HTML strings, and in
- * Node Turndown parses a string with `new JSDOM(…)` and never closes it: N toggles of M children left N × (M + 1)
- * unreleased windows inside one conversion, the accumulation #699 removed from the export. Turndown also takes a DOM
- * node (it deep-clones it within the same document), so this hands it one. Turndown converts a root's CHILDREN, so the
- * element is cloned into a wrapper of the same document to let its own rule fire, exactly as the string path
- * (`<x-turndown>` + outerHTML) did.
+ * The `<details>` rule converts its summary separately. Upstream passed it (and each child) as an HTML string, and in
+ * Node Turndown parses a string with `new JSDOM(…)` and never closes it: N toggles left N × (M + 1) unreleased windows
+ * inside one conversion, the accumulation #699 removed from the export. Turndown also takes a DOM node (it deep-clones
+ * it within the same document), so the rule hands it the summary element. Since #756 the children are not converted
+ * again at all: the rule uses the content Turndown already converted (details.ts).
  */
-
-interface TurndownLike {
-  turndown(input: unknown): string;
-}
-
-export function turndownElement(turndownService: TurndownLike, element: Element): string {
-  const wrapper = element.ownerDocument.createElement("div");
-  wrapper.appendChild(element.cloneNode(true));
-  return turndownService.turndown(wrapper);
-}
 
 /**
  * The `<details>` element's own `<summary>` (a direct child), as upstream's `querySelector(':scope > summary')` found

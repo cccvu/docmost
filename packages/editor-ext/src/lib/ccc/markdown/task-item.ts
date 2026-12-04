@@ -10,23 +10,37 @@
  * with blank lines (a "loose" list). The blank lines right before a nested list line are dropped so the item stays
  * tight (`- [ ] parent\n  - [x] child`), as a nested list in a plain item already is. Other blank lines (between two
  * paragraphs of one item) are kept, and nothing inside a fenced code block is touched.
+ *
+ * Nor is the blank line that ends an HTML block (#756): a `<details>` toggle is written as raw HTML lines
+ * (`<details>`, `<summary>…</summary>`), and such a block runs until a blank line, so a list right after the summary
+ * needs that blank line to be read as a list rather than as more raw HTML. A line starting with a tag opens a block
+ * here and a blank line closes it; blank lines before a list line are kept when the last non-blank line was in one.
  */
 
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const LIST_LINE_RE = /^(?:[-+*]|\d+[.)]) /;
+const HTML_BLOCK_START_RE = /^\s*<\/?[A-Za-z]/;
 
 export function taskItemMarkdown(content: string): string {
   const lines = content.replace(/^\n+/, "").replace(/\n+$/, "").split("\n");
   const out: string[] = [];
   let fence: string | null = null;
+  let inHtmlBlock = false;
+  let lastNonBlankInHtml = false;
   for (const line of lines) {
     const run = FENCE_RE.exec(line)?.[1];
     if (fence) {
       if (run && run[0] === fence[0] && run.length >= fence.length && line.trim() === run) fence = null;
     } else if (run) {
       fence = run;
-    } else if (LIST_LINE_RE.test(line)) {
-      while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    } else if (line === "") {
+      inHtmlBlock = false;
+    } else {
+      if (LIST_LINE_RE.test(line) && !lastNonBlankInHtml) {
+        while (out.length > 0 && out[out.length - 1] === "") out.pop();
+      }
+      if (HTML_BLOCK_START_RE.test(line)) inHtmlBlock = true;
+      lastNonBlankInHtml = inHtmlBlock;
     }
     out.push(line);
   }
