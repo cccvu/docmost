@@ -160,6 +160,48 @@ describe("fetchIndexHtml", () => {
     await expect(fetchIndexHtml(async () => response("<html>", {}))).resolves.toBeNull();
   });
 
+  // #756: a probe that never answers is aborted after 10 s and reads as unknown, so a hung request cannot
+  // hold the checker (or a socket) open.
+  it("aborts a probe that does not answer within 10 s, and returns null", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const fetchImpl = vi.fn(
+        (_input: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            signal = init?.signal ?? undefined;
+            signal?.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            );
+          }),
+      );
+      let settled = false;
+      const result = fetchIndexHtml(fetchImpl).then((v) => {
+        settled = true;
+        return v;
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      await expect(result).resolves.toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears its timeout once the probe answers", async () => {
+    vi.useFakeTimers();
+    try {
+      await fetchIndexHtml(async () => response(viteHtml("x"), { type: "text/html" }));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns null when the fetch itself fails", async () => {
     await expect(
       fetchIndexHtml(async () => {

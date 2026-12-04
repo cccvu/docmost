@@ -79,3 +79,35 @@ describe("request error text call sites (#384, #715)", () => {
     expect(source).toMatch(/<RequestErrorText\s+error=\{error\}/);
   });
 });
+
+// #756: the #145 call sites. NodeSelector's label (seam §203) is rendered for real in
+// toolbar/node-selector-label.test.tsx, so it is not pinned here.
+describe("#145 seam call sites (#756)", () => {
+  it("main.tsx starts the new-version watcher (seam §120)", () => {
+    expect(read("main.tsx")).toMatch(/\n\s*startNewVersionWatcher\(\s*\)\s*;/);
+  });
+
+  it("page-editor.tsx routes Mod-K through modKOpensLinkPanel: link panel, else search", () => {
+    expect(read("features/editor/page-editor.tsx")).toMatch(
+      /event\.code\s*===\s*["']KeyK["'][\s\S]{0,400}?if\s*\(\s*modKOpensLinkPanel\(\s*view\.state\s*,\s*view\.editable\s*\)\s*\)\s*setShowLinkMenu\(\s*true\s*\)\s*;?\s*else\s+searchSpotlight\.open\(\s*\)/,
+    );
+  });
+
+  it("block-type-group.tsx labels H4–H6 from getActiveHeadingLevel", () => {
+    const source = read(
+      "features/editor/components/fixed-toolbar/groups/block-type-group.tsx",
+    );
+    expect(source).toMatch(
+      /headingLevel:\s*getActiveHeadingLevel\(\s*ctx\.editor\s*\)/,
+    );
+    expect(source).toMatch(
+      /else\s+if\s*\(\s*state\.headingLevel\s*\)\s*label\s*=\s*t\(\s*["']Heading \{\{level\}\}["']\s*,\s*\{\s*level:\s*state\.headingLevel\s*\}\s*\)/,
+    );
+  });
+
+  it("bubble-menu.tsx exposes each mark button's state through aria-pressed", () => {
+    expect(
+      read("features/editor/components/bubble-menu/bubble-menu.tsx"),
+    ).toMatch(/aria-pressed=\{\s*!!item\.isActive\(\s*\)\s*\}/);
+  });
+});
