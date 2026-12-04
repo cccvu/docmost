@@ -174,9 +174,8 @@ export default function SettingsSidebar({
 
           return (
             // CCC: in rail mode the label is visually hidden, so surface it as a
-            // hover tooltip (disabled when expanded). Only the ENABLED link is
-            // wrapped — disabled items keep their own upgrade tooltip above, and
-            // double-wrapping one target breaks Mantine's tooltip ref.
+            // hover tooltip (disabled when expanded). Every shown item is an
+            // enabled <Link>: unentitled items are hidden (canShowItem).
             <Tooltip
               key={item.label}
               label={t(item.label)}
