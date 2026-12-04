@@ -300,10 +300,14 @@ d('the binding seal across document lifetimes (#793)', () => {
     await n1.flush();
     uSock.close(1000, 'leaves'); // the last connection: the unload starts and waits in beforeUnloadDocument
     await waitFor('the unload to start', () => held);
+    // Hocuspocus 4.7.1 keeps the document in `unloadingDocuments` until its unload logic ENDS, whether aborted or
+    // committed (then only after `afterUnloadDocument`, which awaits the seal's commit): the positive signal to wait
+    // for before the negative assertions below, instead of a fixed pause.
+    const unloading = (n1.hocuspocus as unknown as { unloadingDocuments: Map<string, unknown> }).unloadingDocuments;
+    expect(unloading.has(DOC)).toBe(true);
     const aSock = await n1.connect('peer'); // joins the resident document
     release();
-    await settle();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor('the unload to end', () => !unloading.has(DOC));
     expect(n1.hocuspocus.documents.has(DOC)).toBe(true); // the unload was aborted
     expect((await sealRow()).entries).toBeNull();
     // the lifetime goes on: U's later edit (from a new connection) reaches A, then the node dies unstored
