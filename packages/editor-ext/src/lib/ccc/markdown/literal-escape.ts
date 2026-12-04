@@ -18,25 +18,29 @@
  *    its trim gives back to the text stays unescaped too: it is followed by a space, `<` or the end, so it cannot open a
  *    strike, and every `~` outside a URL is escaped, so nothing can open one for it to close. Residual: link LABEL text
  *    shaped like a URL is also left alone (the escape sees no parent), as before #756.
+ *    When such a URL comes back as a link whose text is its href, Turndown writes it bare; if the text after it starts
+ *    with a non-space character (a `~` its trim gave back is one), the next export would glue that text, escapes
+ *    included, onto the URL. `bareLinkBoundary` writes that link as a `<…>` autolink instead, which ends at the `>`.
  *  - a toggle title (`withoutLiteralEscapes`): it is written inside a raw `<summary>` HTML block, which marked passes
  *    through without reading marks or unescaping, so an escape there would add a backslash on every round trip.
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
 
-interface EscapingTurndown {
-  escape(text: string): string;
+interface LinkRule {
+  filter(node: Element, options: unknown): boolean;
+  escapeContent?(node: Element): unknown;
+  replacement(content: string, node: Element, options: unknown): string;
 }
 
-/**
- * Escapes every `~` that is not already escaped, except a run at the very start followed by a space: that run cannot
- * open a strike, and it is what follows a URL whose trailing `~` marked's trim gave back to the text, so an escape
- * there would join the URL on the next export (`https://x.com/\~ b`). Linear: one pass.
- */
+interface EscapingTurndown {
+  escape(text: string): string;
+  addRule?(key: string, rule: LinkRule): unknown;
+  options?: { rules?: { inlineLink?: LinkRule } };
+}
+
+/** Escapes every `~` that is not already escaped. Linear: one pass. */
 export function escapeTildes(text: string): string {
   if (!text.includes("~")) return text;
-  let lead = 0;
-  while (text[lead] === "~") lead++;
-  if (lead > 0 && /\s/.test(text[lead] ?? "")) return text.slice(0, lead) + escapeTildes(text.slice(lead));
   let out = "";
   let backslashes = 0;
   for (const ch of text) {
@@ -70,9 +74,37 @@ export function escapeOutsideUrls(text: string, escape: (piece: string) => strin
   return from === 0 ? escape(text) : out + escape(text.slice(from));
 }
 
-const suspended = new WeakSet<EscapingTurndown>();
+const suspended = new WeakSet<object>();
 
-/** Wraps the service's text escape with the two literal escapes above, outside bare URLs. */
+/** What marked reads as a `<…>` autolink: a scheme, then no space, control character, `<` or `>`. */
+const ANGLE_AUTOLINK = /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s\x00-\x1f<>]*$/;
+
+/** Whether the node after a link starts with text that a bare URL would take in (anything but a space). */
+function gluesToNext(node: Element): boolean {
+  const next = node.nextSibling?.textContent ?? "";
+  return next !== "" && !/^\s/.test(next);
+}
+
+/**
+ * Turndown's own link rule, except that a link it would write as a bare URL is written `<url>` when text follows it
+ * directly. Without this, the URL would take in that text on the next read (`https://x.com/` + `\~` reads back as the
+ * href `https://x.com/%5C`). The rule's filter, content escaping and output are the stock rule's otherwise.
+ */
+export function bareLinkBoundary(inlineLink: LinkRule): LinkRule {
+  return {
+    filter: (node, options) => inlineLink.filter(node, options) && !!node.getAttribute("href") && gluesToNext(node),
+    escapeContent: inlineLink.escapeContent && ((node) => inlineLink.escapeContent!(node)),
+    replacement: (content, node, options) => {
+      const out = inlineLink.replacement(content, node, options);
+      return !out.includes("](") && ANGLE_AUTOLINK.test(out) ? `<${out}>` : out;
+    },
+  };
+}
+
+/**
+ * Wraps the service's text escape with the two literal escapes above, outside bare URLs, and installs
+ * `bareLinkBoundary` ahead of the stock link rule (Turndown tries rules added later first).
+ */
 export function escapeLiteralDelimiters(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
   service.escape = (text: string) => {
@@ -80,10 +112,12 @@ export function escapeLiteralDelimiters(service: EscapingTurndown): void {
     if (suspended.has(service)) return escaped;
     return escapeOutsideUrls(escaped, (piece) => escapeTildes(escapeHighlightOpeners(piece)));
   };
+  const inlineLink = service.options?.rules?.inlineLink;
+  if (inlineLink && service.addRule) service.addRule("cccBareLinkBoundary", bareLinkBoundary(inlineLink));
 }
 
 /** Runs `convert` with the two literal escapes off (Turndown's own escape still runs): for raw-HTML contexts. */
-export function withoutLiteralEscapes<T>(service: EscapingTurndown, convert: () => T): T {
+export function withoutLiteralEscapes<T>(service: object, convert: () => T): T {
   if (suspended.has(service)) return convert();
   suspended.add(service);
   try {

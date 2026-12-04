@@ -277,6 +277,11 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     ['www. with several ~', 'www.example.com/~a/~b/ and', 'http://www.example.com/~a/~b/'],
     ['a base64 == and a /== in the query', 'q https://x.com/?t=abc==&y=/==z ok', 'https://x.com/?t=abc==&y=/==z'],
     ['a trailing ~ that the autolink trims', 'home https://x.com/~ and', 'https://x.com/'],
+    // After the first pass the trimmed `~` is text right after the link; the link is then written `<url>`, or the
+    // URL would take in the escaped `\~` on the next read.
+    ['a trailing ~ at the end of the line', 'home https://x.com/~', 'https://x.com/'],
+    ['a trailing ~ before a closing parenthesis', '(see https://x.com/~)', 'https://x.com/'],
+    ['a trailing ~ before a full stop', 'end https://x.com/~.', 'https://x.com/'],
   ])('a bare URL with %s keeps its href and its text over two round trips', (_name, line, href) => {
     let page = doc(para(text(line)));
     for (let pass = 0; pass < 2; pass++) {
@@ -286,6 +291,23 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
       page = htmlToJson(html) as Json;
       expect(plain(page)).toBe(line);
       expect(marksOf(page).filter((m) => m === 'highlight' || m === 'strike')).toEqual([]);
+    }
+  });
+
+  it('a link written as a bare URL is written <url> when text follows it directly, and bare otherwise', () => {
+    const link = (href: string) => [{ type: 'link', attrs: { href } }];
+    expect(jsonToMarkdown(doc(para(text('https://x.com/', link('https://x.com/')), text('~ b')))))
+      .toBe('<https://x.com/>\\~ b');
+    expect(jsonToMarkdown(doc(para(text('https://x.com/', link('https://x.com/')), text(' b'))))).toBe('https://x.com/ b');
+    expect(jsonToMarkdown(doc(para(text('https://x.com/', link('https://x.com/')))))).toBe('https://x.com/');
+  });
+
+  it('a strike followed directly by a literal ~ keeps both over two round trips', () => {
+    let page = doc(para(text('a '), text('x', [{ type: 'strike' }]), text('~ y')));
+    for (let pass = 0; pass < 2; pass++) {
+      page = roundTrip(page);
+      expect(plain(page)).toBe('a x~ y');
+      expect(findAll(page, 'text').find((t) => t.text === 'x')?.marks?.map((m) => m.type)).toEqual(['strike']);
     }
   });
 
