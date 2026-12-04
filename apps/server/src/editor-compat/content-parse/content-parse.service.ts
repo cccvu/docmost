@@ -80,6 +80,7 @@ import {
 import { type ChildOpName, IMPORT_OP_NAMES } from './converter-protocol';
 import { type ChildInflight, ConverterChild, launchConverter } from './converter-process';
 import { type ImportBoundDetail, importBoundMessage } from '../import/import-bounds';
+import type { ImportPageOptions } from '../import/import-page';
 
 export type { ParseFormat } from './content-parse.worker';
 export type { ChildOpName } from './converter-protocol';
@@ -434,6 +435,16 @@ export class ContentParsePool {
     const { maxNodes, maxChars } = this.limits;
     const req = { op: 'to-json', format, content, maxNodes, maxChars } as const;
     return (await this.convert(req, queue, `format=${format}`)) as Record<string, unknown>;
+  }
+
+  /**
+   * wiki-v2 issue 1032: an imported page — `parse`, then (in the child) its title, plain text and Yjs state
+   * (editor-compat/import/import-page.ts). The reply is unchecked here: `parseImportPage` checks it.
+   */
+  async parsePage(content: string, format: ParseFormat, queue: ConversionQueue, page: ImportPageOptions): Promise<unknown> {
+    const { maxNodes, maxChars } = this.limits;
+    const req = { op: 'to-json', format, content, maxNodes, maxChars, page } as const;
+    return this.convert(req, queue, `format=${format} page=1`);
   }
 
   /**
@@ -794,7 +805,10 @@ export class ContentParsePool {
       case 'fenced':
         this.logger.warn(`CONVERTER_IMPORTS_FENCED reason=rlimit ${context}: answered 503 engine_busy`);
         throw new ConverterImportsUnavailableException(60, 'rlimit');
-      case 'unavailable': // already logged as CONTENT_PARSE_WORKER_START_FAILED
+      case 'unavailable':
+        // no child could start (already logged as CONTENT_PARSE_WORKER_START_FAILED), or (a reply, with its id) the
+        // child could not load the op's module (wiki-v2 issue 1032)
+        if ('id' in failure) this.logger.error(`CONVERTER_OP_UNAVAILABLE ${context}: answered 503 engine_busy`);
         throw new ContentParseBusyException();
     }
   }
@@ -1116,6 +1130,20 @@ export function parseUntrustedContent(
   queue: ConversionQueue = requestQueue(),
 ): Promise<Record<string, unknown>> {
   return pool.parse(content, format, queue);
+}
+
+/**
+ * wiki-v2 issue 1032: an imported page's conversion with its stored forms built in the child (`ContentParsePool.parsePage`),
+ * same bounds and errors. Call it through editor-compat/import/import-format-engine.ts `parseImportPage`, which checks
+ * the reply.
+ */
+export function convertImportPage(
+  content: string,
+  format: ParseFormat,
+  queue: ConversionQueue,
+  page: ImportPageOptions,
+): Promise<unknown> {
+  return pool.parsePage(content, format, queue, page);
 }
 
 /**

@@ -21,12 +21,25 @@ import { markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml } from '../../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from '../html-to-markdown';
 import type { ChildOpName } from './converter-protocol';
+import { importPageFromJson, type ImportPageOptions } from '../import/import-page';
 
 export type ParseFormat = 'html' | 'markdown';
 
 export type ParseRequest =
-  /** HTML or Markdown → ProseMirror JSON, as a page write stores it. */
-  | { id: number; op: 'to-json'; format: ParseFormat; content: string; maxNodes: number; maxChars: number }
+  /**
+   * HTML or Markdown → ProseMirror JSON, as a page write stores it. wiki-v2 issue 1032: with `page` (an import), the
+   * result is the imported page's stored forms instead (import-page.ts `importPageFromJson`: title, content, text, Yjs
+   * state), built here rather than on the engine's main thread.
+   */
+  | {
+      id: number;
+      op: 'to-json';
+      format: ParseFormat;
+      content: string;
+      maxNodes: number;
+      maxChars: number;
+      page?: ImportPageOptions;
+    }
   /** Markdown → HTML only: the importers rewrite the HTML before it is converted to JSON. */
   | { id: number; op: 'markdown-to-html'; content: string; maxChars: number }
   /**
@@ -47,13 +60,15 @@ export type { ChildOpName };
  * Why a conversion was refused on its bounds. wiki-v2 issue 1032: `memory` is an allocation the child's data cap (or V8)
  * refused inside the conversion (`RangeError: Array buffer allocation failed`), answered like every other bound;
  * `attachments` is the import pre-pass's per-page attachment reference cap (editor-compat/import/import-bounds.ts),
- * whose answer names its `limit`.
+ * whose answer names its `limit`, as does `metadata`, the most entries of an export's metadata file an import reads.
  */
-export type TooComplexDetail = 'nodes' | 'chars' | 'depth' | 'memory' | 'attachments';
+export type TooComplexDetail = 'nodes' | 'chars' | 'depth' | 'memory' | 'attachments' | 'metadata';
 
 export type ParseReply =
   | { id: number; ok: true; result: unknown; nodes?: number }
   | { id: number; ok: false; reason: 'invalid' }
+  /** wiki-v2 issue 1032: the op's module could not be loaded in the child (answered 503, logged). */
+  | { id: number; ok: false; reason: 'unavailable' }
   | { id: number; ok: false; reason: 'too_complex'; detail: TooComplexDetail; limit?: number };
 
 /** `Omit` applied to each member of a union (plain `Omit` would merge them). */
@@ -159,6 +174,7 @@ export async function convertRequest(req: ParseRequest): Promise<OpResult> {
     const nodes = countNodes(json, req.maxNodes);
     if (nodes > req.maxNodes) return { ok: false, reason: 'too_complex', detail: 'nodes' };
     if (countChars(json, req.maxChars) > req.maxChars) return { ok: false, reason: 'too_complex', detail: 'chars' };
+    if (req.page) return { ok: true, result: importPageFromJson(json, req.page), nodes };
     return { ok: true, result: json, nodes };
   } catch (err) {
     return classifyThrown(err);

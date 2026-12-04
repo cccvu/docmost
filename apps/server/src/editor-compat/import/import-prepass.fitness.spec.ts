@@ -1,20 +1,19 @@
 /**
  * wiki-v2 issue 1032 fitness function: no HTML parser on the engine's main thread for an import.
  *
- * Every DOM pass over an imported page (the bounded loader, the attachment pass, the formatters) runs in the converter
- * child process (the `import-format` / `import-attachments` ops). The engine side of the import — the services, the
- * controller, the processor, the service bridge's import helpers — must not load cheerio or any of its parser
- * packages: one that did would sooner or later be called there, with no deadline and no memory bound. Two checks:
+ * Every pass over an imported page's HTML (the bounded loader, the reference read, the attachment pass, the
+ * formatters) runs in the converter child process (the `import-refs` / `import-attachments` / `import-format` ops).
+ * The engine side of the import — the services, the controller, the processor, the service bridge's import helpers,
+ * the engine halves of the ops — must not load cheerio or any of its parser packages (no tokenizer either): one that
+ * did would sooner or later be called there, with no deadline and no memory bound. Two checks:
  *
  *   1. RUNTIME, in a fresh node process (module-probe.testkit.ts): load every engine-side import module and record
- *      each load of a parser package with the file that required it. Allowed, and only these:
- *        - `parse5` from link-targets.ts: its Tokenizer only (lexing, no tree), for the candidate subset the engine
- *          sends the child (link-targets.ts, attachment-refs.ts), fed in slices; check 2 pins the import;
+ *      each load of a parser package with the file that required it. Allowed, and only this one:
  *        - `parse5` from the `jsdom` package: the editor library's Markdown serializer (Turndown) loads jsdom, which
  *          loads parse5. Present before wiki-v2 issue 1032 and unrelated to imports (no import path calls it).
  *      And none of the child-only modules is loaded on the engine at all.
- *   2. STATIC, over every non-spec server source (TypeScript AST): only the child-side modules import a parser package;
- *      link-targets.ts imports exactly parse5's `Tokenizer`, `TokenizerMode` and two types from it.
+ *   2. STATIC, over every non-spec server source (TypeScript AST): only the child-side modules import a parser
+ *      package.
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
@@ -49,6 +48,12 @@ const ENGINE_IMPORT_MODULES = [
   'integrations/import/services/import-attachment.service.ts',
   'integrations/import/processors/file-task.processor.ts',
   'service-bridge/service-page-import.service.ts',
+  // the engine halves of the import ops
+  'editor-compat/import/attachment-engine.ts',
+  'editor-compat/import/import-format-engine.ts',
+  'editor-compat/import/metadata-engine.ts',
+  'editor-compat/import/import-replies.ts',
+  'editor-compat/import/key-filter.ts',
 ];
 
 /** The modules only the converter child loads (import-prepass.ts and what it alone needs). */
@@ -58,14 +63,15 @@ const CHILD_ONLY = [
   'editor-compat/import/attachment-rewrite.ts',
   'editor-compat/import/paragraph-unwrap.ts',
   'editor-compat/import/image-head.ts',
-  'editor-compat/import/prepass-log.ts',
+  'editor-compat/import/import-refs.ts',
+  'editor-compat/import/import-metadata.ts',
+  'editor-compat/import/import-page.ts',
   'integrations/import/utils/import-formatter.ts',
   'integrations/import/utils/table-utils.ts',
 ];
 
 /** Each allowed load of a parser package on the engine: the package, and who may require it. */
 const ALLOWED_ENGINE_LOADS: Array<{ request: string; from: { file: string } | { pkg: string } }> = [
-  { request: 'parse5', from: { file: 'editor-compat/import/link-targets.ts' } },
   { request: 'parse5', from: { pkg: 'jsdom' } },
 ];
 
@@ -92,13 +98,12 @@ describe('wiki-v2 issue 1032: the engine-side import modules load no HTML parser
 
   it('loaded every engine-side module (not a vacuous probe)', () => {
     for (const m of ENGINE_IMPORT_MODULES) expect(loaded).toContain(m);
-    expect(loaded).toContain('editor-compat/import/link-targets.ts');
   });
 
   it('every parser package load is an allowed one', () => {
     expect(probe.loads.filter((l) => !isAllowed(l)).map(show)).toEqual([]);
-    // the tokenizer import is seen (the allowlist is not stale)
-    expect(probe.loads.map(show)).toContain('parse5 <- editor-compat/import/link-targets.ts');
+    // no parser package is required by fork or upstream server code at all on the engine
+    expect(probe.loads.filter((l) => serverRelative(l.parent) !== null).map(show)).toEqual([]);
   });
 
   it('no child-only module is loaded on the engine', () => {
@@ -117,18 +122,15 @@ describe('wiki-v2 issue 1032: the engine-side import modules load no HTML parser
 
 const SRC_ROOT = resolve(__dirname, '..', '..');
 
-/** Who may import a parser package at all: the child-side modules, and link-targets.ts (the tokenizer, below). */
+/** Who may import a parser package at all: the child-side modules. */
 const PARSER_IMPORTERS = new Set([
   'editor-compat/import/bounded-html.ts',
   'editor-compat/import/attachment-rewrite.ts',
   'editor-compat/import/paragraph-unwrap.ts',
+  'editor-compat/import/import-refs.ts',
   'integrations/import/utils/import-formatter.ts',
   'integrations/import/utils/table-utils.ts',
-  'editor-compat/import/link-targets.ts',
 ]);
-
-/** What link-targets.ts may import from parse5: the tokenizer and its mode table (values), and two types. */
-const TOKENIZER_IMPORTS = new Set(['Tokenizer', 'TokenizerMode', 'TokenHandler', 'Token']);
 
 const walk = (dir: string, out: string[]): string[] => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -184,20 +186,11 @@ describe('wiki-v2 issue 1032: only the child-side modules import a parser packag
 
   it('scanned the server sources, and sees the known importers', () => {
     expect(files.length).toBeGreaterThan(500);
-    expect(imports.map((i) => i.file)).toEqual(expect.arrayContaining(['editor-compat/import/bounded-html.ts', 'editor-compat/import/link-targets.ts']));
+    expect(imports.map((i) => i.file)).toEqual(expect.arrayContaining(['editor-compat/import/bounded-html.ts', 'integrations/import/utils/import-formatter.ts']));
   });
 
   it('no other server code imports cheerio or its parsers', () => {
     expect(imports.filter((i) => !PARSER_IMPORTERS.has(i.file)).map((i) => `${i.file} -> ${i.pkg}`)).toEqual([]);
-  });
-
-  it('link-targets.ts imports only the tokenizer from parse5 (lexing, never a tree)', () => {
-    const mine = imports.filter((i) => i.file === 'editor-compat/import/link-targets.ts');
-    expect(mine.map((i) => i.pkg)).toEqual(['parse5']);
-    for (const i of mine) {
-      expect(i.names).not.toBe('*');
-      expect((i.names as string[]).filter((n) => !TOKENIZER_IMPORTS.has(n))).toEqual([]);
-    }
   });
 
   it('catches every shape of import (anti-vacuity)', () => {

@@ -3,7 +3,7 @@
  *
  * Fork-owned. Runs in the converter child process (the `import-attachments` op), never on the engine's main thread:
  * no Nest, no logger, no database or storage. The engine (import-attachment.service.ts `processAttachments`) sends the
- * page's HTML and the archive entries it can reach (attachment-refs.ts `attachmentCandidateSubset`), then performs
+ * page's HTML and the archive entries it can reach (the `import-refs` op, import-refs.ts), then performs
  * the uploads this pass PLANS (`uploads`) with upstream's own `uploadWithRetry`, and applies the map aliases it
  * returns (`candidateAliases`) to the archive's whole map so later pages see them, as upstream's loop did.
  *
@@ -33,12 +33,12 @@ import type { CheerioAPI } from 'cheerio';
 import { getMimeType } from '../../common/helpers/file.helper';
 import { sanitizeFileName } from '../../common/helpers/utils';
 import { cleanUrlString } from '../../integrations/import/utils/file.utils';
-import { IMPORT_LIMITS } from '../content-parse/import-caps';
 import { type ImportPageAttachment, resolveAttachmentPath } from './attachment-refs';
 import { loadImportHtml } from './bounded-html';
-import { ImportBoundError, importBoundMessage, MAX_ATTACHMENT_REFS_PER_PAGE } from './import-bounds';
+import { IMPORT_LIMITS, ImportBoundError, importBoundMessage, MAX_ATTACHMENT_REFS_PER_PAGE } from './import-bounds';
 import { cachedImageSize, type ImageSize } from './image-head';
-import { collectLinkTargets } from './link-targets';
+import { linkTargetsOf } from './import-refs';
+import type { KeyFilter } from './key-filter';
 import { unwrapNodeFromParagraphs } from './paragraph-unwrap';
 
 export type { ImportPageAttachment };
@@ -62,8 +62,8 @@ export interface ImportAttachmentsRequest {
   extractDir: string;
   pageId: string;
   /**
-   * The archive's attachment candidates (archive path → absolute path) this page can reach
-   * (`attachmentCandidateSubset`), or the whole map: the result is the same.
+   * The archive's attachment candidates (archive path → absolute path) this page can reach (attachment-engine.ts
+   * `candidateSubset` after the `import-refs` op), or the whole map: the result is the same.
    */
   candidates: Array<[string, string]>;
   /** `getAttachmentFolderPath(AttachmentType.File, fileTask.workspaceId)`: storage paths start with it. */
@@ -72,6 +72,11 @@ export interface ImportAttachmentsRequest {
   isConfluenceImport?: boolean;
   /** The most characters of HTML this op may return (`IMPORT_LIMITS.maxMarkdownHtmlChars`). */
   maxChars: number;
+  /**
+   * The archive page map's keys (key-filter.ts): the result's `linkTargets` are the page's link targets it may hold.
+   * Absent (a caller with no page map), no link targets are returned.
+   */
+  linkFilter?: KeyFilter;
 }
 
 /** One upload the engine performs (upstream's planned closure, as data). */
@@ -109,7 +114,7 @@ export interface ImportAttachmentsResult {
   html: string;
   /** In upstream's order: the Draw.io SVGs, then each file at its first reference. */
   uploads: ImportAttachmentUpload[];
-  /** `collectLinkTargets(html, pageRelativePath)`: the archive paths the rewritten page links to. */
+  /** `linkTargetsOf` the rewritten DOM: the archive paths the page links to that `linkFilter` may hold. */
   linkTargets: string[];
   /** The map entries the Confluence alias loop added, in order. */
   candidateAliases: Array<[string, string]>;
@@ -853,7 +858,7 @@ export async function rewriteImportAttachments(
   return {
     html: out,
     uploads,
-    linkTargets: collectLinkTargets(out, pageRelativePath),
+    linkTargets: req.linkFilter ? linkTargetsOf($, pageRelativePath, req.linkFilter) : [],
     candidateAliases: aliases,
     warnings,
   };

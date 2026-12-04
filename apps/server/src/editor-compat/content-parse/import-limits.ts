@@ -28,11 +28,11 @@ import { HttpException, type Logger, PayloadTooLargeException } from '@nestjs/co
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { ContentTooComplexException } from './content-parse.service';
-import { exceedsTagCount } from '../import/import-bounds';
-import { IMPORT_LIMITS } from './import-caps';
+import { exceedsTagCount, IMPORT_LIMITS, IMPORT_METADATA_FILE, MAX_IMPORT_METADATA_BYTES } from '../import/import-bounds';
+import { ImportSlicer } from '../import/import-slices';
 
 // wiki-v2 issue 1032: the numbers live in a module with no Nest import, which the converter child loads too.
-export { IMPORT_LIMITS, type ImportLimits } from './import-caps';
+export { IMPORT_LIMITS, type ImportLimits } from '../import/import-bounds';
 
 /** The page formats whose bytes become HTML on the main thread. */
 export function isImportPageFile(fileNameOrExt: string): boolean {
@@ -141,20 +141,23 @@ export async function assertZipPageFilesWithinCap(extractDir: string, pageFiles:
 /** wiki-v2 issue 1032: the most path segments (folders + the file) of one page file in a zip import. */
 export const MAX_IMPORT_PATH_SEGMENTS = 64;
 
-/** wiki-v2 issue 1032: the most bytes of a zip import's `docmost-metadata.json` (read and parsed on the main thread). */
-export const MAX_IMPORT_METADATA_BYTES = 16 * 1024 * 1024;
-
-/** The metadata file a Docmost export carries (import.utils.ts `readDocmostMetadata` reads it). */
-export const IMPORT_METADATA_FILE = 'docmost-metadata.json';
+// wiki-v2 issue 1032: the metadata file's name and cap, shared with the converter child (import-metadata.ts).
+export { IMPORT_METADATA_FILE, MAX_IMPORT_METADATA_BYTES } from '../import/import-bounds';
 
 /**
  * wiki-v2 issue 1032 — the rest of the zip pre-flight, before the import's transaction and any upload: refuse the
  * whole import if a page file is nested more than `MAX_IMPORT_PATH_SEGMENTS` deep (the page tree's ancestor walks
- * repeat once per level), or if the export's metadata file is larger than `MAX_IMPORT_METADATA_BYTES` (it is read and
- * parsed whole, on the main thread). Each refusal names its limit and only archive-relative paths.
+ * repeat once per level), or if the export's metadata file is larger than `MAX_IMPORT_METADATA_BYTES` (the converter
+ * child parses it whole). Each refusal names its limit and only archive-relative paths. The path walk pauses once a
+ * slice's budget is spent (`slicer`, import-slices.ts): an archive may hold 250,000 page files.
  */
-export async function assertZipArchiveWithinBounds(extractDir: string, pageFiles: readonly string[]): Promise<void> {
+export async function assertZipArchiveWithinBounds(
+  extractDir: string,
+  pageFiles: readonly string[],
+  slicer: ImportSlicer = new ImportSlicer(),
+): Promise<void> {
   for (const absPath of pageFiles) {
+    if (slicer.due()) await slicer.pause();
     const rel = importRelativePath(extractDir, absPath);
     if (rel.split('/').length > MAX_IMPORT_PATH_SEGMENTS) {
       throw new ImportTaskFailure(

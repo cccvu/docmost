@@ -1,9 +1,10 @@
 /**
- * wiki-v2 issue 1032 — the import pre-pass's DOM work, as pure functions the converter child process runs.
+ * wiki-v2 issue 1032 — the import pre-pass's work, as functions the converter child process runs.
  *
- * Fork-owned. No Nest and no I/O but the attachment pass's reads: the child (content-parse.child.ts /
- * content-parse.ops.ts) requires this module lazily, on the first import op, and dispatches `IMPORT_PREPASS_OPS` (the
- * `import-format` and `import-attachments` ops) with what the engine sends. Every DOM is loaded with the bounded
+ * Fork-owned. No Nest and no I/O but the attachment pass's and the metadata read's: the child (content-parse.child.ts
+ * / content-parse.ops.ts) requires this module lazily, on the first import op, and dispatches `IMPORT_PREPASS_OPS`
+ * (`import-refs`, `import-attachments`, `import-format`, `import-metadata`) with what the engine sends; the engine
+ * checks every reply (import-replies.ts) before it uses it. Every DOM is loaded with the bounded
  * loader (`bounded-html.ts`), and every output is checked against the caller's `maxChars` with an O(1) length check.
  * Nothing this module loads may load Nest or the converter pool (content-parse.service.ts): a refusal is a plain
  * `ImportBoundError` (import-bounds.ts), which `opReply` turns into a `too_complex` reply carrying its `detail` (and
@@ -18,15 +19,19 @@
 import type { InsertableBacklink } from '@docmost/db/types/entity.types';
 import type { OpResult, ParseRequest } from '../content-parse/content-parse.worker';
 import type { ChildOpName } from '../content-parse/converter-protocol';
-import { IMPORT_LIMITS } from '../content-parse/import-caps';
 import { formatImportHtml, normalizeImportHtml } from '../../integrations/import/utils/import-formatter';
 import { type ImportAttachmentsRequest, runImportAttachments } from './attachment-rewrite';
 import { loadImportHtml } from './bounded-html';
-import { exceedsTagCount, ImportBoundError, importBoundReply } from './import-bounds';
-import { collectLinkTargets, type ImportLinkMeta, linkTargetsSubset } from './link-targets';
-import { takePrepassWarnings } from './prepass-log';
+import { exceedsTagCount, IMPORT_LIMITS, ImportBoundError, importBoundReply } from './import-bounds';
+import { type ImportMetadataRequest, runImportMetadata } from './import-metadata';
+import { type ImportRefsRequest, runImportRefs } from './import-refs';
 
-export { collectLinkTargets, type ImportLinkMeta, linkTargetsSubset };
+/** What a link target page is, as the rewrite reads it (`filePathToPageMetaMap`'s values). */
+export interface ImportLinkMeta {
+  id: string;
+  title: string;
+  slugId: string;
+}
 
 export interface ImportFormatRequest {
   html: string;
@@ -34,8 +39,8 @@ export interface ImportFormatRequest {
   zip?: {
     currentFilePath: string;
     /**
-     * The archive's page map, or (what the engine sends) only its entries this page's links resolve to: the archive
-     * paths from `collectLinkTargets(html, currentFilePath)` that are pages.
+     * The archive's page map, or (what the engine sends) only its entries this page's links resolve to: the
+     * attachment pass's `linkTargets` that are pages.
      */
     links: Array<[string, ImportLinkMeta]>;
     creatorId: string;
@@ -51,8 +56,6 @@ export interface ImportFormatResult {
   html: string;
   backlinks?: InsertableBacklink[];
   pageIcon?: string;
-  /** What the formatter's upstream code logged, counted by context (prepass-log.ts); never any content. */
-  warnings?: Record<string, number>;
 }
 
 function withinChars(html: string, maxChars: number): string {
@@ -76,7 +79,6 @@ function normalizeStage(html: string, maxChars: number): string {
  * the stage ran on its main thread.
  */
 export async function runImportFormat(req: ImportFormatRequest): Promise<ImportFormatResult> {
-  takePrepassWarnings(); // a fresh count for this op
   if (!req.zip) return { html: normalizeStage(req.html, req.maxChars) };
   const { currentFilePath, links, creatorId, sourcePageId, workspaceId, spaceSlug } = req.zip;
   const formatted = await formatImportHtml({
@@ -88,13 +90,10 @@ export async function runImportFormat(req: ImportFormatRequest): Promise<ImportF
     workspaceId,
     spaceSlug,
   });
-  const warnings = takePrepassWarnings();
   const formattedHtml = withinChars(formatted.html, req.maxChars);
   if (exceedsTagCount(formattedHtml, IMPORT_LIMITS.maxHtmlTags)) throw new ImportBoundError('nodes');
   const html = normalizeStage(formattedHtml, req.maxChars);
-  const out: ImportFormatResult = { html, backlinks: formatted.backlinks, pageIcon: formatted.pageIcon };
-  if (Object.keys(warnings).length > 0) out.warnings = warnings;
-  return out;
+  return { html, backlinks: formatted.backlinks, pageIcon: formatted.pageIcon };
 }
 
 /** One op's answer: its result, or the `too_complex` reply of an `ImportBoundError`; any other error is rethrown. */
@@ -116,21 +115,32 @@ function opMaxChars(req: ParseRequest, payload: { maxChars?: unknown }): number 
 
 type ImportOpPayload<T> = Omit<T, 'maxChars'> & { maxChars?: number };
 
-function payloadOf<T extends { html: string }>(req: ParseRequest): ImportOpPayload<T> | null {
-  const payload = (req as { payload?: unknown }).payload as ImportOpPayload<T> | undefined;
-  return payload && typeof payload === 'object' && typeof payload.html === 'string' ? payload : null;
+/** The op's payload when it is an object whose `field` is a string (`html`, or `extractDir`), else null. */
+function payloadOf<T>(req: ParseRequest, field: 'html' | 'extractDir' = 'html'): ImportOpPayload<T> | null {
+  const payload = (req as { payload?: unknown }).payload as Record<string, unknown> | undefined;
+  return payload && typeof payload === 'object' && typeof payload[field] === 'string' ? (payload as ImportOpPayload<T>) : null;
 }
 
 /**
- * The import pre-pass ops, as the converter child's op table serves them (content-parse.ops.ts
- * `IMPORT_PREPASS_MODULE`). Each runs one bounded DOM pass over the payload's HTML; its reply's `result` is the
- * function's return value (structured clone).
+ * The import pre-pass ops, as the converter child's op table serves them (content-parse.ops.ts). Each runs one bounded
+ * pass over the payload (a DOM pass over its HTML; for `import-metadata`, the export's metadata file); its reply's
+ * `result` is the function's return value (structured clone).
  */
 export const IMPORT_PREPASS_OPS: Partial<Record<ChildOpName, (req: ParseRequest) => Promise<OpResult>>> = {
   'import-format': async (req) => {
     const payload = payloadOf<ImportFormatRequest>(req);
     if (!payload) return { ok: false, reason: 'invalid' };
     return opReply(() => runImportFormat({ ...payload, maxChars: opMaxChars(req, payload) }));
+  },
+  'import-refs': async (req) => {
+    const payload = payloadOf<ImportRefsRequest>(req);
+    if (!payload) return { ok: false, reason: 'invalid' };
+    return opReply(async () => runImportRefs(payload));
+  },
+  'import-metadata': async (req) => {
+    const payload = payloadOf<ImportMetadataRequest>(req, 'extractDir');
+    if (!payload || !Array.isArray(payload.pageFiles)) return { ok: false, reason: 'invalid' };
+    return opReply(() => runImportMetadata(payload));
   },
   'import-attachments': async (req) => {
     const payload = payloadOf<ImportAttachmentsRequest>(req);

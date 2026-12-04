@@ -26,10 +26,11 @@ import {
   rewriteImportAttachments,
   runImportAttachments,
 } from './attachment-rewrite';
-import { attachmentCandidateSubset, attachmentPathKeys, resolveAttachmentPath } from './attachment-refs';
+import { attachmentPathKeys, type ImportPageAttachment, resolveAttachmentPath } from './attachment-refs';
+import { candidateSubset, keyFilterOf } from './attachment-engine';
 import { ImportBoundError, importHtmlBoundDetail } from './bounded-html';
 import { importBoundReply } from './import-bounds';
-import { collectAttributeValues, collectAttributeValuesSliced, collectLinkTargets } from './link-targets';
+import { runImportRefs } from './import-refs';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
 import { buildAttachmentCandidates, resolveRelativeAttachmentPath } from '../../integrations/import/utils/import.utils';
@@ -39,7 +40,8 @@ import { buildAttachmentCandidates, resolveRelativeAttachmentPath } from '../../
  *   - the per-page reference cap refuses before any upload is planned or any file is read;
  *   - an image's size is read from at most 1 MiB of the file, with the same answer;
  *   - the post-pass lookups and the paragraph unwrap are linear;
- *   - the candidate subset (attachment-refs.ts) gives the pass the same answers as the archive's whole map;
+ *   - the candidate subset (the `import-refs` op, then the engine's lookups) gives the pass the same answers as the
+ *     archive's whole map;
  *   - `linkTargets` are the link targets of the rewritten HTML; the output is capped;
  *   - the pass loads no logger and no Nest code (it runs in the converter child).
  */
@@ -98,6 +100,21 @@ function spyFileReads() {
     calls: () => spies.reduce((n, s) => n + s.mock.calls.length, 0),
     restore: () => spies.forEach((s) => s.mockRestore()),
   };
+}
+
+/**
+ * The page's candidate subset as the engine gets it: the `import-refs` op (its own function, in process) with a filter
+ * of the map's keys, then the engine's lookups (attachment-engine.ts).
+ */
+async function attachmentCandidateSubset(opts: {
+  html: string;
+  pageRelativePath: string;
+  attachmentCandidates: Map<string, string>;
+  pageAttachments?: ImportPageAttachment[];
+}): Promise<Array<[string, string]>> {
+  const filter = await keyFilterOf(opts.attachmentCandidates);
+  const { keys } = runImportRefs({ html: opts.html, pageRelativePath: opts.pageRelativePath, pageAttachments: opts.pageAttachments, filter });
+  return candidateSubset(keys, opts.attachmentCandidates);
 }
 
 // ───────────────────────────── the reference cap ─────────────────────────────
@@ -462,41 +479,58 @@ describe('the candidate subset gives the pass the same answers as the whole map'
   });
 });
 
-describe('the engine reads the references in bounded slices', () => {
-  const NAMES = new Set(['src', 'href', 'data-src', 'data-attachment-url']);
+describe('the references come from the DOM the pass loads; the engine only looks them up, in slices', () => {
+  // Markup where text and attributes are easy to confuse: the keys must be what the pass's DOM holds.
   const tricky = [
     '<p><img src="a.png"><a href="b&amp;c.pdf">x</a></p>',
     '<script>"<!--"</script><img src="after-script.png"><style><img src="in-style.png"></style>',
     `<a href="${'long/'.repeat(5000)}x.pdf">l</a><img src="\u{1F600}\u{1F600}.png">`,
-    '<svg><image href="s.png"/><foreignObject><img src="fo.png"></foreignObject></svg><img src=unquoted.png >',
+    '<svg><image href="s.png"/><a href="svg-a.pdf">s</a><foreignObject><img src="fo.png"></foreignObject></svg><img src=unquoted.png >',
     '<textarea><img src="t.png"></textarea><select><img src="sel.png"><style></style></select><img src="x\u0000y.png">',
     '<img src="a\r\nb.png" data-src="d.png"><div data-type="attachment" data-attachment-url="att.txt"></div>',
+    '<template><img src="tpl.png"></template><noscript><img src="ns.png"></noscript><table><img src="foster.png"></table>',
   ];
 
-  it('sliced reading gives exactly the whole-string reading, whatever the slice boundaries', async () => {
-    const pages = [...tricky, ...goldenPages().map((p) => p.html)];
-    for (const html of pages) {
-      const whole = collectAttributeValues(html, NAMES);
-      for (const slice of [1, 2, 3, 7, 64, 1000]) {
-        expect(await collectAttributeValuesSliced(html, NAMES, slice)).toEqual(whole);
-      }
+  it.each(tricky.map((html, i) => [i, html] as const))('tricky page %i: every key the pass asks about is in the subset', async (_i, html) => {
+    // A map holding every path the page could name (the pass's DOM decides which it asks about).
+    const full = new Map<string, string>();
+    for (const m of html.matchAll(/(?:src|href|data-src|data-attachment-url)=["']?([^"' >]+)/g)) {
+      const raw = load(`<i title="${m[1]}">`)('i').attr('title')!; // the value as an attribute decodes it
+      for (const key of attachmentPathKeys(raw.split('?')[0], 'dir').keys) full.set(key, `/abs/${key}`);
     }
+    const subset = await attachmentCandidateSubset({ html, pageRelativePath: 'dir/page.html', attachmentCandidates: full });
+    const recording = new RecordingMap(full);
+    mockUuidCounter = 0;
+    const withFull = await rewriteImportAttachments(request(html, full, { pageRelativePath: 'dir/page.html' }), recording);
+    const subsetKeys = new Set(subset.map(([k]) => k));
+    expect([...recording.asked].filter((k) => full.has(k) && !subsetKeys.has(k))).toEqual([]);
+    mockUuidCounter = 0;
+    expect(await runImportAttachments(request(html, full, { pageRelativePath: 'dir/page.html', candidates: subset }))).toEqual(withFull);
   });
 
-  it('a 4 MiB page never holds the event loop for long (slices of 64 Ki characters)', async () => {
+  it('the filter keeps the reply to the map: a page naming 50,000 absent paths returns almost none of them', async () => {
     const map = new Map<string, string>();
-    for (let i = 0; i < 10_000; i++) map.set(`a/${i}.png`, `/abs/${i}`);
-    const html = Array.from({ length: 160_000 }, (_, i) => `<p><img src="a/${i}.png"> <a href="b%20${i}.pdf">l</a></p>`).join('');
-    expect(html.length).toBeGreaterThan(4 * 1024 * 1024);
+    for (let i = 0; i < 1_000; i++) map.set(`a/${i}.png`, `/abs/${i}`);
+    const html = Array.from({ length: 50_000 }, (_, i) => `<a href="other/${i}.pdf">l</a>`).join('') + '<img src="a/7.png">';
+    const { keys } = runImportRefs({ html, pageRelativePath: 'page.html', filter: await keyFilterOf(map) });
+    expect(keys).toContain('a/7.png');
+    expect(keys.length).toBeLessThan(1_000); // 150,000 absent keys checked; under 1% pass the filter
+  });
+
+  it('a 250,000-entry map: the filter build and the lookups never hold the event loop for long', async () => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < 250_000; i++) map.set(`dir/sub/${i}-${'x'.repeat(40)}.png`, `/abs/${i}`);
+    const keys = [...map.keys()];
     const delay = monitorEventLoopDelay({ resolution: 1 });
     const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     delay.enable();
     await settle(5); // the sampling timer is running before the work starts
-    const subset = await attachmentCandidateSubset({ html, pageRelativePath: 'page.html', attachmentCandidates: map });
+    await keyFilterOf(map);
+    const subset = await candidateSubset(keys, map);
     await settle(20); // and samples once more after it ends
     delay.disable();
-    expect(subset).toHaveLength(10_000);
-    // About 20 ms a slice on a laptop; the bound leaves room for a slow runner, and a whole-string run fails it.
+    expect(subset).toHaveLength(250_000);
+    // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it.
     expect(delay.max / 1e6).toBeLessThan(250);
   });
 });
@@ -525,17 +559,26 @@ describe('the resolver is upstream’s resolveRelativeAttachmentPath', () => {
 // ───────────────────────────── link targets, output cap, child loadability ─────────────────────────────
 
 describe('link targets and the output cap', () => {
-  it('linkTargets are the link targets of the rewritten HTML, and cover every link the format stage resolves', async () => {
+  it('linkTargets are the link targets of the rewritten HTML the filter may hold, and cover every link the format stage resolves', async () => {
+    let linked = 0;
     for (const page of goldenPages().filter((p) => p.fixture === 'zip-generic')) {
       const full = await buildAttachmentCandidates(path.join(FIXTURES, page.fixture));
-      const out = await runImportAttachments(request(page.html, full, { pageRelativePath: page.filePath }));
-      expect(out.linkTargets).toEqual(collectLinkTargets(out.html, page.filePath));
-      const $ = load(out.html);
+      const without = await runImportAttachments(request(page.html, full, { pageRelativePath: page.filePath }));
+      expect(without.linkTargets).toEqual([]); // no page map, no link targets
+      const $ = load(without.html);
+      const resolved = new Map<string, true>();
       for (const el of $('a[href]').toArray()) {
-        const resolved = resolveInternalLinkPath($(el).attr('href')!, page.filePath);
-        if (resolved !== null) expect(out.linkTargets).toContain(resolved);
+        const target = resolveInternalLinkPath($(el).attr('href')!, page.filePath);
+        if (target !== null) resolved.set(target, true);
       }
+      const linkFilter = await keyFilterOf(resolved);
+      const out = await runImportAttachments(request(page.html, full, { pageRelativePath: page.filePath, linkFilter }));
+      linked += resolved.size;
+      expect(out.linkTargets).toEqual(expect.arrayContaining([...resolved.keys()]));
+      const none = await runImportAttachments(request(page.html, full, { pageRelativePath: page.filePath, linkFilter: await keyFilterOf(new Map()) }));
+      expect(none.linkTargets).toEqual([]);
     }
+    expect(linked).toBeGreaterThan(0); // not vacuous
   });
 
   it('an output longer than maxChars is refused (chars)', async () => {
@@ -546,7 +589,7 @@ describe('link targets and the output cap', () => {
   });
 
   it('the child-side modules import no logger and no Nest code', () => {
-    for (const file of ['attachment-rewrite.ts', 'attachment-refs.ts', 'image-head.ts']) {
+    for (const file of ['attachment-rewrite.ts', 'attachment-refs.ts', 'image-head.ts', 'import-refs.ts', 'key-filter.ts']) {
       const source = readFileSync(path.join(__dirname, file), 'utf8');
       const specifiers = [...source.matchAll(/^\s*(?:import|export)[^'"]*?from\s+'([^']+)'/gm)].map((m) => m[1]);
       expect(specifiers.filter((s) => s.startsWith('@nestjs/') || /logger/i.test(s))).toEqual([]);

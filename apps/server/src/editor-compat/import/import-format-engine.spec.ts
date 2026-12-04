@@ -43,10 +43,9 @@ describe('pageLinkSubset', () => {
 });
 
 describe('formatImportPage / prepassImportHtml: what crosses to the child', () => {
-  it('a zip page: its link subset, its context, the Markdown HTML cap, the import’s queue; counts logged, never content', async () => {
-    op.mockResolvedValueOnce({ html: '<p>out</p>', backlinks: [{ sourcePageId: 'P', targetPageId: 'A', workspaceId: 'w' }], warnings: { ImportFormatter: 2 } });
+  it('a zip page: its link subset, its context, the Markdown HTML cap, the import’s queue', async () => {
+    op.mockResolvedValueOnce({ html: '<p>out</p>', backlinks: [{ sourcePageId: 'P', targetPageId: 'A', workspaceId: 'w' }] });
     const queue = { principal: 'user:u', waitMs: 1, batch: true } as any;
-    const logger = { warn: jest.fn() };
     const map = new Map([
       ['docs/a.md', meta('A')],
       ['docs/z.md', meta('Z')],
@@ -61,7 +60,6 @@ describe('formatImportPage / prepassImportHtml: what crosses to the child', () =
       workspaceId: 'w',
       spaceSlug: 'eng',
       queue,
-      logger,
     });
     expect(op).toHaveBeenCalledWith(
       'import-format',
@@ -73,8 +71,7 @@ describe('formatImportPage / prepassImportHtml: what crosses to the child', () =
       queue,
       { maxChars: 8 * 1024 * 1024 },
     );
-    expect(out).toEqual({ html: '<p>out</p>', backlinks: [{ sourcePageId: 'P', targetPageId: 'A', workspaceId: 'w' }], pageIcon: undefined });
-    expect(logger.warn).toHaveBeenCalledWith('Import format: ImportFormatter=2');
+    expect(out).toEqual({ html: '<p>out</p>', backlinks: [{ sourcePageId: 'P', targetPageId: 'A', workspaceId: 'w' }] });
   });
 
   it('the single-file pre-pass: no zip context, an import-class queue by default', async () => {

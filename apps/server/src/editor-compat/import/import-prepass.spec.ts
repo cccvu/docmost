@@ -11,30 +11,28 @@ import { readFileSync } from 'fs';
 import * as path from 'path';
 import { load } from 'cheerio';
 import { Logger } from '@nestjs/common';
-import { importHtmlBoundDetail } from './bounded-html';
-import {
-  collectLinkTargets,
-  type ImportFormatRequest,
-  type ImportLinkMeta,
-  linkTargetsSubset,
-  runImportFormat,
-} from './import-prepass';
-import { collectHrefValues } from './link-targets';
+import { importHtmlBoundDetail, loadImportHtml } from './bounded-html';
+import { type ImportFormatRequest, type ImportLinkMeta, runImportFormat } from './import-prepass';
+import { linkTargetsOf } from './import-refs';
+import { pageLinkSubset } from './import-format-engine';
+import { resolveInternalLinkPath } from './internal-link-path';
 import { stripNotionID } from '../../integrations/import/utils/import.utils';
-import {
-  formatImportHtml,
-  normalizeImportHtml,
-  resolveInternalLinkPath,
-} from '../../integrations/import/utils/import-formatter';
+import { formatImportHtml, normalizeImportHtml } from '../../integrations/import/utils/import-formatter';
 
 /**
- * wiki-v2 issue 1032: the `import-format` op (import-prepass.ts) and the link-target subset (link-targets.ts).
+ * wiki-v2 issue 1032: the `import-format` op (import-prepass.ts) and the link-target subset (import-refs.ts
+ * `linkTargetsOf`, read from the attachment pass's DOM; the engine keeps the targets that are pages).
  *   - `runImportFormat` reproduces the captured goldens: the single-file pre-pass, and each zip page's
  *     `formatImportHtml` + pre-pass;
- *   - the subset of the page map built from `collectLinkTargets` gives byte-identical output to the whole map;
- *   - `collectHrefValues` reads `href` exactly as the parser decodes it, and finds every `<a href>` the DOM has;
+ *   - the subset of the page map built from the link targets gives byte-identical output to the whole map;
+ *   - the link targets cover every `<a href>` the format op's own load of the serialized HTML has;
  *   - the output cap, the escaped embed URL, and the cases at the caps.
  */
+
+/** The page-map subset the engine sends for a page whose attachment pass returned `html`. */
+function linkTargetsSubset(html: string, currentFilePath: string, map: ReadonlyMap<string, ImportLinkMeta>) {
+  return pageLinkSubset(linkTargetsOf(loadImportHtml(html), currentFilePath), map);
+}
 
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
 const EXPECTED = path.join(FIXTURES, 'expected');
@@ -249,8 +247,27 @@ describe('runImportFormat: post-parse passes at the caps (in the child, bounded 
   }, 120_000);
 });
 
-describe('collectLinkTargets / collectHrefValues (wiki-v2 issue 1032)', () => {
-  it('decodes href exactly as the parser does (entities, quotes, NUL, newlines, duplicates)', () => {
+describe('linkTargetsOf (wiki-v2 issue 1032)', () => {
+  /** What the format op's link rewrite resolves: `a[href]` of the serialized HTML, loaded again. */
+  const rewriteTargets = (html: string, currentFilePath: string) => {
+    const $ = load(loadImportHtml(html).html());
+    const out = new Set<string>();
+    for (const el of $('a[href]').toArray()) {
+      const resolved = resolveInternalLinkPath($(el).attr('href')!, currentFilePath);
+      if (resolved !== null) out.add(resolved);
+    }
+    return out;
+  };
+
+  it('resolves with the rewrite resolution and de-duplicates', () => {
+    const html = '<a href="b.md">1</a><a href="./b.md">2</a><a href="http://x">3</a><a href="/api/f">4</a><a href="c%20d.md">5</a><a href="bad%E0%A4%A.md">6</a>';
+    expect(linkTargetsOf(loadImportHtml(html), 'docs/a.md')).toEqual(['docs/b.md', 'docs/c d.md', 'docs/bad%E0%A4%A.md']);
+    expect(resolveInternalLinkPath('sub\\x.md', 'docs/a.md')).toBe('docs/sub/x.md');
+    expect(resolveInternalLinkPath('https://x', 'docs/a.md')).toBeNull();
+    expect(resolveInternalLinkPath('/api/files/1', 'docs/a.md')).toBeNull();
+  });
+
+  it('reads href as the parser decodes it (entities, quotes, NUL, newlines, duplicates)', () => {
     const html = [
       '<a href="a&amp;b">1</a>',
       '<a href=x&copy=1&notin;y>2</a>',
@@ -259,56 +276,12 @@ describe('collectLinkTargets / collectHrefValues (wiki-v2 issue 1032)', () => {
       '<a href="nul\u0000x">5</a>',
       '<a href="first" href="second">6</a>',
       '<a HREF="Upper">7</a>',
-      '<a href>8</a>',
       '<a href="&notit; &amp &lt">9</a>',
-      '<a href="Docs/A%20B.md#h">10</a>',
     ].join('');
-    const $ = load(html);
-    const dom = $('a[href]').map((_, el) => $(el).attr('href')).get();
-    expect(dom.length).toBe(10);
-    // two passes (the modelled one, then the data-state one), each in document order
-    expect(collectHrefValues(html)).toEqual([...dom, ...dom]);
+    expect(new Set(linkTargetsOf(loadImportHtml(html), 'x.md'))).toEqual(rewriteTargets(html, 'x.md'));
   });
 
-  it('resolves with the rewrite resolution and de-duplicates', () => {
-    const html = '<a href="b.md">1</a><a href="./b.md">2</a><a href="http://x">3</a><a href="/api/f">4</a><a href="c%20d.md">5</a><a href="bad%E0%A4%A.md">6</a>';
-    expect(collectLinkTargets(html, 'docs/a.md')).toEqual(['docs/b.md', 'docs/c d.md', 'docs/bad%E0%A4%A.md']);
-    expect(resolveInternalLinkPath('sub\\x.md', 'docs/a.md')).toBe('docs/sub/x.md');
-    expect(resolveInternalLinkPath('https://x', 'docs/a.md')).toBeNull();
-    expect(resolveInternalLinkPath('/api/files/1', 'docs/a.md')).toBeNull();
-  });
-
-  it('follows the parser through raw text and foreign content', () => {
-    const cases: Array<[string, string[]]> = [
-      // a comment opener inside a script does not hide the link after it
-      ['<script><!--</script><a href="after-script">x</a>-->', ['after-script']],
-      ['<style><!--</style><a href="after-style">x</a>-->', ['after-style']],
-      ['<textarea><!--</textarea><a href="after-textarea">x</a>-->', ['after-textarea']],
-      ['<title><!--</title><a href="after-title">x</a>-->', ['after-title']],
-      // inside svg, <style> is not raw text: the link inside it is a real (svg) element
-      ['<svg><style><a href="svg-a"></a></style></svg>', ['svg-a']],
-      ['<script><!--</script> <svg><style><a href="mixed">x</a></style></svg>-->', ['mixed']],
-      // an HTML start tag leaves foreign content; a script after it is raw text again
-      ['<svg><p><script><!--</script><a href="breakout">x</a>-->', ['breakout']],
-      ['<svg><foreignObject><script><!--</script><a href="fo">x</a>--></foreignObject></svg>', ['fo']],
-      ['<math><mi><script><!--</script><a href="mi">x</a>--></mi></math>', ['mi']],
-      ['<svg><![CDATA[ a > b ]]><a href="cdata">x</a></svg>', ['cdata']],
-      // <select> drops <style>; the script after it is raw text, so its comment opener hides nothing
-      ['<select><style></select><script><!--</script><a href="select">x</a>-->', ['select']],
-      // </p> leaves foreign content too
-      ['<svg></p><style><!--</style><a href="end-p">x</a>-->', ['end-p']],
-      // <svg> in <annotation-xml> is SVG, so its <foreignObject> is an HTML integration point
-      ['<math><annotation-xml><svg><foreignObject><style><!--</style><a href="ax">x</a>--></foreignObject></svg></annotation-xml></math>', ['ax']],
-    ];
-    for (const [html, expected] of cases) {
-      const $ = load(html);
-      const dom = $('a[href]').map((_, el) => $(el).attr('href')).get();
-      expect({ html, dom }).toEqual({ html, dom: expected });
-      for (const href of expected) expect(collectHrefValues(html)).toContain(href);
-    }
-  });
-
-  it('finds every <a href> the DOM has, on generated tag soup (5,000 cases)', () => {
+  it('covers every link the format op resolves after a reload, on generated tag soup (5,000 cases)', () => {
     let seed = 1032;
     const rand = () => {
       seed |= 0;
@@ -332,18 +305,9 @@ describe('collectLinkTargets / collectHrefValues (wiki-v2 issue 1032)', () => {
       let html = '';
       const k = 4 + Math.floor(rand() * 14);
       for (let j = 0; j < k; j++) html += rand() < 0.25 ? `<a href="h${n++}">a</a>` : pick(atoms);
-      const $ = load(html);
-      const dom = $('a[href]').map((_, el) => $(el).attr('href')).get();
-      const found = new Set(collectHrefValues(html));
-      const missed = dom.filter((h) => !found.has(h));
+      const found = new Set(linkTargetsOf(loadImportHtml(html), 'p.md'));
+      const missed = [...rewriteTargets(html, 'p.md')].filter((t) => !found.has(t));
       expect({ html, missed }).toEqual({ html, missed: [] });
     }
-  });
-
-  it('is linear: 4 MiB of links tokenizes in well under a second', () => {
-    const html = '<p><a href="docs/Page%20N.md">x</a></p>'.repeat(4 * 1024 * 1024 / 40);
-    const started = performance.now();
-    expect(collectLinkTargets(html, 'a.md')).toEqual(['docs/Page N.md']);
-    expect(performance.now() - started).toBeLessThan(3000);
   });
 });

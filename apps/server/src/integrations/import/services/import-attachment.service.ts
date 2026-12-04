@@ -12,18 +12,18 @@ import pLimit from 'p-limit';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { QueueJob, QueueName } from '../../queue/constants';
-// CCC wiki-v2 issue 1032: the page's DOM pass runs in editor-compat/import/attachment-rewrite.ts (the converter
-// child); this service sends it the page's candidate subset and performs the uploads it plans (UPSTREAM_MODIFICATIONS §325)
+// CCC #1032: the page's DOM passes run in the converter child (editor-compat/import/attachment-engine.ts); this
+// service performs the checked uploads they plan (UPSTREAM_MODIFICATIONS §325)
 import {
-  applyCandidateAliases,
-  attachmentCandidateSubset,
+  type CheckedImportUpload,
   type ConversionQueue,
   drawioSvgStream,
-  IMPORT_ATTACHMENTS_MAX_CHARS,
   type ImportAttachmentsRunner,
-  type ImportAttachmentUpload,
   importAttachmentsRunner,
+  type ImportRefsRunner,
+  importRefsRunner,
   logImportAttachmentWarnings,
+  planImportAttachments,
 } from '../../../editor-compat/import/attachment-engine';
 
 interface AttachmentInfo {
@@ -38,7 +38,8 @@ export class ImportAttachmentService {
   private readonly CONCURRENT_UPLOADS = 3;
   private readonly MAX_RETRIES = 2;
   private readonly RETRY_DELAY = 2000;
-  // CCC wiki-v2 issue 1032: where the attachment pass runs (attachment-engine.ts)
+  // CCC #1032: where the two passes run (attachment-engine.ts)
+  runImportRefs: ImportRefsRunner = importRefsRunner;
   runImportAttachments: ImportAttachmentsRunner = importAttachmentsRunner;
 
   constructor(
@@ -56,14 +57,14 @@ export class ImportAttachmentService {
     attachmentCandidates: Map<string, string>;
     pageAttachments?: AttachmentInfo[];
     isConfluenceImport?: boolean;
-    conversions?: ConversionQueue; // CCC wiki-v2 issue 1032: the import's conversion turn
+    conversions?: ConversionQueue; // CCC #1032: the import's conversion turn
   }): Promise<string> {
     return (await this.rewriteAttachments(opts)).html;
   }
 
   /**
-   * CCC wiki-v2 issue 1032: `processAttachments`, also returning the archive paths the rewritten page links to
-   * (`linkTargets`), so the caller can pick the page's link-map subset without parsing the HTML.
+   * CCC #1032: `processAttachments`, also returning the paths the rewritten page links to among `linkTargetMap`'s
+   * keys (`linkTargets`), so the caller can pick the page's link-map subset without parsing the HTML.
    */
   async rewriteAttachments(opts: {
     html: string;
@@ -75,6 +76,7 @@ export class ImportAttachmentService {
     pageAttachments?: AttachmentInfo[];
     isConfluenceImport?: boolean;
     conversions?: ConversionQueue;
+    linkTargetMap?: ReadonlyMap<string, unknown>;
   }): Promise<{ html: string; linkTargets: string[] }> {
     const {
       html,
@@ -88,29 +90,24 @@ export class ImportAttachmentService {
       conversions,
     } = opts;
 
-    const plan = await this.runImportAttachments(
+    const plan = await planImportAttachments(
       {
         html,
         pageRelativePath,
         extractDir,
         pageId,
-        candidates: await attachmentCandidateSubset({
-          html,
-          pageRelativePath,
-          attachmentCandidates,
-          pageAttachments,
-        }),
+        attachmentCandidates,
         attachmentFolder: getAttachmentFolderPath(
           AttachmentType.File,
           fileTask.workspaceId,
         ),
         pageAttachments,
         isConfluenceImport,
-        maxChars: IMPORT_ATTACHMENTS_MAX_CHARS,
+        linkTargetMap: opts.linkTargetMap,
+        conversions,
       },
-      conversions,
+      this,
     );
-    applyCandidateAliases(attachmentCandidates, plan.candidateAliases);
     logImportAttachmentWarnings(this.logger, plan.warnings);
 
     const attachmentTasks: (() => Promise<void>)[] = [];
@@ -168,9 +165,9 @@ export class ImportAttachmentService {
     return { html: plan.html, linkTargets: plan.linkTargets };
   }
 
-  // CCC wiki-v2 issue 1032: upstream's Draw.io upload closure, with the SVG streamed (editor-compat drawio-svg.ts)
+  // CCC #1032: upstream's Draw.io upload closure, with the SVG streamed (editor-compat drawio-svg.ts)
   private async uploadDrawioSvg(
-    upload: Extract<ImportAttachmentUpload, { kind: 'drawio-svg' }>,
+    upload: Extract<CheckedImportUpload, { kind: 'drawio-svg' }>,
     pageId: string,
     fileTask: FileTask,
     uploadStats: { completed: number; failed: number; failedFiles: string[] },

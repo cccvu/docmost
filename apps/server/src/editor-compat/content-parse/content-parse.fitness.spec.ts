@@ -44,14 +44,24 @@ const ALLOWED: Record<string, string[]> = {
   loadImportHtml: [
     'editor-compat/import/import-prepass.ts',
     'editor-compat/import/attachment-rewrite.ts',
+    'editor-compat/import/import-refs.ts',
     'integrations/import/utils/import-formatter.ts',
   ],
   runImportFormat: ['editor-compat/import/import-prepass.ts'],
+  // the names of the service's runner seams (properties holding attachment-engine's child-op runners), not calls
   runImportAttachments: [
     'editor-compat/import/import-prepass.ts',
-    // the name of the service's runner seam (a property holding attachment-engine's child-op runner), not a call
+    'editor-compat/import/attachment-engine.ts',
     'integrations/import/services/import-attachment.service.ts',
   ],
+  runImportRefs: [
+    'editor-compat/import/import-prepass.ts',
+    'editor-compat/import/attachment-engine.ts',
+    'integrations/import/services/import-attachment.service.ts',
+  ],
+  runImportMetadata: ['editor-compat/import/import-prepass.ts'],
+  // the imported page's title, text and Yjs state, built in the child's `to-json` (import-page.ts)
+  importPageFromJson: ['editor-compat/content-parse/content-parse.worker.ts'],
   rewriteImportAttachments: ['editor-compat/import/attachment-rewrite.ts'],
 };
 

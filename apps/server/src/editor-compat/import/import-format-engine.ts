@@ -1,22 +1,26 @@
 /**
- * wiki-v2 issue 1032 — the engine side of the `import-format` op, and the zip import's backlink set.
+ * wiki-v2 issue 1032 — the engine side of the `import-format` op and of an imported page's conversion, and the zip
+ * import's backlink set.
  *
  * Fork-owned; loaded by import.service.ts (§147) and file-import-task.service.ts (§176). Loads no HTML parser: the
- * formatting itself (import-prepass.ts `runImportFormat`) runs in the converter child process, under the import's
- * conversion turn, with the same bounds and errors as a conversion (422 `content_too_complex` past a bound). The types
- * from import-prepass.ts are erased at compile time; the engine never loads it.
+ * formatting itself (import-prepass.ts `runImportFormat`) and the page's title, text and Yjs state (import-page.ts) are
+ * built in the converter child process, under the import's conversion turn, with the same bounds and errors as a
+ * conversion (422 `content_too_complex` past a bound); every reply is checked (import-replies.ts) before it is used.
+ * The types from the child modules are erased at compile time; the engine never loads them.
  */
-import type { LoggerService } from '@nestjs/common';
 import type { InsertableBacklink } from '@docmost/db/types/entity.types';
 import {
   CONTENT_PARSE_LIMITS,
   type ConversionQueue,
+  convertImportPage,
+  type ParseFormat,
   requestQueue,
   runImportOp,
 } from '../content-parse/content-parse.service';
 import { IMPORT_LIMITS, ImportTaskFailure } from '../content-parse/import-limits';
-import type { ImportFormatRequest, ImportFormatResult } from './import-prepass';
-import type { ImportLinkMeta } from './link-targets';
+import type { ImportFormatRequest, ImportFormatResult, ImportLinkMeta } from './import-prepass';
+import type { ImportPageOptions } from './import-page';
+import { type CheckedImportPage, checkFormatReply, checkPageReply } from './import-replies';
 
 export type { ImportFormatResult, ImportLinkMeta };
 
@@ -27,7 +31,7 @@ export type { ImportFormatResult, ImportLinkMeta };
  */
 export async function prepassImportHtml(html: string, queue: ConversionQueue = requestQueue({ class: 'import' })): Promise<string> {
   const req: ImportFormatRequest = { html, maxChars: CONTENT_PARSE_LIMITS.maxChars };
-  return ((await runImportOp('import-format', req, queue)) as ImportFormatResult).html;
+  return checkFormatReply(await runImportOp('import-format', req, queue), { maxChars: req.maxChars }).html;
 }
 
 /**
@@ -50,7 +54,7 @@ export function pageLinkSubset(
  * One zip page's formatting (`formatImportHtml`: page icon, normalize, internal links to mentions; then the
  * single-file pre-pass on its output), in the converter child: what upstream's loop ran on the main thread between
  * the attachment pass and `processHTML`. Returns the HTML to convert, the page's backlinks (one per target page) and
- * its icon. What the formatter's upstream code logged is logged here as counts, never content.
+ * its icon, each checked against what was sent (import-replies.ts).
  */
 export async function formatImportPage(opts: {
   html: string;
@@ -62,13 +66,13 @@ export async function formatImportPage(opts: {
   workspaceId: string;
   spaceSlug?: string;
   queue: ConversionQueue;
-  logger?: Pick<LoggerService, 'warn'>;
 }): Promise<{ html: string; backlinks: InsertableBacklink[]; pageIcon?: string }> {
+  const links = pageLinkSubset(opts.linkTargets, opts.filePathToPageMetaMap);
   const req: ImportFormatRequest = {
     html: opts.html,
     zip: {
       currentFilePath: opts.currentFilePath,
-      links: pageLinkSubset(opts.linkTargets, opts.filePathToPageMetaMap),
+      links,
       creatorId: opts.creatorId,
       sourcePageId: opts.sourcePageId,
       workspaceId: opts.workspaceId,
@@ -76,12 +80,38 @@ export async function formatImportPage(opts: {
     },
     maxChars: IMPORT_LIMITS.maxMarkdownHtmlChars,
   };
-  const out = (await runImportOp('import-format', req, opts.queue, {
+  const reply = await runImportOp('import-format', req, opts.queue, { maxChars: IMPORT_LIMITS.maxMarkdownHtmlChars });
+  return checkFormatReply(reply, {
     maxChars: IMPORT_LIMITS.maxMarkdownHtmlChars,
-  })) as ImportFormatResult;
-  const warned = Object.entries(out.warnings ?? {}).filter(([, n]) => n > 0);
-  if (warned.length > 0) opts.logger?.warn(`Import format: ${warned.map(([k, n]) => `${k}=${n}`).join(' ')}`);
-  return { html: out.html, backlinks: out.backlinks ?? [], pageIcon: out.pageIcon };
+    zip: {
+      sourcePageId: opts.sourcePageId,
+      workspaceId: opts.workspaceId,
+      targetPageIds: new Set(links.map(([, meta]) => meta.id)),
+    },
+  });
+}
+
+/** The most bytes of an imported page's Yjs state the engine accepts from the child (4× the converter's character cap). */
+export const MAX_IMPORT_YDOC_BYTES = 4 * CONTENT_PARSE_LIMITS.maxChars;
+
+/**
+ * An imported page, converted (`content` is the pre-passed HTML, or Markdown) with its stored forms built in the child:
+ * its title (any heading level for a single-file import, level 1 for a zip page, as upstream took it), its
+ * ProseMirror JSON without the title heading, its plain text and its Yjs state. What upstream's import loops ran on
+ * the main thread after the conversion (`extractTitleAndRemoveHeading`, `jsonToText`, `createYdoc`); here only the
+ * Yjs bytes are copied, after the reply is checked.
+ */
+export async function parseImportPage(
+  content: string,
+  queue: ConversionQueue,
+  options: ImportPageOptions & { format?: ParseFormat } = {},
+): Promise<CheckedImportPage> {
+  const { format = 'html', ...page } = options;
+  return checkPageReply(await convertImportPage(content, format, queue, page), {
+    maxYdocBytes: MAX_IMPORT_YDOC_BYTES,
+    // the converter caps the characters of every string; the text adds a separator per block
+    maxTextChars: CONTENT_PARSE_LIMITS.maxChars + 2 * CONTENT_PARSE_LIMITS.maxNodes,
+  });
 }
 
 /** The most distinct page-to-page links (backlinks) one zip import may create. */

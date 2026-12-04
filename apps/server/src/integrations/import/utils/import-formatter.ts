@@ -1,16 +1,14 @@
 import { getEmbedUrlAndProvider } from '@docmost/editor-ext';
-// CCC wiki-v2 issue 1032: runs in the converter child, which loads no Nest; a warning is counted (UPSTREAM_MODIFICATIONS §324)
-import { PrepassLogger as Logger } from '../../../editor-compat/import/prepass-log';
 import { v7 } from 'uuid';
 import { InsertableBacklink } from '@docmost/db/types/entity.types';
 import { Cheerio, CheerioAPI } from 'cheerio';
 import slugify from '@sindresorhus/slugify';
 import { normalizeTableColumnWidths } from './table-utils';
-// CCC wiki-v2 issue 1032: the bounded loader, the shared link resolution, the O(1) unwrap (UPSTREAM_MODIFICATIONS §324)
+// CCC #1032: runs in the converter child (no Nest); the bounded loader, the shared link resolution, the O(1) unwrap
+// (UPSTREAM_MODIFICATIONS §324)
 import { loadImportHtml } from '../../../editor-compat/import/bounded-html';
 import { resolveInternalLinkPath } from '../../../editor-compat/import/internal-link-path';
 import { unwrapNodeFromParagraphs } from '../../../editor-compat/import/paragraph-unwrap';
-export { resolveInternalLinkPath };
 
 // Check if text contains Unicode characters (for emojis/icons)
 function isUnicodeCharacter(text: string): boolean {
@@ -43,7 +41,7 @@ export async function formatImportHtml(opts: {
     sourcePageId,
     workspaceId,
   } = opts;
-  const $: CheerioAPI = loadImportHtml(html); // CCC wiki-v2 issue 1032
+  const $: CheerioAPI = loadImportHtml(html); // CCC #1032
   const $root: Cheerio<any> = $.root();
 
   let pageIcon: string | null = null;
@@ -111,7 +109,7 @@ export function defaultHtmlFormatter($: CheerioAPI, $root: Cheerio<any>) {
     const { provider } = getEmbedUrlAndProvider(url);
     if (provider === 'iframe') return;
 
-    $el.replaceWith(embedDiv($, url, provider)); // CCC wiki-v2 issue 1032
+    $el.replaceWith(embedDiv($, url, provider)); // CCC #1032
   });
 
   $root.find('iframe[src]').each((_, el) => {
@@ -119,11 +117,11 @@ export function defaultHtmlFormatter($: CheerioAPI, $root: Cheerio<any>) {
     const url = $el.attr('src')!;
     const { provider } = getEmbedUrlAndProvider(url);
 
-    $el.replaceWith(embedDiv($, url, provider)); // CCC wiki-v2 issue 1032
+    $el.replaceWith(embedDiv($, url, provider)); // CCC #1032
   });
 }
 
-// CCC wiki-v2 issue 1032: built with attr(), so the URL is an attribute value and never re-parsed as markup (same
+// CCC #1032: built with attr(), so the URL is an attribute value and never re-parsed as markup (same
 // attributes, same order as upstream's string).
 function embedDiv($: CheerioAPI, url: string, provider: string) {
   return $('<div>').attr({
@@ -303,7 +301,7 @@ export function notionFormatter($: CheerioAPI, $root: Cheerio<any>) {
 }
 
 export function unwrapFromParagraph($: CheerioAPI, $node: Cheerio<any>) {
-  // CCC wiki-v2 issue 1032: the same loop, at O(1) per move (editor-compat/import/paragraph-unwrap.ts)
+  // CCC #1032: the same loop, at O(1) per move (editor-compat/import/paragraph-unwrap.ts)
   unwrapNodeFromParagraphs($, $node);
 }
 
@@ -321,17 +319,13 @@ export async function rewriteInternalLinksToMentionHtml(
   spaceSlug?: string,
 ): Promise<InsertableBacklink[]> {
   const backlinks: InsertableBacklink[] = [];
-  const linkedPageIds = new Set<string>(); // CCC wiki-v2 issue 1032: one backlink per target page
+  const linkedPageIds = new Set<string>(); // CCC #1032: one backlink per target page
 
   $root.find('a[href]').each((_, el) => {
     const $a = $(el);
     const raw = $a.attr('href')!;
-    const resolved = resolveInternalLinkPath(raw, currentFilePath, () =>
-      Logger.warn(
-        `URI malformed in page ${currentFilePath}: ${raw}. Falling back to raw path.`,
-        'ImportFormatter',
-      ),
-    );
+    // CCC #1032: a malformed escape falls back to the raw path, unlogged (the child's output carries no content)
+    const resolved = resolveInternalLinkPath(raw, currentFilePath);
     if (resolved === null) return;
     const meta = filePathToPageMetaMap.get(resolved);
     if (!meta) return;

@@ -2,9 +2,10 @@
  * wiki-v2 issue 1032 — main-thread latency harness for imports of large or unusual input.
  *
  * WHAT. The engine's real import entry points — `ImportService.importPage` (single .html/.md file: upload read,
- * `processMarkdown`/`processHTML`, title, `jsonToText`, `createYdoc`) and `FileImportTaskService.processGenericImport`
- * (the zip pipeline: pre-flight, Notion folder matching, page levels, then per page the `import-attachments`,
- * `import-format` and `to-json` child ops, the uploads, the rows and the backlinks) — run against recording doubles
+ * `processMarkdown`/`processHTML`, the page's title, text and Yjs state from the child's `to-json`) and
+ * `FileImportTaskService.processGenericImport` (the zip pipeline: pre-flight, the `import-metadata` op, Notion folder
+ * matching, page levels, then per page the `import-refs`, `import-attachments`, `import-format` and `to-json` child
+ * ops, the uploads, the rows and the backlinks) — run against recording doubles
  * for storage, the database and the queues, with the REAL converter child process (content-parse.child.ts, through
  * ts-node from `src`, under the same launcher and limits as production). A corpus of inputs at the import limits runs
  * CONCURRENTLY (two zip pipelines and four single-file imports at a time) while `monitorEventLoopDelay` records the
@@ -14,12 +15,13 @@
  * the main thread's largest event-loop delay seen while the case was in flight, × 2.5 (production Graviton is ~2–2.5×
  * slower than a laptop), stays under 1 s. Each case's figure is an UPPER bound for that case: the histogram is open
  * for the case's whole run, so it also sees the other cases' slices (one long slice fails every case in flight with it;
- * the report's "gaps" lines and the createYdoc column say whose it was). Overall: the engine keeps converting afterwards
+ * the report's "gaps" lines say whose it was). Overall: the engine keeps converting afterwards
  * (the same process, no exit), and the main heap's peak stays bounded.
  *
  * RUN. Default: a representative subset (each kind of input once, ~1 min). `IMPORT_LATENCY_FULL=1` adds the heaviest
  * cases (Notion exports of 20,000 folders and of 249,999 archive entries — the extractor's entry cap —, the 1,000,001st
- * backlink pair, the flat 100k to-do list, a 4 MiB Markdown file; ~6 min). Inputs are built, and archives written to
+ * backlink pair, the flat 100k to-do list, a 4 MiB Markdown file, one tag with 700,000 attributes, a 16 MiB metadata
+ * file; ~6 min). Inputs are built, and archives written to
  * disk, before the measurement starts.
  * `IMPORT_LATENCY_REPORT=1` prints the per-case table; `IMPORT_LATENCY_ONLY=<regex>` runs only the cases it names. From docmost/apps/server:
  *   pnpm exec jest --config ../../../scripts/ci/docmost-server-jest.config.cjs src/editor-compat/import/import-main-thread-latency.spec.ts
@@ -61,7 +63,6 @@ jest.mock('p-limit', () => ({
 import { promises as fs, readFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AsyncLocalStorage } from 'async_hooks';
 import { monitorEventLoopDelay } from 'perf_hooks';
 import type { Readable } from 'stream';
 import { HttpException, Logger } from '@nestjs/common';
@@ -277,6 +278,39 @@ const CASES: Case[] = [
   notionFolders(20_000),
   // 83,333 × (a page, its folder, the folder's child) = 249,999 archive entries: the extractor's 250,000-entry cap
   notionFolders(83_333),
+  // what the engine used to read on its main thread (wiki-v2 issue 1032 fix pass): a page's references, the metadata
+  {
+    name: 'zip: <svg> + 500k nested <g> (the old reference read’s foreign-content model)',
+    kind: 'zip',
+    expect: ['failed_task'],
+    message: /too large or complex/,
+    zip: async () => ({ source: 'generic', files: { 'Frames.html': `<svg>${'<g>'.repeat(500_000)}${'</x>'.repeat(500_000)}`, 'Ok.html': '<p>ok</p>' } }),
+  },
+  {
+    name: 'zip: one tag with 700,000 attributes',
+    kind: 'zip',
+    expect: ['failed_task'],
+    message: /too large or complex/,
+    full: true,
+    zip: async () => {
+      const parts = ['<a'];
+      for (let i = 0; i < 700_000; i++) parts.push(` ${i.toString(36)}`);
+      return { source: 'generic', files: { 'Attrs.html': `${parts.join('')}>x</a>`, 'Ok.html': '<p>ok</p>' } };
+    },
+  },
+  {
+    name: 'zip: Docmost export with a 16 MiB metadata file (5.6M empty entries)',
+    kind: 'zip',
+    expect: ['completed'],
+    full: true,
+    zip: async () => ({
+      source: 'generic',
+      files: {
+        'Home.md': '# Home',
+        'docmost-metadata.json': `{"source":"docmost","pages":[${'{},'.repeat((16 * 1024 * 1024) / 3 - 20)}{}]}`,
+      },
+    }),
+  },
   {
     name: 'backlinks: 1,000 × 1,000 pairs, then the 1,000,001st',
     kind: 'main',
@@ -471,12 +505,12 @@ async function runCase(c: Case, i: number): Promise<Result> {
   let detail: string;
   const principal = `lat-${i}`;
   try {
-    detail = await ydocCase.run(c.name, async () => {
-      if (c.kind === 'single') return runSingle(c, `user:${principal}`);
-      if (c.kind === 'zip') return runZip(c, principal);
+    if (c.kind === 'single') detail = await runSingle(c, `user:${principal}`);
+    else if (c.kind === 'zip') detail = await runZip(c, principal);
+    else {
       await c.main!();
-      return 'returned';
-    });
+      detail = 'returned';
+    }
     outcome = 'completed';
   } catch (err) {
     ({ outcome, detail } = classify(err));
@@ -492,27 +526,6 @@ async function runCase(c: Case, i: number): Promise<Result> {
 
 // ───────────────────────────── the concurrent run ─────────────────────────────
 
-/**
- * Jest runs this file in a vm context, so the converter's reply (deserialized by Node's IPC in the main realm) holds
- * arrays and objects of ANOTHER realm, which yjs (loaded in the jest realm) refuses by constructor ("Unexpected content
- * type") when `createYdoc` builds the page's Yjs document. Production has one realm. So `createYdoc` gets a same-realm
- * copy here (a JSON round trip, on this thread: it only adds to the delays measured).
- */
-const ydocMs = new Map<string, number>(); // case → its longest `createYdoc` call (the engine's own time, copy excluded)
-const ydocCase = new AsyncLocalStorage<string>();
-function sameRealmYdoc() {
-  const original = ImportService.prototype.createYdoc;
-  jest.spyOn(ImportService.prototype, 'createYdoc').mockImplementation(async function (this: ImportService, json: unknown) {
-    const copy = json == null ? json : JSON.parse(JSON.stringify(json));
-    const started = performance.now();
-    const out = await original.call(this, copy); // synchronous inside: no await before it returns its buffer
-    const ms = performance.now() - started;
-    const name = ydocCase.getStore();
-    if (name) ydocMs.set(name, Math.max(ydocMs.get(name) ?? 0, ms));
-    return out;
-  });
-}
-
 const results = new Map<string, Result>();
 const logs: string[] = [];
 let overall = { maxDelayMs: 0, p99DelayMs: 0, heapBefore: 0, heapPeak: 0, heapAfter: 0, rssPeak: 0, wallMs: 0 };
@@ -524,7 +537,6 @@ beforeAll(async () => {
       if (process.env.IMPORT_LATENCY_DEBUG === '1' && level === 'error') process.stdout.write(`${args.map((a) => (a as Error)?.stack ?? String(a)).join(' | ')}\n`);
     });
   }
-  sameRealmYdoc();
   // The child and its spare loaded, and the lazily required modules of both sides warm (ts-jest compiles on first
   // require, on this thread): one honest single-file import and one honest zip first, outside the measurement.
   for (const [n, warm] of [CASES[0], CASES[1], CASES[2], CASES[3]].entries()) {
@@ -577,15 +589,14 @@ beforeAll(async () => {
     const mb = (b: number) => `${Math.round(b / 1048576)} MB`;
     const rows = ACTIVE.map((c) => {
       const r = results.get(c.name)!;
-      const y = ydocMs.get(c.name);
-      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${(r.maxDelayMs * GRAVITON_FACTOR).toFixed(0)} | ${y === undefined ? '-' : y.toFixed(0)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
+      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${(r.maxDelayMs * GRAVITON_FACTOR).toFixed(0)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
     });
     const exits = logs.filter((l) => l.startsWith('CONVERTER_CHILD_EXIT'));
     process.stdout.write(
       [
         `\nimport main-thread latency (node ${process.version}, ${process.platform}/${process.arch}, ${FULL ? 'full' : 'default'} corpus)`,
-        '| case | outcome | max loop delay ms | ×2.5 | longest createYdoc ms | wall |',
-        '|---|---|---|---|---|---|',
+        '| case | outcome | max loop delay ms | ×2.5 | wall |',
+        '|---|---|---|---|---|',
         ...rows,
         `overall: max ${overall.maxDelayMs.toFixed(0)} ms, p99 ${overall.p99DelayMs.toFixed(0)} ms, wall ${(overall.wallMs / 1000).toFixed(1)} s; ` +
           `heap ${mb(heapBefore)} → peak ${mb(heapPeak)} → ${mb(overall.heapAfter)}; rss peak ${mb(rssPeak)}`,

@@ -14,7 +14,14 @@ jest.mock('@sindresorhus/slugify', () => ({ __esModule: true, default: (s: strin
 
 import { childOps } from '../content-parse/content-parse.ops';
 import { IMPORT_OP_NAMES } from '../content-parse/converter-protocol';
-import { ContentTooComplexException } from '../content-parse/content-parse.service';
+import { Logger } from '@nestjs/common';
+import {
+  CONTENT_PARSE_LIMITS,
+  ContentParseBusyException,
+  ContentParsePool,
+  ContentTooComplexException,
+} from '../content-parse/content-parse.service';
+import { fixtureSpawner, NO_SPARE_NO_BREAKERS } from '../content-parse/content-parse.testkit';
 import { IMPORT_PREPASS_OPS } from './import-prepass';
 import {
   ImportBoundError,
@@ -48,6 +55,9 @@ describe('wiki-v2 issue 1032: the import pre-pass loads in the converter child w
       'editor-compat/import/attachment-rewrite.ts',
       'integrations/import/utils/import-formatter.ts',
       'editor-compat/import/import-bounds.ts',
+      'editor-compat/import/import-refs.ts',
+      'editor-compat/import/import-metadata.ts',
+      'editor-compat/import/key-filter.ts',
     ]) {
       expect(loaded).toContain(file);
     }
@@ -75,7 +85,7 @@ describe('wiki-v2 issue 1032: the op table serves the import ops from import-pre
     expect(Object.keys(IMPORT_PREPASS_OPS).sort()).toEqual([...IMPORT_OP_NAMES].sort());
   });
 
-  it("the child's lazy loader resolves both ops to it (never the `invalid` fallback)", async () => {
+  it("the child's lazy loader resolves the ops to it (never the `unavailable` fallback)", async () => {
     const reports: string[] = [];
     const ops = childOps({ NODE_ENV: 'production' }, undefined, (line) => reports.push(line));
     const fmt = await ops['import-format']({ id: 1, op: 'import-format', payload: { html: '<p>a</p>' }, maxChars: 1_000 });
@@ -121,5 +131,28 @@ describe('wiki-v2 issue 1032: the engine words the 422 from the detail and the n
     }
     // a limit that is not a positive integer is never echoed
     expect(importBoundMessage('attachments', Number.NaN)).toContain('5,000');
+  });
+});
+
+describe('wiki-v2 issue 1032: a child that cannot load the import ops answers 503, logged', () => {
+  it('the `unavailable` reply is engine_busy (503) and CONVERTER_OP_UNAVAILABLE, never a 400', async () => {
+    const errors: string[] = [];
+    jest.spyOn(Logger.prototype, 'error').mockImplementation((m: unknown) => void errors.push(String(m)));
+    const { spawn } = fixtureSpawner();
+    const pool = new ContentParsePool(
+      { ...CONTENT_PARSE_LIMITS, ...NO_SPARE_NO_BREAKERS, budgetCapacityMs: 1e12, budgetRefillMsPerMinute: 1e12 },
+      spawn,
+      undefined,
+      { platform: 'darwin' },
+    );
+    try {
+      const err: any = await pool.runChildOp('import-refs', { script: 'unavailable' }, { principal: 'user:u', waitMs: 5_000 }).catch((e) => e);
+      expect(err).toBeInstanceOf(ContentParseBusyException);
+      expect(err.getStatus()).toBe(503);
+      expect(errors.filter((l) => l.startsWith('CONVERTER_OP_UNAVAILABLE'))).toHaveLength(1);
+    } finally {
+      await pool.close();
+      jest.restoreAllMocks();
+    }
   });
 });

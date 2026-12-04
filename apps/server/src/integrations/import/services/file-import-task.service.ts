@@ -1,6 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as path from 'path';
-import { jsonToText } from '../../../collaboration/collaboration.util';
 import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import {
@@ -19,11 +18,7 @@ import { v7 } from 'uuid';
 import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
 import { FileTask, InsertablePage } from '@docmost/db/types/entity.types';
 // CCC #626 (UPSTREAM_MODIFICATIONS, file-import-task.service.ts): Markdown is converted off the event loop.
-import {
-  batchConversion,
-  parseUntrustedContent,
-  untrustedMarkdownToHtml,
-} from '../../../editor-compat/content-parse/content-parse.service';
+import { batchConversion, untrustedMarkdownToHtml } from '../../../editor-compat/content-parse/content-parse.service';
 // CCC #643 (UPSTREAM_MODIFICATIONS, file-import-task.service.ts): per-file caps, and messages that name no server path.
 import {
   assertImportHtmlWithinBounds,
@@ -32,20 +27,20 @@ import {
   IMPORT_LIMITS,
   importTaskError,
 } from '../../../editor-compat/content-parse/import-limits';
-import { getProsemirrorContent } from '../../../common/helpers/prosemirror/utils';
 // CCC #1032 (UPSTREAM_MODIFICATIONS §176): each page's formatting runs in the converter child, the
 // backlinks are a bounded set of id pairs, and the Notion folder matching is indexed.
 import {
   formatImportPage,
   ImportBacklinkSet,
+  parseImportPage,
 } from '../../../editor-compat/import/import-format-engine';
 import { NotionFolderIndex } from '../../../editor-compat/import/notion-folder-index';
+import { readImportMetadata } from '../../../editor-compat/import/metadata-engine';
 import {
   buildAttachmentCandidates,
   collectMarkdownAndHtmlFiles,
   encodeFilePath,
   extractNotionPartialId,
-  readDocmostMetadata,
   stripNotionID,
 } from '../utils/import.utils';
 import { executeTx } from '@docmost/db/utils';
@@ -198,12 +193,16 @@ export class FileImportTaskService {
   }): Promise<void> {
     const { extractDir, fileTask } = opts;
     const isNotion = fileTask.source === FileImportSource.Notion;
-    const allFiles = await collectMarkdownAndHtmlFiles(extractDir);
-    await assertZipPageFilesWithinCap(extractDir, allFiles); // CCC #643: before the transaction and any upload
-    await assertZipArchiveWithinBounds(extractDir, allFiles); // CCC #1032: path depth, metadata size
-    const attachmentCandidates = await buildAttachmentCandidates(extractDir);
-    const docmostMetadata = await readDocmostMetadata(extractDir);
     const slicer = this.importSlicer(); // CCC #1032: every long loop below pauses once a slice's budget is spent
+    const allFiles = await collectMarkdownAndHtmlFiles(extractDir, slicer);
+    await assertZipPageFilesWithinCap(extractDir, allFiles); // CCC #643: before the transaction and any upload
+    await assertZipArchiveWithinBounds(extractDir, allFiles, slicer); // CCC #1032: path depth, metadata size
+    const attachmentCandidates = await buildAttachmentCandidates(extractDir, slicer);
+    // CCC #626/#642: the importing user's conversion turn (one key per human), with the batch wait: one busy answer
+    // would fail the whole import.
+    const conversions = batchConversion(`file-task:${fileTask.id}`, fileTask.creatorId);
+    // CCC #1032: the metadata file is parsed in the converter child (editor-compat/import/metadata-engine.ts)
+    const docmostMetadata = await readImportMetadata(extractDir, allFiles, conversions, slicer);
 
     const space = await this.db
       .selectFrom('spaces')
@@ -476,9 +475,6 @@ export class FileImportTaskService {
     // Sort levels to process in order
     const sortedLevels = Array.from(pagesByLevel.keys()).sort((a, b) => a - b);
 
-    // CCC #626/#642: the importing user's conversion turn (one key per human), with the batch wait: one busy answer
-    // would fail the whole import.
-    const conversions = batchConversion(`file-task:${fileTask.id}`, fileTask.creatorId);
     let currentFile: string | null = null; // CCC #643: the page a failure names
     const attempted = new Set<string>(); // CCC #716 I2: pages whose attachments were uploaded (committed outside trx)
     let committed = false; // CCC #716 I2
@@ -527,6 +523,7 @@ export class FileImportTaskService {
                 fileTask,
                 attachmentCandidates,
                 conversions,
+                linkTargetMap: filePathToPageMetaMap,
               });
 
             const { html, backlinks, pageIcon } = await formatImportPage({
@@ -539,15 +536,11 @@ export class FileImportTaskService {
               workspaceId: fileTask.workspaceId,
               spaceSlug: space?.slug,
               queue: conversions,
-              logger: this.logger,
             });
 
-            const pmState = getProsemirrorContent(
-              await parseUntrustedContent(html, 'html', conversions), // CCC #1032: pre-passed above
-            );
-
-            const { title, prosemirrorJson } =
-              this.importService.extractTitleAndRemoveHeading(pmState);
+            // CCC #1032: converted in the child with its title, text and Yjs state (import-format-engine.ts)
+            const { title, prosemirrorJson, textContent, ydoc } =
+              await parseImportPage(html, conversions);
 
             const insertablePage: InsertablePage = {
               id: page.id,
@@ -555,8 +548,8 @@ export class FileImportTaskService {
               title: title || page.name,
               icon: page.icon || pageIcon || null,
               content: prosemirrorJson,
-              textContent: jsonToText(prosemirrorJson),
-              ydoc: await this.importService.createYdoc(prosemirrorJson),
+              textContent,
+              ydoc,
               position: page.position!,
               spaceId: fileTask.spaceId,
               workspaceId: fileTask.workspaceId,

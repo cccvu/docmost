@@ -8,7 +8,7 @@
  */
 import { BadRequestException, Logger } from '@nestjs/common';
 import { rlimitCanary, parseDataLimit, type CanaryProbe } from './content-parse.child';
-import { childOps, dispatch, lazyModuleOps, testOpsEnabled, TEST_OP_NAMES } from './content-parse.ops';
+import { childOps, dispatch, testOpsEnabled, TEST_OP_NAMES } from './content-parse.ops';
 import {
   CONTENT_PARSE_LIMITS,
   ContentParseBusyException,
@@ -266,13 +266,13 @@ describe('wiki-v2 issue 1032 the child op table', () => {
     await expect(dispatch(ops, req('constructor'))).resolves.toEqual({ id: 7, ok: false, reason: 'invalid' });
   });
 
-  it('an import op: a missing module answers invalid (once reported); a present one dispatches, its throws classified', async () => {
+  it('an import op: a missing module answers unavailable (503, once reported); a present one dispatches, its throws classified', async () => {
     const reported: string[] = [];
     const missing = childOps({}, (p) => {
       throw Object.assign(new Error(`Cannot find module '${p}'`), { code: 'MODULE_NOT_FOUND' });
     }, (l) => reported.push(l));
-    await expect(dispatch(missing, req('import-format'))).resolves.toEqual({ id: 7, ok: false, reason: 'invalid' });
-    await expect(dispatch(missing, req('import-attachments'))).resolves.toEqual({ id: 7, ok: false, reason: 'invalid' });
+    await expect(dispatch(missing, req('import-format'))).resolves.toEqual({ id: 7, ok: false, reason: 'unavailable' });
+    await expect(dispatch(missing, req('import-attachments'))).resolves.toEqual({ id: 7, ok: false, reason: 'unavailable' });
     expect(reported).toEqual(['CONVERTER_OP_MODULE_MISSING module=import-prepass code=MODULE_NOT_FOUND']);
 
     let loads = 0;
@@ -292,9 +292,11 @@ describe('wiki-v2 issue 1032 the child op table', () => {
     expect(loads).toBe(1); // required once, lazily
   });
 
-  it('a module without the export answers invalid', async () => {
-    const ops = lazyModuleOps({ ops: ['import-format'], modulePath: '/m/import-prepass', exportName: 'X' }, () => ({}), () => undefined);
-    await expect(Promise.resolve(ops['import-format'](req('import-format')))).resolves.toEqual({ ok: false, reason: 'invalid' });
+  it('a module without the export answers unavailable', async () => {
+    const reported: string[] = [];
+    const ops = childOps({}, () => ({}), (l) => reported.push(l));
+    await expect(dispatch(ops, req('import-format'))).resolves.toEqual({ id: 7, ok: false, reason: 'unavailable' });
+    expect(reported).toEqual(['CONVERTER_OP_MODULE_INVALID module=import-prepass export=IMPORT_PREPASS_OPS']);
   });
 
   it('a refused allocation inside a conversion is too_complex (memory)', () => {

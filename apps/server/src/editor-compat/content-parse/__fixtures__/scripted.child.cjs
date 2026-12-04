@@ -52,6 +52,8 @@ process.on('message', (req) => {
   if (content === 'sigkill-self' || content.startsWith('sigkill-self:')) process.kill(process.pid, 'SIGKILL');
   if (content === 'exit' || content.startsWith('exit:')) process.exit(3);
   if (content === 'invalid') return reply({ ok: false, reason: 'invalid' });
+  // wiki-v2 issue 1032: the op's module could not be loaded in the child
+  if (content === 'unavailable') return reply({ ok: false, reason: 'unavailable' });
   if (content === 'too-complex') return reply({ ok: false, reason: 'too_complex', detail: 'nodes' });
   const sleep = /^sleep:(\d+)(?::(.*))?$/.exec(content);
   if (sleep) {

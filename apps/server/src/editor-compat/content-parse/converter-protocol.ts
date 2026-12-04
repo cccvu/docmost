@@ -11,8 +11,9 @@ export const CONVERTER_DATA_CAP_ENV = 'CCC_CONVERTER_DATA_CAP_BYTES';
 export const CONVERTER_TEST_OPS_ENV = 'CCC_CONVERTER_TEST_OPS';
 
 /**
- * The ops a lazily required child module serves (content-parse.ops.ts `OPTIONAL_OP_MODULES`): the import pre-pass,
- * one bounded DOM pass each. Always import class (content-parse.service.ts `runChildOp`).
+ * The import pre-pass ops, served by the lazily required `editor-compat/import/import-prepass` (content-parse.ops.ts):
+ * the page's references, its attachment pass and its formatting (one bounded DOM pass each), and the export's
+ * metadata file. Always import class (content-parse.service.ts `runChildOp`).
  */
-export const IMPORT_OP_NAMES = ['import-attachments', 'import-format'] as const;
+export const IMPORT_OP_NAMES = ['import-refs', 'import-attachments', 'import-format', 'import-metadata'] as const;
 export type ChildOpName = (typeof IMPORT_OP_NAMES)[number];

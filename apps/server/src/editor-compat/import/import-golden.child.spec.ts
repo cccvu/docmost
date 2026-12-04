@@ -1,6 +1,7 @@
 /**
  * wiki-v2 issue 1032: the import pre-pass through the REAL converter child process — the engine's own entry points
- * (`prepassImportHtml`, `formatImportPage`, `importAttachmentsRunner`) → `runImportOp` → IPC → content-parse.child.ts
+ * (`prepassImportHtml`, `formatImportPage`, `planImportAttachments` with the `import-refs` and `import-attachments`
+ * runners) → `runImportOp` → IPC → content-parse.child.ts
  * (loaded through ts-node from `src`, as `dist` loads the compiled file) → the lazily required import-prepass ops —
  * compared with the golden files captured before the refactor (import-golden.spec.ts runs the whole corpus with the
  * same op handlers in process). Also: an attachment-cap refusal in the child is the engine's 422 that names the limit.
@@ -11,10 +12,10 @@ import { Logger } from '@nestjs/common';
 import { buildAttachmentCandidates } from '../../integrations/import/utils/import.utils';
 import { closeContentParser, ContentTooComplexException, requestQueue } from '../content-parse/content-parse.service';
 import { importTaskError } from '../content-parse/import-limits';
-import { importAttachmentsRunner, IMPORT_ATTACHMENTS_MAX_CHARS } from './attachment-engine';
-import { formatImportPage, prepassImportHtml } from './import-format-engine';
-import type { ImportLinkMeta } from './link-targets';
-import { collectLinkTargets } from './link-targets';
+import { importAttachmentsRunner, IMPORT_ATTACHMENTS_MAX_CHARS, importRefsRunner, planImportAttachments } from './attachment-engine';
+import { loadImportHtml } from './bounded-html';
+import { formatImportPage, type ImportLinkMeta, prepassImportHtml } from './import-format-engine';
+import { linkTargetsOf } from './import-refs';
 import { stripNotionID } from '../../integrations/import/utils/import.utils';
 
 jest.setTimeout(240_000);
@@ -58,7 +59,7 @@ describe('wiki-v2 issue 1032: goldens through the real converter child', () => {
     expect(page.format.backlinks.length).toBeGreaterThan(0); // a page that links (not a vacuous pick)
     const out = await formatImportPage({
       html: page.attachments.html,
-      linkTargets: collectLinkTargets(page.attachments.html, page.filePath),
+      linkTargets: linkTargetsOf(loadImportHtml(page.attachments.html), page.filePath),
       currentFilePath: page.filePath,
       filePathToPageMetaMap: map,
       creatorId: 'user-1',
@@ -72,17 +73,17 @@ describe('wiki-v2 issue 1032: goldens through the real converter child', () => {
     expect(out.pageIcon ?? null).toEqual(page.format.pageIcon ?? null);
   });
 
-  it('the attachment pass (the Confluence-style golden page): the rewritten HTML is the golden one', async () => {
+  it('the attachment pass (the Confluence-style golden page): refs, subset, rewrite; the rewritten HTML is the golden one', async () => {
     const extractDir = path.join(FIXTURES, 'confluence-style');
     const candidates = await buildAttachmentCandidates(extractDir);
     const html = readFileSync(path.join(extractDir, 'Page.html'), 'utf8');
-    const out = await importAttachmentsRunner(
+    const out = await planImportAttachments(
       {
         html,
         pageRelativePath: 'Page.html',
         extractDir,
         pageId: '22222222-0000-4000-8000-000000000001',
-        candidates: [...candidates],
+        attachmentCandidates: candidates,
         attachmentFolder: 'workspace-1/files',
         pageAttachments: [
           { href: 'attachments/100/diagram.drawio', fileName: 'diagram.drawio', mimeType: 'application/vnd.jgraph.mxfile' },
@@ -94,17 +95,18 @@ describe('wiki-v2 issue 1032: goldens through the real converter child', () => {
           { href: 'attachments/200/201', fileName: 'song.mp3', mimeType: 'audio/mpeg' },
         ],
         isConfluenceImport: true,
-        maxChars: IMPORT_ATTACHMENTS_MAX_CHARS,
+        conversions: importQueue(),
       },
-      importQueue(),
+      { runImportRefs: importRefsRunner, runImportAttachments: importAttachmentsRunner },
     );
     expect(numberIds('')(out.html)).toBe(golden('confluence-style').attachments.html);
     expect(out.uploads.length).toBeGreaterThan(0);
+    for (const u of out.uploads) expect(u.storageFilePath).toBe(`workspace-1/files/${u.attachmentId}/${u.kind === 'file' ? u.fileNameWithExt : u.fileName}`);
   });
 
   it('a page past the attachment cap: 422 content_too_complex naming the limit, and the task message names the page', async () => {
     const html = `<p>${'<img src="a.png" width="10">'.repeat(5_001)}</p>`;
-    const err = await importAttachmentsRunner(
+    const err: any = await importAttachmentsRunner(
       {
         html,
         pageRelativePath: 'docs/big.html',

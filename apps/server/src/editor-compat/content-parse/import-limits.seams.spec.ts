@@ -18,9 +18,18 @@ import * as JSZip from 'jszip';
 
 jest.mock('./content-parse.service', () => {
   const actual = jest.requireActual('./content-parse.service');
+  const parseUntrustedContent = jest.fn((...a: unknown[]) => actual.parseUntrustedContent(...a));
   return {
     ...actual,
-    parseUntrustedContent: jest.fn((...a: unknown[]) => actual.parseUntrustedContent(...a)),
+    parseUntrustedContent,
+    // wiki-v2 issue 1032: an imported page's conversion (with its title, text and Yjs state, built in the child) is
+    // observed as its conversion (`parse` below), then built as the child builds it (import-page.ts), in this realm
+    // (a JSON copy: yjs refuses another realm's arrays, which the real child's reply holds here).
+    convertImportPage: jest.fn(async (content: string, format: string, queue: unknown, page: unknown) => {
+      const json = await parseUntrustedContent(content, format, queue);
+      const { importPageFromJson } = jest.requireActual('../import/import-page');
+      return importPageFromJson(JSON.parse(JSON.stringify(json)), page);
+    }),
     untrustedMarkdownToHtml: jest.fn((...a: unknown[]) => actual.untrustedMarkdownToHtml(...a)),
     runImportOp: jest.fn((...a: unknown[]) => actual.runImportOp(...a)),
   };
@@ -54,6 +63,7 @@ jest.mock('../../integrations/import/services/import-attachment.service', () => 
 import {
   closeContentParser,
   ContentTooComplexException,
+  convertImportPage,
   parseUntrustedContent,
   runImportOp,
   untrustedMarkdownToHtml,
@@ -76,7 +86,13 @@ const importOp = runImportOp as jest.Mock;
 const echoImportOp = async (op: string, payload: { html: string }) =>
   op === 'import-format'
     ? { html: payload.html, backlinks: [] }
-    : { html: payload.html, uploads: [], linkTargets: [], candidateAliases: [], warnings: {} };
+    : op === 'import-metadata'
+      ? { docmost: false }
+      : op === 'import-refs'
+        ? { keys: [] }
+        : { html: payload.html, uploads: [], linkTargets: [], candidateAliases: [], warnings: { malformedPaths: 0, drawioUnreadable: 0, sizeUnreadable: 0 } };
+/** The import ops but the metadata read (one per zip import, before its pages). */
+const pageOps = () => importOp.mock.calls.filter((c) => c[0] !== 'import-metadata');
 const DOC = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hi' }] }] };
 
 const actual = jest.requireActual('./content-parse.service');
@@ -139,6 +155,11 @@ describe('#643 single-file import (seam #147)', () => {
     expect(toHtml).toHaveBeenCalledWith(expect.any(String), queue, { maxChars: 2 * CAP });
     expect(importOp).toHaveBeenCalledWith('import-format', expect.objectContaining({ html: '<p>hi</p>' }), queue);
     expect(parse).toHaveBeenCalledWith('<p>hi</p>', 'html', queue);
+    // wiki-v2 issue 1032: the page's title, text and Yjs state are built in the child (any heading level is a title)
+    expect(convertImportPage).toHaveBeenCalledWith('<p>hi</p>', 'html', queue, { anyHeadingLevel: true });
+    expect(pageRepo.insertPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ textContent: 'hi', ydoc: expect.any(Buffer), content: DOC }),
+    );
   });
 
   it('Markdown under the cap that expands past 2× the cap is refused by the real worker (422), before cheerio', async () => {
@@ -370,11 +391,22 @@ describe('#643 zip import (seam #176)', () => {
     mockBacklinkLimit = 2;
     try {
       // each page links to itself: three distinct pairs, one past the (lowered) cap
-      importOp.mockImplementation(async (_op: string, payload: { html: string; zip: { sourcePageId: string } }) => ({
-        html: payload.html,
-        backlinks: [{ sourcePageId: payload.zip.sourcePageId, targetPageId: payload.zip.sourcePageId, workspaceId: 'ws-1' }],
-      }));
+      // (each page's link targets name the page itself, so the engine accepts the backlink: it is to a page it sent)
+      importOp.mockImplementation(async (op: string, payload: { html: string; zip: { sourcePageId: string } }) =>
+        op !== 'import-format'
+          ? echoImportOp(op, payload)
+          : {
+              html: payload.html,
+              backlinks: [{ sourcePageId: payload.zip.sourcePageId, targetPageId: payload.zip.sourcePageId, workspaceId: 'ws-1' }],
+            },
+      );
+      const linkSelf = (x: ReturnType<typeof setup>) =>
+        x.importAttachmentService.rewriteAttachments.mockImplementation((async ({ html, pageRelativePath }: { html: string; pageRelativePath: string }) => ({
+          html,
+          linkTargets: [pageRelativePath],
+        })) as never);
       const t = setup();
+      linkSelf(t);
       const err = await t.run().catch((e) => e);
       expect(err).toBeInstanceOf(ImportTaskFailure);
       expect(err.message).toBe(
@@ -386,6 +418,7 @@ describe('#643 zip import (seam #176)', () => {
       // anti-vacuity: at the cap the same import commits and inserts its pairs
       mockBacklinkLimit = 3;
       const ok = setup();
+      linkSelf(ok);
       await ok.run();
       expect(ok.backlinkRepo.insertBacklink).toHaveBeenCalledTimes(1);
       expect((ok.backlinkRepo.insertBacklink.mock.calls[0] as unknown[])[0]).toHaveLength(3);
@@ -402,7 +435,8 @@ describe('#643 zip import (seam #176)', () => {
     await run();
     expect(toHtml).toHaveBeenCalledTimes(3);
     expect(parse).toHaveBeenCalledTimes(3);
-    expect(importOp.mock.calls.map((c) => c[0])).toEqual(['import-format', 'import-format', 'import-format']);
+    expect(importOp.mock.calls.map((c) => c[0])).toEqual(['import-metadata', 'import-format', 'import-format', 'import-format']);
+    expect(pageOps()).toHaveLength(3);
     const queues = new Set([
       ...toHtml.mock.calls.map((c) => c[1]),
       ...parse.mock.calls.map((c) => c[2]),

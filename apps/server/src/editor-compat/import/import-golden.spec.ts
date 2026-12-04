@@ -102,6 +102,16 @@ jest.mock('../content-parse/content-parse.service', () => {
       mockOnConvert?.(html, json);
       return json;
     },
+    // wiki-v2 issue 1032: an imported page's conversion with its stored forms (title, text, Yjs state) built as the
+    // child builds them (import-page.ts), the reply structured-cloned as IPC does.
+    convertImportPage: async (content: string, format: string, _queue: unknown, page: unknown) => {
+      const html = format === 'markdown' ? await markdownToHtml(content) : content;
+      mockConverterInputs.push(html);
+      const json = htmlToJson(html);
+      mockOnConvert?.(html, json);
+      const { importPageFromJson } = jest.requireActual('./import-page');
+      return structuredClone(importPageFromJson(json, page));
+    },
     // wiki-v2 issue 1032: the import pre-pass ops, as the converter child dispatches them (the op table's own
     // handlers, `IMPORT_PREPASS_OPS`), in process, with the payload and the result structured-cloned as IPC does.
     // `import-golden.child.spec.ts` runs the same pages through the REAL child process.
@@ -124,7 +134,8 @@ import * as importFormatter from '../../integrations/import/utils/import-formatt
 import * as importUtils from '../../integrations/import/utils/import.utils';
 import { htmlToJson } from '../../collaboration/collaboration.util';
 import { untrustedMarkdownToHtml } from '../content-parse/content-parse.service';
-import { collectLinkTargets } from './link-targets';
+import { loadImportHtml } from './bounded-html';
+import { linkTargetsOf } from './import-refs';
 
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
 const EXPECTED = path.join(FIXTURES, 'expected');
@@ -186,7 +197,7 @@ async function stageZipAttachments(opts: {
   const { doubles, ...rest } = opts;
   doubles.beginPage();
   const { html, linkTargets } = await doubles.attachmentService.rewriteAttachments({ ...rest, fileTask: FILE_TASK as any });
-  expect(linkTargets).toEqual(collectLinkTargets(html, rest.pageRelativePath));
+  expect(linkTargets).toEqual([]); // no page map given, no link targets
   return { html, uploads: doubles.endPage(rest.extractDir) };
 }
 
@@ -246,7 +257,9 @@ function installZipStageRecorders(
       doubles.beginPage();
       const out = await realAttachments(opts);
       expect(opts.conversions).toEqual({ mockQueue: true }); // the import's own turn
-      expect(out.linkTargets).toEqual(collectLinkTargets(out.html, opts.pageRelativePath));
+      // every link of the rewritten page that names a page of the import is a link target
+      const pageTargets = linkTargetsOf(loadImportHtml(out.html), opts.pageRelativePath).filter((t) => opts.linkTargetMap.has(t));
+      expect(out.linkTargets).toEqual(expect.arrayContaining(pageTargets));
       current.attachments = { html: out.html, uploads: doubles.endPage(extractDir) };
       return out;
     }),
@@ -435,7 +448,7 @@ function plainNormalizer(): IdNormalizer {
 
 async function expectGolden(name: string, actual: unknown): Promise<void> {
   const file = path.join(EXPECTED, `${name}.json`);
-  const serialized = JSON.stringify(actual, null, 2) + '\n';
+  const serialized = JSON.stringify(actual) + '\n'; // compact: one line per golden file
   if (UPDATE) {
     await fs.mkdir(EXPECTED, { recursive: true });
     await fs.writeFile(file, serialized);

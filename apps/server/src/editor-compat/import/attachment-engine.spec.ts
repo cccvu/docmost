@@ -10,7 +10,8 @@ import { readFileSync } from 'fs';
 import { ImportAttachmentService } from '../../integrations/import/services/import-attachment.service';
 import { buildAttachmentCandidates } from '../../integrations/import/utils/import.utils';
 import { type ImportAttachmentsRequest, runImportAttachments } from './attachment-rewrite';
-import { importAttachmentsRunner, logImportAttachmentWarnings } from './attachment-engine';
+import { importAttachmentsRunner, importRefsRunner, logImportAttachmentWarnings } from './attachment-engine';
+import { runImportRefs } from './import-refs';
 import { runImportOp } from '../content-parse/content-parse.service';
 
 // wiki-v2 issue 1032: the seam's default sends the `import-attachments` op to the converter child; recorded here (the
@@ -46,12 +47,15 @@ function service() {
   };
   const db = { insertInto: () => ({ values: (v: any) => ({ execute: async () => void rows.push(v) }) }) };
   const svc = new ImportAttachmentService(storage as any, db as any, { add: async () => undefined } as any);
+  svc.runImportRefs = async (req) => runImportRefs(req); // the op's own function, in process
   return { svc, uploads, rows };
 }
 
 describe('ImportAttachmentService through the runner seam', () => {
-  it("defaults to the converter child's `import-attachments` op, with the import's queue (else an import-class one)", async () => {
-    expect(service().svc.runImportAttachments).toBe(importAttachmentsRunner);
+  it("defaults to the converter child's `import-refs` and `import-attachments` ops, with the import's queue (else an import-class one)", async () => {
+    const fresh = new ImportAttachmentService({} as any, {} as any, {} as any);
+    expect(fresh.runImportAttachments).toBe(importAttachmentsRunner);
+    expect(fresh.runImportRefs).toBe(importRefsRunner);
     const op = runImportOp as jest.Mock;
     const req = { html: '<p>x</p>', maxChars: 123 } as ImportAttachmentsRequest;
     const queue = { principal: 'user:u', waitMs: 1, batch: true } as any;
@@ -59,6 +63,9 @@ describe('ImportAttachmentService through the runner seam', () => {
     expect(op).toHaveBeenLastCalledWith('import-attachments', req, queue, { maxChars: 123 });
     await importAttachmentsRunner(req);
     expect(op.mock.calls[op.mock.calls.length - 1][2]).toMatchObject({ class: 'import' });
+    const refs = { html: '<p>x</p>', pageRelativePath: 'p.html', filter: {} } as any;
+    await importRefsRunner(refs, queue);
+    expect(op).toHaveBeenLastCalledWith('import-refs', refs, queue);
   });
 
   it('sends the subset and the queue, applies the aliases to the whole map, runs every planned upload', async () => {

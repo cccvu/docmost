@@ -29,8 +29,7 @@
 import { load, type CheerioAPI } from 'cheerio';
 import type { Element, Text } from 'domhandler';
 import { adapter as htmlparser2Adapter } from 'parse5-htmlparser2-tree-adapter';
-import { IMPORT_LIMITS } from '../content-parse/import-caps';
-import { ImportBoundError, type ImportBoundDetail, importHtmlBoundDetail } from './import-bounds';
+import { IMPORT_LIMITS, ImportBoundError, type ImportBoundDetail, importHtmlBoundDetail } from './import-bounds';
 
 // The refusal is a plain error (import-bounds.ts): this module runs in the converter child, which loads no Nest.
 export { ImportBoundError, importHtmlBoundDetail };
