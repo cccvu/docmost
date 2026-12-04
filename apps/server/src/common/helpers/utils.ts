@@ -199,7 +199,7 @@ export function createByteCountingStream(source: Readable) {
     },
   });
 
-  // CCC wiki-v2 #1025: pipeline(), not .pipe() + a re-emitted 'error'. The source is a multipart file stream
+  // wiki-v2 #1025: pipeline(), not .pipe() + a re-emitted 'error'. The source is a multipart file stream
   // that @fastify/multipart may already have destroyed (a truncated body, a client disconnect) while the
   // handler awaited its auth checks; .pipe() never sees that, so the storage upload waited forever. pipeline()
   // reports an already-errored or prematurely closed source and destroys `stream` with the error.
