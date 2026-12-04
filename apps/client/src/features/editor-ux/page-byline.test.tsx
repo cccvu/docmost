@@ -219,3 +219,16 @@ describe("PageByline — popover dropdown (#474)", () => {
     expect(dropdown.getAllByText("Carol")).toHaveLength(1);
   });
 });
+
+describe("PageByline — narrow screens (#474)", () => {
+  // Measured live at 375 and 320 px: with the default wrap the 22 px avatar sat alone above the text. The label
+  // wraps inside its own box instead; it is never truncated (the timestamp is part of the accessible name).
+  it("keeps the avatar on the text's line (the trigger's group does not wrap)", () => {
+    renderByline({ creator, lastUpdatedBy: editor, updatedAt: UPDATED_AT });
+    const trigger = screen.getByRole("button", {
+      name: /Updated by Alice Editor/,
+    });
+    const group = trigger.firstElementChild as HTMLElement;
+    expect(group.style.getPropertyValue("--group-wrap")).toBe("nowrap");
+  });
+});
