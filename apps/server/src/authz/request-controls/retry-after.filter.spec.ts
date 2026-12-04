@@ -79,7 +79,7 @@ class ProbeController {
     throw new ConversionBudgetExhaustedException(17);
   }
   @Get('imports-paused') importsPaused(): never {
-    throw new ConverterImportsUnavailableException(420, 'breaker'); // wiki-v2 #1032: the breaker clears in 7 min
+    throw new ConverterImportsUnavailableException(420, 'breaker'); // wiki-v2 issue 1032: the breaker clears in 7 min
   }
   @Get('imports-paused-preset') importsPausedPreset(@Res({ passthrough: true }) res: FastifyReply): never {
     res.header('Retry-After', '30');
@@ -205,7 +205,7 @@ describe('RetryAfterFilter (wiki-v2#696): every engine 503 says when to come bac
     ).toBe('99');
   });
 
-  it('wiki-v2 #1032: a 503 that knows when it may pass (the converter import fence) carries its own Retry-After', async () => {
+  it('wiki-v2 issue 1032: a 503 that knows when it may pass (the converter import fence) carries its own Retry-After', async () => {
     const res = await app.inject({ method: 'GET', url: '/imports-paused' });
     const ref = await bare.inject({ method: 'GET', url: '/imports-paused' });
     expect(res.statusCode).toBe(503);
@@ -217,7 +217,7 @@ describe('RetryAfterFilter (wiki-v2#696): every engine 503 says when to come bac
     expect((await app.inject({ method: 'GET', url: '/imports-paused-preset' })).headers['retry-after']).toBe('30');
   });
 
-  it('wiki-v2 #1032: only a usable own value counts (finite, ≥ 1, whole seconds rounded up); else the default', () => {
+  it('wiki-v2 issue 1032: only a usable own value counts (finite, ≥ 1, whole seconds rounded up); else the default', () => {
     expect(ownRetryAfterSec(new ConverterImportsUnavailableException(60, 'rlimit'))).toBe(60);
     expect(ownRetryAfterSec(new ConversionBudgetExhaustedException(17))).toBe(17);
     expect(ownRetryAfterSec({ retryAfterSeconds: 2.1 })).toBe(3);

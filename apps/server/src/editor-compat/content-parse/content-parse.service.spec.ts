@@ -1,8 +1,8 @@
 /**
  * #626: the bounds around untrusted-content conversion, tested against a scripted fixture child (no parsers
  * loaded) so each failure mode is deterministic. The real converter is covered in content-parse.real-worker.spec.ts.
- * wiki-v2 #1032: the fixture is a child PROCESS started through the real launcher (content-parse.testkit.ts); these
- * specs run with no hot spare and no crash breakers (`NO_SPARE_NO_BREAKERS`), which pin the pre-#1032 paths; the
+ * wiki-v2 issue 1032: the fixture is a child PROCESS started through the real launcher (content-parse.testkit.ts); these
+ * specs run with no hot spare and no exit breakers (`NO_SPARE_NO_BREAKERS`), which pin the pre-#1032 paths; the
  * spare, the cooldown and the import breaker have their own spec (content-parse.child-process.spec.ts).
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
@@ -162,7 +162,7 @@ describe('#626 the bounds', () => {
 
   it('a conversion that exhausts the heap cap kills only the worker → 422; this process carries on', async () => {
     const { pool, spawned } = track(makePool({ deadlineMs: 20_000 }));
-    const err = await pool.parse('oom', 'html', q('user:1')).catch((e) => e);
+    const err = await pool.parse('heap-limit', 'html', q('user:1')).catch((e) => e);
     expect(err).toBeInstanceOf(ContentTooComplexException);
     await expect(pool.parse('after', 'html', q('user:1'))).resolves.toEqual({ type: 'doc', label: 'after' });
     expect(spawned).toHaveLength(2);
@@ -170,7 +170,7 @@ describe('#626 the bounds', () => {
 
   it('a worker that dies mid-conversion is 503 engine_busy (retryable), and is replaced', async () => {
     const { pool, spawned } = track(makePool());
-    const err = await pool.parse('crash', 'html', q('user:1')).catch((e) => e);
+    const err = await pool.parse('exit', 'html', q('user:1')).catch((e) => e);
     expect(err).toBeInstanceOf(ContentParseBusyException);
     expect(err.getStatus()).toBe(503);
     expect(err.getResponse()).toMatchObject({ code: 'engine_busy' });
@@ -249,7 +249,7 @@ describe('#626 admission and fairness', () => {
   it('forgets a principal once it has nothing queued or running (no per-principal state leaks)', async () => {
     const { pool } = track(makePool());
     await Promise.all([pool.parse('a', 'html', q('user:A')), pool.parse('b', 'html', q('user:B'))]);
-    await pool.parse('crash', 'html', q('user:C')).catch(() => undefined);
+    await pool.parse('exit', 'html', q('user:C')).catch(() => undefined);
     // C's turn is released once the replacement worker is ready (#642), then C is forgotten too.
     const principals = (pool as unknown as { principals: Map<string, unknown> }).principals;
     await until(() => principals.size === 0);
@@ -871,7 +871,7 @@ describe('#716 small interactive conversions', () => {
     // i2-M-r1 18:14:43–51: the abuser killed at the deadline, the reload, then an aged large conversion (the next
     // abuser's, killed at the deadline too) granted ahead of the small write, which gave up after its 8 s wait. Scaled:
     // deadline 400, wait 600, reload ~200 (credited up to 1 s). Before the fix the small write here was a 503.
-    // wiki-v2 #1032: the reload is now a process spawn (bash + node, ~100-300 ms more on a loaded runner) plus the
+    // wiki-v2 issue 1032: the reload is now a process spawn (bash + node, ~100-300 ms more on a loaded runner) plus the
     // fixture's 200 ms, so the credit covers it whole: what this pins is the order, not the credit cap (specs above).
     const { pool, spawned } = track(
       makePool(

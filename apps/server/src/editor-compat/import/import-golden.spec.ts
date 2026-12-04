@@ -746,7 +746,7 @@ describe('import golden: zip imports', () => {
 //    exercised, through `processAttachments({ pageAttachments, isConfluenceImport })`.
 //  - Worker behaviour: the real conversion worker (deadline, caps, budgets) has its own specs; here the converter is
 //    the same `markdownToHtml`/`htmlToJson` in process.
-//  - Hostile and over-cap input (that is the adversarial corpus); the `"` in a URL embedded by string building is
+//  - Unusual and over-cap input (that is the bounds corpus); the `"` in a URL embedded by string building is
 //    omitted on purpose: the refactor fixes it (wiki-v2 issue 1032, escape `data-src`), so it is not an honest golden.
 //  - The goldens were captured with whole-file `fs.readFile` + `image-dimensions`; the attachment pass now reads at
 //    most 1 MiB of each image (image-head.ts). The golden pins the WIDTHS (including the JPEG whose SOF marker sits

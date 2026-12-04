@@ -1,4 +1,4 @@
-// wiki-v2 #967/#968 test fixture (a converter child process since wiki-v2 #1032): speaks the content-parse protocol,
+// wiki-v2 #967/#968 test fixture (a converter child process since wiki-v2 issue 1032): speaks the content-parse protocol,
 // and its Markdown → HTML runs both GHSA-j95f advisory tokenizers of the @tiptap/core at `TIPTAP_CORE` (env).
 'use strict';
 const core = require(process.env.TIPTAP_CORE);

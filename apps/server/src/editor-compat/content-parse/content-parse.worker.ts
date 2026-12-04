@@ -1,5 +1,5 @@
 /**
- * #626 — the conversions of untrusted HTML/Markdown, run in the converter CHILD PROCESS (wiki-v2 #1032).
+ * #626 — the conversions of untrusted HTML/Markdown, run in the converter CHILD PROCESS (wiki-v2 issue 1032).
  *
  * Fork-owned. Runs the SAME conversions the engine always ran (`markdownToHtml`, `htmlToJson`), but off the main
  * thread, so the parent (`content-parse.service.ts`) can bound them: a deadline enforced with SIGKILL (which stops even
@@ -36,7 +36,7 @@ export type ParseRequest =
    */
   | { id: number; op: 'serialize'; format: ParseFormat; json: unknown; maxChars: number }
   /**
-   * wiki-v2 #1032: an op a lazily loaded child module serves (`content-parse.ops.ts`: the import pre-pass ops live in
+   * wiki-v2 issue 1032: an op a lazily loaded child module serves (`content-parse.ops.ts`: the import pre-pass ops live in
    * `editor-compat/import/import-prepass`). `payload` is the op's own input; `maxChars` caps its output.
    */
   | { id: number; op: ChildOpName; payload: unknown; maxChars: number };
@@ -44,7 +44,7 @@ export type ParseRequest =
 export type { ChildOpName };
 
 /**
- * Why a conversion was refused on its bounds. wiki-v2 #1032: `memory` is an allocation the child's data cap (or V8)
+ * Why a conversion was refused on its bounds. wiki-v2 issue 1032: `memory` is an allocation the child's data cap (or V8)
  * refused inside the conversion (`RangeError: Array buffer allocation failed`), answered like every other bound;
  * `attachments` is the import pre-pass's per-page attachment reference cap (editor-compat/import/import-bounds.ts),
  * whose answer names its `limit`.
@@ -63,7 +63,7 @@ export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omi
 export type OpResult = DistributiveOmit<ParseReply, 'id'>;
 
 /**
- * wiki-v2 #1032: the child's boot check of its kernel data cap (content-parse.child.ts `rlimitCanary`). `checked` is
+ * wiki-v2 issue 1032: the child's boot check of its kernel data cap (content-parse.child.ts `rlimitCanary`). `checked` is
  * false where it cannot be checked (not Linux); `ok` is whether the cap is in force at the configured size.
  */
 export interface RlimitCanary {
@@ -126,7 +126,7 @@ export function countChars(json: unknown, limit: number): number {
 
 /**
  * A thrown conversion error, as a reply. Deep nesting overflows the parsers' recursion (`depth`); a string past V8's
- * maximum length expanded beyond any cap before it could be counted (`chars`); wiki-v2 #1032: an allocation the child's
+ * maximum length expanded beyond any cap before it could be counted (`chars`); wiki-v2 issue 1032: an allocation the child's
  * data cap refused (`memory`). Anything else is content that does not convert (`invalid`).
  */
 export function classifyThrown(err: unknown): OpResult {

@@ -1,7 +1,7 @@
 /**
- * wiki-v2 #1032 — the converter as a child process: the hot spare, crash attribution (the per-principal cooldown and a
- * stopped batch), the global import crash breaker, the data-cap canary's import fence, and the fairness bound under
- * repeated import crashes. Against the scripted fixture child (`__fixtures__/scripted.child.cjs`) started through the
+ * wiki-v2 issue 1032 — the converter as a child process: the hot spare, exit attribution (the per-principal cooldown and a
+ * stopped batch), the global import exit breaker, the data-cap canary's import fence, and the fairness bound under
+ * repeated import exits. Against the scripted fixture child (`__fixtures__/scripted.child.cjs`) started through the
  * real launcher, so each failure mode is deterministic. The real child entry has its own spec
  * (content-parse.child-process.real.spec.ts). Gated (src/editor-compat).
  */
@@ -9,7 +9,7 @@ import { BadRequestException, Logger } from '@nestjs/common';
 import {
   batchConversion,
   CONTENT_PARSE_LIMITS,
-  crashStrikesFromEnv,
+  exitStrikesFromEnv,
   ContentParseBusyException,
   ContentParsePool,
   ContentTooComplexException,
@@ -39,9 +39,9 @@ const LIMITS: ContentParseLimits = {
   smallInputBytes: 0,
   smallAgingMs: 10_000,
   reloadCreditMs: 0,
-  crashCooldownMs: 0,
-  crashStrikes: 3,
-  importBreakerCrashes: 1_000_000,
+  exitCooldownMs: 0,
+  exitStrikes: 3,
+  importBreakerExits: 1_000_000,
   importBreakerWindowMs: 600_000,
 };
 
@@ -89,13 +89,13 @@ const until = async (cond: () => boolean, ms = 10_000): Promise<void> => {
 /** Each abnormal-exit kind the fixture can produce, and the answer its request gets. */
 const DEATHS = [
   ['a deadline kill', 'hang', ContentTooComplexException, 'deadline'],
-  ['a heap OOM', 'oom', ContentTooComplexException, 'memory'],
+  ['a heap-limit exit', 'heap-limit', ContentTooComplexException, 'memory'],
   ['a data-cap abort (stderr signature)', 'abort-memory', ContentTooComplexException, 'memory'],
-  ['a SIGKILL nobody here sent (the OOM killer)', 'sigkill-self', ContentTooComplexException, 'memory'],
-  ['a crash', 'crash', ContentParseBusyException, 'crash'],
+  ['a SIGKILL nobody here sent (kernel memory-pressure kill)', 'sigkill-self', ContentTooComplexException, 'memory'],
+  ['an abnormal exit', 'exit', ContentParseBusyException, 'exit'],
 ] as const;
 
-describe('wiki-v2 #1032 the hot spare', () => {
+describe('wiki-v2 issue 1032 the hot spare', () => {
   it('a spare is loaded beside the active child, and only one child converts', async () => {
     const { pool, spawned } = makePool();
     await pool.parse('a', 'html', q('user:A'));
@@ -164,19 +164,19 @@ describe('wiki-v2 #1032 the hot spare', () => {
   });
 });
 
-describe('wiki-v2 #1032 crash attribution: strikes, then the per-principal cooldown', () => {
+describe('wiki-v2 issue 1032 exit attribution: strikes, then the per-principal cooldown', () => {
   it('production: the 3rd abnormal exit within 10 min starts a 10 min cooldown; the env knob is clamped to 1–20', () => {
-    expect(CONTENT_PARSE_LIMITS.crashStrikes).toBe(3);
-    expect(CONTENT_PARSE_LIMITS.crashCooldownMs).toBe(600_000);
-    expect(crashStrikesFromEnv(undefined)).toBe(3);
-    expect(crashStrikesFromEnv('junk')).toBe(3);
-    expect(crashStrikesFromEnv('0')).toBe(1);
-    expect(crashStrikesFromEnv('7.9')).toBe(7);
-    expect(crashStrikesFromEnv('99')).toBe(20);
+    expect(CONTENT_PARSE_LIMITS.exitStrikes).toBe(3);
+    expect(CONTENT_PARSE_LIMITS.exitCooldownMs).toBe(600_000);
+    expect(exitStrikesFromEnv(undefined)).toBe(3);
+    expect(exitStrikesFromEnv('junk')).toBe(3);
+    expect(exitStrikesFromEnv('0')).toBe(1);
+    expect(exitStrikesFromEnv('7.9')).toBe(7);
+    expect(exitStrikesFromEnv('99')).toBe(20);
   });
 
   it.each(DEATHS)('%s: the first strikes answer exactly as before (no penalty); the 3rd refuses the principal 429 + Retry-After for the cooldown; others are served', async (_n, content, answer) => {
-    const { pool } = makePool({ crashCooldownMs: 60_000, crashStrikes: 3 });
+    const { pool } = makePool({ exitCooldownMs: 60_000, exitStrikes: 3 });
     await pool.parse('warm', 'html', q('user:A'));
     for (let strike = 1; strike <= 2; strike++) {
       // An honest oversized input dies the same way: the plain 422/503, and the principal is served right after.
@@ -196,29 +196,29 @@ describe('wiki-v2 #1032 crash attribution: strikes, then the per-principal coold
     // The same human's other request kinds share the key (#642): refused too, import class or not.
     await expect(pool.toHtml('x', iq('user:A'))).rejects.toBeInstanceOf(ConversionBudgetExhaustedException);
     await expect(pool.parse('b', 'html', q('user:B'))).resolves.toEqual({ type: 'doc', label: 'b' });
-    expect(logs.warn.filter((l) => l.startsWith('CONVERTER_CRASH_ATTRIBUTED principal=user:A class=edit op=to-json')).map((l) => /strikes=(\S+) cooldownMs=(\d+)/.exec(l)?.slice(1).join(' '))).toEqual(['1/3 0', '2/3 0', '3/3 60000']);
+    expect(logs.warn.filter((l) => l.startsWith('CONVERTER_EXIT_ATTRIBUTED principal=user:A class=edit op=to-json')).map((l) => /strikes=(\S+) cooldownMs=(\d+)/.exec(l)?.slice(1).join(' '))).toEqual(['1/3 0', '2/3 0', '3/3 60000']);
   });
 
   it('strikes older than the window do not add up', async () => {
-    const { pool } = makePool({ crashCooldownMs: 400, crashStrikes: 2 });
-    await expect(pool.parse('crash', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    const { pool } = makePool({ exitCooldownMs: 400, exitStrikes: 2 });
+    await expect(pool.parse('exit', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
     expect(pool.strikesOf('user:A')).toBe(1);
     await until(() => pool.strikesOf('user:A') === 0);
-    await expect(pool.parse('crash', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    await expect(pool.parse('exit', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
     expect(pool.cooldownLeft('user:A')).toBe(0); // one strike in the window, not two
     await expect(pool.parse('ok', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'ok' });
   });
 
   it('the cooldown ends: the principal is served again', async () => {
-    const { pool } = makePool({ crashCooldownMs: 400, crashStrikes: 1 });
-    await expect(pool.parse('crash', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    const { pool } = makePool({ exitCooldownMs: 400, exitStrikes: 1 });
+    await expect(pool.parse('exit', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
     await expect(pool.parse('x', 'html', q('user:A'))).rejects.toBeInstanceOf(ConversionBudgetExhaustedException);
     await until(() => pool.cooldownLeft('user:A') === 0);
     await expect(pool.parse('x', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'x' });
   });
 
   it("a conversion already waiting for its principal's turn is refused once that principal's running op ends the child", async () => {
-    const { pool } = makePool({ crashCooldownMs: 60_000, crashStrikes: 1, deadlineMs: 300 });
+    const { pool } = makePool({ exitCooldownMs: 60_000, exitStrikes: 1, deadlineMs: 300 });
     await pool.parse('warm', 'html', q('user:W'));
     const first = pool.parse('hang', 'html', q('user:A')).catch((e) => e);
     const second = pool.parse('sleep:1:second', 'html', q('user:A')).catch((e) => e); // waits for A's own turn
@@ -227,7 +227,7 @@ describe('wiki-v2 #1032 crash attribution: strikes, then the per-principal coold
   });
 
   it('a successful or refused (422/400) conversion is not an abnormal exit: no cooldown', async () => {
-    const { pool } = makePool({ crashCooldownMs: 60_000 });
+    const { pool } = makePool({ exitCooldownMs: 60_000 });
     await expect(pool.parse('too-complex', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentTooComplexException);
     await expect(pool.parse('invalid', 'html', q('user:A'))).rejects.toBeInstanceOf(BadRequestException);
     await expect(pool.parse('ok', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'ok' });
@@ -235,22 +235,22 @@ describe('wiki-v2 #1032 crash attribution: strikes, then the per-principal coold
   });
 
   it('the shared `background` key is never struck or cooled down', async () => {
-    const { pool } = makePool({ crashCooldownMs: 60_000, crashStrikes: 1 });
-    await expect(pool.parse('crash', 'html', q('background'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    const { pool } = makePool({ exitCooldownMs: 60_000, exitStrikes: 1 });
+    await expect(pool.parse('exit', 'html', q('background'))).rejects.toBeInstanceOf(ContentParseBusyException);
     await expect(pool.parse('ok', 'html', q('background'))).resolves.toEqual({ type: 'doc', label: 'ok' });
     expect(pool.strikesOf('background')).toBe(0);
   });
 });
 
-describe('wiki-v2 #1032 a batch whose op ended the child stops at that page', () => {
+describe('wiki-v2 issue 1032 a batch whose op ended the child stops at that page', () => {
   it('its next conversion is refused at once (429), even with no cooldown; another batch carries on', async () => {
-    const { pool } = makePool({ crashCooldownMs: 0 });
+    const { pool } = makePool({ exitCooldownMs: 0 });
     const zip = batchConversion('file-task:1', null);
     expect(zip.class).toBe('import'); // the zip import is import class
     const turn = (zip as { budgetTurn: BatchBudgetTurn }).budgetTurn;
     await expect(pool.toHtml('first', zip)).resolves.toBe('<p>first</p>');
-    await expect(pool.toHtml('crash', zip)).rejects.toBeInstanceOf(ContentParseBusyException);
-    expect(turn.crashed).toBe(true);
+    await expect(pool.toHtml('exit', zip)).rejects.toBeInstanceOf(ContentParseBusyException);
+    expect(turn.exited).toBe(true);
     const started = performance.now();
     await expect(pool.toHtml('sleep:2000:never', zip)).rejects.toBeInstanceOf(ConversionBudgetExhaustedException);
     expect(performance.now() - started).toBeLessThan(1_000); // refused up front: the 2 s conversion never ran
@@ -260,19 +260,19 @@ describe('wiki-v2 #1032 a batch whose op ended the child stops at that page', ()
   });
 });
 
-describe('wiki-v2 #1032 the global import crash breaker', () => {
+describe('wiki-v2 issue 1032 the global import exit breaker', () => {
   /** End the child with an import-class op of a new principal each time (so no cooldown is involved). */
-  const importCrashes = async (pool: ContentParsePool, n: number, from = 0) => {
+  const importExits = async (pool: ContentParsePool, n: number, from = 0) => {
     for (let i = from; i < from + n; i++) {
-      await expect(pool.parse('crash', 'html', iq(`user:I${i}`))).rejects.toBeInstanceOf(ContentParseBusyException);
+      await expect(pool.parse('exit', 'html', iq(`user:I${i}`))).rejects.toBeInstanceOf(ContentParseBusyException);
     }
   };
 
-  it('past the tolerated import crashes in the window, import-class work is refused 503 + Retry-After; edits are served', async () => {
-    const { pool } = makePool({ importBreakerCrashes: 2, importBreakerWindowMs: 60_000 });
-    await importCrashes(pool, 2);
+  it('past the tolerated import exits in the window, import-class work is refused 503 + Retry-After; edits are served', async () => {
+    const { pool } = makePool({ importBreakerExits: 2, importBreakerWindowMs: 60_000 });
+    await importExits(pool, 2);
     await expect(pool.parse('ok', 'html', iq('user:N1'))).resolves.toEqual({ type: 'doc', label: 'ok' }); // 2 tolerated
-    await importCrashes(pool, 1, 2); // the third opens it
+    await importExits(pool, 1, 2); // the third opens it
     expect(pool.importBreakerWaitMs()).toBeGreaterThan(0);
     for (const refused of [
       pool.parse('x', 'html', iq('user:N2')),
@@ -290,21 +290,21 @@ describe('wiki-v2 #1032 the global import crash breaker', () => {
     // Edit-class work is never gated by it.
     await expect(pool.parse('edit', 'html', q('user:E'))).resolves.toEqual({ type: 'doc', label: 'edit' });
     await expect(pool.serialize({ script: 'sleep:1:exp' }, 'html', q('user:E'))).resolves.toBe('serialized:exp');
-    expect(logs.error.some((l) => l.startsWith('CONVERTER_IMPORT_BREAKER_TRIPPED crashes=3'))).toBe(true);
+    expect(logs.error.some((l) => l.startsWith('CONVERTER_IMPORT_BREAKER_TRIPPED exits=3'))).toBe(true);
   });
 
-  it('edit-class crashes never count toward it', async () => {
-    const { pool } = makePool({ importBreakerCrashes: 1, importBreakerWindowMs: 60_000 });
+  it('edit-class exits never count toward it', async () => {
+    const { pool } = makePool({ importBreakerExits: 1, importBreakerWindowMs: 60_000 });
     for (let i = 0; i < 4; i++) {
-      await expect(pool.parse('crash', 'html', q(`user:E${i}`))).rejects.toBeInstanceOf(ContentParseBusyException);
+      await expect(pool.parse('exit', 'html', q(`user:E${i}`))).rejects.toBeInstanceOf(ContentParseBusyException);
     }
     expect(pool.importBreakerWaitMs()).toBe(0);
     await expect(pool.parse('ok', 'html', iq('user:N'))).resolves.toEqual({ type: 'doc', label: 'ok' });
   });
 
-  it('it closes once the window has passed the oldest crashes', async () => {
-    const { pool } = makePool({ importBreakerCrashes: 1, importBreakerWindowMs: 500 });
-    await importCrashes(pool, 2);
+  it('it closes once the window has passed the oldest exits', async () => {
+    const { pool } = makePool({ importBreakerExits: 1, importBreakerWindowMs: 500 });
+    await importExits(pool, 2);
     await expect(pool.parse('x', 'html', iq('user:N'))).rejects.toBeInstanceOf(ConverterImportsUnavailableException);
     await until(() => pool.importBreakerWaitMs() === 0);
     await expect(pool.parse('x', 'html', iq('user:N'))).resolves.toEqual({ type: 'doc', label: 'x' });
@@ -316,7 +316,7 @@ describe('wiki-v2 #1032 the global import crash breaker', () => {
   });
 });
 
-describe('wiki-v2 #1032 the data-cap canary', () => {
+describe('wiki-v2 issue 1032 the data-cap canary', () => {
   it('on Linux, a child whose canary failed: import-class work is refused 503 (logged CONVERTER_RLIMIT_MISSING once per child); edits are served', async () => {
     const { pool } = makePool({ spareChildren: 0 }, 'canary-fail', 'linux');
     // The very first request is import class: the child's canary is learned after it loads, before dispatch.
@@ -347,15 +347,15 @@ describe('wiki-v2 #1032 the data-cap canary', () => {
   });
 });
 
-describe('wiki-v2 #1032 small writes interleaved with repeated import crashes', () => {
+describe('wiki-v2 issue 1032 small writes interleaved with repeated import exits', () => {
   it('each small write waits at most the one import op in flight (served by the spare, never behind a respawn)', async () => {
     const SMALL = (tag: string) => `sleep:5:${tag}`; // ≤ 12 bytes: small
     const { pool, spawned } = makePool({
       smallInputBytes: 12,
       deadlineMs: 300,
       waitMs: 3_000,
-      crashCooldownMs: 600_000,
-      importBreakerCrashes: 1_000_000,
+      exitCooldownMs: 600_000,
+      importBreakerExits: 1_000_000,
     });
     await pool.parse('warm', 'html', q('user:W'));
     await until(() => pool.readySpares === 1);

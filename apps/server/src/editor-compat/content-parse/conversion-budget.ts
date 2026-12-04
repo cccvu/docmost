@@ -55,11 +55,11 @@ export interface BatchBudgetTurn {
    */
   overdraftMs: number;
   /**
-   * wiki-v2 #1032: one of this batch's conversions ended its converter child abnormally (out of memory, the deadline's
-   * kill, a crash). Its later conversions are refused at once (429), so a zip import stops at the page that did it.
+   * wiki-v2 issue 1032: one of this batch's conversions ended its converter child abnormally (memory limit reached, the deadline's
+   * kill, another abnormal exit). Its later conversions are refused at once (429), so a zip import stops at the page that did it.
    * Set by the pool only; absent until then.
    */
-  crashed?: boolean;
+  exited?: boolean;
 }
 
 /** #642: keys with no human behind them share no budget — actorless requests and imports nobody started. */

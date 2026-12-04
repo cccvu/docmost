@@ -1,5 +1,5 @@
 /**
- * wiki-v2 #1032 — shared spec helpers for the converter pool: the scripted fixture child (`__fixtures__/
+ * wiki-v2 issue 1032 — shared spec helpers for the converter pool: the scripted fixture child (`__fixtures__/
  * scripted.child.cjs`), started through the REAL launcher (bash + ulimit + exec + IPC), so every pool spec exercises
  * the production process plumbing while the fixture decides how each request behaves. Test-only (`.testkit.ts`).
  */
@@ -37,14 +37,14 @@ export function exitOf(proc: ChildProcess): Promise<void> {
 }
 
 /**
- * The #1032 limits a pre-#1032 spec runs with: no hot spare (the #716 reload path those specs pin), no crash cooldown
+ * The #1032 limits a pre-#1032 spec runs with: no hot spare (the #716 reload path those specs pin), no exit cooldown
  * and no import breaker (they test other mechanisms, and reuse a principal after its op killed the converter).
  */
 export const NO_SPARE_NO_BREAKERS = {
   dataCapMb: 1536,
   spareChildren: 0,
-  crashCooldownMs: 0,
-  crashStrikes: 3,
-  importBreakerCrashes: 1_000_000,
+  exitCooldownMs: 0,
+  exitStrikes: 3,
+  importBreakerExits: 1_000_000,
   importBreakerWindowMs: 600_000,
 } as const;

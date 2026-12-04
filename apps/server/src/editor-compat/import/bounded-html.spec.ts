@@ -161,7 +161,7 @@ describe('loadImportHtml: caps (wiki-v2 issue 1032)', () => {
       const started = performance.now();
       const err = catchErr(() => loadImportHtml(html));
       expect(importHtmlBoundDetail(err)).toBe(detail);
-      expect(performance.now() - started).toBeLessThan(2000); // upstream ran out of memory
+      expect(performance.now() - started).toBeLessThan(2000); // upstream exceeded the memory limit
     }
   });
 

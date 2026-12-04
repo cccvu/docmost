@@ -1,4 +1,4 @@
-// #626 test fixture: a converter CHILD PROCESS (wiki-v2 #1032; a worker thread before) that speaks
+// #626 test fixture: a converter CHILD PROCESS (wiki-v2 issue 1032; a worker thread before) that speaks
 // content-parse.child.ts's protocol, with behavior chosen by the request's content, so the pool's bounds can be tested
 // without loading the real parsers. Started through the real launcher (bash + ulimit + exec, an IPC channel), with
 // `FIXTURE_MODE` in its env:
@@ -31,26 +31,26 @@ function sleepAtLeast(ms, done) {
 
 process.on('message', (req) => {
   const reply = (r) => process.send({ id: req.id, ...r });
-  // #716: a `serialize` request carries its script in `json.script` (it has no `content`); wiki-v2 #1032: a child op
+  // #716: a `serialize` request carries its script in `json.script` (it has no `content`); wiki-v2 issue 1032: a child op
   // carries it in `payload.script`.
   const content = String(
     req.op === 'serialize' ? req.json && req.json.script : 'payload' in req ? req.payload && req.payload.script : req.content,
   );
-  // 'hang:<padding>' (#716): the same, with an input long enough to be classed large. wiki-v2 #1032: every death below
+  // 'hang:<padding>' (#716): the same, with an input long enough to be classed large. wiki-v2 issue 1032: every death below
   // takes a ':<anything>' suffix too.
   if (content === 'hang' || content.startsWith('hang:')) for (;;); // a synchronous parse that never ends
-  if (content === 'oom' || content.startsWith('oom:')) {
+  if (content === 'heap-limit' || content.startsWith('heap-limit:')) {
     const hoard = [];
     for (;;) hoard.push(new Array(1e6).fill(Math.random()));
   }
-  // wiki-v2 #1032: a fatal allocation failure as V8 reports one under the data cap (classified `memory` from stderr).
+  // wiki-v2 issue 1032: a fatal allocation failure as V8 reports one under the data cap (classified `memory` from stderr).
   if (content === 'abort-memory' || content.startsWith('abort-memory:')) {
     process.stderr.write('\n#\n# Fatal error in , line 0\n# Check failed: (result.ptr) != nullptr.\n#\n');
     process.abort();
   }
-  // wiki-v2 #1032: a SIGKILL the engine did not send (the kernel OOM killer): classified `memory`.
+  // wiki-v2 issue 1032: a SIGKILL the engine did not send (the kernel memory-pressure kill): classified `memory`.
   if (content === 'sigkill-self' || content.startsWith('sigkill-self:')) process.kill(process.pid, 'SIGKILL');
-  if (content === 'crash' || content.startsWith('crash:')) process.exit(3);
+  if (content === 'exit' || content.startsWith('exit:')) process.exit(3);
   if (content === 'invalid') return reply({ ok: false, reason: 'invalid' });
   if (content === 'too-complex') return reply({ ok: false, reason: 'too_complex', detail: 'nodes' });
   const sleep = /^sleep:(\d+)(?::(.*))?$/.exec(content);

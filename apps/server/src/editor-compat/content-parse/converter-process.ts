@@ -1,5 +1,5 @@
 /**
- * wiki-v2 #1032 — the engine side of one converter child process: how it is launched, and how its death is read.
+ * wiki-v2 issue 1032 — the engine side of one converter child process: how it is launched, and how its death is read.
  * Fork-owned; the pool that schedules work onto these children is content-parse.service.ts.
  *
  * Launch: `bash -c 'ulimit -d "$1" 2>/dev/null; shift; exec "$@"' ccc-converter <cap KiB> <node> --max-old-space-size=…
@@ -9,8 +9,8 @@
  * import-class work while editing carries on. (macOS cannot lower RLIMIT_DATA at all: dev only, never checked.)
  *
  * Death: the engine pipes the child's stderr, keeps its head and tail (bounded), forwards it line by line to the log
- * (bounded), and classifies an exit it did not order as `memory` (a V8 or allocator out-of-memory signature, or a
- * SIGKILL nobody here sent: the kernel's OOM killer, which `oom_score_adj` 1000 points at the child) or `crash`.
+ * (bounded), and classifies an exit it did not order as `memory` (a V8 or allocator memory-limit signature, or a
+ * SIGKILL nobody here sent: the kernel killing it under memory pressure, which `oom_score_adj` 1000 points at the child) or `exit`.
  * A deadline kill is `deadline`.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -75,9 +75,9 @@ export function launchConverter(launch: ConverterLaunch): ChildProcess {
   });
 }
 
-export type ChildExitReason = 'memory' | 'deadline' | 'crash';
+export type ChildExitReason = 'memory' | 'deadline' | 'exit';
 
-/** Stderr signatures of a memory death: V8's heap OOM, an allocation the data cap refused inside V8, the allocator's. */
+/** Stderr signatures of a memory death: V8's heap-limit exit, an allocation the data cap refused inside V8, the allocator's. */
 export const MEMORY_DEATH_SIGNATURES: readonly RegExp[] = [
   /JavaScript heap out of memory/i,
   /Check failed: \(result\.ptr\) != nullptr/,
@@ -94,12 +94,12 @@ export function classifyChildExit(exit: {
 }): ChildExitReason {
   if (exit.killedFor === 'deadline') return 'deadline';
   if (MEMORY_DEATH_SIGNATURES.some((re) => re.test(exit.stderr))) return 'memory';
-  // A SIGKILL the engine did not send: the kernel's OOM killer (oom_score_adj 1000 makes the child its first pick).
+  // A SIGKILL the engine did not send: the kernel killing it under memory pressure (oom_score_adj 1000 makes the child its first pick).
   if (exit.signal === 'SIGKILL' && exit.killedFor === null) return 'memory';
-  return 'crash';
+  return 'exit';
 }
 
-/** Who a child was working for when it ended (the crash attribution, and the log line). */
+/** Who a child was working for when it ended (the exit attribution, and the log line). */
 export interface ChildInflight {
   op: string;
   principal: string;

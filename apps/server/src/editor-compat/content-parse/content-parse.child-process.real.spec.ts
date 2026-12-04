@@ -1,7 +1,7 @@
 /**
- * wiki-v2 #1032 — the REAL converter child (content-parse.child.ts, loaded through ts-node from `src` as `dist` loads
- * the compiled file) under the real launcher: isolation (a heap OOM, a native spike against the kernel data cap, the
- * deadline's SIGKILL, a crash), IPC disconnect, the boot canary, the op table and its gates. The deaths are produced
+ * wiki-v2 issue 1032 — the REAL converter child (content-parse.child.ts, loaded through ts-node from `src` as `dist` loads
+ * the compiled file) under the real launcher: isolation (a heap-limit exit, a native spike against the kernel data cap, the
+ * deadline's SIGKILL, another abnormal exit), IPC disconnect, the boot canary, the op table and its gates. The deaths are produced
  * by test-only ops, registered only under NODE_ENV=test AND CCC_CONVERTER_TEST_OPS=1 (pinned below). Linux-only
  * cases (the data cap is a Linux mechanism; macOS cannot lower RLIMIT_DATA) are skipped elsewhere, saying why.
  * Gated (src/editor-compat).
@@ -28,7 +28,7 @@ import { CONVERTER_SHELL, classifyChildExit, converterArgv, converterEnv } from 
 const LINUX = process.platform === 'linux';
 const onLinux = LINUX ? it : it.skip;
 if (!LINUX) {
-  console.info(`wiki-v2 #1032: the data-cap cases are skipped on ${process.platform}: RLIMIT_DATA is enforced (and checked) on Linux only`);
+  console.info(`wiki-v2 issue 1032: the data-cap cases are skipped on ${process.platform}: RLIMIT_DATA is enforced (and checked) on Linux only`);
 }
 
 const STARTUP_MS = 90_000; // ts-node compiles the parsers when a child starts; allow for a slow CI runner
@@ -40,12 +40,12 @@ const spawnWithTestOps: SpawnConverter = (opts) => spawnContentParseChild({ ...o
 const SPEC_LIMITS: ContentParseLimits = {
   ...CONTENT_PARSE_LIMITS,
   startupMs: STARTUP_MS,
-  // A smaller heap than production so the heap OOM is quick; still far above what loading the parsers needs.
+  // A smaller heap than production so the heap-limit exit is quick; still far above what loading the parsers needs.
   memoryMb: 384,
   budgetCapacityMs: 1e12,
   budgetRefillMsPerMinute: 1e12,
-  crashCooldownMs: 0,
-  crashStrikes: 3,
+  exitCooldownMs: 0,
+  exitStrikes: 3,
 };
 
 const pools: ContentParsePool[] = [];
@@ -73,7 +73,7 @@ const exitLine = () => logs.find((l) => l.startsWith('CONVERTER_CHILD_EXIT'));
 const testOp = (pool: ContentParsePool, op: (typeof TEST_OP_NAMES)[number], principal: string) =>
   pool.runChildOp(op as unknown as ChildOpName, {}, q(principal));
 
-describe('wiki-v2 #1032 the real child: isolation', () => {
+describe('wiki-v2 issue 1032 the real child: isolation', () => {
   // One pool for the death cases, with a hot spare, so each replacement is already loaded.
   let pool: ContentParsePool;
   beforeAll(async () => {
@@ -85,11 +85,11 @@ describe('wiki-v2 #1032 the real child: isolation', () => {
     await expect(pool.parse('<p>after</p>', 'html', q('background'))).resolves.toMatchObject({ type: 'doc' });
   };
 
-  it('a heap OOM kills only the child → 422; logged reason=memory; the engine converts the next request', async () => {
-    const err = await testOp(pool, 'test-heap-oom', 'user:oom').catch((e) => e);
+  it('a heap-limit exit kills only the child → 422; logged reason=memory; the engine converts the next request', async () => {
+    const err = await testOp(pool, 'test-heap-limit', 'user:heap').catch((e) => e);
     expect(err).toBeInstanceOf(ContentTooComplexException);
     await until(() => exitLine() !== undefined);
-    expect(exitLine()).toMatch(/^CONVERTER_CHILD_EXIT reason=memory op=test-heap-oom principal=user:oom class=edit /);
+    expect(exitLine()).toMatch(/^CONVERTER_CHILD_EXIT reason=memory op=test-heap-limit principal=user:heap class=edit /);
     await stillServes();
   });
 
@@ -105,10 +105,10 @@ describe('wiki-v2 #1032 the real child: isolation', () => {
     expect(() => process.kill(pid, 0)).toThrow(); // ESRCH: the process is gone, not merely forgotten
   });
 
-  it('a crash that is not about memory → 503 engine_busy; logged reason=crash', async () => {
-    await expect(testOp(pool, 'test-crash', 'user:crash')).rejects.toBeInstanceOf(ContentParseBusyException);
+  it('an abnormal exit that is not about memory → 503 engine_busy; logged reason=exit', async () => {
+    await expect(testOp(pool, 'test-exit', 'user:exit')).rejects.toBeInstanceOf(ContentParseBusyException);
     await until(() => exitLine() !== undefined);
-    expect(exitLine()).toMatch(/^CONVERTER_CHILD_EXIT reason=crash op=test-crash principal=user:crash class=edit .* code=3 signal=null$/);
+    expect(exitLine()).toMatch(/^CONVERTER_CHILD_EXIT reason=exit op=test-exit principal=user:exit class=edit .* code=3 signal=null$/);
     await stillServes();
   });
 
@@ -130,7 +130,7 @@ describe('wiki-v2 #1032 the real child: isolation', () => {
     }
   });
 
-  it('an import op is served by the lazily loaded import-prepass module; a payload it cannot read is 400, never a crash', async () => {
+  it('an import op is served by the lazily loaded import-prepass module; a payload it cannot read is 400, never an abnormal exit', async () => {
     await expect(pool.runChildOp('import-format', { html: '<p>x</p>' }, q('user:imp'))).resolves.toEqual({
       html: '<html><head></head><body><p>x</p></body></html>',
     });
@@ -151,7 +151,7 @@ describe('wiki-v2 #1032 the real child: isolation', () => {
   });
 });
 
-describe('wiki-v2 #1032 the real child: lifecycle and canary', () => {
+describe('wiki-v2 issue 1032 the real child: lifecycle and canary', () => {
   it('the child exits when its IPC channel disconnects (it never outlives the engine)', async () => {
     const proc = spawnContentParseChild({ memoryMb: 384, dataCapMb: CONTENT_PARSE_LIMITS.dataCapMb });
     const ready = await new Promise<{ ready: boolean; canary: { checked: boolean; ok: boolean } }>((resolve, reject) => {
@@ -180,7 +180,7 @@ describe('wiki-v2 #1032 the real child: lifecycle and canary', () => {
   });
 });
 
-describe('wiki-v2 #1032 the boot canary (any platform: injected probe)', () => {
+describe('wiki-v2 issue 1032 the boot canary (any platform: injected probe)', () => {
   const CAP = 1536 * 1024 * 1024;
   const limits = (soft: string) =>
     `Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \nMax data size             ${soft}           ${soft}           bytes     \nMax stack size            8388608              unlimited            bytes     \n`;
@@ -217,7 +217,7 @@ describe('wiki-v2 #1032 the boot canary (any platform: injected probe)', () => {
   });
 });
 
-describe('wiki-v2 #1032 the launcher and the death classifier', () => {
+describe('wiki-v2 issue 1032 the launcher and the death classifier', () => {
   it('passes every value as a positional parameter: the script is a constant', () => {
     const argv = converterArgv({ entry: '/x/y.js', memoryMb: 1024, dataCapMb: 1536, nodeArgs: ['-r', 'z'] });
     expect(argv.slice(0, 4)).toEqual(['-c', CONVERTER_SHELL, 'ccc-converter', String(1536 * 1024)]);
@@ -240,15 +240,15 @@ describe('wiki-v2 #1032 the launcher and the death classifier', () => {
     [{ signal: 'SIGTRAP', stderr: '# Fatal error in , line 0\n# Check failed: (result.ptr) != nullptr.', killedFor: null }, 'memory'],
     [{ signal: 'SIGABRT', stderr: 'Fatal process out of memory: Zone Allocation failed', killedFor: null }, 'memory'],
     [{ signal: 'SIGABRT', stderr: "terminate called after throwing an instance of 'std::bad_alloc'", killedFor: null }, 'memory'],
-    [{ signal: 'SIGKILL', stderr: '', killedFor: null }, 'memory'], // the kernel's OOM killer
-    [{ signal: 'SIGKILL', stderr: '', killedFor: 'discard' }, 'crash'],
-    [{ signal: null, stderr: 'Error: boom', killedFor: null }, 'crash'],
+    [{ signal: 'SIGKILL', stderr: '', killedFor: null }, 'memory'], // the kernel killing it under memory pressure
+    [{ signal: 'SIGKILL', stderr: '', killedFor: 'discard' }, 'exit'],
+    [{ signal: null, stderr: 'Error: boom', killedFor: null }, 'exit'],
   ] as const)('classifies %o as %s', (exit, reason) => {
     expect(classifyChildExit(exit)).toBe(reason);
   });
 });
 
-describe('wiki-v2 #1032 the child op table', () => {
+describe('wiki-v2 issue 1032 the child op table', () => {
   const req = (op: string, extra: Record<string, unknown> = {}) => ({ id: 7, op, ...extra }) as unknown as ParseRequest;
 
   it('test-only ops are registered only under NODE_ENV=test AND the flag', () => {

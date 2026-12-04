@@ -26,7 +26,7 @@ jest.setTimeout(180_000);
 const SPEC_LIMITS = {
   ...CONTENT_PARSE_LIMITS,
   startupMs: STARTUP_MS,
-  spareChildren: 0, // wiki-v2 #1032: one ts-node-compiled child per pool is enough here
+  spareChildren: 0, // wiki-v2 issue 1032: one ts-node-compiled child per pool is enough here
   deadlineMs: 60_000,
   budgetCapacityMs: 1e12,
   budgetRefillMsPerMinute: 1e12,

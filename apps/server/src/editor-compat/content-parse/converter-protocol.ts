@@ -1,5 +1,5 @@
 /**
- * wiki-v2 #1032 — names the engine and its converter child share. Fork-owned. A module of its own, with no imports,
+ * wiki-v2 issue 1032 — names the engine and its converter child share. Fork-owned. A module of its own, with no imports,
  * so the engine side (content-parse.service.ts, converter-process.ts) can use them without ever loading the child's
  * parsers (content-parse.child.ts, content-parse.ops.ts, content-parse.worker.ts).
  */

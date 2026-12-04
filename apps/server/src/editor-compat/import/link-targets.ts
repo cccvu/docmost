@@ -16,7 +16,7 @@
  * content (`<svg>`/`<math>`, their HTML integration points, the start tags that leave foreign content) and of
  * `<select>`; a second pass never switches. Collecting MORE than the rewrite reads is harmless (a few extra map
  * entries); a link both passes miss (only on contrived markup that the model gets wrong) stays a plain link instead
- * of becoming a mention: never a security or availability matter, the map only names pages of the same import. Every `href` is collected, whatever its element: the formatters before
+ * of becoming a mention: never an access or availability matter, the map only names pages of the same import. Every `href` is collected, whatever its element: the formatters before
  * the rewrite only move or copy existing `href` values.
  */
 import { Tokenizer, TokenizerMode, type TokenHandler, type Token } from 'parse5';

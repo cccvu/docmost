@@ -1,5 +1,5 @@
 /**
- * wiki-v2 #1032 — the converter child's op table. Fork-owned; loaded ONLY in the converter child process
+ * wiki-v2 issue 1032 — the converter child's op table. Fork-owned; loaded ONLY in the converter child process
  * (content-parse.child.ts), never on the engine's main thread.
  *
  * Every request the parent sends names an `op`; the child dispatches it through this table and answers with one
@@ -8,7 +8,7 @@
  *   - ops served by a module required lazily on first use (`OPTIONAL_OP_MODULES`): the import pre-pass ops
  *     (`import-attachments`, `import-format`) live in `editor-compat/import/import-prepass`, which exports
  *     `IMPORT_PREPASS_OPS: Partial<Record<ChildOpName, ChildOpHandler>>`. While that module does not exist (or does not
- *     register the op), the op answers `{ ok: false, reason: 'invalid' }`, never a crash;
+ *     register the op), the op answers `{ ok: false, reason: 'invalid' }`, never an abnormal exit;
  *   - test-only ops that make the child die in a chosen way (`TEST_OPS`), registered only when BOTH `NODE_ENV` is
  *     `test` AND `CCC_CONVERTER_TEST_OPS` is `1` (`testOpsEnabled`; the launcher also strips the flag outside tests).
  *
@@ -36,7 +36,7 @@ export interface OptionalOpModule {
 }
 
 /**
- * wiki-v2 #1032: the import pre-pass ops (`IMPORT_OP_NAMES`), one bounded DOM pass each, served by
+ * wiki-v2 issue 1032: the import pre-pass ops (`IMPORT_OP_NAMES`), one bounded DOM pass each, served by
  * `editor-compat/import/import-prepass`'s `IMPORT_PREPASS_OPS` export.
  */
 export const IMPORT_PREPASS_MODULE: OptionalOpModule = {
@@ -47,7 +47,7 @@ export const IMPORT_PREPASS_MODULE: OptionalOpModule = {
 export const OPTIONAL_OP_MODULES: readonly OptionalOpModule[] = [IMPORT_PREPASS_MODULE];
 
 /** The test-only op names (see `TEST_OPS`). */
-export const TEST_OP_NAMES = ['test-heap-oom', 'test-native-spike', 'test-hang', 'test-crash'] as const;
+export const TEST_OP_NAMES = ['test-heap-limit', 'test-native-spike', 'test-hang', 'test-exit'] as const;
 
 /** Whether the test-only ops are registered: both gates, or none. */
 export function testOpsEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -59,8 +59,8 @@ export function testOpsEnabled(env: NodeJS.ProcessEnv): boolean {
  * Never registered in production (`testOpsEnabled`).
  */
 const TEST_OPS: Record<(typeof TEST_OP_NAMES)[number], ChildOpHandler> = {
-  // V8's heap cap: an ordinary heap OOM, a fatal V8 error in this child only.
-  'test-heap-oom': () => {
+  // V8's heap cap: an ordinary heap-limit exit, a fatal V8 error in this child only.
+  'test-heap-limit': () => {
     const hoard: unknown[] = [];
     for (;;) hoard.push(new Array(1e6).fill(Math.random()));
   },
@@ -78,7 +78,7 @@ const TEST_OPS: Record<(typeof TEST_OP_NAMES)[number], ChildOpHandler> = {
     for (;;);
   },
   // An exit that is not about memory.
-  'test-crash': () => {
+  'test-exit': () => {
     process.exit(3);
   },
 };

@@ -33,7 +33,7 @@ import {
  *     `formatImportHtml` + pre-pass;
  *   - the subset of the page map built from `collectLinkTargets` gives byte-identical output to the whole map;
  *   - `collectHrefValues` reads `href` exactly as the parser decodes it, and finds every `<a href>` the DOM has;
- *   - the output cap, the escaped embed URL, and the adversarial cases at the caps.
+ *   - the output cap, the escaped embed URL, and the cases at the caps.
  */
 
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
