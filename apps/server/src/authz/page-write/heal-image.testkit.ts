@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import type { KyselyTransaction } from '@docmost/db/types/kysely.types';
 import type { CompactionStore } from './compaction';
 import type { HealImageStore } from './heal-image';
-import type { SealRow } from './binding-seal';
+import type { BindingSealStore, SealRow } from './binding-seal';
 
 /** The store transaction the memory store's `clear`/`put` ignore (#851: the Postgres store's is a real `KyselyTransaction`). */
 export const NO_TRX = {} as KyselyTransaction;
@@ -18,7 +18,7 @@ const md5 = (text: string): string => createHash('md5').update(text).digest('hex
 
 export type MemoryHeal = { image: Uint8Array | null; rowSha: string; epoch: number; contentDigest?: string | null };
 /** #793: the binding seal rows by page id (binding-seal.ts's table). */
-export type MemoryHealStore = HealImageStore & CompactionStore & { heals: Map<string, MemoryHeal>; seals: Map<string, SealRow> };
+export type MemoryHealStore = HealImageStore & CompactionStore & BindingSealStore & { heals: Map<string, MemoryHeal>; seals: Map<string, SealRow> };
 
 /** `row` is the spec's fake row (read and written in place); `heals` the heal rows by page id. */
 export function memoryHealStore(row: { ydoc: Uint8Array | null; content?: unknown } = { ydoc: null }): MemoryHealStore {

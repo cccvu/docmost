@@ -29,8 +29,11 @@
  *     4.7.1 starts a new load without waiting for the old unload's hooks); past the bound it claims anyway and the late
  *     commit touches nothing (the cross-node backstop too). It never throws (a throw would stop RedisSync releasing the
  *     document's lock): a failure logs `COLLAB_BINDING_SEAL_FAILED` and the next load is unclean.
- *   - A lifetime that loaded no stored ydoc (a fresh page, a content-only row) ran no claim: it seals through the boot's
- *     handle (`bootSealDb`) insert-if-absent, so a row any later load already claimed is never overwritten.
+ *   - A lifetime that loaded no stored ydoc (a fresh page, a content-only row) ran no claim: it seals insert-if-absent,
+ *     so a row any later load already claimed is never overwritten, through the store the persistence's load noted
+ *     for its document (`noteSealStore`, every load, before any branch).
+ *   - The seal statements are their own store (`BindingSealStore`, `bindingSealStoreOf`), separate from the heal
+ *     store; a load's claim and an unclaimed lifetime both get one passed in, never a module-level handle.
  *   - The epoch moves only in compaction's `swapYdoc`, which deletes the row in its own transaction
  *     (`deleteSealInTransaction`).
  *
@@ -47,7 +50,7 @@ import { pageCompactingRefusal } from '../collab-ingress/collab-reasons';
 import { C_MAX } from '../collab-ingress/doc-bounds';
 import { RateLimitedWarn } from '../collab-ingress/socket-limit-log';
 import { lineageEpoch } from './compaction-registry';
-import { bootSealDb, ensureHealImageTable } from './heal-image.installer';
+import { ensureHealImageTable } from './heal-image.installer';
 
 export const COLLAB_BINDINGS_NOT_RESTORED_TOKEN = 'COLLAB_BINDINGS_NOT_RESTORED';
 export const COLLAB_BINDING_SEAL_FAILED_TOKEN = 'COLLAB_BINDING_SEAL_FAILED';
@@ -72,7 +75,7 @@ export interface Seal {
   entries: SealEntry[];
 }
 
-/** The two statements a lifetime needs (on HealImageStore, so the unit specs run without Postgres). */
+/** The two statements a lifetime needs (an interface, so the unit specs run without Postgres). */
 export interface BindingSealStore {
   /** One transaction: the page's row (locked), then the row overwritten with `lifetimeId` and no seal. */
   claimSeal(pageId: string, lifetimeId: string): Promise<SealRow | null>;
@@ -143,12 +146,37 @@ export async function deleteSealInTransaction(trx: KyselyTransaction, pageId: st
   await sql`delete from ccc_collab_binding_seal where page_id = ${pageId}`.execute(trx);
 }
 
-/** The Postgres statements for a Kysely handle (the boot handle's, for a lifetime that loaded no stored ydoc). */
+/** The Postgres statements for a Kysely handle. */
 export function kyselyBindingSealStore(db: KyselyDB): BindingSealStore {
   return {
     claimSeal: (pageId, lifetimeId) => claimSealRow(db, pageId, lifetimeId),
     commitSeal: (pageId, lifetimeId, claimed, seal) => commitSealRow(db, pageId, lifetimeId, claimed, seal),
   };
+}
+
+const sealStores = new WeakMap<object, BindingSealStore>();
+/** The Postgres seal store for a Kysely handle (one per handle), or `db` itself when it is a store (the unit specs'). */
+export function bindingSealStoreOf(db: KyselyDB | BindingSealStore): BindingSealStore {
+  const s = db as BindingSealStore;
+  if (typeof s.claimSeal === 'function' && typeof s.commitSeal === 'function') return s;
+  let store = sealStores.get(db);
+  if (!store) sealStores.set(db, (store = kyselyBindingSealStore(db as KyselyDB)));
+  return store;
+}
+
+/** Per document: the seal store its load noted (`noteSealStore`), for a lifetime that ran no claim. */
+const documentSealStores = new WeakMap<object, BindingSealStore>();
+
+/**
+ * The persistence's `onLoadDocument`, first, on every load: the store this document's lifetime seals through when its
+ * load runs no claim (no stored ydoc). Synchronous, never throws.
+ */
+export function noteSealStore(document: object, db: KyselyDB | BindingSealStore): void {
+  try {
+    documentSealStores.set(document, bindingSealStoreOf(db));
+  } catch {
+    // no store noted: that lifetime then seals nothing (the next load is unclean), as before #793
+  }
 }
 
 // --- the logs
@@ -257,14 +285,19 @@ export async function claimAtLoad(document: Y.Doc, pageId: string, store: Bindin
 }
 
 /**
- * A lifetime whose load applied no stored ydoc (no claim ran): sealed through the boot's handle, insert-if-absent.
- * Undefined when the process never booted the tables (the specs) or for a document that is not a page.
+ * A lifetime whose load applied no stored ydoc (no claim ran): sealed insert-if-absent through `store`, by default the
+ * one its load noted (`noteSealStore`). Undefined when none was noted (a document no persistence loaded: the specs) or
+ * for a document that is not a page.
  */
-export function unclaimedLifetime(document: object, pageId: string | null, db: KyselyDB | null = bootSealDb()): SealLifetime | undefined {
+export function unclaimedLifetime(
+  document: object,
+  pageId: string | null,
+  store: BindingSealStore | null = documentSealStores.get(document) ?? null,
+): SealLifetime | undefined {
   const known = lifetimes.get(document);
   if (known) return known;
-  if (!db || !pageId) return undefined;
-  const lifetime: SealLifetime = { pageId, lifetimeId: randomUUID(), claimed: false, store: kyselyBindingSealStore(db), restored: [] };
+  if (!store || !pageId) return undefined;
+  const lifetime: SealLifetime = { pageId, lifetimeId: randomUUID(), claimed: false, store, restored: [] };
   lifetimes.set(document, lifetime);
   return lifetime;
 }

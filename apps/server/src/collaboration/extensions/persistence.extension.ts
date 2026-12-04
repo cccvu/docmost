@@ -79,6 +79,8 @@ import {
   type OrderStoreOutcome,
 } from '../../authz/page-write/heal-image';
 import { installHealImageTableAtBoot } from '../../authz/page-write/heal-image.installer';
+// CCC #793/#870: the binding seal's store for this document, noted on every load (binding-seal.ts `noteSealStore`).
+import { noteSealStore } from '../../authz/page-write/binding-seal';
 // CCC #919: a document whose last store failed stays resident (and its store is retried) until a store succeeds, and a
 // failed store keeps its contributors for that retry. The policy lives in authz/page-write/keep-failed-store.
 import {
@@ -110,6 +112,7 @@ export class PersistenceExtension implements Extension {
   async onLoadDocument(data: onLoadDocumentPayload) {
     const { documentName, document } = data;
     const pageId = getPageId(documentName);
+    noteSealStore(document, this.db); // CCC #870: a lifetime whose load runs no claim seals through this handle
     // CCC #731 (UPSTREAM_MODIFICATIONS.md #122): type the root fragment now, while nothing observes the document. A
     // fragment first typed by a later read (the store's or the digest's `fromYdoc`) is typed inside a transaction,
     // which looks like an edit to the generation those memos are keyed on (authz/page-write/doc-version.ts).

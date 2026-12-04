@@ -150,7 +150,8 @@ d('the binding seal across document lifetimes (#793)', () => {
         is_locked boolean not null default false, is_base boolean not null default false, contributor_ids uuid[],
         created_at timestamptz not null default now(), updated_at timestamptz not null default now(), deleted_at timestamptz
       )`;
-    // The boot install (the persistence's onApplicationBootstrap): also the handle a page with no stored ydoc seals by.
+    // The boot install (the persistence's onApplicationBootstrap). A page with no stored ydoc seals through the handle the
+    // persistence's load notes for its document (binding-seal.ts `noteSealStore`).
     await installHealImageTableAtBoot(db as never, { log: () => undefined, warn: () => undefined, error: () => undefined });
   });
 
@@ -328,11 +329,12 @@ d('the binding seal across document lifetimes (#793)', () => {
 
   /** Gate every seal commit: each starts only once released. */
   function gatedCommits() {
-    const real = bindingSeal.commitSealRow;
+    const seals = bindingSeal.bindingSealStoreOf(db as never); // the store every lifetime on this handle seals through
+    const real = seals.commitSeal;
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const commits: Array<Promise<number>> = [];
-    jest.spyOn(bindingSeal, 'commitSealRow').mockImplementation((...args) => {
+    jest.spyOn(seals, 'commitSeal').mockImplementation((...args) => {
       const p = gate.then(() => real(...args));
       commits.push(p);
       return p;
@@ -444,7 +446,7 @@ d('the binding seal across document lifetimes (#793)', () => {
 
   it('a claim that fails is try-later; the next load claims', async () => {
     const bytes = new Uint8Array((await row()).ydoc!);
-    jest.spyOn(bindingSeal, 'claimSealRow').mockRejectedValueOnce(new Error('lock timeout'));
+    jest.spyOn(bindingSeal.bindingSealStoreOf(db as never), 'claimSeal').mockRejectedValueOnce(new Error('lock timeout'));
     await expect(healImage.loadStableYdoc(new Y.Doc(), PAGE_ID, bytes, db as never)).rejects.toMatchObject({ reason: COLLAB_PAGE_COMPACTING_REASON });
     const doc = new Y.Doc();
     await healImage.loadStableYdoc(doc, PAGE_ID, bytes, db as never);
@@ -460,7 +462,7 @@ d('the binding seal across document lifetimes (#793)', () => {
     expect(await sealRow()).toBeUndefined();
   });
 
-  it('a page with no stored ydoc (a fresh page) seals through the boot handle; the next node answers M\'s forgery unresolved', async () => {
+  it('a page with no stored ydoc (a fresh page) seals through the handle its load noted; the next node answers M\'s forgery unresolved', async () => {
     await seedPage(false);
     const n1 = node();
     const uSock = await n1.connect('editor');

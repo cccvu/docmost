@@ -218,9 +218,9 @@ describe('the commit at unload', () => {
     const { bytes, clocks } = row();
     const store = memoryHealStore({ ydoc: bytes });
     const fresh = new Y.Doc();
-    expect(unclaimedLifetime(fresh, PAGE, null)).toBeUndefined(); // no boot handle: nothing registered
+    expect(unclaimedLifetime(fresh, PAGE)).toBeUndefined(); // no store noted (no persistence loaded it): nothing registered
     const lifetime = { pageId: PAGE, lifetimeId: 'fresh', claimed: false, store, restored: [] };
-    // through the store's own insert-if-absent (the boot handle's statements are pinned on Postgres)
+    // through the store's own insert-if-absent (the Postgres statements are pinned in binding-seal.pg.spec.ts)
     expect(await store.commitSeal(PAGE, lifetime.lifetimeId, false, { epoch: 0, rowSha: sha(bytes), entries: [[V, 'u', clocks.v]] })).toBe(1);
     expect(await store.commitSeal(PAGE, 'other', false, { epoch: 0, rowSha: sha(bytes), entries: [] })).toBe(0);
     expect(store.seals.get(PAGE)!.entries).toEqual([[V, 'u', clocks.v]]);

@@ -59,7 +59,7 @@ import { runWithDeadline } from '../collab-ingress/deadline';
 import { RateLimitedWarn } from '../collab-ingress/socket-limit-log';
 import { COMPACTION_DEADLINE_MS } from '../collab-ingress/doc-bounds';
 import { attachReplicaLog } from '../collab-ingress/exact-replica-registry';
-import { claimAtLoad, claimSealRow, commitSealRow, type BindingSealStore } from './binding-seal';
+import { bindingSealStoreOf, claimAtLoad, type BindingSealStore } from './binding-seal';
 import { isReloadStable, strictOrderDiff } from '../collab-ingress/order-parity';
 import {
   buildCompacted,
@@ -410,10 +410,11 @@ export async function loadStableYdoc(
   document: Y.Doc,
   pageId: string,
   bytes: Uint8Array,
-  db: KyselyDB | (HealImageStore & CompactionStore),
+  db: KyselyDB | (HealImageStore & CompactionStore & BindingSealStore),
   bounds: LoadBounds = LOAD_BOUNDS,
 ): Promise<void> {
   const store = healStoreOf(db as KyselyDB | HealImageStore);
+  const seals = bindingSealStoreOf(db as KyselyDB | BindingSealStore); // #793: the binding seal's own statements
   let row: Uint8Array | null = bytes;
   for (let attempt = 1; ; attempt++) {
     const started = performance.now();
@@ -464,7 +465,7 @@ export async function loadStableYdoc(
       loadStoredYdoc(document, pageId, image, db as KyselyDB | CompactionStore, bounds);
       attachReplicaLog(document, image);
       log(outcome, false, countStructs(document).structs);
-      await claimAtLoad(document, pageId, store, null); // #793: the epoch moved, so nothing is restored
+      await claimAtLoad(document, pageId, seals, null); // #793: the epoch moved, so nothing is restored
       return;
     }
     // (c) a stale heal row, or (d) none: the row as it is.
@@ -496,7 +497,7 @@ export async function loadStableYdoc(
     } else if (heal) {
       log('stale_dropped', false, structs);
     }
-    await claimAtLoad(document, pageId, store, rowSha); // #793: restores bindings sealed against exactly these bytes
+    await claimAtLoad(document, pageId, seals, rowSha); // #793: restores bindings sealed against exactly these bytes
     return;
   }
 }
@@ -628,8 +629,8 @@ export interface HealRow {
   currentSha: string | null;
 }
 
-/** The statements the heal needs (an interface so the unit specs run without Postgres), and #793's binding seal. */
-export interface HealImageStore extends BindingSealStore {
+/** The statements the heal needs (an interface so the unit specs run without Postgres). #793's seal has its own. */
+export interface HealImageStore {
   /** The page's heal row and its row's current ydoc digest (one statement), or null. */
   read(pageId: string): Promise<HealRow | null>;
   /** The page's ydoc now (null: none, or no page). */
@@ -707,8 +708,6 @@ export function kyselyHealImageStore(db: KyselyDB): HealImageStore {
           set image = excluded.image, row_sha = excluded.row_sha, epoch = excluded.epoch,
               content_digest = excluded.content_digest, created_at = now()`.execute(trx);
     },
-    claimSeal: (pageId, lifetimeId) => claimSealRow(db, pageId, lifetimeId),
-    commitSeal: (pageId, lifetimeId, claimed, seal) => commitSealRow(db, pageId, lifetimeId, claimed, seal),
   };
 }
 
