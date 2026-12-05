@@ -5,7 +5,7 @@ import { Cheerio, CheerioAPI } from 'cheerio';
 import slugify from '@sindresorhus/slugify';
 import { normalizeTableColumnWidths } from './table-utils';
 // CCC #1032: runs in the converter child (no Nest); the bounded loader, the shared link resolution, the O(1) unwrap
-// (UPSTREAM_MODIFICATIONS §324)
+// (UPSTREAM_MODIFICATIONS §329)
 import { loadImportHtml } from '../../../editor-compat/import/bounded-html';
 import { resolveInternalLinkPath } from '../../../editor-compat/import/internal-link-path';
 import { unwrapNodeFromParagraphs } from '../../../editor-compat/import/paragraph-unwrap';

@@ -18,7 +18,7 @@ import {
 } from './import-task-failure';
 
 /**
- * wiki-v2 issue 1032: how a failed zip import job is recorded (UPSTREAM_MODIFICATIONS §326).
+ * wiki-v2 issue 1032: how a failed zip import job is recorded (UPSTREAM_MODIFICATIONS §331).
  *   - the processor's worker never re-runs a stalled job (`maxStalledCount: 0`, read back from the decorator's
  *     metadata as @nestjs/bullmq hands it to the Worker);
  *   - a failure only ever replaces `processing` (a compare-and-set: a committed `success` is never overwritten);
@@ -87,7 +87,7 @@ describe('wiki-v2 issue 1032: the stored failure message', () => {
   });
 });
 
-describe('wiki-v2 issue 1032: FileTaskProcessor (seam §326)', () => {
+describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
   it('its worker is registered with maxStalledCount 0 and a 120 s lock: a stalled import is failed, never run twice', () => {
     expect(Reflect.getMetadata(WORKER_METADATA, FileTaskProcessor)).toEqual({ maxStalledCount: 0, lockDuration: 120_000 });
     expect(IMPORT_JOB_LOCK_MS).toBe(120_000);

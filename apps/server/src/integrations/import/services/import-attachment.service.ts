@@ -13,7 +13,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { QueueJob, QueueName } from '../../queue/constants';
 // CCC #1032: the page's DOM passes run in the converter child (editor-compat/import/attachment-engine.ts); this
-// service performs the checked uploads they plan (UPSTREAM_MODIFICATIONS §325)
+// service performs the checked uploads they plan (UPSTREAM_MODIFICATIONS §330)
 import {
   type CheckedImportUpload,
   type ConversionQueue,

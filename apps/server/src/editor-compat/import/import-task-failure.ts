@@ -1,6 +1,6 @@
 /**
  * wiki-v2 issue 1032 — how a failed zip import job is recorded on its file task. Fork-owned; used by
- * file-task.processor.ts (UPSTREAM_MODIFICATIONS §326).
+ * file-task.processor.ts (UPSTREAM_MODIFICATIONS §331).
  *
  * Two rules:
  *   - compare-and-set: a failed job sets the task `failed` ONLY while it is still `processing`. BullMQ can fail a job

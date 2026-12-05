@@ -6,7 +6,7 @@
  * (`applyCandidateAliases`).
  *
  * `attachmentPathKeys` is upstream's `resolveRelativeAttachmentPath` (import.utils.ts) split in two: the keys it tries,
- * in order, and the first one the map holds. Port upstream changes of that function here (UPSTREAM_MODIFICATIONS §325).
+ * in order, and the first one the map holds. Port upstream changes of that function here (UPSTREAM_MODIFICATIONS §330).
  * The split lets the child collect every key a reference could resolve to without knowing which one the map holds.
  */
 import * as path from 'path';

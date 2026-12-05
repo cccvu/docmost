@@ -9,7 +9,7 @@
  *
  * MOVED FROM UPSTREAM. The body of `ImportAttachmentService.processAttachments` (its DOM loop, the Confluence alias
  * loop, the Draw.io pairing `analyzeAttachments` and the size post-pass) lives here now. On an upstream bump, port
- * changes of that method to this file (UPSTREAM_MODIFICATIONS §325). It is the same code with these changes, and the
+ * changes of that method to this file (UPSTREAM_MODIFICATIONS §330). It is the same code with these changes, and the
  * same output (import-golden.spec.ts pins it byte for byte):
  *   - the HTML is loaded with the bounded loader (bounded-html.ts) and the output is capped at `maxChars`;
  *   - a page with more than `maxAttachmentRefs` (5,000) attachment references is refused before any work

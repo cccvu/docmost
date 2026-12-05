@@ -1,7 +1,7 @@
 /**
  * wiki-v2 issue 1032 — the engine side of the zip import's attachment pass.
  *
- * Fork-owned; loaded by import-attachment.service.ts (UPSTREAM_MODIFICATIONS §325). Loads no HTML parser: both DOM
+ * Fork-owned; loaded by import-attachment.service.ts (UPSTREAM_MODIFICATIONS §330). Loads no HTML parser: both DOM
  * passes run in the converter child process, under the import's conversion turn, with the same bounds and errors as a
  * conversion. For one page (`planImportAttachments`):
  *   1. the `import-refs` op reads the page's references from its DOM and returns the lookup keys a filter of the

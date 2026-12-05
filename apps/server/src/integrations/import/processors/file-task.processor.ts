@@ -8,7 +8,7 @@ import { StorageService } from '../../storage/storage.service';
 import { ModuleRef } from '@nestjs/core';
 import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
-// CCC #1032: a failed import only ever replaces `processing`, with a message we wrote (UPSTREAM_MODIFICATIONS §326)
+// CCC #1032: a failed import only ever replaces `processing`, with a message we wrote (UPSTREAM_MODIFICATIONS §331)
 // CCC #1032: and a stall reported while this process still runs the import is left to the run
 import {
   beginImportRun,
