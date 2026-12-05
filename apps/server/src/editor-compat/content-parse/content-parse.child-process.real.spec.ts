@@ -169,7 +169,7 @@ describe('wiki-v2 issue 1032 the real child: lifecycle and canary', () => {
   });
 
   onLinux('a secret in the engine\'s environment never reaches the real child (its /proc environ)', async () => {
-    const planted = { APP_SECRET: 'planted-app-secret-1032', DATABASE_URL: 'postgres://planted', CCC_PLANTED_UNKNOWN: 'x' };
+    const planted = { APP_SECRET: 'planted-app-secret-1032', DATABASE_URL: 'postgres://planted', CCC_PLANTED_UNKNOWN: 'planted-unknown-value-1032' };
     Object.assign(process.env, planted);
     let proc: ReturnType<typeof spawnContentParseChild> | undefined;
     try {
