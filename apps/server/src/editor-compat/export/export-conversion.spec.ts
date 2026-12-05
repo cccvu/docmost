@@ -60,7 +60,8 @@ describe('withExportConversion (#716)', () => {
     const queues = serialize.mock.calls.map((c) => c[2]);
     expect(queues).toHaveLength(3);
     for (const q of queues) {
-      expect(q).toMatchObject({ principal: 'user:u1', budgetKey: 'user:u1:export', batch: true });
+      // wiki-v2 issue 1032: edit class, never import: a stored page that ends the converter is not the exporter's doing
+      expect(q).toMatchObject({ principal: 'user:u1', budgetKey: 'user:u1:export', batch: true, class: 'edit' });
       expect(q.waitMs).toBeLessThanOrEqual(8_000); // the interactive wait, never the 60 s batch wait
     }
     // One budget turn shared by every page: gated once, then charged (and bounded by the I3 overdraft).
@@ -72,6 +73,7 @@ describe('withExportConversion (#716)', () => {
     const q = serialize.mock.calls[0][2];
     expect(q).toMatchObject({ principal: 'user:u1', budgetKey: 'user:u1:export' });
     expect(q.batch).toBeUndefined();
+    expect(q.class).not.toBe('import');
   });
 
   it('cuts each page’s wait to the build time left, and stops at the deadline (503 export_timeout)', async () => {

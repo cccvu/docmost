@@ -10,7 +10,9 @@ import { ImportAttachmentService } from '../../integrations/import/services/impo
 import { importTaskError } from '../content-parse/import-limits';
 import {
   checkAttachmentsReply,
+  maxImportUploads,
   checkFormatReply,
+  checkMetadataReply,
   checkPageReply,
   checkRefsReply,
   DRAWIO_SVG_FILE_NAME,
@@ -49,13 +51,13 @@ const SENT = {
   ] as Array<[string, string]>,
   attachmentFolder: 'ws-1/files',
   pageAttachments: [{}, {}],
+  attachmentIds: Array.from({ length: 7 }, () => v7()), // maxImportUploads(3, 2)
   maxChars: 100,
   maxLinkTargets: 10,
 };
 
 function goodReply() {
-  const id = v7();
-  const svg = v7();
+  const [id, svg] = SENT.attachmentIds;
   return {
     html: '<p>ok</p>',
     uploads: [
@@ -69,6 +71,10 @@ function goodReply() {
 }
 
 describe('import-attachments replies', () => {
+  it('the engine mints one id per upload a page may plan', () => {
+    expect(maxImportUploads(3, 2)).toBe(SENT.attachmentIds.length);
+  });
+
   it('a good reply passes; the storage keys are the engine’s own, whatever the child wrote', () => {
     const reply = goodReply();
     reply.uploads[0].storageFilePath = '../../../etc/elsewhere';
@@ -91,6 +97,8 @@ describe('import-attachments replies', () => {
     ['an id that is not a UUIDv7', 'attachment-id', (r) => (r.uploads[0].attachmentId = v4())],
     ['an id with a path in it', 'attachment-id', (r) => (r.uploads[0].attachmentId = '../x')],
     ['the same id twice', 'attachment-id', (r) => (r.uploads[1].attachmentId = r.uploads[0].attachmentId)],
+    // wiki-v2 issue 1032 review: a fresh UUIDv7 the engine did not mint for this page
+    ['an id the engine did not send', 'attachment-id', (r) => (r.uploads[0].attachmentId = v7())],
     ['a file name with a separator', 'file-name', (r) => (r.uploads[0].fileNameWithExt = '../a.png')],
     ['a file name that is a dot segment', 'file-name', (r) => ((r.uploads[0].fileNameWithExt = '..'), (r.uploads[0].ext = ''))],
     ['a file name with a NUL', 'file-name', (r) => (r.uploads[0].fileNameWithExt = 'a\u0000.png')],
@@ -154,6 +162,28 @@ describe('import-refs, import-format and imported-page replies', () => {
     expect(refusal(() => checkPageReply({ ...page, textContent: 'abc' }, { maxYdocBytes: 3, maxTextChars: 2 })).check).toBe('text');
     expect(refusal(() => checkPageReply({ ...page, title: 3 }, { maxYdocBytes: 3, maxTextChars: 2 })).check).toBe('title');
     expect(refusal(() => checkPageReply({ ...page, content: { type: 'x' } }, { maxYdocBytes: 3, maxTextChars: 2 })).check).toBe('content');
+  });
+
+  it('metadata: null for no metadata, else flat key/icon/position triples within the bound', () => {
+    expect(checkMetadataReply({ docmost: false }, 2)).toBeNull();
+    expect(checkMetadataReply({ docmost: true, entries: [] }, 2)).toEqual([]);
+    const two = ['a.md', '📄', 'a0', 'b.md', null, null];
+    expect(checkMetadataReply({ docmost: true, entries: two }, 2)).toEqual(two);
+  });
+
+  it.each([
+    ['not an object', ['a', null, null], 'shape'],
+    ['docmost not a boolean', { docmost: 1, entries: [] }, 'shape'],
+    ['entries not a list', { docmost: true, entries: 'a,b,c' }, 'entries'],
+    ['entries not whole triples', { docmost: true, entries: ['a', null] }, 'entries'],
+    ['past the entry bound', { docmost: true, entries: ['a', null, null, 'b', null, null, 'c', null, null] }, 'entries'],
+    ['a key that is not a string', { docmost: true, entries: [5, null, null] }, 'entries'],
+    ['a null key', { docmost: true, entries: [null, null, null] }, 'entries'],
+    ['an icon that is not a string or null', { docmost: true, entries: ['a', {}, null] }, 'entries'],
+    ['a position that is not a string or null', { docmost: true, entries: ['a', null, 7] }, 'entries'],
+  ])('metadata: refuses %s', (_name, reply, check) => {
+    expect(refusal(() => checkMetadataReply(reply, 2)).check).toBe(check);
+    expect(logged.some((m) => m.includes('IMPORT_REPLY_INVALID op=import-metadata'))).toBe(true);
   });
 });
 

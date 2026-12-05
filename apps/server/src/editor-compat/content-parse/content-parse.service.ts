@@ -505,7 +505,8 @@ export class ContentParsePool {
    * `queue`'s turn, wait and budget, like any conversion. An import op is always import class (fenced by the breaker
    * and the data-cap canary, never small). `payload` crosses to the child with 'advanced' serialization (structured
    * clone); the result comes back the same way. `maxChars` lowers the op's output cap for this call (never past the
-   * limit). An op whose module is not there (yet) answers 400 "Invalid content format".
+   * limit). An op whose module the child could not load answers 503 `engine_busy` (`CONVERTER_OP_UNAVAILABLE`), never
+   * a main-thread fallback.
    */
   async runChildOp(
     op: ChildOpName,
@@ -1036,14 +1037,21 @@ export class ContentParsePool {
     return child;
   }
 
-  /** wiki-v2 issue 1032: log the child's canary once per spawn: CONVERTER_RLIMIT_MISSING on Linux, debug elsewhere. */
+  /**
+   * wiki-v2 issue 1032: log the child's canary once per spawn. On Linux, CONVERTER_RLIMIT_OK when the cap is in place
+   * (the positive signal a post-release check reads; silence proves nothing, since the child starts on first use) and
+   * CONVERTER_RLIMIT_MISSING when it is not; debug elsewhere.
+   */
   private reportCanary(child: ConverterChild): void {
     const canary = child.canary;
     if (this.platform !== 'linux') {
       this.logger.debug(`CONVERTER_RLIMIT_UNCHECKED platform=${this.platform} pid=${child.pid}: the data cap is enforced on Linux only`);
       return;
     }
-    if (canary?.checked === true && canary.ok === true) return;
+    if (canary?.checked === true && canary.ok === true) {
+      this.logger.log(`CONVERTER_RLIMIT_OK pid=${child.pid} dataCapMb=${this.limits.dataCapMb}`);
+      return;
+    }
     this.logger.error(
       `CONVERTER_RLIMIT_MISSING pid=${child.pid} dataCapMb=${this.limits.dataCapMb} reason=${canary?.reason ?? 'no canary report'}: import-class conversions are refused 503 while this child is active; edits continue`,
     );
@@ -1226,9 +1234,10 @@ export function serializePageContent(json: unknown, format: ParseFormat, queue: 
 }
 
 /**
- * wiki-v2 issue 1032: run an import pre-pass op (`import-attachments`, `import-format`) in the converter child, with the
- * same bounds and errors as a conversion (`ContentParsePool.runChildOp`). Always import class. The zip import passes
- * its `batchConversion` queue; a single-file import its request queue (the default).
+ * wiki-v2 issue 1032: run an import pre-pass op (`ChildOpName`: `import-refs`, `import-attachments`, `import-format`,
+ * `import-metadata`) in the converter child, with the same bounds and errors as a conversion
+ * (`ContentParsePool.runChildOp`). Always import class. The zip import passes its `batchConversion` queue; a
+ * single-file import its request queue (the default).
  */
 export function runImportOp(
   op: ChildOpName,

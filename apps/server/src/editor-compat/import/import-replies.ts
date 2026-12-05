@@ -5,8 +5,9 @@
  * the engine acts on one (an upload, a storage key, a row, a map entry), every field is checked against what the engine
  * itself sent, and what the engine can compute itself is computed here, never taken from the reply:
  *   - every file an upload or an alias names is one of the absolute paths the engine sent for this page;
- *   - an attachment id is a UUIDv7, used once; a file name is one path segment; the storage key is rebuilt here from
- *     the engine's own attachment folder, the id and the name (the child's is ignored);
+ *   - an attachment id is one the engine minted for this page (a fresh UUIDv7), used once; a file name is one path
+ *     segment; the storage key is rebuilt here from the engine's own attachment folder, the id and the name (the
+ *     child's is ignored);
  *   - a backlink is from the page the engine named, to a page in the link subset it sent, in its workspace;
  *   - every string and list is within the bound the engine set.
  * A reply that fails a check is refused: `ImportReplyError` (500, "The import could not be processed."), logged as
@@ -82,8 +83,18 @@ export interface CheckedImportAttachments {
 export const DRAWIO_SVG_FILE_NAME = 'diagram.drawio.svg';
 
 /**
+ * The most uploads one page's attachment pass may plan: one per sent entry and alias (each archive path is uploaded
+ * once), plus one SVG per Draw.io pair. The engine mints this many attachment ids for the page.
+ */
+export function maxImportUploads(candidates: number, pageAttachments: number): number {
+  return candidates + 2 * pageAttachments;
+}
+
+/**
  * The `import-attachments` reply, checked against the request the engine sent: `candidates` (the page's subset),
- * `attachmentFolder`, `pageAttachments`, `maxChars`, and the most link targets it may name (`maxLinkTargets`).
+ * `attachmentFolder`, `pageAttachments`, `attachmentIds` (the ids the engine minted; every upload names one of them,
+ * once, so the child never chooses which storage object an upload writes), `maxChars`, and the most link targets it
+ * may name (`maxLinkTargets`).
  */
 export function checkAttachmentsReply(
   reply: unknown,
@@ -91,6 +102,7 @@ export function checkAttachmentsReply(
     candidates: ReadonlyArray<readonly [string, string]>;
     attachmentFolder: string;
     pageAttachments: readonly unknown[];
+    attachmentIds: readonly string[];
     maxChars: number;
     maxLinkTargets: number;
   },
@@ -108,13 +120,19 @@ export function checkAttachmentsReply(
   }
 
   const raw = reply.uploads;
-  // At most one upload per sent entry and alias (each archive path is uploaded once), plus one SVG per Draw.io pair.
-  const maxUploads = sent.candidates.length + 2 * sent.pageAttachments.length;
+  const maxUploads = maxImportUploads(sent.candidates.length, sent.pageAttachments.length);
   if (!Array.isArray(raw) || raw.length > maxUploads) refuse(op, 'uploads');
+  const sentIds = new Set(sent.attachmentIds);
   const ids = new Set<string>();
   const uploads: CheckedImportUpload[] = [];
   for (const u of raw) {
-    if (!isObject(u) || !isString(u.attachmentId) || !UUID_V7.test(u.attachmentId) || ids.has(u.attachmentId)) {
+    if (
+      !isObject(u) ||
+      !isString(u.attachmentId) ||
+      !UUID_V7.test(u.attachmentId) ||
+      !sentIds.has(u.attachmentId) ||
+      ids.has(u.attachmentId)
+    ) {
       refuse(op, 'attachment-id');
     }
     const attachmentId = u.attachmentId as string;

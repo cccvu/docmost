@@ -73,6 +73,12 @@ export interface ImportAttachmentsRequest {
   /** The most characters of HTML this op may return (`IMPORT_LIMITS.maxMarkdownHtmlChars`). */
   maxChars: number;
   /**
+   * wiki-v2 issue 1032: the attachment ids the engine minted for this page (fresh UUIDv7s, one per upload the page may
+   * plan: `maxImportUploads`), taken in order. The engine refuses a reply naming any other id, so the child never
+   * chooses which storage object an upload writes. Absent (a direct caller, the specs), the pass mints its own.
+   */
+  attachmentIds?: string[];
+  /**
    * The archive page map's keys (key-filter.ts): the result's `linkTargets` are the page's link targets it may hold.
    * Absent (a caller with no page map), no link targets are returned.
    */
@@ -393,6 +399,28 @@ export async function runImportAttachments(
   return rewriteImportAttachments(req, new Map(req.candidates), limits);
 }
 
+/** wiki-v2 issue 1032: the name an upload is stored under when the archive's name sanitizes to nothing usable. */
+export const IMPORT_FALLBACK_FILE_NAME = 'attachment';
+
+/**
+ * The stored file name of an imported attachment: upstream's `sanitizeFileName(stem) + ext.toLowerCase()`, unchanged
+ * for every name that yields one path segment. wiki-v2 issue 1032: the engine refuses a reply whose name is not one
+ * segment (import-replies.ts), so a name that would be empty, `.` or `..` (`aux`, `???`, `...`) is stored under
+ * `IMPORT_FALLBACK_FILE_NAME` plus its extension, and an extension holding a separator or NUL, or longer than a
+ * file name, is dropped (the whole name is then sanitized), instead of failing the import.
+ */
+export function importFileName(baseName: string): { fileNameWithExt: string; ext: string } {
+  let ext = path.extname(baseName);
+  if (/[/\\\0]/.test(ext) || ext.length > 255) ext = '';
+  const stem = sanitizeFileName(path.basename(baseName, ext));
+  const fileNameWithExt = stem + ext.toLowerCase();
+  if (fileNameWithExt === '' || fileNameWithExt === '.' || fileNameWithExt === '..') {
+    const keep = ext.length > 1 ? ext : '';
+    return { fileNameWithExt: IMPORT_FALLBACK_FILE_NAME + keep.toLowerCase(), ext: keep };
+  }
+  return { fileNameWithExt, ext };
+}
+
 /**
  * The pass over a map the caller owns (`runImportAttachments` passes a copy of `req.candidates`; the subset-parity
  * spec passes a recording map). The map gets the aliases, as upstream's map did.
@@ -408,6 +436,13 @@ export async function rewriteImportAttachments(
   const onMalformed = () => void warnings.malformedPaths++;
 
   const uploads: ImportAttachmentUpload[] = [];
+  // wiki-v2 issue 1032: the engine's ids, in order (see `attachmentIds`).
+  let nextId = 0;
+  const newAttachmentId = (): string => {
+    if (!req.attachmentIds) return v7();
+    if (nextId >= req.attachmentIds.length) throw new Error('the page planned more uploads than attachment ids sent');
+    return req.attachmentIds[nextId++];
+  };
 
   /**
    * Cache keyed by the *relative* path that appears in the HTML.
@@ -459,7 +494,7 @@ export async function rewriteImportAttachments(
     }
 
     // Generate file details - always use "diagram.drawio.svg" as filename
-    const attachmentId = v7();
+    const attachmentId = newAttachmentId();
     const fileName = 'diagram.drawio.svg';
     const storageFilePath = `${attachmentFolder}/${attachmentId}/${fileName}`;
     const apiFilePath = `/api/files/${attachmentId}/${fileName}`;
@@ -483,13 +518,11 @@ export async function rewriteImportAttachments(
 
   const uploadOnce = (relPath: string): ProcessedEntry => {
     const abs = attachmentCandidates.get(relPath)!;
-    const attachmentId = v7();
+    const attachmentId = newAttachmentId();
 
     const realName = attachmentNameByRelPath.get(relPath);
     const baseName = realName || path.basename(abs);
-    const ext = path.extname(baseName);
-
-    const fileNameWithExt = sanitizeFileName(path.basename(baseName, ext)) + ext.toLowerCase();
+    const { fileNameWithExt, ext } = importFileName(baseName);
 
     const storageFilePath = `${attachmentFolder}/${attachmentId}/${fileNameWithExt}`;
 

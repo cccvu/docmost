@@ -7,18 +7,26 @@
  *   1. the `import-refs` op reads the page's references from its DOM and returns the lookup keys a filter of the
  *      archive's candidate map may hold (import-refs.ts, key-filter.ts);
  *   2. this thread looks them up in the real map: the page's candidate subset, never the whole map;
- *   3. the `import-attachments` op rewrites the page against that subset (attachment-rewrite.ts) and plans its uploads;
+ *   3. the `import-attachments` op rewrites the page against that subset (attachment-rewrite.ts) and plans its uploads,
+ *      under attachment ids minted here (the child never chooses which storage object an upload writes);
  *   4. the reply is checked against what was sent (import-replies.ts), and the aliases it added reach the whole map.
  * The service then performs the checked uploads (drawio-svg.ts streams a diagram's SVG). The types from the child
  * modules are erased at compile time: the engine never loads them.
  */
 import type { LoggerService } from '@nestjs/common';
+import { v7 } from 'uuid';
 import { type ConversionQueue, requestQueue, runImportOp } from '../content-parse/content-parse.service';
 import { IMPORT_LIMITS } from './import-bounds';
 import type { ImportAttachmentsRequest, ImportAttachmentsResult } from './attachment-rewrite';
 import { applyCandidateAliases, type ImportPageAttachment } from './attachment-refs';
 import type { ImportRefsRequest, ImportRefsResult } from './import-refs';
-import { checkAttachmentsReply, checkRefsReply, type CheckedImportAttachments, type CheckedImportUpload } from './import-replies';
+import {
+  checkAttachmentsReply,
+  checkRefsReply,
+  maxImportUploads,
+  type CheckedImportAttachments,
+  type CheckedImportUpload,
+} from './import-replies';
 import { addKey, createKeyFilter, type KeyFilter } from './key-filter';
 import { ImportSlicer } from './import-slices';
 
@@ -116,6 +124,8 @@ export async function planImportAttachments(
   );
   const candidates = await candidateSubset(keys, attachmentCandidates);
   const linkFilter = opts.linkTargetMap ? await keyFilterOf(opts.linkTargetMap) : undefined;
+  // The page's attachment ids, minted here: the child takes them in order and the reply may name no other.
+  const attachmentIds = Array.from({ length: maxImportUploads(candidates.length, pageAttachments.length) }, () => v7());
   const plan = checkAttachmentsReply(
     await runners.runImportAttachments(
       {
@@ -128,6 +138,7 @@ export async function planImportAttachments(
         pageAttachments,
         isConfluenceImport: opts.isConfluenceImport,
         maxChars: IMPORT_ATTACHMENTS_MAX_CHARS,
+        attachmentIds,
         ...(linkFilter ? { linkFilter } : {}),
       },
       conversions,
@@ -136,6 +147,7 @@ export async function planImportAttachments(
       candidates,
       attachmentFolder: opts.attachmentFolder,
       pageAttachments,
+      attachmentIds,
       maxChars: IMPORT_ATTACHMENTS_MAX_CHARS,
       maxLinkTargets: linkFilter ? (opts.linkTargetMap as ReadonlyMap<string, unknown>).size + 4 * IMPORT_LIMITS.maxHtmlTags : 0,
     },

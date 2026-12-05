@@ -54,13 +54,14 @@ afterEach(async () => {
   await Promise.all(pools.splice(0).map((p) => p.close()));
   jest.restoreAllMocks();
 });
-const logs = { warn: [] as string[], error: [] as string[] };
+const logs = { log: [] as string[], warn: [] as string[], error: [] as string[] };
 beforeEach(() => {
+  logs.log = [];
   logs.warn = [];
   logs.error = [];
   jest.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => void logs.warn.push(String(m)));
   jest.spyOn(Logger.prototype, 'error').mockImplementation((m: unknown) => void logs.error.push(String(m)));
-  jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'log').mockImplementation((m: unknown) => void logs.log.push(String(m)));
   jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
 });
 
@@ -270,6 +271,27 @@ describe('wiki-v2 issue 1032 exit attribution (import class): strikes, then the 
   });
 });
 
+describe('wiki-v2 issue 1032 a zip export is a batch but EDIT class', () => {
+  // export-conversion.ts builds it this way: the batch turn of batchConversion, class edit.
+  const exportQueue = (principal: string, budgetTurn: BatchBudgetTurn): ConversionQueue => ({ ...bq(principal, budgetTurn), class: 'edit' });
+
+  it.each(ATTRIBUTABLE)('%s while serializing a stored page: the plain answer, no strike, no breaker entry, the export carries on', async (_n, content, answer) => {
+    const { pool } = makePool({ exitCooldownMs: 60_000, exitStrikes: 1, importBreakerPrincipals: 1 });
+    for (const who of ['user:X1', 'user:X2', 'user:X3']) {
+      const turn: BatchBudgetTurn = { admitted: false, overdraftMs: 0 };
+      await expect(pool.serialize({ script: content }, 'html', exportQueue(who, turn))).rejects.toBeInstanceOf(answer);
+      expect(pool.strikesOf(who)).toBe(0);
+      expect(pool.cooldownLeft(who)).toBe(0);
+      // the same export's next page is served (no batch stop)
+      await expect(pool.serialize({ script: 'sleep:1:next' }, 'html', exportQueue(who, turn))).resolves.toBe('serialized:next');
+    }
+    expect(pool.importExitPrincipals).toBe(0);
+    expect(pool.importBreakerWaitMs()).toBe(0);
+    await expect(pool.parse('imp', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'imp' }); // imports stay open
+    expect(logs.warn.filter((l) => l.startsWith('CONVERTER_EXIT_ATTRIBUTED'))).toEqual([]);
+  });
+});
+
 describe('wiki-v2 issue 1032 endings that are not the input\'s doing are never attributed (503, no strike, no breaker)', () => {
   const STRICT = { exitCooldownMs: 60_000, exitStrikes: 1, importBreakerPrincipals: 1 } as const;
   const unattributed = (pool: ContentParsePool, principal: string) => {
@@ -457,18 +479,22 @@ describe('wiki-v2 issue 1032 the data-cap canary', () => {
     );
     expect(logs.error.filter((l) => l.startsWith('CONVERTER_RLIMIT_MISSING'))).toHaveLength(1);
     expect(logs.error.find((l) => l.startsWith('CONVERTER_RLIMIT_MISSING'))).toMatch(/dataCapMb=1536 reason=fixture/);
+    expect(logs.log.filter((l) => l.startsWith('CONVERTER_RLIMIT_OK'))).toHaveLength(0);
   });
 
   it('on Linux, a passing canary lets import-class work through', async () => {
     const { pool } = makePool({ spareChildren: 0 }, 'normal', 'linux');
     await expect(pool.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
     expect(logs.error.filter((l) => l.startsWith('CONVERTER_RLIMIT_MISSING'))).toHaveLength(0);
+    // the positive signal a post-release check reads, once per child
+    expect(logs.log.filter((l) => l.startsWith('CONVERTER_RLIMIT_OK'))).toEqual([expect.stringMatching(/^CONVERTER_RLIMIT_OK pid=\S+ dataCapMb=1536$/)]);
   });
 
   it('off Linux (dev macOS) the canary is not checked and nothing is refused', async () => {
     const { pool } = makePool({ spareChildren: 0 }, 'canary-fail', 'darwin');
     await expect(pool.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
     expect(logs.error.filter((l) => l.startsWith('CONVERTER_RLIMIT_MISSING'))).toHaveLength(0);
+    expect(logs.log.filter((l) => l.startsWith('CONVERTER_RLIMIT_OK'))).toHaveLength(0);
   });
 });
 

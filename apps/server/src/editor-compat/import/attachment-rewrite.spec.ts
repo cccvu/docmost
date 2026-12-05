@@ -22,6 +22,7 @@ import { imageDimensionsFromData } from 'image-dimensions';
 import {
   type ImportAttachmentsRequest,
   ImportAttachmentRefsError,
+  importFileName,
   MAX_ATTACHMENT_REFS_PER_PAGE,
   rewriteImportAttachments,
   runImportAttachments,
@@ -30,6 +31,9 @@ import { attachmentPathKeys, type ImportPageAttachment, resolveAttachmentPath } 
 import { candidateSubset, keyFilterOf } from './attachment-engine';
 import { ImportBoundError, importHtmlBoundDetail } from './bounded-html';
 import { importBoundReply } from './import-bounds';
+import { checkAttachmentsReply, maxImportUploads } from './import-replies';
+import { v7 } from 'uuid';
+import { sanitizeFileName } from '../../common/helpers/utils';
 import { runImportRefs } from './import-refs';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
@@ -118,6 +122,66 @@ async function attachmentCandidateSubset(opts: {
 }
 
 // ───────────────────────────── the reference cap ─────────────────────────────
+
+describe('wiki-v2 issue 1032 review: stored file names and attachment ids', () => {
+  const upstream = (baseName: string) => {
+    const ext = path.extname(baseName);
+    return sanitizeFileName(path.basename(baseName, ext)) + ext.toLowerCase();
+  };
+
+  it.each(['photo.PNG', 'my pic.png', 'report.pdf', 'archive.tar.gz', '.env', 'aux.txt', 'notes', 'a b?c.JPG', 'é.png'])(
+    '%s is stored under upstream’s name',
+    (name) => {
+      expect(importFileName(name).fileNameWithExt).toBe(upstream(name));
+    },
+  );
+
+  it.each([
+    ['aux', 'attachment', ''],
+    ['CON', 'attachment', ''],
+    ['nul', 'attachment', ''],
+    ['com1', 'attachment', ''],
+    ['???', 'attachment', ''],
+    ['...', 'attachment', ''],
+    ['..', 'attachment', ''],
+    ['a.b\\c', 'a.bc', ''],
+    [`a.${'x'.repeat(600)}`, `a.${'x'.repeat(253)}`, ''],
+  ])('%s (no usable upstream name) is stored as %s', (name, stored, ext) => {
+    expect(importFileName(name)).toEqual({ fileNameWithExt: stored, ext });
+  });
+
+  it('a page referencing such a file imports: the reply passes the engine’s check, under the ids the engine sent', async () => {
+    const abs = scratchFile('aux', 'x');
+    const candidates = new Map([['aux', abs]]);
+    const attachmentIds = Array.from({ length: maxImportUploads(1, 0) }, () => v7());
+    const req = request('<p><a href="aux">file</a></p>', candidates, { attachmentIds });
+    const plan = checkAttachmentsReply(await runImportAttachments(req), {
+      candidates: req.candidates,
+      attachmentFolder: req.attachmentFolder,
+      pageAttachments: [],
+      attachmentIds,
+      maxChars: req.maxChars,
+      maxLinkTargets: 0,
+    });
+    expect(plan.uploads).toEqual([
+      expect.objectContaining({ kind: 'file', attachmentId: attachmentIds[0], fileNameWithExt: 'attachment' }),
+    ]);
+    expect(plan.html).toContain(`/api/files/${attachmentIds[0]}/attachment`);
+  });
+
+  it('the pass takes the engine’s ids in order, and never more than it was sent', async () => {
+    const a = scratchFile('one.png', 'x');
+    const b = scratchFile('two.pdf', 'x');
+    const candidates = new Map([['one.png', a], ['two.pdf', b]]);
+    const html = '<p><a href="one.png">1</a><a href="two.pdf">2</a></p>';
+    const ids = [v7(), v7()];
+    const out = await runImportAttachments(request(html, candidates, { attachmentIds: ids }));
+    expect(out.uploads.map((u) => u.attachmentId)).toEqual(ids);
+    await expect(runImportAttachments(request(html, candidates, { attachmentIds: ids.slice(0, 1) }))).rejects.toThrow(
+      /more uploads than attachment ids/,
+    );
+  });
+});
 
 describe('the per-page attachment reference cap', () => {
   const pixel = scratchFile('cap-pixel.png', Buffer.from('not really an image'));
