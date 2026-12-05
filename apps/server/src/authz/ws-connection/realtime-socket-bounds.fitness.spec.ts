@@ -61,7 +61,8 @@ describe('#830 the upgrade gate authenticates exactly as the gateway does', () =
     expect(c).toContainEqual({ callee: 'readDocmostAuthCookie', args: ['cookies', 'this.environmentService'] });
     const verify = c.find((x) => x.callee === 'this.tokenService.verifyJwt');
     expect(verify?.args[1]).toBe('JwtType.ACCESS');
-    expect(verify?.args[0]).toMatch(/^readDocmostAuthCookie\(cookies,/);
+    // Exact, not a prefix match: a trailing un-prefixed fallback (`... || cookies.authToken`) must go red (#430).
+    expect(verify?.args[0]).toBe('readDocmostAuthCookie(cookies, this.environmentService)');
   });
 
   it('the gate makes the same three calls', () => {

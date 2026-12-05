@@ -9,13 +9,6 @@ describe("SOURCE_CODE_URL", () => {
     expect(SOURCE_CODE_URL).toBe("https://github.com/cccvu/docmost/tree/wiki-v2");
   });
 
-  it("is a public https URL under the fork, never the private super-repo (a public 404)", () => {
-    const url = new URL(SOURCE_CODE_URL);
-    expect(url.protocol).toBe("https:");
-    expect(SOURCE_CODE_URL.startsWith("https://github.com/cccvu/docmost/")).toBe(true);
-    expect(SOURCE_CODE_URL).not.toContain("cccvu/wiki-v2");
-  });
-
   it("has its label and new-tab hint in the en-US catalog", () => {
     const keys = catalog as Record<string, string>;
     expect(keys["Source code"]).toBe("Source code");

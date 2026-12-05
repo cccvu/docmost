@@ -1,4 +1,5 @@
-import { AppShell, Box, Container } from "@mantine/core";
+import { AppShell, Box, Container, useMantineTheme } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -115,10 +116,21 @@ export default function GlobalAppShell({
   // hide, so nothing slides off-screen (#1/#2). `railsWhenCollapsed` drives both the
   // navbar width and the collapsed.desktop decision below; each sidebar hides the
   // sections that can't reduce to an icon (tree/history) via its own `railHidden`.
-  const { showGlobalSidebar, railsWhenCollapsed, isRail } = getSidebarCollapseState(
-    { isSpaceRoute, isSettingsRoute, isAiRoute },
-    desktopOpened,
-  );
+  // CCC (wiki-v2 #125): the sidebars' `collapsed` (rail tooltips) is the rail as displayed, so the mobile overlay
+  // never repeats its visible labels. Read synchronously, desktop by default, so the desktop rail never starts off.
+  const theme = useMantineTheme();
+  const isDesktopViewport =
+    useMediaQuery(
+      `(min-width: ${theme.breakpoints[NAVBAR_BREAKPOINT]})`,
+      true,
+      { getInitialValueInEffect: false },
+    ) ?? true;
+  const { showGlobalSidebar, railsWhenCollapsed, isRail, railActive } =
+    getSidebarCollapseState(
+      { isSpaceRoute, isSettingsRoute, isAiRoute },
+      desktopOpened,
+      isDesktopViewport,
+    );
 
   return (
     <>
@@ -183,10 +195,10 @@ export default function GlobalAppShell({
                 : t("Main navigation")
         }
       >
-        {isSpaceRoute && <SpaceSidebar collapsed={isRail} />}
-        {isSettingsRoute && <SettingsSidebar collapsed={isRail} />}
-        {isAiRoute && <AiChatSidebar collapsed={isRail} />}
-        {showGlobalSidebar && <GlobalSidebar collapsed={isRail} />}
+        {isSpaceRoute && <SpaceSidebar collapsed={railActive} />}
+        {isSettingsRoute && <SettingsSidebar collapsed={railActive} />}
+        {isAiRoute && <AiChatSidebar collapsed={railActive} />}
+        {showGlobalSidebar && <GlobalSidebar collapsed={railActive} />}
 
         {/* CCC (issue: UI polish): drag to resize; keyboard-operable (arrows). Desktop +
             non-rail only — hidden below the breakpoint via CSS so the mobile overlay is

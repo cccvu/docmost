@@ -54,6 +54,8 @@ type Opts = {
   canEdit?: boolean;
   spaceEdit?: boolean;
   pdpGate?: Promise<void>;
+  /** The root's parent as the `FOR SHARE` read sees it (default: none found). */
+  parent?: { spaceId: string; deletedAt: Date | null } | null;
 };
 
 const build = (opts: Opts = {}) => {
@@ -78,6 +80,10 @@ const build = (opts: Opts = {}) => {
       const ids = q.parameters.filter((p) => typeof p === 'string' && p !== WS) as string[];
       calls.push(`lock:${ids.join(',')}`);
       return ids.map((id) => ({ id, spaceId: 'space-1', workspaceId: WS, parentPageId: null, deletedAt: new Date() }));
+    }
+    if (/for share/i.test(q.sql)) {
+      calls.push(`parent-read:${q.parameters.join(',')}`);
+      return opts.parent ? [opts.parent] : [];
     }
     if (/from "authz_outbox"|from authz_outbox/i.test(q.sql)) {
       calls.push(`fence-read:${spy.tx.join('>') || 'no-tx'}`);
@@ -182,6 +188,7 @@ describe('RemoteRestoreService — the order of the routine', () => {
       'read-target',
       'walk-batch',
       'decide:human:page-a,page-b', // the batch, sorted: never the live page-c
+      'parent-read:page-p', // #870: the root's parent, FOR SHARE, after the decisions
       'restorePage:page-a:ws-1:trx:page-a,page-b',
       'audit:page.restored:begin>commit',
       'read-back:page-a:begin>commit',
@@ -238,6 +245,38 @@ describe('RemoteRestoreService — the order of the routine', () => {
   });
 });
 
+describe('RemoteRestoreService — a parent in another space (#870)', () => {
+  it('a LIVE parent in another space → 409 cross_space_parent, rolled back, nothing restored (a fixed body)', async () => {
+    const t = build({ parent: { spaceId: 'space-2', deletedAt: null } });
+    expect(await refusal(t.service.restore(USER, 'page-a', WS))).toEqual({
+      status: 409,
+      body: {
+        message:
+          'The page this one was under has moved to another space, so nothing was restored. Move that page back to this space first.',
+        code: 'cross_space_parent',
+      },
+    });
+    expect(t.pageRepo.restorePage).not.toHaveBeenCalled();
+    nothingChanged(t);
+  });
+
+  it.each([
+    ['a live parent in the same space', { spaceId: 'space-1', deletedAt: null }],
+    ['a TRASHED parent in another space (the root is detached to its space root)', { spaceId: 'space-2', deletedAt: new Date() }],
+    ['no parent row', null],
+  ])('%s → restored', async (_name, parent) => {
+    const t = build({ parent });
+    await expect(t.service.restore(USER, 'page-a', WS)).resolves.toMatchObject({ outcome: 'applied' });
+    expect(t.pageRepo.restorePage).toHaveBeenCalledTimes(1);
+  });
+
+  it('a root with no parent reads none', async () => {
+    const t = build({ target: { parentPageId: null } });
+    await t.service.restore(USER, 'page-a', WS);
+    expect(t.calls.some((c) => c.startsWith('parent-read:'))).toBe(false);
+  });
+});
+
 describe('RemoteRestoreService — a deny is fenced once, outside the transaction', () => {
   it('deny → rollback → settle (read on no transaction) → rerun → allow: restored', async () => {
     let projected = false;
@@ -255,7 +294,8 @@ describe('RemoteRestoreService — a deny is fenced once, outside the transactio
     expect(await refusal(t.service.restore(USER, 'page-a', WS))).toEqual({
       status: 403,
       body: {
-        message: 'restoring a page needs edit access to it and to every sub-page trashed with it; nothing was restored',
+        message:
+          'You need edit access to this page and to every sub-page trashed with it, so nothing was restored. Ask someone who can edit all of them to restore it.',
         code: 'restore_needs_edit',
       },
     });

@@ -102,16 +102,6 @@ export function ensureHealImageTable(db: KyselyDB): Promise<void> {
   return done;
 }
 
-/**
- * #793: the handle the boot installed the tables on. A lifetime whose load applied no stored ydoc (a fresh page, a
- * content-only row) never runs `loadStableYdoc`'s claim, so binding-seal.ts seals it through this handle, insert-if-absent.
- * Null until a boot install succeeded (the specs, which never boot, pass their own).
- */
-let bootDb: KyselyDB | null = null;
-export function bootSealDb(): KyselyDB | null {
-  return bootDb;
-}
-
 /** The boot install: bounded retries, then a throw that fails the boot (fail closed). */
 export async function installHealImageTableAtBoot(
   db: KyselyDB,
@@ -123,7 +113,6 @@ export async function installHealImageTableAtBoot(
     try {
       await ensureHealImageTable(db);
       logger.log(`${HEAL_IMAGE_TABLE} ensured on Docmost DB`);
-      bootDb = db;
       return;
     } catch (e) {
       const msg = (e as Error).message;

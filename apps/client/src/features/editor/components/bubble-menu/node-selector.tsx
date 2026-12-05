@@ -156,6 +156,10 @@ export const NodeSelector: FC<NodeSelectorProps> = ({
   const activeItem = items.filter((item) => item.isActive()).pop() ?? {
     name: "Multiple",
   };
+  const triggerLabel =
+    activeItem.name === "Multiple" && editorState?.headingLevel
+      ? t("Heading {{level}}", { level: editorState.headingLevel })
+      : t(activeItem?.name);
 
   return (
     <Popover opened={isOpen} onChange={setIsOpen} withArrow>
@@ -173,13 +177,11 @@ export const NodeSelector: FC<NodeSelectorProps> = ({
             radius="0"
             rightSection={<IconChevronDown size={16} />}
             onClick={() => setIsOpen(!isOpen)}
-            aria-label={t("Turn into")}
+            aria-label={`${triggerLabel}, ${t("Turn into")}`}
             aria-haspopup="menu"
             aria-expanded={isOpen}
           >
-            {activeItem.name === "Multiple" && editorState?.headingLevel
-              ? t("Heading {{level}}", { level: editorState.headingLevel })
-              : t(activeItem?.name)}
+            {triggerLabel}
           </Button>
         </Tooltip>
       </Popover.Target>

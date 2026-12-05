@@ -68,9 +68,15 @@ let prefetchScheduled = false;
  * contentful paint; FCP measured unchanged), so a cold page with code does not wait for the editor mount to
  * begin it (#407: ~205 ms of plain code on Fast-4G, 0 ms with this). Once per page; a
  * failure is already logged and un-memoized by `loadCodeGrammars`, and the editor-mount trigger retries.
+ * Skipped when the browser asks to save data (Network Information API, Chromium only): the editor-mount
+ * trigger still loads the grammars when a page needs them.
  */
 export function prefetchCodeGrammarsWhenIdle(): void {
   if (prefetchScheduled) return;
+  const { connection } = navigator as Navigator & {
+    connection?: { saveData?: boolean };
+  };
+  if (connection?.saveData === true) return;
   prefetchScheduled = true;
   const load = () => void loadCodeGrammars().catch(() => {});
   if (typeof window.requestIdleCallback === "function") {

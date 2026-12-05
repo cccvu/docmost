@@ -172,6 +172,47 @@ describe('==highlight== re-import (#145)', () => {
     expect(fastest(md, input)).toBeLessThan(4 * reference + 20);
   }, 60_000);
 
+  // #756: looking for a code span's closing backtick run used to scan to the end of the text for every unmatched run,
+  // once per opener: an opener followed by many runs of distinct lengths cost O(L^1.5) (321 KB: ~2.2 s against stock
+  // marked's ~80 ms). The runs are now found by one forward scan per inline run, shared by every opener in it, so the
+  // characters scanned for backticks never exceed the text's length. Counted, not timed.
+  describe('backtick runs are scanned once per inline run (#756)', () => {
+    const highlightModule = createRequire(require.resolve('@docmost/editor-ext'))('./lib/ccc/markdown/highlight.marked') as {
+      BacktickRuns: { prototype: { scanRun(src: string): number } };
+    };
+    const scannedWhile = (convert: () => string): { html: string; scanned: number } => {
+      const real = highlightModule.BacktickRuns.prototype.scanRun;
+      let scanned = 0;
+      const spy = jest.spyOn(highlightModule.BacktickRuns.prototype, 'scanRun').mockImplementation(function (this: unknown, src: string) {
+        const n = real.call(this, src);
+        scanned += n;
+        return n;
+      });
+      try {
+        return { html: convert(), scanned };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const runs = (from: number, unit: (n: number) => string): string =>
+      Array.from({ length: from }, (_, i) => unit(from - i)).join('');
+
+    it.each([
+      ['one opener, then runs of strictly shrinking length', '==a' + runs(300, (n) => '`'.repeat(n) + 'x')],
+      ['an opener before each run, shrinking', runs(300, (n) => '==a ' + '`'.repeat(n) + ' ')],
+    ])('%s: at most one pass over the text', (_name, input) => {
+      const { html, scanned } = scannedWhile(() => md(input));
+      expect(scanned).toBeGreaterThan(0); // the shared scan really ran (anti-vacuity)
+      expect(scanned).toBeLessThanOrEqual(input.length);
+      expect(html).not.toContain('<mark');
+    });
+
+    it('still matches a closing run of exactly the same length, past shorter and longer ones', () => {
+      expect(md('==a `b`` ``` c` d==')).toBe('<p><mark>a <code>b`` ``` c</code> d</mark></p>\n');
+      expect(md('==a ``b` ``` c`` d==')).toBe('<p><mark>a <code>b` ``` c</code> d</mark></p>\n');
+    });
+  });
+
   it('round-trips through the real paths; the colour is lossy (ADR 0012 §4)', () => {
     const colored = doc(para(text('a '), text('hi', [{ type: 'highlight', attrs: { color: '#ffd43b' } }]), text(' b')));
     const markdown = jsonToMarkdown(colored);
@@ -180,6 +221,119 @@ describe('==highlight== re-import (#145)', () => {
     const hi = findAll(back, 'text').find((t) => t.text === 'hi');
     expect(hi?.marks?.map((m) => m.type)).toEqual(['highlight']);
     expect(hi?.marks?.[0].attrs?.color || null).toBeNull(); // no colour comes back (null or '')
+  });
+});
+
+describe('literal == and ~ in text survive a Markdown round trip (#756)', () => {
+  const bold = [{ type: 'bold' }];
+  const roundTrip = (page: Json): Json => htmlToJson(md(jsonToMarkdown(page))) as Json;
+  const plain = (page: Json): string => findAll(page, 'text').map((t) => t.text).join('');
+
+  it.each<[string, Json]>([
+    ['mid-line ==x==', doc(para(text('see ==this== now')))],
+    ['==x== at the start of a text node', doc(para(text('==this== now')))],
+    ['an opener at the end of one text node, its closer in the next', doc(para(text('a =='), text('b', bold), text('x== c')))],
+    ['==x== after a literal backslash', doc(para(text('a \\==x== b')))],
+    ['mid-line ~~x~~', doc(para(text('see ~~this~~ now')))],
+    ['mid-line ~x~', doc(para(text('a ~b~ c')))],
+    ['~~x~~ at the start of a text node', doc(para(text('~~this~~ now')))],
+    ['a ~~ opener at the end of one text node', doc(para(text('a ~~'), text('b', bold), text('x~~ c')))],
+    ['~~~x~~~ mid-line', doc(para(text('a ~~~x~~~ b')))],
+    ['~~~x~~~ at the start of a text node (already escaped as a fence)', doc(para(text('~~~x~~~ b')))],
+  ])('%s reads back as the same text, with no highlight or strike mark', (_name, page) => {
+    const back = roundTrip(page);
+    expect(plain(back)).toBe(plain(page));
+    expect(marksOf(back).filter((m) => m === 'highlight' || m === 'strike')).toEqual([]);
+    expect(marksOf(back)).toEqual(marksOf(page));
+  });
+
+  it('escapes the opener once: mid-line and at the start of a node, never a double backslash', () => {
+    expect(jsonToMarkdown(doc(para(text('see ==this== now'))))).toBe('see \\==this== now');
+    expect(jsonToMarkdown(doc(para(text('==this== now'))))).toBe('\\==this== now');
+    expect(jsonToMarkdown(doc(para(text('a =='), text('b', bold), text('x== c'))))).toBe('a \\==**b**x== c');
+  });
+
+  it('leaves `==` that cannot open a highlight alone (no noise in ordinary text)', () => {
+    expect(jsonToMarkdown(doc(para(text('if a==b and c==d'))))).toBe('if a==b and c==d');
+  });
+
+  it('a real strike still round-trips', () => {
+    const page = doc(para(text('a '), text('x', [{ type: 'strike' }]), text(' b')));
+    const markdown = jsonToMarkdown(page);
+    expect(markdown).toBe('a ~~x~~ b');
+    const x = findAll(roundTrip(page), 'text').find((t) => t.text === 'x');
+    expect(x?.marks?.map((m) => m.type)).toEqual(['strike']);
+  });
+
+  it('code keeps its == and ~ verbatim', () => {
+    const page = doc(para(text('==x== ~y~', [{ type: 'code' }])));
+    expect(jsonToMarkdown(page)).toBe('`==x== ~y~`');
+  });
+
+  // marked's GFM autolink takes a bare URL before strikethrough or the highlight reader, and never unescapes it: an
+  // escape inside one would land in the link text and the href (`/~smith` → `/%5C~smith`).
+  it.each<[string, string, string]>([
+    ['a ~ path', 'see https://people.example.edu/~smith/x now', 'https://people.example.edu/~smith/x'],
+    ['www. with several ~', 'www.example.com/~a/~b/ and', 'http://www.example.com/~a/~b/'],
+    ['a base64 == and a /== in the query', 'q https://x.com/?t=abc==&y=/==z ok', 'https://x.com/?t=abc==&y=/==z'],
+    ['a trailing ~ that the autolink trims', 'home https://x.com/~ and', 'https://x.com/'],
+    // After the first pass the trimmed `~` is text right after the link; the link is then written `<url>`, or the
+    // URL would take in the escaped `\~` on the next read.
+    ['a trailing ~ at the end of the line', 'home https://x.com/~', 'https://x.com/'],
+    ['a trailing ~ before a closing parenthesis', '(see https://x.com/~)', 'https://x.com/'],
+    ['a trailing ~ before a full stop', 'end https://x.com/~.', 'https://x.com/'],
+  ])('a bare URL with %s keeps its href and its text over two round trips', (_name, line, href) => {
+    let page = doc(para(text(line)));
+    for (let pass = 0; pass < 2; pass++) {
+      const html = md(jsonToMarkdown(page));
+      expect(html).toContain(`href="${href}"`);
+      expect(html).not.toContain('%5C');
+      page = htmlToJson(html) as Json;
+      expect(plain(page)).toBe(line);
+      expect(marksOf(page).filter((m) => m === 'highlight' || m === 'strike')).toEqual([]);
+    }
+  });
+
+  it('a link written as a bare URL is written <url> when text follows it directly, and bare otherwise', () => {
+    const link = (href: string) => [{ type: 'link', attrs: { href } }];
+    expect(jsonToMarkdown(doc(para(text('https://x.com/', link('https://x.com/')), text('~ b')))))
+      .toBe('<https://x.com/>\\~ b');
+    expect(jsonToMarkdown(doc(para(text('https://x.com/', link('https://x.com/')), text(' b'))))).toBe('https://x.com/ b');
+    expect(jsonToMarkdown(doc(para(text('https://x.com/', link('https://x.com/')))))).toBe('https://x.com/');
+  });
+
+  it('a strike followed directly by a literal ~ keeps both over two round trips', () => {
+    let page = doc(para(text('a '), text('x', [{ type: 'strike' }]), text('~ y')));
+    for (let pass = 0; pass < 2; pass++) {
+      page = roundTrip(page);
+      expect(plain(page)).toBe('a x~ y');
+      expect(findAll(page, 'text').find((t) => t.text === 'x')?.marks?.map((m) => m.type)).toEqual(['strike']);
+    }
+  });
+
+  it('text outside a URL in the same node is still escaped', () => {
+    expect(jsonToMarkdown(doc(para(text('a ~b~ https://x.com/~c ==d== e'))))).toBe('a \\~b\\~ https://x.com/~c \\==d== e');
+  });
+
+  // The toggle title is written inside a raw `<summary>` HTML block, which marked passes through unread: an escape
+  // there would gain a backslash on every round trip.
+  it('a toggle title keeps its ~ and == over two round trips', () => {
+    const title = 'T ~x~ and ==y== ok';
+    let page = doc({
+      type: 'details',
+      content: [
+        { type: 'detailsSummary', content: [text(title)] },
+        { type: 'detailsContent', content: [para(text('body ~z~'))] },
+      ],
+    });
+    for (let pass = 0; pass < 2; pass++) {
+      const markdown = jsonToMarkdown(page);
+      expect(markdown).toContain(`<summary>${title}</summary>`);
+      expect(markdown).toContain('body \\~z\\~');
+      page = htmlToJson(md(markdown)) as Json;
+      expect(plain(findAll(page, 'detailsSummary')[0])).toBe(title);
+      expect(plain(findAll(page, 'detailsContent')[0])).toBe('body ~z~');
+    }
   });
 });
 
@@ -251,10 +405,48 @@ describe('task lists keep their content (#145)', () => {
       expect.arrayContaining(['p1', 'p2']),
     );
   });
+
+  it('a toggle with a list inside a task item keeps the list (#756: the blank line that ends the HTML block)', () => {
+    const page = doc(
+      taskList(
+        task(
+          false,
+          para(text('parent')),
+          {
+            type: 'details',
+            content: [
+              { type: 'detailsSummary', content: [text('S')] },
+              {
+                type: 'detailsContent',
+                content: [
+                  {
+                    type: 'bulletList',
+                    content: [
+                      { type: 'listItem', content: [para(text('a'))] },
+                      { type: 'listItem', content: [para(text('b'))] },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ),
+      ),
+    );
+    const markdown = jsonToMarkdown(page);
+    expect(markdown).toContain('<summary>S</summary>\n\n  - a');
+    const back = htmlToJson(md(markdown)) as Json;
+    const details = findAll(back, 'details');
+    expect(details).toHaveLength(1);
+    const lists = findAll(details[0], 'bulletList');
+    expect(lists).toHaveLength(1);
+    expect(findAll(lists[0], 'listItem').map((i) => findAll(i, 'text').map((t) => t.text).join(''))).toEqual(['a', 'b']);
+  });
 });
 
 describe('<details> converts its children as DOM nodes (#145)', () => {
-  // The exact output before #145 (captured from the string-based rule): this change must not move a byte.
+  // The exact output before #145 (captured from the string-based rule): this change must not move a byte. #756 kept
+  // every editor-shaped case byte-identical; only the non-editor 'text nodes and whitespace' case changed (see there).
   const GOLDEN: Array<[string, string, string]> = [
     [
       'snippet',
@@ -269,9 +461,12 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       '<details>\n<summary>Outer **b**</summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep _e_\n\n- x\n\n</details>\n\ntwo\n\n</details>',
     ],
     [
+      // Not the editor's shape (direct text and block children, no detailsContent). Before #756 each child was
+      // converted alone and glued (` textp1```…```tail`, a fence that is not on its own line); the children are now
+      // converted once, with Turndown's own block separators.
       'text nodes and whitespace',
       '<details>  <summary>S  with   space</summary>\n text <p>p1</p><pre><code>a\n  b</code></pre> tail </details>',
-      '<details>\n<summary>S with space</summary>\n\n textp1```\na\n  b\n```tail\n\n</details>',
+      '<details>\n<summary>S with space</summary>\n\n text\n\np1\n\n```\na\n  b\n```\n\ntail\n\n</details>',
     ],
     ['no summary', '<details><p>only</p></details>', '<details>\n\n\nonly\n\n</details>'],
     [
@@ -304,8 +499,39 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       spy.mockRestore();
     }
     expect(out).toContain('<summary>T9</summary>');
-    expect(inputs.length).toBe(1 + 10 * 2); // the root, then each toggle's summary and content
+    expect(inputs.length).toBe(1 + 10); // the root, then each toggle's summary (#756: the content is converted once)
     expect(inputs.filter((i) => typeof i === 'string')).toEqual([]);
+  });
+
+  // #756: the rule used to re-convert every child, nested toggles included, so the work doubled per nesting level
+  // (depth 14 took ~1.5 s, depth 20 minutes). Counted, not timed: every text node Turndown converts goes through its
+  // `escape`, so the number of escape calls is the work done. Linear means each extra level adds the same amount.
+  it('converts nested toggles in work linear in their depth (counted, not timed)', () => {
+    const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
+    const Turndown = fromEditorExt('@joplin/turndown') as { prototype: { escape: (s: string) => string } };
+    const nested = (depth: number): string => {
+      let html = '<p>leaf</p>';
+      for (let d = depth; d > 0; d--) {
+        html = `<details><summary data-type="detailsSummary">S${d}</summary><div data-type="detailsContent"><p>p${d}</p>${html}</div></details>`;
+      }
+      return html;
+    };
+    const work = (depth: number): number => {
+      const spy = jest.spyOn(Turndown.prototype, 'escape');
+      try {
+        htmlToMarkdownReleasingDom(nested(depth));
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const counts = [4, 5, 6, 7, 8].map(work);
+    const steps = counts.slice(1).map((c, i) => c - counts[i]);
+    expect(new Set(steps).size).toBe(1); // the same added work per level
+    expect(steps[0]).toBeLessThanOrEqual(4); // a level holds 2 text nodes (summary, paragraph); the summary twice
+    expect(htmlToMarkdown(nested(2))).toBe(
+      '<details>\n<summary>S1</summary>\n\np1\n\n<details>\n<summary>S2</summary>\n\np2\n\nleaf\n\n</details>\n\n</details>',
+    );
   });
 });
 

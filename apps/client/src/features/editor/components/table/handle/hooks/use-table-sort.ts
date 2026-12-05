@@ -5,6 +5,7 @@ import {
   convertArrayOfRowsToTableNode,
   convertTableNodeToArrayOfRows,
   isEditorReady,
+  refuseIfTableUnsettledAt, // CCC (#999)
   transpose,
 } from "@docmost/editor-ext";
 import {
@@ -65,6 +66,7 @@ export function useTableSort({
 
   const handleSort = useCallback(() => {
     if (!canSort || !isEditorReady(editor)) return;
+    if (refuseIfTableUnsettledAt(editor, tablePos, tableNode)) return; // CCC (#999): it rebuilds the table from TableMap
 
     const rows = convertTableNodeToArrayOfRows(tableNode);
     const axes = orientation === "col" ? rows : transpose(rows);

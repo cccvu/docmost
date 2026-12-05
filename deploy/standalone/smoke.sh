@@ -9,7 +9,8 @@
 #   4. no CCC services (platform / spicedb) are present,
 #   5. the SPA build is delivered precompressed (br / gzip negotiated on Accept-Encoding) with an immutable
 #      Cache-Control on the content-hashed bundle (#309), and every SPA document (`/`, `/index.html`, a deep
-#      route, a missing asset) is the injected shell under the no-store document policy (#409),
+#      route, a missing asset, a public share document) is the injected shell under the no-store document
+#      policy (#409, #715),
 #   6. the engine refuses a cross-site write in-process, with no WAF in front (wiki-v2 #655).
 #
 # Run from anywhere; the script cds to the fork root. Requires docker (compose v2), curl, jq.
@@ -322,11 +323,19 @@ doc_check() {
 doc_check "/" "/" "$TMP/doc_root"
 doc_check "/index.html" "/index.html" "$TMP/doc_index"
 doc_check "a deep SPA route" "/s/smoke-space/p/smoke-page-abc123" "$TMP/doc_deep"
+# The public share document (upstream ShareSeoController) sets no Cache-Control of its own; the fork's
+# response-header hook gives any such HTML response the document policy (#715). An unknown share slug streams
+# the injected index.html, so the same shell checks hold.
+doc_check "a public share document" "/share/smoke/p/smoke-page-abc123" "$TMP/doc_share"
 
 # A MISSING hashed asset (a stale chunk URL after a deploy) falls through to the shell and must carry the
 # document policy, never immutable — or the browser caches HTML under a .js URL for a year.
 miss_code="$(probe "${BASE}/assets/does-not-exist.js" 'gzip, deflate, br' "$TMP/missing")"
 miss_cc="$(hdr "$TMP/missing.h" cache-control)"
+# The `*` fallback answers 200 with the shell; any other status (an unreachable probe included) is a failure.
+[ "$miss_code" = "200" ] \
+  && pass "missing /assets/does-not-exist.js -> HTTP 200 (the shell fallback)" \
+  || bad "missing /assets/does-not-exist.js -> HTTP $miss_code (expected 200, the shell fallback)"
 case "$miss_cc" in
   *immutable*) bad "missing /assets/does-not-exist.js cache-control='$miss_cc' contains immutable" ;;
   "$DOC_CC") pass "missing /assets/does-not-exist.js -> HTTP $miss_code with the document policy (not immutable)" ;;

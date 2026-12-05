@@ -26,7 +26,8 @@ import type { FastifyReply } from 'fastify';
  * hide the content in time (a restore may paint the cached frame before any script runs), and
  * `Clear-Site-Data` reaches bfcache only in some browsers, only if the logout response arrives, and never
  * for a server-side revocation. Before #409 `/` and `/index.html` were `no-cache` only, so the landing
- * page was bfcache-eligible while deep routes were not.
+ * page was bfcache-eligible while deep routes were not. An HTML response that sets no `Cache-Control` of
+ * its own (the public share document) gets the same policy from `response-headers.module.ts` (#715).
  */
 
 /** A year, immutable: the browser never revalidates a content-hashed asset (RFC 8246). */

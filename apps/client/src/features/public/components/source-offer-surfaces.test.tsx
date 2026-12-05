@@ -50,7 +50,7 @@ function expectOneOfferInContentinfo() {
   expect(links).toHaveLength(1);
   expect(links[0].getAttribute("href")).toBe(SOURCE_CODE_URL);
   expect(links[0].getAttribute("target")).toBe("_blank");
-  expect(links[0].getAttribute("rel")).toContain("noopener");
+  expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
   expect(screen.getByRole("contentinfo").contains(links[0])).toBe(true);
 }
 
@@ -83,5 +83,16 @@ describe("AuthLayout (seam §16)", () => {
     const main = document.querySelector("main");
     expect(main?.textContent).toBe("form");
     expect(main?.contains(screen.getByRole("contentinfo"))).toBe(false);
+  });
+
+  // wiki-v2 #986: the layout renders the offer, so it scopes its children: a 404 inside it does not add a second one.
+  it("a 404 rendered inside it shows the offer exactly once", () => {
+    renderPage(
+      <AuthLayout>
+        <Error404 />
+      </AuthLayout>,
+    );
+    expect(screen.getByText("404 page not found")).toBeTruthy();
+    expectOneOfferInContentinfo();
   });
 });

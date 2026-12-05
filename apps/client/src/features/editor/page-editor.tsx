@@ -71,7 +71,7 @@ import { reopensOnVisible } from "@/features/editor-ux/collab-reconnect";
 import { CollabPageNotices } from "@/features/editor-ux/collab-refusal-notice";
 import { collabHeaderStatus } from "@/features/editor-ux/collab-header-status";
 import { clearLocalCollabCopy } from "@/features/editor-ux/collab-local-copy";
-import { collabLocalCopyName, useCollabEpoch, withCollabEpoch } from "@/features/editor-ux/collab-epoch";
+import { collabLocalCopyName, useCollabEpoch, withCollabEpoch, withCollabTables } from "@/features/editor-ux/collab-epoch"; // CCC (#999): withCollabTables
 import { claimCollabLocalCopy } from "@/features/editor-ux/collab-local-copy"; // CCC (wiki-v2 #867)
 import DrawioMenu from "./components/drawio/drawio-menu";
 import { useCollabToken } from "@/features/auth/queries/auth-query.tsx";
@@ -160,7 +160,7 @@ export default function PageEditor({
       const ydoc = new Y.Doc();
       const local = new IndexeddbPersistence(claimCollabLocalCopy(collabLocalCopyName(pageId, collabEpoch.epoch, currentUser?.user.id)), ydoc); // CCC (#827, wiki-v2 #867: owner-scoped, claimed from the purge list)
       const socket = new HocuspocusProviderWebsocket({
-        url: withCollabEpoch(collaborationURL, collabEpoch.epoch), // CCC (#827)
+        url: withCollabTables(withCollabEpoch(collaborationURL, collabEpoch.epoch)), // CCC (#827, #999)
       });
       const onLocalSyncedHandler = () => {
         setIsLocalSynced(true);

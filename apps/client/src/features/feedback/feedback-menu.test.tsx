@@ -336,7 +336,7 @@ describe("avatar menu entry", () => {
     expect(item.tagName).toBe("A");
     expect(item.getAttribute("href")).toBe(SOURCE_CODE_URL);
     expect(item.getAttribute("target")).toBe("_blank");
-    expect(item.getAttribute("rel")).toContain("noopener");
+    expect(item.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it.each([

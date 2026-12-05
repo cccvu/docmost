@@ -36,9 +36,10 @@ import { serverSchema } from '../page-write/prelim-content';
  * Value depth 16 and 10k entries (the editor's deepest honest value is depth 2, a mark's attrs holding an array), and
  * element depth 128 (lists nest a few levels; the recursive walkers break between ~1k and ~7k levels). A table at most
  * 1000 columns wide (HTML's own colspan limit), 2500 rows, and 50,000 columns × rows: prosemirror-tables builds a
- * width × rows map, its `fixTables` (every editor's table plugin) pads every short row to the full width, its
- * `findWidth` is quadratic in rows once a cell spans rows, and the table view builds one `<col>` per column. Each
- * bound is well above an honest wiki table and keeps those costs to milliseconds per change.
+ * width × rows map, a short row is padded to the full width (#999: by the server's table sequencer, and by an editor
+ * only for a table its own change left ragged), its `findWidth` is quadratic in rows once a cell spans rows, and the
+ * table view builds one `<col>` per column. Each bound is well above an honest wiki table and keeps those costs to
+ * milliseconds per change.
  */
 export const COLLAB_LIMITS = Object.freeze({
   valueDepth: 16,

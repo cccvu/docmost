@@ -1,0 +1,40 @@
+Notice of modification (GNU AGPL-3.0, section 5(a))
+=====================================================
+
+This repository is a MODIFIED version of Docmost.
+
+Docmost is Copyright (c) the Docmost authors and contributors, and is licensed
+under the GNU Affero General Public License, version 3 (AGPL-3.0). The license
+text is in `LICENSE`, unchanged. This modified version is licensed under the
+same terms.
+
+Who and when
+------------
+Modified since 2026 by the maintainers of the github.com/cccvu organization,
+starting from upstream Docmost v0.95.0.
+
+What was modified
+-----------------
+The modifications are the commits on the `wiki-v2` branch of this repository
+after upstream `v0.95.0` (commit 4132dd597c956a27423607d008708c0e214690da):
+
+    git log 4132dd597c956a27423607d008708c0e214690da..wiki-v2
+
+They are mostly additions, kept in their own directories:
+
+- apps/server/src/authz/, apps/server/src/service-bridge/ and
+  apps/server/src/editor-compat/ (server);
+- packages/editor-ext/src/lib/ccc/ (editor extensions);
+- fork-owned feature directories under apps/client/src/features/ and
+  apps/client/src/pages/public/, and apps/client/build/ (client);
+- deploy/standalone/, docs/architecture/, docs/integrations/ and
+  examples/integrations/.
+
+Upstream-owned files are changed only at small, documented integration points.
+How the modified engine relates to an optional external integration is
+described in docs/architecture/integration-boundaries.md.
+
+Source
+------
+The complete corresponding source of this modified version is this repository,
+branch `wiki-v2`.

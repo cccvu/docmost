@@ -14,6 +14,7 @@ import {
   type PlaceholderRange,
 } from "./link-selection";
 import { shortcutHint } from "../a11y/shortcut-hint";
+import { modKOpensLinkPanel } from "./link-shortcut";
 import classes from "@/features/editor/components/fixed-toolbar/fixed-toolbar.module.css";
 
 /**
@@ -77,17 +78,24 @@ export const LinkGroup: FC<Props> = ({ editor }) => {
     }
   }, [showLinkMenu, editor]);
 
-  // #145: advertise Mod-K, which opens this panel on a text selection.
+  // #145: advertise Mod-K, which opens this panel on a text selection. #756: only while it would: on a bare
+  // caret or a read-only editor the page editor sends Mod-K to search instead.
+  const modKOpensPanel = useEditorState({
+    editor,
+    selector: (ctx) =>
+      !!ctx.editor &&
+      modKOpensLinkPanel(ctx.editor.state, ctx.editor.isEditable),
+  });
   const hint = shortcutHint(t("Add link"), "K");
 
   return (
-    <Tooltip label={hint.tooltip} withArrow>
+    <Tooltip label={modKOpensPanel ? hint.tooltip : t("Add link")} withArrow>
       <ActionIcon
         variant="subtle"
         color="dark"
         size="md"
         aria-label={t("Add link")}
-        aria-keyshortcuts={hint.ariaKeyshortcuts}
+        aria-keyshortcuts={modKOpensPanel ? hint.ariaKeyshortcuts : undefined}
         aria-pressed={isActive}
         className={clsx({ [classes.active]: isActive })}
         onClick={() => {

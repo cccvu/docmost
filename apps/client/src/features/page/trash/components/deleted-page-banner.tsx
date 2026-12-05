@@ -56,10 +56,12 @@ export function DeletedPageBanner({ slugId }: DeletedPageBannerProps) {
   const handlePermanentDelete = () => {
     openDeleteModal({
       isPermanent: true,
-      onConfirm: async () => {
-        await deletePageMutation.mutateAsync(page.id);
-        navigate(getSpaceUrl(page.space?.slug));
-      },
+      // CCC (wiki-v2 #870): `.mutate` + onSuccess, not an awaited mutateAsync: the confirm modal drops onConfirm's
+      // promise and the mutation toasts a refusal in onError, so a refusal was also an unhandled rejection.
+      onConfirm: () =>
+        deletePageMutation.mutate(page.id, {
+          onSuccess: () => navigate(getSpaceUrl(page.space?.slug)),
+        }),
     });
   };
 

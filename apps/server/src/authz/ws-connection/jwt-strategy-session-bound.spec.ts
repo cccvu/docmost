@@ -30,14 +30,21 @@ const liveUser = {
 const workspace = { id: WS };
 const liveSession = { id: SID, userId: SUB, workspaceId: WS };
 
-const build = (session: Record<string, unknown> | undefined) => {
+const build = (
+  session: Record<string, unknown> | undefined,
+  https = false,
+) => {
   const userRepo = { findById: jest.fn(async () => liveUser) } as any;
   const workspaceRepo = { findById: jest.fn(async () => workspace) } as any;
   const userSessionRepo = {
     findActiveById: jest.fn(async () => session),
   } as any;
   const sessionActivityService = { trackActivity: jest.fn() } as any;
-  const environmentService = { getAppSecret: () => 'test-app-secret' } as any;
+  const environmentService = {
+    getAppSecret: () => 'test-app-secret',
+    isHttps: () => https,
+    getCookieExpiresIn: () => new Date(0),
+  } as any;
   const strategy = new JwtStrategy(
     userRepo,
     workspaceRepo,
@@ -105,5 +112,34 @@ describe('JwtStrategy.validate: access tokens are session-bound (#133)', () => {
     await expect(
       strategy.validate({ raw: {} } as any, payload()),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+// wiki-v2 #430: the extractor itself reads only the resolved cookie name (#310). passport-jwt keeps the
+// configured `jwtFromRequest` as `_jwtFromRequest`; calling it is behavioural, so a fallback added on
+// either side of the `||` goes red without pinning the source text.
+describe('JwtStrategy jwtFromRequest: only the resolved cookie name, never the un-prefixed one (#430)', () => {
+  const extract = (https: boolean, req: Record<string, unknown>) =>
+    (build(liveSession, https).strategy as any)._jwtFromRequest(req);
+
+  it('over https, an un-prefixed authToken cookie alone yields no token', () => {
+    expect(
+      extract(true, { cookies: { authToken: 'attacker' }, headers: {} }),
+    ).toBeUndefined();
+  });
+
+  it('over https, __Host-authToken wins over a planted un-prefixed authToken', () => {
+    expect(
+      extract(true, {
+        cookies: { '__Host-authToken': 'legit', authToken: 'attacker' },
+        headers: {},
+      }),
+    ).toBe('legit');
+  });
+
+  it('with no cookie, the bearer header still answers (upstream behaviour)', () => {
+    expect(
+      extract(true, { cookies: {}, headers: { authorization: 'Bearer tok' } }),
+    ).toBe('tok');
   });
 });

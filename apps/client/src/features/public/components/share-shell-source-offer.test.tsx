@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
@@ -20,7 +22,19 @@ const share = vi.hoisted(() => {
     key: () => null,
     length: 0,
   } as Storage;
-  return { data: undefined as unknown };
+  return { data: undefined as unknown, footerProps: [] as unknown[] };
+});
+
+vi.mock("@/features/public/components/source-code-link.tsx", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/features/public/components/source-code-link.tsx")>();
+  return {
+    ...actual,
+    SourceCodeFooter: (props: { pb?: number | string }) => {
+      share.footerProps.push(props);
+      return <actual.SourceCodeFooter {...props} />;
+    },
+  };
 });
 
 vi.mock("@/features/share/queries/share-query.ts", () => ({
@@ -87,6 +101,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   share.data = undefined;
+  share.footerProps = [];
 });
 
 function renderShare(child: ReactNode = <p>shared page body</p>) {
@@ -111,7 +126,7 @@ function expectOneOffer() {
   expect(links).toHaveLength(1);
   expect(links[0].getAttribute("href")).toBe(SOURCE_CODE_URL);
   expect(links[0].getAttribute("target")).toBe("_blank");
-  expect(links[0].getAttribute("rel")).toContain("noopener");
+  expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
 }
 
 describe("ShareShell — the source offer (seam §10)", () => {
@@ -126,13 +141,32 @@ describe("ShareShell — the source offer (seam §10)", () => {
     expect(screen.queryByTestId("share-branding") !== null).toBe(pill);
   });
 
-  it("the page body reserves the first screen, so the footer starts below the fold and never shifts on load", () => {
+  it("the page body reserves the first screen, so the footer starts at the fold and never shifts on load", () => {
     renderShare(<p>shared page body</p>);
     const footer = sourceLinks()[0].closest("footer") as HTMLElement;
     const body = screen.getByText("shared page body").parentElement as HTMLElement;
     expect(footer.previousElementSibling).toBe(body);
-    expect(body.style.minHeight).toContain("100dvh");
-    expect(body.style.minHeight).toContain("--app-shell-header-offset");
+    // wiki-v2 #986: Main's min-height (100dvh) less the header offset and Main's TOP padding: the box's bottom edge is
+    // then the fold. Main's bottom padding comes after the footer, so subtracting it too (as before) put the footer
+    // one padding above the fold. Both variables carry a 0rem fallback, which can only over-reserve.
+    expect(body.style.minHeight).toBe(
+      "calc(100dvh - var(--app-shell-header-offset, 0rem) - var(--app-shell-padding, 0rem))",
+    );
+  });
+
+  it("the footer leaves room below the offer for the brand pill", () => {
+    share.data = { pageTree: [], features: [] };
+    renderShare();
+    expect(screen.getByTestId("share-branding")).toBeTruthy();
+    const footer = sourceLinks()[0].closest("footer") as HTMLElement;
+    // SHARE_BRANDING_CLEARANCE (64px) through Mantine's rem() scale.
+    expect(footer).toBeTruthy();
+    // SHARE_BRANDING_CLEARANCE. Read from the props: jsdom drops Mantine's `calc(… * var(--mantine-scale))`
+    // padding-bottom declaration, so the rendered style cannot show it.
+    const pbs = new Set(
+      share.footerProps.map((props) => (props as { pb?: unknown }).pb),
+    );
+    expect([...pbs]).toEqual([64]);
   });
 
   it("a share 404 inside the shell shows the offer exactly once", () => {
@@ -140,5 +174,51 @@ describe("ShareShell — the source offer (seam §10)", () => {
     renderShare(<Error404 />);
     expect(screen.getByText("404 page not found")).toBeTruthy();
     expectOneOffer();
+  });
+});
+
+// wiki-v2 #986: the reservation above is arithmetic on Mantine's AppShell.Main rule. jsdom applies no stylesheet, so
+// the rule is read as text from the installed @mantine/core: a bump that renames or restructures these declarations
+// goes red here, and SHARE_CONTENT_MIN_HEIGHT must be re-derived. Selected by its declarations, not by the hashed
+// class, and the `[data-mode='static']` override (min-height: auto, plain padding) is excluded.
+describe("Mantine AppShell.Main mechanics the share reservation relies on", () => {
+  const appShellCss = readFileSync(
+    createRequire(import.meta.url).resolve("@mantine/core/styles/AppShell.css"),
+    "utf8",
+  );
+  type Rule = { selector: string; body: string };
+  function rules(css: string): Rule[] {
+    const flat = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    return [...flat.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+      selector: m[1].trim(),
+      body: m[2].trim(),
+    }));
+  }
+  function declares(body: string, property: string, value: string): boolean {
+    return body
+      .split(";")
+      .map((d) => d.split(":").map((x) => x.trim()))
+      .some(([p, ...v]) => p === property && v.join(":") === value);
+  }
+
+  it("Main is one viewport tall, padded by the header offset plus the shell padding on top", () => {
+    const main = rules(appShellCss).filter(
+      (r) =>
+        !r.selector.includes("data-mode") &&
+        declares(r.body, "min-height", "100dvh") &&
+        declares(
+          r.body,
+          "padding-top",
+          "calc(var(--app-shell-header-offset, 0rem) + var(--app-shell-padding))",
+        ),
+    );
+    expect(main).toHaveLength(1);
+    expect(
+      declares(
+        main[0].body,
+        "padding-bottom",
+        "calc(var(--app-shell-footer-offset, 0rem) + var(--app-shell-padding))",
+      ),
+    ).toBe(true);
   });
 });

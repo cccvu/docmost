@@ -3,8 +3,10 @@
 // `red; background:url(https://x)` became a second declaration in the DOM.
 // CccColor/CccHighlight render the style only for a safe CSS colour token.
 //
-// jsdom caveat (see typography-extension.test.ts): the mainExtensions barrel
-// throws under jsdom, so each test builds a minimal editor.
+// Each test builds a minimal editor, so the stock and gated marks can be
+// compared side by side. The mainExtensions barrel does load under jsdom once
+// src/main.tsx is mocked (collab-schema-parity.test.ts); the whole client
+// schema is swept in render-gate/client-schema-sweep.test.ts.
 import { describe, it, expect, afterEach } from "vitest";
 import { Editor, type JSONContent } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";

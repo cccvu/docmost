@@ -599,6 +599,8 @@ class DocGuard {
   wedgeHandled = false;
   /** #847: a wedge check is queued for the next macrotask (one per burst of live transactions). */
   wedgeCheckQueued = false;
+  /** #999: the user a server write in progress is charged to (the table pad's trigger): a rebuild it causes is theirs. */
+  serverWriteBlame: string | null = null;
   constructor(
     readonly live: GuardDocument,
     /** #842: owner claims (relay-claims.ts): what an owner sent in a frame refused `unproven-owner`. */
@@ -851,6 +853,53 @@ export class CollabUpdateGuard {
   /** #827: charge a socket's load (its load transactions' time) to `user`, as a frame's work is charged. */
   chargeLoad(user: string, ms: number, workStarted: number): void {
     this.chargeCpu(user, ms, workStarted);
+  }
+
+  /** #999: charge a table pad (table-sequencer.ts) to the user whose frame triggered it, as a frame's work is charged. */
+  chargeServerWrite(user: string, ms: number, workStarted: number): void {
+    this.chargeCpu(user, ms, workStarted);
+  }
+
+  /**
+   * #999: run a server write (the table pad) so that a shadow rebuild it makes necessary (it landed between another
+   * frame's accept and its apply, or its mirror failed) is charged to `user`, not to no one. Null: no one (an API write).
+   */
+  blameServerWrite<T>(live: Y.Doc, user: string | null, write: () => T): T {
+    const doc = this.docs.get(live);
+    if (!doc || user === null) return write();
+    const before = doc.serverWriteBlame;
+    doc.serverWriteBlame = user;
+    try {
+      return write();
+    } finally {
+      doc.serverWriteBlame = before;
+    }
+  }
+
+  /**
+   * #999: would a table pad of `structs` new structs, growing an element to `children` live children, take `live` past a
+   * hard structure cap (the cap rule, `capVerdict`, with compaction counted as no help)? A page the guard holds nothing
+   * for is admitted (its page-full mark is the caller's check).
+   */
+  padAdmits(live: Y.Doc, structs: number, children: number): boolean {
+    const doc = this.docs.get(live);
+    if (!doc) return true;
+    const estimate = doc.liveStructs + Math.max(0, doc.structs - doc.structsAtMeasure) + structs;
+    const verdict = capVerdict(
+      [
+        { reason: 'structs', n: doc.structs + structs, cap: this.caps.structs },
+        { reason: 'children', n: children, cap: this.caps.children },
+        { reason: 'structs', n: estimate, cap: this.caps.compactLive, hardOnly: true },
+      ],
+      () => false,
+    );
+    return !verdict.full && !verdict.hard;
+  }
+
+  /** #999: who the next rebuild of `live`'s shadow is charged to (specs and diagnostics); null when it is not stale. */
+  shadowDirtiedBy(live: Y.Doc): string | null {
+    const doc = this.docs.get(live);
+    return doc?.dirty ? doc.dirtiedBy : null;
   }
 
   /**
@@ -1822,8 +1871,9 @@ export class CollabUpdateGuard {
         // #840: a server-local update landed between a frame's accept and its apply (a microtask gap). The shadow holds
         // that frame already, live does not: applied here, the two would integrate in different orders, and Yjs does not
         // commute crafted frames. The next frame rebuilds in live's order (the replay log records both as live applied them).
+        // #999: a table pad's rebuild is charged to the user whose frame triggered it.
         created.dirty = true;
-        created.dirtiedBy = SERVER;
+        created.dirtiedBy = created.serverWriteBlame ?? SERVER;
         return;
       }
       try {
@@ -1840,7 +1890,7 @@ export class CollabUpdateGuard {
       } catch (err) {
         created.shadow = null;
         created.dirty = true;
-        created.dirtiedBy = SERVER; // a server-caused rebuild is charged to no one
+        created.dirtiedBy = created.serverWriteBlame ?? SERVER; // a server-caused rebuild is charged to no one (#999: a pad's, to its trigger)
         if (isDeadlineExceeded(err)) setImmediate(() => this.needsCompaction(created, 'mirror_deadline', null, true));
       }
     };
@@ -2760,8 +2810,9 @@ function contradictsOrigins(item: Y.Item, budget: { steps: number }): boolean | 
 }
 const holds = (s: Y.Item, id: Y.ID): boolean => s.id.client === id.client && s.id.clock <= id.clock && id.clock < s.id.clock + s.length;
 
-/** The table a touched table, row or cell belongs to (the structure its extent is computed from). */
-function enclosingTable(type: Y.AbstractType<any>): Y.XmlElement | null {
+/** The table a touched table, row or cell belongs to (the structure its extent is computed from). #999: the table
+ *  sequencer finds a frame's structurally changed tables with it too. */
+export function enclosingTable(type: Y.AbstractType<any>): Y.XmlElement | null {
   let t: Y.AbstractType<any> | null = type;
   for (let up = 0; up < 3 && t && kindOf(t) === 'element'; up++) {
     const name = (t as Y.XmlElement).nodeName;

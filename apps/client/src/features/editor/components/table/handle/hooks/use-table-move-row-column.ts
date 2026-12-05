@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import type { Editor } from "@tiptap/react";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TableMap } from "@tiptap/pm/tables";
-import { isEditorReady, moveColumn, moveRow } from "@docmost/editor-ext";
+import { isEditorReady, moveColumn, moveRow, refuseIfTableUnsettledAt } from "@docmost/editor-ext"; // CCC (#999)
 
 export type MoveDirection = "left" | "right" | "up" | "down";
 
@@ -26,6 +26,7 @@ export function useTableMoveRowColumn(
 
   const handleMove = useCallback(() => {
     if (!canMove || !isEditorReady(editor)) return;
+    if (refuseIfTableUnsettledAt(editor, tablePos)) return; // CCC (#999)
     const tr = editor.state.tr;
     const moved =
       orientation === "col"

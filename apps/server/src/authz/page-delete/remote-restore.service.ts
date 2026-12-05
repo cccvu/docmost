@@ -15,7 +15,7 @@ import { HttpAuthzClient } from '../http-authz.client';
 import { OpSemaphore, OpSemaphoreTimeout } from '../page-write/op-semaphore';
 import { lockSubtree, readTarget, SUBTREE_MAX_PASSES, walkTrashBatch } from './page-subtree';
 import { Decision, decideAll, humanSubject, purgeSettleWaitMs, serviceSubject, settle } from './page-delete-decision';
-import { restoreGuardConflict, restoreNeedsEdit, restoreUnconfirmed } from './page-delete-errors';
+import { restoreCrossSpaceParent, restoreGuardConflict, restoreNeedsEdit, restoreUnconfirmed } from './page-delete-errors';
 
 export type RestoreOutcome = 'applied' | 'noop';
 
@@ -59,8 +59,9 @@ class RestoreDenied extends Error {
  *   lock) → BEGIN → SET LOCAL lock_timeout/statement_timeout → 1. lock the full subtree (trashed rows included)
  *   `FOR NO KEY UPDATE` → 2. the locked target: live → `noop` → 3. `batch` = the pages the root's trash stamped
  *   (`walkTrashBatch`); a batch page outside the locked set → 503 → 4. decide `page#edit` on `batch` (the human, then
- *   the service account) → 5. `restorePage(trx, { pageIds: batch })` un-trashes exactly those still in the trash and
- *   detaches the root from a trashed parent, in the same transaction → COMMIT → the native `page.restored` audit.
+ *   the service account) → 4b. the root's parent, read `FOR SHARE`: live in another space → 409 → 5.
+ *   `restorePage(trx, { pageIds: batch })` un-trashes exactly those still in the trash and detaches the root from a
+ *   trashed parent, in the same transaction → COMMIT → the native `page.restored` audit.
  *
  * 1. `FOR NO KEY UPDATE` (the #616 rule). It excludes every other writer of these rows: a trash of an ancestor (its
  *    `lockSubtree` locks trashed rows too, so it locks our root) waits for us or we for it; so does a move of a subtree
@@ -69,11 +70,17 @@ class RestoreDenied extends Error {
  *    (485485) while we hold row locks; a move-to-space that holds that lock and then needs one of our rows deadlocks
  *    with us — Postgres aborts one side (40P01), which here is a retryable 503 `engine_busy`, nothing changed.
  * 3. A sub-page trashed on its own before the root carries another stamp, so it stays in the trash. The trash lists
- *    hide a page whose parent is trashed, so it shows up there (and is restored by restoring it) only once this
- *    restore has brought its parent back. A live root has no batch: restoring it changes nothing.
+ *    hide a page whose parent is trashed, so it is listed only once its parent is back; a restore by id works
+ *    meanwhile and brings it back at the space root (restorePage's detach). A live root has no batch: restoring it
+ *    changes nothing.
  * 4. A deny is fenced once OUTSIDE the transaction and retried, exactly as the trash does (a page created or
  *    unrestricted a moment ago may not be projected yet). Still denied → 403 `restore_needs_edit`; fence unconfirmed →
  *    503 `restore_unconfirmed`; fence disabled → 403. A PDP failure is a 503, never a 403 and never a pass.
+ * 4b. A move-to-space moves only live pages, so a page trashed before its parent moved stays in the old space under a
+ *    parent that is now in another one. Restoring it there would leave it in no page tree (upstream keeps a live
+ *    parent), so it is refused, 409 `cross_space_parent` (the `/v1` restore's refusal for the same case), nothing
+ *    changed. `FOR SHARE`, taken after the subtree locks, holds the parent's space until the commit: a move of the
+ *    parent waits for us, or we see where it went. Decided after the PDP, so only someone allowed to restore learns it.
  * 5. A g2 refusal (an unrestricted page leaving a trashed restricted parent) rolls the WHOLE restore back: 409
  *    `ccc_page_restriction_strip`, the code the platform already maps, with a restore-specific text. `restorePage`
  *    emits `PAGE_RESTORED` before our COMMIT (its listeners only enqueue jobs); a rollback after it is a refusal above.
@@ -100,8 +107,8 @@ export class RemoteRestoreService {
   /**
    * Restore `ref` (an id or slug) and the pages trashed with it for `user` — and for the delegated service account
    * `serviceSubjectId`, when the platform named one — or refuse with nothing changed: 404, 403 (upstream's checks;
-   * `restore_needs_edit`), 409 (a page guard), 503 (`engine_busy`, `restore_unconfirmed`). A live target is `noop`
-   * (no audit row). Either way the answer carries the page as the native handler returns it.
+   * `restore_needs_edit`), 409 (a page guard; `cross_space_parent`), 503 (`engine_busy`, `restore_unconfirmed`). A
+   * live target is `noop` (no audit row). Either way the answer carries the page as the native handler returns it.
    */
   async restore(user: User, ref: string, workspaceId: string, serviceSubjectId?: string): Promise<RestoreResult> {
     let attempt: Attempt;
@@ -220,6 +227,17 @@ export class RemoteRestoreService {
       this.verdict(await decideAll(this.authz, serviceSubject(serviceSubjectId), 'edit', 'page', batch), 'service', batch.length)
     ) {
       throw new RestoreDenied();
+    }
+
+    // 4b. A live parent in another space (moved there after this trash): refuse, nothing changed (#870).
+    if (target.parentPageId) {
+      const parent = await trx
+        .selectFrom('pages')
+        .select(['spaceId', 'deletedAt'])
+        .where('id', '=', target.parentPageId)
+        .forShare()
+        .executeTakeFirst();
+      if (parent && !parent.deletedAt && parent.spaceId !== target.spaceId) throw restoreCrossSpaceParent();
     }
 
     // Restores only ids of `batch` still in the trash (never more), and detaches the root in this transaction.

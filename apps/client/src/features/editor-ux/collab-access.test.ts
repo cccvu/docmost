@@ -804,7 +804,7 @@ describe("page-editor wiring", () => {
     expect(source).toMatch(
       /new IndexeddbPersistence\(claimCollabLocalCopy\(collabLocalCopyName\(pageId, collabEpoch\.epoch, currentUser\?\.user\.id\)\), ydoc\)/,
     );
-    expect(source).toMatch(/url: withCollabEpoch\(collaborationURL, collabEpoch\.epoch\),/);
+    expect(source).toMatch(/url: withCollabTables\(withCollabEpoch\(collaborationURL, collabEpoch\.epoch\)\),/); // + #999's flag
     expect(source).toMatch(/epoch: collabEpoch\.epoch, \/\/ CCC \(#827\)\s*local,\s*ownerId: currentUser\?\.user\.id, \/\/ CCC \(wiki-v2 #867\)[^\n]*\n\s*\}\);/);
     expect(source).toMatch(/\}, \[pageId, collabEpoch\.epoch\]\);/);
     // the Hocuspocus document name is not the copy's: it stays page.<id> at every epoch

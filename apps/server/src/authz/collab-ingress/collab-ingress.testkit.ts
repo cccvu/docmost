@@ -273,7 +273,8 @@ export class FakeSocket extends EventEmitter {
     this.emit('close', code, Buffer.from(reason ?? ''));
   }
   /** Hand this socket to Hocuspocus as the gateway does (collaboration.gateway.ts, the standalone path). */
-  connect(hp: Pick<Hocuspocus, 'handleConnection'>, request: Request = new Request('http://localhost/')): ReturnType<Hocuspocus['handleConnection']> {
+  /** #999: by default a current editor's request (`cccTables=1`); a pre-#999 bundle sends none (one writer per page). */
+  connect(hp: Pick<Hocuspocus, 'handleConnection'>, request: Request = new Request('http://localhost/?cccTables=1')): ReturnType<Hocuspocus['handleConnection']> {
     const clientConnection = hp.handleConnection(this as never, request);
     this.on('message', (data: Buffer) => clientConnection.handleMessage(new Uint8Array(data)));
     this.on('close', (code: number, reason: Buffer) => clientConnection.handleClose({ code, reason: reason.toString() }));

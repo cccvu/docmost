@@ -1,6 +1,6 @@
 // Two real gateways (each a real Hocuspocus 4.7.1 + RedisSync, with the CCC extensions and bounds) on one in-memory
 // Redis bus (redis-bus.testkit.ts).
-import { FakeRedisBus, turn } from './redis-bus.testkit';
+import { FakeRedisBus, type FakeRedisClient, turn } from './redis-bus.testkit';
 
 const mockBus: { current: FakeRedisBus | null } = { current: null };
 jest.mock('ioredis', () => ({
@@ -18,6 +18,8 @@ jest.mock('../../common/helpers', () => ({
 }));
 
 import * as Y from 'yjs';
+import * as decoding from 'lib0/decoding';
+import { AuthMessageType } from '@hocuspocus/common';
 import { pack, unpack } from 'msgpackr';
 import { HttpException, Logger, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
@@ -128,12 +130,22 @@ function node(bus: FakeRedisBus, name: string) {
   );
   const internals = gateway as unknown as {
     hocuspocus: { documents: Map<string, Y.Doc>; getDocumentsCount(): number; getConnectionsCount(): number; closeConnections(): void };
-    redisSync: { serverId: string; sub: { disconnect(): void }; pendingReplies: Map<number, unknown> };
+    redisSync: {
+      serverId: string;
+      sub: { disconnect(): void };
+      pendingReplies: Map<number, unknown>;
+      // #999
+      pub: FakeRedisClient;
+      lockPromises: Record<string, Promise<string | null>>;
+      holdsLease(documentName: string): boolean;
+      releaseLock(documentName: string): Promise<number>;
+    };
   };
   const connect = (token: string, opts: { holdSlot?: boolean; sock?: FakeSocket } = {}) => {
     const sock = opts.sock ?? new FakeSocket();
     if (opts.holdSlot) bounds.preAuth.hold(sock as never); // what the ws adapter does at the upgrade (seam §226)
-    gateway.handleConnection(sock as never, { method: 'GET', url: '/collab', headers: {}, socket: { remoteAddress: '10.0.0.1' } } as never);
+    // #999: a fixed (`cccTables=1`) editor: the old-bundle writer cap would refuse a second editor without it
+    gateway.handleConnection(sock as never, { method: 'GET', url: '/collab?cccTables=1', headers: {}, socket: { remoteAddress: '10.0.0.1' } } as never);
     sock.deliver(authFrame(token));
     return sock;
   };
@@ -178,7 +190,7 @@ describe('#810 T1 RedisSync between two collab nodes', () => {
     const b = node(bus, 'B');
     const editorA = a.connect('a', { sock: new PongingSocket() }); // a live browser: never idle-reaped
     await advance();
-    expect(bus.read(LOCK)).toBe(a.sync.serverId);
+    expect(bus.read(LOCK)).toBe(`v2:${a.sync.serverId}`); // #999: the lease value carries the protocol
     return { a, b, editorA };
   };
 
@@ -365,14 +377,14 @@ describe('#810 T1 RedisSync between two collab nodes', () => {
     await advance();
     expect(a.destroyed()).toBe(true);
     expect(bus.keysMatching('collabLock:')).toEqual([]); // released before A disconnected
-    expect(bus.dropped.filter(([c]) => c === 'del' || c === 'set')).toEqual([]);
+    expect(bus.dropped.filter(([c]) => c === 'del' || c === 'set' || c === 'eval')).toEqual([]);
 
     await advance();
     const next = b.connect('next');
     await advance();
     expect(authReplies(next)).toEqual(['authenticated']);
     expect(b.hp.getDocumentsCount()).toBe(1); // local on B now: the 'unload' broadcast cleared B's cached owner
-    expect(bus.read(LOCK)).toBe(b.sync.serverId);
+    expect(bus.read(LOCK)).toBe(`v2:${b.sync.serverId}`);
   });
 
   it('the proxied reload case: a proxied Auth that completes after A\'s destroy resolved does not re-load the document (#919) and leaves no lock', async () => {
@@ -400,7 +412,7 @@ describe('#810 T1 RedisSync between two collab nodes', () => {
     const next = b.connect('next');
     await advance();
     expect(authReplies(next)).toEqual(['authenticated']);
-    expect(bus.read(LOCK)).toBe(b.sync.serverId);
+    expect(bus.read(LOCK)).toBe(`v2:${b.sync.serverId}`);
   });
 
   describe('F3: the owner\'s idle reap of a proxied connection', () => {
@@ -460,5 +472,337 @@ describe('#810 T1 RedisSync between two collab nodes', () => {
       expect(closeFrameReasons(after)).toEqual([]);
       expect(after.filter((r) => r.type === 'close')).toEqual([]);
     });
+  });
+});
+
+/**
+ * wiki-v2 #999: the single-writer lease (collab-lease.ts, seam in redis-sync.extension.ts). The table sequencer pads only
+ * while `holdsLease` is true, so at most one node may believe it holds a document's lease, outside one bounded window
+ * per key loss. Each case is mutation-checked against the pre-#999 code it replaces (unconditional SET/DEL, no claim at
+ * load, the owner cache trusted for a new connection, no loss detection).
+ */
+describe('#999 RedisSync single-writer lease', () => {
+  let bus: FakeRedisBus;
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined); // Hocuspocus logs a refused load
+    bus = mockBus.current = new FakeRedisBus();
+  });
+  afterEach(() => {
+    mockBus.current = null;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  const TTL = 10_000; // RedisSync's default lockTTL (the gateway passes none)
+  const v2 = (n: { sync: { serverId: string } }) => `v2:${n.sync.serverId}`;
+  const warned = (token: string) => warn.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith(token));
+  const holders = (...ns: Array<ReturnType<typeof node>>) => ns.filter((n) => n.sync.holdsLease(DOC_NAME)).map((n) => n.name);
+  /** The reason of a PermissionDenied reply, or null. */
+  const deniedReason = (f: Uint8Array): string | null => {
+    const d = decoding.createDecoder(new Uint8Array(f));
+    decoding.readVarString(d);
+    if (decoding.readVarUint(d) !== MSG.Auth || decoding.readVarUint(d) !== AuthMessageType.PermissionDenied) return null;
+    return decoding.readVarString(d);
+  };
+  /** A stand-in node: only a channel, recording what reaches it, and able to publish a proxied frame like an origin. */
+  const standIn = async (channel: string) => {
+    const client = bus.client();
+    const got: Array<{ type: string; message?: Uint8Array; serializedHTTPRequest?: unknown }> = [];
+    await client.subscribe(channel);
+    client.on('messageBuffer', (_c: Buffer, m: Buffer) => got.push(unpack(m)));
+    const proxy = (to: string, socketKey: string, message: Uint8Array) =>
+      client.publish(
+        to,
+        pack({
+          type: 'proxy',
+          replyTo: channel,
+          message,
+          serializedHTTPRequest: { method: 'GET', url: '/collab?cccTables=1', headers: { 'sec-websocket-key': socketKey, 'sec-websocket-protocol': '' }, socket: { remoteAddress: '' } },
+        }),
+      );
+    const sentFrames = () => got.filter((r) => r.type === 'send').map((r) => new Uint8Array(r.message!));
+    return { client, got, proxy, sentFrames };
+  };
+  const owned = async () => {
+    const a = node(bus, 'A');
+    const b = node(bus, 'B');
+    const editorA = a.connect('a', { sock: new PongingSocket() });
+    await advance();
+    expect(bus.read(LOCK)).toBe(v2(a));
+    expect(holders(a, b)).toEqual(['A']);
+    return { a, b, editorA };
+  };
+
+  it('the gateway hands RedisSync to the guard\'s table sequencer as its lease oracle; without Redis it stays always held', () => {
+    const leaseOf = (hp: unknown) => {
+      const ext = (hp as { configuration: { extensions: unknown[] } }).configuration.extensions.find(
+        (e): e is CollabUpdateGuardExtension => e instanceof CollabUpdateGuardExtension,
+      )!;
+      return (ext.tableSequencer as unknown as { lease: { holdsLease(d: string): boolean } }).lease;
+    };
+    const a = node(bus, 'A');
+    expect(leaseOf(a.hp)).toBe(a.sync);
+    const standalone = new CollaborationGateway(
+      {} as never,
+      {} as never,
+      {} as never,
+      { getRedisUrl: () => 'redis://h:6379', isCollabDisableRedis: () => true } as never,
+      { getHandlers: () => ({}) } as never,
+      new CollabSocketBounds(),
+    );
+    const lease = leaseOf((standalone as unknown as { hocuspocus: unknown }).hocuspocus);
+    expect(lease).not.toBe(a.sync);
+    expect(lease.holdsLease(DOC_NAME)).toBe(true);
+  });
+
+  it('a stalled old owner\'s late renewal never overwrites the new owner; it learns it lost: holdsLease false, its connections closed 1013, its editors then reach the owner', async () => {
+    const { a, b, editorA } = await owned();
+    a.sync.pub.stall(); // A's event loop / Redis link stalls: its renewals wait in the client queue
+    await advance(TTL + 1_000); // the key expires
+    expect(bus.read(LOCK)).toBeNull();
+    expect(a.hp.getDocumentsCount()).toBe(1); // A still serves its live copy
+    const editorB = b.connect('b', { sock: new PongingSocket() }); // an editor reaches B: B claims the absent key
+    await advance();
+    expect(bus.read(LOCK)).toBe(v2(b));
+    expect(holders(a, b)).toEqual(['B']); // A's deadline (send time + TTL - 2 s) already passed: no two holders
+
+    a.sync.pub.resume(); // the stalled renewals finally reach Redis, in order
+    await advance();
+    expect(bus.read(LOCK)).toBe(v2(b)); // the CAS refused every one (pre-#999: an unconditional SET took the key back)
+    expect(a.sync.pub.evals.filter((e) => e.script === 'claimOrRenew').slice(-2).map((e) => e.answer)).toEqual([0, 0]);
+    expect(holders(a, b)).toEqual(['B']);
+    expect(editorA.closed).toEqual({ code: 1013, reason: 'ccc:collab-try-later' });
+    expect(warned('COLLAB_LEASE_LOST')).toHaveLength(1); // logged once per loss, not per tick
+    expect(editorB.closed).toBeNull();
+
+    await advance(); // A's copy, with no connection left, stores and unloads; its release leaves B's key alone
+    expect(a.hp.getDocumentsCount()).toBe(0);
+    expect(bus.read(LOCK)).toBe(v2(b));
+    const back = a.connect('a2'); // the editor's reconnect lands on A again: routed to the owner, never a reload
+    await advance();
+    expect(authReplies(back)).toEqual(['authenticated']);
+    expect(a.loads()).toBe(1);
+    expect(b.hp.getConnectionsCount()).toBe(2);
+    expect(holders(a, b)).toEqual(['B']);
+  });
+
+  it('while a lost copy is still resident (storing), a new connection on that node is routed to the owner, never joined to it', async () => {
+    const { a, b, editorA } = await owned();
+    a.sync.pub.stall();
+    await advance(TTL + 1_000);
+    b.connect('b', { sock: new PongingSocket() }); // B claims the expired key
+    await advance();
+    const live = a.hp.documents.get(DOC_NAME)!;
+    editorA.deliver(syncFrame(new RemoteClient(live).edit(live, paragraph('pending')))); // A's copy: a store is pending
+    await advance();
+    a.storeHolds[a.stores()] = deferred(); // A's last-disconnect store will hang: its copy stays resident
+    a.sync.pub.resume();
+    await advance();
+    expect(editorA.closed?.code).toBe(1013);
+    expect(a.hp.getDocumentsCount()).toBe(1); // lost, still storing
+    expect(a.hp.getConnectionsCount()).toBe(0);
+
+    const again = a.connect('a2');
+    await advance();
+    expect(authReplies(again)).toEqual(['authenticated']); // relayed from B
+    expect(a.hp.getConnectionsCount()).toBe(0); // never joined the lost copy
+    expect(b.hp.getConnectionsCount()).toBe(2);
+    a.storeHolds[a.stores() - 1].resolve();
+    await advance();
+    expect(a.hp.getDocumentsCount()).toBe(0);
+    expect(bus.read(LOCK)).toBe(v2(b));
+  });
+
+  it('holdsLease ends at the deadline on the monotonic clock: the claim\'s send time + TTL - 2 s, with no renewal answered', async () => {
+    const { a, editorA } = await owned(); // the claim was sent now (advance() moved no clock)
+    a.sync.pub.stall(); // no renewal answered from here
+    await advance(TTL - 2_000 - 100);
+    expect(a.sync.holdsLease(DOC_NAME)).toBe(true);
+    await advance(200);
+    expect(a.sync.holdsLease(DOC_NAME)).toBe(false); // the key itself lives 2 s longer
+    expect(bus.read(LOCK)).toBe(v2(a));
+    expect(warned('COLLAB_LEASE_LOST')).toEqual([]); // an unanswered renewal is not a loss: nothing is closed
+    expect(editorA.closed).toBeNull();
+    // control: the held renewal (sent at +TTL/2) is answered: the lease holds again, until its own send time + TTL - 2 s
+    a.sync.pub.resume();
+    await advance();
+    expect(a.sync.holdsLease(DOC_NAME)).toBe(true);
+    await advance(3 * TTL); // renewals answered throughout
+    expect(a.sync.holdsLease(DOC_NAME)).toBe(true);
+  });
+
+  it('a release by a node that does not hold the lease leaves the key; the holder\'s own release deletes it', async () => {
+    const { a, b } = await owned();
+    await expect(b.sync.releaseLock(DOC_NAME)).resolves.toBe(0); // pre-#999: an unconditional DEL
+    expect(bus.read(LOCK)).toBe(v2(a));
+    expect(b.sync.pub.evals).toEqual([{ script: 'releaseIfOwner', key: LOCK, answer: 0 }]);
+    await expect(a.sync.releaseLock(DOC_NAME)).resolves.toBe(1); // control
+    expect(bus.read(LOCK)).toBeNull();
+  });
+
+  it('a proxied load on a node without the lease is refused try-later and never becomes resident; a direct (API) load 503s', async () => {
+    const { a, b } = await owned();
+    const origin = await standIn('collabMsg:origin');
+    await origin.proxy(`collabMsg:${b.sync.serverId}`, 'sock-w1', authFrame('w1')); // a stale-routed frame reaches B
+    await advance();
+    expect(origin.sentFrames().map(authReplyOf)).toEqual(['authenticated', 'denied']);
+    expect(origin.sentFrames().map(deniedReason).filter(Boolean)).toEqual(['ccc:collab-load-try-later']);
+    // RedisSync's hook runs after persistence's (the gateway registers it last), so the row was read, then the load
+    // refused and the document destroyed: never resident, nothing broadcast or stored
+    expect(b.hp.getDocumentsCount()).toBe(0);
+    expect(b.stores()).toBe(0);
+    expect(bus.read(LOCK)).toBe(v2(a));
+    expect(holders(a, b)).toEqual(['A']);
+
+    let direct: unknown = 'pending';
+    b.gateway.openDirectConnection(DOC_NAME).then(
+      () => (direct = 'opened'),
+      (e: unknown) => (direct = e),
+    );
+    await advance();
+    expect(direct).toEqual({ reason: 'ccc:collab-page-compacting' }); // the API's 503 (PageCompactingException)
+    expect(b.hp.getDocumentsCount()).toBe(0);
+
+    // control: with no lease held anywhere, the same proxied load claims it and loads
+    const c = node(bus, 'C');
+    void a.destroy();
+    await advance();
+    expect(a.destroyed()).toBe(true);
+    expect(bus.read(LOCK)).toBeNull();
+    await origin.proxy(`collabMsg:${c.sync.serverId}`, 'sock-w1b', authFrame('w1b'));
+    await advance();
+    expect(c.hp.getDocumentsCount()).toBe(1);
+    expect(bus.read(LOCK)).toBe(v2(c));
+    expect(holders(b, c)).toEqual(['C']);
+  });
+
+  it('W1: a new connection re-reads the owner instead of trusting a cached owner that has since unloaded', async () => {
+    const { a, b, editorA } = await owned();
+    const viaB = b.connect('b1');
+    await advance();
+    expect(authReplies(viaB)).toEqual(['authenticated']); // proxied to A; B caches A as the owner
+    viaB.close(1000, 'tab closed');
+    editorA.close(1000, 'tab closed');
+    await advance(); // A stores, unloads, releases
+    expect(a.hp.getDocumentsCount()).toBe(0);
+    expect(bus.read(LOCK)).toBeNull();
+    // ...but B's cache still names A (the unload broadcast has not reached B yet)
+    b.sync.lockPromises[DOC_NAME] = Promise.resolve(a.sync.serverId);
+
+    const next = b.connect('b2');
+    await advance();
+    expect(authReplies(next)).toEqual(['authenticated']);
+    expect(a.loads()).toBe(1); // A never re-loaded it (pre-#999: proxied to A, which loaded it again)
+    expect(b.loads()).toBe(1);
+    expect(bus.read(LOCK)).toBe(v2(b));
+    expect(holders(a, b)).toEqual(['B']);
+  });
+
+  it('an unload hook that runs while a newer lifetime of the document is resident (re-loaded meanwhile) keeps its lease and key', async () => {
+    const { a, b } = await owned();
+    // Hocuspocus removes a document from its map before `afterUnloadDocument`, and the CCC hooks before RedisSync's
+    // await the database: a reconnect can load the document again in between. The old lifetime's release must not end
+    // the new lifetime's lease (pre-#999: an unconditional DEL and clearInterval of the new renewal).
+    await (a.sync as unknown as { afterUnloadDocument(p: unknown): Promise<void> }).afterUnloadDocument({ instance: a.hp, documentName: DOC_NAME });
+    await advance(TTL);
+    expect(bus.read(LOCK)).toBe(v2(a));
+    expect(holders(a, b)).toEqual(['A']);
+  });
+
+  it('a plain (pre-#999) lease value is a foreign owner: routed to, never held, logged COLLAB_LEASE_FOREIGN_V1; and a pre-#999 node reaches us at the v2 value it reads', async () => {
+    const b = node(bus, 'B');
+    const old = await standIn('collabMsg:collab-old-node'); // a pre-#999 node subscribes at its plain serverId
+    bus.write(LOCK, 'collab-old-node', TTL);
+    const sock = b.connect('b');
+    await advance();
+    expect(old.got.map((m) => m.type)).toEqual(['proxy']); // routed to the old owner
+    expect(b.loads()).toBe(0);
+    expect(b.sync.holdsLease(DOC_NAME)).toBe(false);
+    expect(warned('COLLAB_LEASE_FOREIGN_V1')).toHaveLength(1);
+    expect(authReplies(sock)).toEqual([]); // the stand-in answers nothing
+
+    // B's own load (a stale proxied frame) is refused: the old node's value is not ours
+    await old.proxy(`collabMsg:${b.sync.serverId}`, 'sock-v1', authFrame('v1'));
+    await advance();
+    expect(b.hp.getDocumentsCount()).toBe(0);
+    expect(old.sentFrames().map(deniedReason).filter(Boolean)).toEqual(['ccc:collab-load-try-later']);
+    expect(bus.read(LOCK)).toBe('collab-old-node');
+
+    // the reverse: B owns; a pre-#999 node publishes to `collabMsg:<value it read>` = `collabMsg:v2:<B>`, and B answers
+    bus.remove(LOCK);
+    const ownerEditor = b.connect('b-owner', { sock: new PongingSocket() });
+    await advance();
+    expect(bus.read(LOCK)).toBe(v2(b));
+    const before = old.sentFrames().length;
+    await old.proxy(`collabMsg:${v2(b)}`, 'sock-from-old', authFrame('from-old'));
+    await advance();
+    expect(old.sentFrames().slice(before).map(authReplyOf)).toEqual(['authenticated']);
+
+    // the deploy overlap: the pre-#999 node's unconditional renewal SET takes the key; B learns it at its next renewal,
+    // stops holding and closes its connections, and a reconnect through B is routed to the old node
+    const relayedBefore = old.got.length;
+    bus.write(LOCK, 'collab-old-node', TTL);
+    await advance(TTL / 2);
+    expect(b.sync.holdsLease(DOC_NAME)).toBe(false);
+    expect(warned('COLLAB_LEASE_LOST')).toHaveLength(1);
+    expect(ownerEditor.closed).toEqual({ code: 1013, reason: 'ccc:collab-try-later' });
+    expect(old.got.slice(relayedBefore).filter((m) => m.type === 'close')).toEqual([
+      expect.objectContaining({ code: 1013, reason: 'ccc:collab-try-later' }), // the proxied connection's close, relayed
+    ]);
+    const proxiedBefore = old.got.filter((m) => m.type === 'proxy').length;
+    b.connect('b-again');
+    await advance();
+    expect(old.got.filter((m) => m.type === 'proxy').length).toBeGreaterThan(proxiedBefore);
+    expect(bus.read(LOCK)).toBe('collab-old-node');
+  });
+
+  it('failover bound: 10 key-loss failovers leave at most one two-holder window each, never longer than one renewal interval, then exactly one holder', async () => {
+    const a = node(bus, 'A');
+    const b = node(bus, 'B');
+    const nodes = [a, b];
+    nodes[0].connect('e0', { sock: new PongingSocket() });
+    await advance();
+    let owner = 0;
+    let seed = 999;
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const episodes: Array<{ windows: number; longest: number; losses: number; holder: string[] }> = [];
+    for (let ep = 0; ep < 10; ep++) {
+      const other = nodes[1 - owner];
+      await advance(Math.floor(rand() * (TTL / 2))); // anywhere in the owner's renewal cycle
+      bus.remove(LOCK); // an async failover loses the key
+      // half the episodes: an editor reaches the other node at once (it claims first: the worst case); the rest later
+      // (the owner's renewal may recreate the key first, and the editor is proxied: no window at all)
+      if (ep % 2 === 1) await advance(Math.floor(rand() * (TTL / 2)));
+      const lostBefore = warned('COLLAB_LEASE_LOST').length;
+      other.connect(`e${ep + 1}`, { sock: new PongingSocket() });
+      let both = false;
+      let windows = 0;
+      let start = 0;
+      let longest = 0;
+      for (let t = 0; t <= 2 * TTL; t += 100) {
+        await advance(100);
+        const now = a.sync.holdsLease(DOC_NAME) && b.sync.holdsLease(DOC_NAME);
+        if (now && !both) {
+          windows++;
+          start = t;
+        }
+        if (now) longest = Math.max(longest, t - start + 100);
+        both = now;
+      }
+      const holder = holders(a, b);
+      expect(nodes.filter((n) => n.hp.getDocumentsCount() > 0).map((n) => n.name)).toEqual(holder); // the lost copy unloaded
+      episodes.push({ windows, longest, losses: warned('COLLAB_LEASE_LOST').length - lostBefore, holder });
+      owner = holder[0] === 'A' ? 0 : 1;
+      expect(bus.read(LOCK)).toBe(v2(nodes[owner]));
+    }
+    // sampled every 100 ms, so a window shorter than a sample can go unseen; each one ends in exactly one loss
+    expect(episodes.every((e) => e.windows <= 1 && e.losses <= 1 && e.windows <= e.losses)).toBe(true);
+    expect(episodes.every((e) => e.longest <= TTL / 2 + 100)).toBe(true); // ends at the loser's next renewal
+    expect(episodes.every((e) => e.holder.length === 1)).toBe(true); // then one holder: padding resumes there only
+    expect(episodes.filter((e) => e.windows === 1).length).toBeGreaterThanOrEqual(5); // anti-vacuity: the worst case ran
   });
 });

@@ -3,7 +3,7 @@ import { PluginKey, Plugin, PluginSpec, TextSelection, Transaction } from "@tipt
 import { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorProps, EditorView } from "@tiptap/pm/view";
 import { columnResizingPluginKey } from "@tiptap/pm/tables";
-import { cellAround } from "@tiptap/pm/tables";
+import { cellAround, TableMap } from "@tiptap/pm/tables";
 import {
   cellInfoFromResolvedCell,
   DraggingDOMs,
@@ -16,6 +16,7 @@ import { findTable } from "../utils/query";
 import { moveColumn, moveRow } from "../utils";
 import { PreviewController } from "./preview/preview-controller";
 import { DropIndicatorController } from "./preview/drop-indicator-controller";
+import { refuseIfTableUnsettledAt } from "../../ccc/table/table-sequencing"; // CCC (#999)
 
 export interface TableHandleState {
   hoveringCell: HoveringCellInfo | null;
@@ -53,7 +54,8 @@ class TableHandlePluginSpec implements PluginSpec<TableHandleState> {
 
   state = {
     init: (): TableHandleState => INITIAL_STATE,
-    apply: (tr: Transaction, prev: TableHandleState): TableHandleState => {
+    apply: (tr: Transaction, prevState: TableHandleState): TableHandleState => {
+      const prev = tr.docChanged ? mapHandleSnapshot(tr, prevState) : prevState; // CCC (#999): never a stale table
       const meta = tr.getMeta(TableDndKey) as Partial<TableHandleState> | null;
       if (!meta) return prev;
       let changed = false;
@@ -197,7 +199,9 @@ class TableHandlePluginSpec implements PluginSpec<TableHandleState> {
     clientX: number,
     clientY: number,
   ): boolean => {
+    this._hoveringCell = TableDndKey.getState(this.editor.state)?.hoveringCell ?? this._hoveringCell; // CCC (#999): the mapped cell
     if (!this._hoveringCell) return false;
+    if (refuseIfTableUnsettledAt(this.editor, this._hoveringCell.cellPos)) return false; // CCC (#999)
     this._dragging = true;
     this._draggingDirection = orientation;
     this._startCoords = { x: clientX, y: clientY };
@@ -297,6 +301,7 @@ class TableHandlePluginSpec implements PluginSpec<TableHandleState> {
     // it's safe to resolve even if the doc shifted mid-drag.
     const tr = this.editor.state.tr;
     const pos = this.editor.state.selection.from;
+    if (refuseIfTableUnsettledAt(this.editor, pos)) return; // CCC (#999): no move on an unsettled table
 
     if (direction === "col") {
       if (moveColumn({ tr, originIndex: from, targetIndex: to, select: true, pos })) {
@@ -322,6 +327,51 @@ class TableHandlePluginSpec implements PluginSpec<TableHandleState> {
 }
 
 export type { TableHandlePluginSpec };
+
+/**
+ * CCC (#999): the handle snapshot after a document change. The table node and positions were captured at hover time,
+ * so after a remote change the menus (sort, clear, move) acted on an old table at an old position. Map both and re-read
+ * the table and the hovered cell. A remote change to the table itself replaces it whole (y-tiptap replaces changed
+ * top-level nodes), so a replaced table is re-read at the same start only when it keeps its row count, and the hovered
+ * cell is found again by its row and column through TableMap (an edit in an earlier cell moves its offset). Anything
+ * else clears all three and unfreezes the handles: the open menu unmounts without its onClose, and frozen handles would
+ * not reappear on the next hover.
+ */
+function mapHandleSnapshot(tr: Transaction, prev: TableHandleState): TableHandleState {
+  if (prev.tablePos == null && prev.hoveringCell == null && prev.tableNode == null) return prev;
+  const cleared = { ...prev, hoveringCell: null, tableNode: null, tablePos: null, frozen: false };
+  if (prev.tablePos == null || prev.hoveringCell == null || prev.tableNode == null) return cleared;
+  const table = tr.mapping.mapResult(prev.tablePos, 1);
+  if (table.deleted && table.deletedBefore) return cleared; // replaced from before its start: position unknown
+  const cell = tr.mapping.mapResult(prev.hoveringCell.cellPos, 1);
+  const replaced = table.deleted || cell.deleted;
+  const tableNode = tr.doc.nodeAt(table.pos);
+  if (tableNode?.type.spec.tableRole !== "table") return cleared;
+  if (table.deleted && tableNode.childCount !== prev.tableNode.childCount) return cleared;
+  try {
+    let cellPos = cell.pos;
+    if (cell.deleted) {
+      const map = TableMap.get(tableNode);
+      const { rowIndex: row, colIndex: col } = prev.hoveringCell;
+      if (row >= map.height || col >= map.width) return cleared;
+      cellPos = table.pos + 1 + map.map[row * map.width + col];
+    }
+    if (tableNode === prev.tableNode && table.pos === prev.tablePos && cellPos === prev.hoveringCell.cellPos) return prev;
+    const $cell = tr.doc.resolve(cellPos);
+    const role = $cell.nodeAfter?.type.spec.tableRole;
+    if ((role !== "cell" && role !== "header_cell") || $cell.node(-1) !== tableNode) return cleared;
+    const hoveringCell = cellInfoFromResolvedCell($cell);
+    if (
+      replaced &&
+      (hoveringCell.rowIndex !== prev.hoveringCell.rowIndex || hoveringCell.colIndex !== prev.hoveringCell.colIndex)
+    ) {
+      return cleared;
+    }
+    return { ...prev, hoveringCell, tableNode, tablePos: table.pos };
+  } catch {
+    return cleared;
+  }
+}
 
 // Resolve via plugin key, not a module singleton — survives StrictMode / HMR.
 export function getTableHandlePluginSpec(

@@ -54,9 +54,14 @@ const ROW = {
   deletedBy: null,
   deletedAt: "2026-11-01T00:00:00Z",
 };
+// wiki-v2 #870: the handlers call `.mutate` (the mutations toast their own errors); `mutateAsync` stays a rejecting
+// stub so a handler that went back to it would leave an unhandled rejection and fail the run.
 const listState = vi.hoisted(() => ({
   items: [] as unknown[],
-  deleteMutateAsync: (async () => {}) as (id: string) => Promise<void>,
+  deleteMutate: vi.fn(),
+  restoreMutate: vi.fn(),
+  refusal: new Error("refused"),
+  restoreConfirmsAtOnce: false,
 }));
 vi.mock("@/features/page/queries/page-query", () => ({
   useDeletedPagesQuery: () => ({
@@ -66,14 +71,23 @@ vi.mock("@/features/page/queries/page-query", () => ({
     },
     isLoading: false,
   }),
-  useRestorePageMutation: () => ({ mutateAsync: vi.fn() }),
+  useRestorePageMutation: () => ({
+    mutate: listState.restoreMutate,
+    mutateAsync: () => Promise.reject(listState.refusal),
+  }),
   useDeletePageMutation: () => ({
-    mutateAsync: (id: string) => listState.deleteMutateAsync(id),
+    mutate: listState.deleteMutate,
+    mutateAsync: () => Promise.reject(listState.refusal),
   }),
 }));
 
+// Like the real hook, the modal calls onConfirm and drops what it returns.
 vi.mock("@/features/page/hooks/use-restore-page-modal.tsx", () => ({
-  useRestorePageModal: () => ({ openRestoreModal: vi.fn() }),
+  useRestorePageModal: () => ({
+    openRestoreModal: ({ onConfirm }: { onConfirm: () => unknown }) => {
+      if (listState.restoreConfirmsAtOnce) onConfirm();
+    },
+  }),
 }));
 vi.mock("@/features/page/trash/components/trash-banner.tsx", () => ({
   TrashBanner: () => null,
@@ -120,7 +134,9 @@ beforeAll(() => {
 beforeEach(() => {
   spaceState.rules = [];
   listState.items = [ROW];
-  listState.deleteMutateAsync = async () => {};
+  listState.deleteMutate.mockReset();
+  listState.restoreMutate.mockReset();
+  listState.restoreConfirmsAtOnce = false;
 });
 
 afterEach(cleanup);
@@ -189,11 +205,6 @@ describe("Trash — focus after a row delete (#913)", () => {
 
   it("confirm delete, the list refetches without the row: focus is on the main content", async () => {
     spaceState.rules = ADMIN_RULES;
-    let deleted!: () => void;
-    listState.deleteMutateAsync = () =>
-      new Promise<void>((resolve) => {
-        deleted = resolve;
-      });
     const refetch = renderTrash();
 
     const trigger = screen.getByRole("button", { name: "Page actions" });
@@ -210,7 +221,7 @@ describe("Trash — focus after a row delete (#913)", () => {
     // Mantine returns focus to the trigger once the dialog closes.
     trigger.focus();
 
-    await act(async () => deleted());
+    expect(listState.deleteMutate).toHaveBeenCalledWith("p1");
     listState.items = [];
     act(() => refetch());
 
@@ -230,3 +241,49 @@ describe("Trash — focus after a row delete (#913)", () => {
   });
 });
 
+// wiki-v2 #870: a refused restore or delete is toasted by the mutation's onError. The handlers use `.mutate`, so the
+// refusal never also surfaces as an unhandled promise rejection (the confirm modals drop onConfirm's promise).
+describe("Trash — refused restore/delete leave no unhandled rejection (#870)", () => {
+  function renderWithModals() {
+    render(
+      <MantineProvider env="test">
+        <ModalsProvider>
+          <MemoryRouter initialEntries={["/s/eng/trash"]}>
+            <Routes>
+              <Route path="/s/:spaceSlug/trash" element={<Trash />} />
+            </Routes>
+          </MemoryRouter>
+        </ModalsProvider>
+      </MantineProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Page actions" }));
+  }
+
+  it("Restore confirms through .mutate", async () => {
+    spaceState.rules = WRITER_RULES;
+    listState.restoreConfirmsAtOnce = true;
+    renderWithModals();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Restore" }));
+    // Give a rejected mutateAsync the turn it needs to surface as unhandled.
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(listState.restoreMutate).toHaveBeenCalledWith("p1");
+  });
+
+  it("permanent Delete confirms through .mutate", async () => {
+    spaceState.rules = ADMIN_RULES;
+    renderWithModals();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      Array.from(dialog.querySelectorAll("button")).find(
+        (b) => b.textContent === "Delete",
+      )!,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(listState.deleteMutate).toHaveBeenCalledWith("p1");
+  });
+});

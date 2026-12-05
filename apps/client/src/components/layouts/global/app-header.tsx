@@ -5,6 +5,7 @@ import {
   Group,
   Tooltip,
   UnstyledButton,
+  VisuallyHidden,
 } from "@mantine/core";
 import classes from "./app-header.module.css";
 import { Brand } from "@/features/brand/brand-logo";
@@ -85,11 +86,10 @@ export function AppHeader() {
             />
           </Tooltip>
 
-          <Link
-            to="/home"
-            className={classes.brand}
-            aria-label={`${getAppName()} home`}
-          >
+          {/* CCC (wiki-v2 #93): named by its content (WCAG 2.5.3 Label in Name): the lockup's own name, then a
+              visually hidden suffix naming the destination. Each box carries its own suffix because only one is
+              displayed per breakpoint; the icon-only box is decorative, so its suffix is the whole name. */}
+          <Link to="/home" className={classes.brand}>
             {/* Compact V icon up to md; the full lockup + wordmark only on
                 desktop (≥992px) where the header has room — avoids crowding the
                 search/actions at the sm breakpoint. */}
@@ -97,9 +97,11 @@ export function AppHeader() {
                 visibly resize when the wordmark drops at the md breakpoint. */}
             <Box hiddenFrom="md" className={classes.brandIcon}>
               <Brand variant="icon" iconHeight={38} />
+              <VisuallyHidden>{`${getAppName()} home`}</VisuallyHidden>
             </Box>
             <Box visibleFrom="md" className={classes.brandIcon}>
               <Brand variant="lockup" lockupHeight={38} />
+              <VisuallyHidden>{`, ${getAppName()} home`}</VisuallyHidden>
             </Box>
           </Link>
         </Group>

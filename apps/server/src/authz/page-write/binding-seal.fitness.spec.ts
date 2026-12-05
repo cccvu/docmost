@@ -5,8 +5,8 @@
  * comments) of every non-spec server source with the TypeScript AST and fails when:
  *   - the table is named anywhere but binding-seal.ts and the installer (heal-image.installer.ts);
  *   - the installer names it in anything but its `create table if not exists`;
- *   - the seal statements (`claimSealRow`, `commitSealRow`, `deleteSealInTransaction`) are called outside binding-seal.ts,
- *     the heal store (heal-image.ts) and compaction's swap (compaction.ts).
+ *   - the seal statements (`claimSealRow`, `commitSealRow`, `deleteSealInTransaction`) are called outside binding-seal.ts
+ *     (its own store, `kyselyBindingSealStore`) and compaction's swap (compaction.ts).
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/authz …`).
  */
@@ -19,8 +19,8 @@ const TABLE = 'ccc_collab_binding_seal';
 const SEAL = 'authz/page-write/binding-seal.ts';
 const INSTALLER = 'authz/page-write/heal-image.installer.ts';
 const CALLERS: Record<string, readonly string[]> = {
-  claimSealRow: [SEAL, 'authz/page-write/heal-image.ts'],
-  commitSealRow: [SEAL, 'authz/page-write/heal-image.ts'],
+  claimSealRow: [SEAL],
+  commitSealRow: [SEAL],
   deleteSealInTransaction: [SEAL, 'authz/page-write/compaction.ts'],
 };
 
@@ -88,7 +88,8 @@ describe(`binding-seal.ts is the only writer of ${TABLE} (#793)`, () => {
     expect(real.get(SEAL)).toContain(`delete from ${TABLE}`);
     expect(real.get(INSTALLER)).toContain(`create table if not exists ${TABLE}`);
     expect(real.get('authz/page-write/compaction.ts')).toContain('deleteSealInTransaction(');
-    expect(real.get('authz/page-write/heal-image.ts')).toContain('claimSealRow(');
+    expect(real.get(SEAL)).toContain('claimSealRow(db, pageId, lifetimeId)');
+    expect(real.get(SEAL)).toContain('commitSealRow(db, pageId, lifetimeId, claimed, seal)');
   });
 
   it('flags a second writer, a write from the installer, and a statement called from elsewhere', () => {
