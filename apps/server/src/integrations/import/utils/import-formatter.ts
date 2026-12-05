@@ -1,11 +1,14 @@
 import { getEmbedUrlAndProvider } from '@docmost/editor-ext';
-import { Logger } from '@nestjs/common';
-import * as path from 'path';
 import { v7 } from 'uuid';
 import { InsertableBacklink } from '@docmost/db/types/entity.types';
-import { Cheerio, CheerioAPI, load } from 'cheerio';
+import { Cheerio, CheerioAPI } from 'cheerio';
 import slugify from '@sindresorhus/slugify';
 import { normalizeTableColumnWidths } from './table-utils';
+// CCC #1032: runs in the converter child (no Nest); the bounded loader, the shared link resolution, the O(1) unwrap
+// (UPSTREAM_MODIFICATIONS §329)
+import { loadImportHtml } from '../../../editor-compat/import/bounded-html';
+import { resolveInternalLinkPath } from '../../../editor-compat/import/internal-link-path';
+import { unwrapNodeFromParagraphs } from '../../../editor-compat/import/paragraph-unwrap';
 
 // Check if text contains Unicode characters (for emojis/icons)
 function isUnicodeCharacter(text: string): boolean {
@@ -38,7 +41,7 @@ export async function formatImportHtml(opts: {
     sourcePageId,
     workspaceId,
   } = opts;
-  const $: CheerioAPI = load(html);
+  const $: CheerioAPI = loadImportHtml(html); // CCC #1032
   const $root: Cheerio<any> = $.root();
 
   let pageIcon: string | null = null;
@@ -106,8 +109,7 @@ export function defaultHtmlFormatter($: CheerioAPI, $root: Cheerio<any>) {
     const { provider } = getEmbedUrlAndProvider(url);
     if (provider === 'iframe') return;
 
-    const embed = `<div data-type=\"embed\" data-src=\"${url}\" data-provider=\"${provider}\" data-align=\"center\" data-width=\"640\" data-height=\"480\"></div>`;
-    $el.replaceWith(embed);
+    $el.replaceWith(embedDiv($, url, provider)); // CCC #1032
   });
 
   $root.find('iframe[src]').each((_, el) => {
@@ -115,8 +117,20 @@ export function defaultHtmlFormatter($: CheerioAPI, $root: Cheerio<any>) {
     const url = $el.attr('src')!;
     const { provider } = getEmbedUrlAndProvider(url);
 
-    const embed = `<div data-type=\"embed\" data-src=\"${url}\" data-provider=\"${provider}\" data-align=\"center\" data-width=\"640\" data-height=\"480\"></div>`;
-    $el.replaceWith(embed);
+    $el.replaceWith(embedDiv($, url, provider)); // CCC #1032
+  });
+}
+
+// CCC #1032: built with attr(), so the URL is an attribute value and never re-parsed as markup (same
+// attributes, same order as upstream's string).
+function embedDiv($: CheerioAPI, url: string, provider: string) {
+  return $('<div>').attr({
+    'data-type': 'embed',
+    'data-src': url,
+    'data-provider': provider,
+    'data-align': 'center',
+    'data-width': '640',
+    'data-height': '480',
   });
 }
 
@@ -287,43 +301,8 @@ export function notionFormatter($: CheerioAPI, $root: Cheerio<any>) {
 }
 
 export function unwrapFromParagraph($: CheerioAPI, $node: Cheerio<any>) {
-  // Keep track of processed wrappers to avoid infinite loops
-  const processedWrappers = new Set<any>();
-
-  let $wrapper = $node.closest('p, a');
-  while ($wrapper.length) {
-    const wrapperElement = $wrapper.get(0);
-
-    // If we've already processed this wrapper, break to avoid infinite loop
-    if (processedWrappers.has(wrapperElement)) {
-      break;
-    }
-
-    processedWrappers.add(wrapperElement);
-
-    // Check if the wrapper contains only whitespace and our target node
-    const hasOnlyTargetNode =
-      $wrapper.contents().filter((_, el) => {
-        const $el = $(el);
-        // Skip whitespace-only text nodes. NodeType 3 = text node
-        if (el.nodeType === 3 && !$el.text().trim()) {
-          return false;
-        }
-        // Return true if this is not our target node
-        return !$el.is($node) && !$node.is($el);
-      }).length === 0;
-
-    if (hasOnlyTargetNode) {
-      // Replace the wrapper entirely with our node
-      $wrapper.replaceWith($node);
-    } else {
-      // Move the node to before the wrapper, preserving other content
-      $wrapper.before($node);
-    }
-
-    // look again for any new wrapper around $node
-    $wrapper = $node.closest('p, a');
-  }
+  // CCC #1032: the same loop, at O(1) per move (editor-compat/import/paragraph-unwrap.ts)
+  unwrapNodeFromParagraphs($, $node);
 }
 
 export async function rewriteInternalLinksToMentionHtml(
@@ -339,26 +318,15 @@ export async function rewriteInternalLinksToMentionHtml(
   workspaceId: string,
   spaceSlug?: string,
 ): Promise<InsertableBacklink[]> {
-  const normalize = (p: string) => p.replace(/\\/g, '/');
   const backlinks: InsertableBacklink[] = [];
+  const linkedPageIds = new Set<string>(); // CCC #1032: one backlink per target page
 
   $root.find('a[href]').each((_, el) => {
     const $a = $(el);
     const raw = $a.attr('href')!;
-    if (raw.startsWith('http') || raw.startsWith('/api/')) return;
-    let decodedRaw = raw;
-    try {
-      decodedRaw = decodeURIComponent(raw);
-    } catch (err) {
-      Logger.warn(
-        `URI malformed in page ${currentFilePath}: ${raw}. Falling back to raw path.`,
-        'ImportFormatter',
-      );
-    }
-
-    const resolved = normalize(
-      path.join(path.dirname(currentFilePath), decodedRaw),
-    );
+    // CCC #1032: a malformed escape falls back to the raw path, unlogged (the child's output carries no content)
+    const resolved = resolveInternalLinkPath(raw, currentFilePath);
+    if (resolved === null) return;
     const meta = filePathToPageMetaMap.get(resolved);
     if (!meta) return;
 
@@ -392,6 +360,8 @@ export async function rewriteInternalLinksToMentionHtml(
       $a.attr('data-internal', 'true');
     }
 
+    if (linkedPageIds.has(meta.id)) return;
+    linkedPageIds.add(meta.id);
     backlinks.push({ sourcePageId, targetPageId: meta.id, workspaceId });
   });
 

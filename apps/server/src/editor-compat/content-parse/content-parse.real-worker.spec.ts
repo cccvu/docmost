@@ -13,7 +13,7 @@ import {
   ContentParsePool,
   ContentTooComplexException,
   parseUntrustedContent,
-  spawnContentParseWorker,
+  spawnContentParseChild,
   untrustedMarkdownToHtml,
   type ContentParseLimits,
   type ConversionQueue,
@@ -26,7 +26,9 @@ jest.setTimeout(180_000);
 
 const pools: ContentParsePool[] = [];
 const pool = (limits: Partial<ContentParseLimits>) => {
-  const p = new ContentParsePool({ ...CONTENT_PARSE_LIMITS, startupMs: STARTUP_MS, ...limits }, spawnContentParseWorker);
+  // wiki-v2 issue 1032: no hot spare in these pools (each child compiles the parsers through ts-node); the module's shared
+  // pool (parseUntrustedContent) keeps the production spare.
+  const p = new ContentParsePool({ ...CONTENT_PARSE_LIMITS, startupMs: STARTUP_MS, spareChildren: 0, ...limits }, spawnContentParseChild);
   pools.push(p);
   return p;
 };

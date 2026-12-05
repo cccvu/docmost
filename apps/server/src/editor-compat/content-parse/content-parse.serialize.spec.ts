@@ -1,21 +1,17 @@
 /**
  * #716 — export serialization in the conversion worker: the pool's `serialize` op, its lane of one, its class (never
- * small/urgent) and its budget key. Against the scripted fixture worker (`__fixtures__/scripted.worker.cjs`), so the
- * order of completions is the worker's own (one job at a time); the real worker's output is pinned in
+ * small/urgent) and its budget key. Against the scripted fixture child (`__fixtures__/scripted.child.cjs`, wiki-v2
+ * wiki-v2 issue 1032), so the order of completions is the converter's own (one job at a time); the real converter's output is pinned in
  * content-parse.real-worker.spec.ts. Gated (src/editor-compat).
  */
-import * as path from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import {
   ContentParsePool,
   ContentTooComplexException,
   type ContentParseLimits,
   type ConversionQueue,
-  type SpawnWorker,
 } from './content-parse.service';
-
-const FIXTURE = path.join(__dirname, '__fixtures__', 'scripted.worker.cjs');
+import { fixtureSpawner, NO_SPARE_NO_BREAKERS } from './content-parse.testkit';
 
 const LIMITS: ContentParseLimits = {
   deadlineMs: 2_000,
@@ -31,12 +27,12 @@ const LIMITS: ContentParseLimits = {
   smallInputBytes: 0, // per test
   smallAgingMs: 2_000,
   reloadCreditMs: 0,
+  ...NO_SPARE_NO_BREAKERS,
 };
 
 const pools: ContentParsePool[] = [];
 const makePool = (limits: Partial<ContentParseLimits> = {}) => {
-  const spawn: SpawnWorker = (memoryMb) =>
-    new Worker(FIXTURE, { workerData: { mode: 'normal' }, resourceLimits: { maxOldGenerationSizeMb: memoryMb } });
+  const { spawn } = fixtureSpawner();
   const pool = new ContentParsePool({ ...LIMITS, ...limits }, spawn);
   pools.push(pool);
   return pool;

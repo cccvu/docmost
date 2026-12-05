@@ -26,6 +26,7 @@ import {
   type ConversionQueue,
   isContentParseRefusal,
   parseUntrustedContent,
+  requestQueue,
   untrustedMarkdownToHtml,
 } from '../../../editor-compat/content-parse/content-parse.service';
 // CCC #643 (UPSTREAM_MODIFICATIONS #147): what one imported page file may cost the main thread, and honest 413s.
@@ -47,8 +48,17 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { QueueJob, QueueName } from '../../queue/constants';
 import { ModuleRef } from '@nestjs/core';
-import { load } from 'cheerio';
-import { normalizeImportHtml } from '../utils/import-formatter';
+// CCC #1032 (UPSTREAM_MODIFICATIONS #147): the import pre-pass, the conversion and the page's stored forms run in the
+// converter child, never here.
+import {
+  parseImportPage,
+  prepassImportHtml,
+} from '../../../editor-compat/import/import-format-engine';
+import type { ImportPageOptions } from '../../../editor-compat/import/import-page';
+import type { CheckedImportPage } from '../../../editor-compat/import/import-replies';
+
+// CCC #1032: a single-file import takes its title from a heading of any level (as `extractTitleAndRemoveHeading` below)
+const PAGE_TITLE_ANY_LEVEL: ImportPageOptions = { anyHeadingLevel: true };
 
 @Injectable()
 export class ImportService {
@@ -80,6 +90,7 @@ export class ImportService {
 
     let prosemirrorState = null;
     let createdPage = null;
+    let prepared: CheckedImportPage | null = null; // CCC #1032: a Markdown/HTML page's stored forms, built in the child
 
     // For DOCX, we need the page ID upfront so images can reference it
     const pageId =
@@ -89,9 +100,9 @@ export class ImportService {
 
     try {
       if (fileExtension.endsWith('.md')) {
-        prosemirrorState = await this.processMarkdown(fileContent);
+        prepared = await this.processMarkdown(fileContent, PAGE_TITLE_ANY_LEVEL); // CCC #1032
       } else if (fileExtension.endsWith('.html')) {
-        prosemirrorState = await this.processHTML(fileContent);
+        prepared = await this.processHTML(fileContent, undefined, PAGE_TITLE_ANY_LEVEL); // CCC #1032
       } else if (fileExtension.endsWith('.docx')) {
         prosemirrorState = await this.processDocx(
           fileBuffer,
@@ -116,13 +127,13 @@ export class ImportService {
       throw new BadRequestException(message);
     }
 
-    if (!prosemirrorState) {
+    if (!prosemirrorState && !prepared) {
       const message = 'Failed to create ProseMirror state';
       this.logger.error(message);
       throw new BadRequestException(message);
     }
 
-    const { title, prosemirrorJson } = this.extractTitleAndRemoveHeading(
+    const { title, prosemirrorJson } = prepared ?? this.extractTitleAndRemoveHeading(
       prosemirrorState,
       { anyHeadingLevel: true },
     );
@@ -138,8 +149,8 @@ export class ImportService {
           slugId: generateSlugId(),
           title: pageTitle,
           content: prosemirrorJson,
-          textContent: jsonToText(prosemirrorJson),
-          ydoc: await this.createYdoc(prosemirrorJson),
+          textContent: prepared ? prepared.textContent : jsonToText(prosemirrorJson),
+          ydoc: prepared ? prepared.ydoc : await this.createYdoc(prosemirrorJson),
           position: pagePosition,
           spaceId: spaceId,
           creatorId: userId,
@@ -160,30 +171,32 @@ export class ImportService {
     return createdPage;
   }
 
-  async processMarkdown(markdownInput: string): Promise<any> {
+  async processMarkdown(markdownInput: string, page?: ImportPageOptions): Promise<any> {
     try {
       // CCC #643: the worker refuses HTML past 2× the per-file cap (422) before any cheerio pass sees it.
-      const html = await untrustedMarkdownToHtml(markdownInput, undefined, {
+      // CCC #1032: one import, one conversion class (import), from its first conversion on.
+      const queue = requestQueue({ class: 'import' });
+      const html = await untrustedMarkdownToHtml(markdownInput, queue, {
         maxChars: IMPORT_LIMITS.maxMarkdownHtmlChars,
       });
-      return this.processHTML(html);
+      return this.processHTML(html, queue, page);
     } catch (err) {
       throw err;
     }
   }
 
-  // CCC #626: `queue` — the zip import's own batch queue; a request's import uses its actor's (the default).
-  async processHTML(htmlInput: string, queue?: ConversionQueue): Promise<any> {
+  // CCC #626: `queue` — the import's conversion turn; a request's import uses its actor's (the default), import class.
+  // CCC #1032: with `page`, the result is the page's stored forms, built in the child (import-format-engine.ts).
+  async processHTML(htmlInput: string, queue?: ConversionQueue, page?: ImportPageOptions): Promise<any> {
     try {
-      // CCC #643: bound the markup before cheerio loads it, and keep the DOM inside a synchronous scope: an async
-      // frame keeps `$` alive across the await below, so every import waiting for the worker would hold its DOM.
+      // CCC #643: bound the markup before any DOM pass (a cheap linear count, refused 422 before anything is queued).
       assertImportHtmlWithinBounds(htmlInput, this.logger);
-      const html = ((): string => {
-        const $ = load(htmlInput);
-        normalizeImportHtml($, $.root());
-        return $.html() || '';
-      })();
-      return await parseUntrustedContent(html, 'html', queue);
+      // CCC #1032: the normalize pass (bounded loader, `normalizeImportHtml`) runs in the converter child; this
+      // thread never builds a DOM of the import.
+      const conversions = queue ?? requestQueue({ class: 'import' });
+      const html = await prepassImportHtml(htmlInput, conversions);
+      if (page) return await parseImportPage(html, conversions, page);
+      return await parseUntrustedContent(html, 'html', conversions);
     } catch (err) {
       throw err;
     }

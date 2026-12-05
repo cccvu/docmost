@@ -17,7 +17,7 @@
  * Run in CI via the `docmost-authz` job's `src/editor-compat` root.
  */
 import { createAtomBlockMarkdownSpec, createInlineMarkdownSpec } from '@tiptap/core';
-import { Worker } from 'node:worker_threads';
+import * as path from 'node:path';
 import {
   CONTENT_PARSE_LIMITS,
   closeContentParser,
@@ -26,7 +26,9 @@ import {
   parseUntrustedContent,
   untrustedMarkdownToHtml,
   type ConversionQueue,
+  type SpawnConverter,
 } from './content-parse.service';
+import { launchConverter } from './converter-process';
 
 jest.setTimeout(180_000);
 const STARTUP_MS = 90_000;
@@ -158,21 +160,14 @@ describe('GHSA-j95f through the fork’s untrusted Markdown path (the ADR 0031 w
 
 describe('GHSA-j95f: a fixed tiptap Markdown tokenizer wired into the worker converts the advisory payloads', () => {
   const TIPTAP_CORE = require.resolve('@tiptap/core');
-  /** A worker speaking the content-parse protocol whose Markdown → HTML runs both advisory tokenizers. */
-  const spawnWiredWorker = (memoryMb: number) =>
-    new Worker(
-      `const { parentPort } = require('node:worker_threads');
-       const core = require(${JSON.stringify(TIPTAP_CORE)});
-       const block = core.createAtomBlockMarkdownSpec({ nodeName: 'probe' }).markdownTokenizer;
-       const inline = core.createInlineMarkdownSpec({ nodeName: 'probe', selfClosing: true }).markdownTokenizer;
-       parentPort.on('message', (req) => {
-         block.tokenize(req.content, [], {});
-         inline.tokenize(req.content, [], {});
-         parentPort.postMessage({ id: req.id, ok: true, result: '<p>converted</p>' });
-       });
-       parentPort.postMessage({ ready: true });`,
-      { eval: true, resourceLimits: { maxOldGenerationSizeMb: memoryMb, stackSizeMb: 1 } },
-    );
+  /** A converter child speaking the content-parse protocol whose Markdown → HTML runs both advisory tokenizers. */
+  const spawnWiredWorker: SpawnConverter = ({ memoryMb, dataCapMb }) =>
+    launchConverter({
+      entry: path.join(__dirname, '__fixtures__', 'wired-tokenizer.child.cjs'),
+      memoryMb,
+      dataCapMb,
+      env: { TIPTAP_CORE },
+    });
 
   // Twice the advisory's largest sizes: ~4 s (block) and ~1.5 s (inline) of regex work each on 3.27.1.
   const WIRED = [
@@ -182,7 +177,7 @@ describe('GHSA-j95f: a fixed tiptap Markdown tokenizer wired into the worker con
 
   it.each(WIRED)('%s converts well inside a 1 s deadline, the event loop free', async (_name, payload) => {
     const deadlineMs = 1_000;
-    const pool = new ContentParsePool({ ...CONTENT_PARSE_LIMITS, deadlineMs, startupMs: STARTUP_MS }, spawnWiredWorker);
+    const pool = new ContentParsePool({ ...CONTENT_PARSE_LIMITS, deadlineMs, startupMs: STARTUP_MS, spareChildren: 0 }, spawnWiredWorker);
     pools.push(pool);
     await expect(pool.toHtml(':::probe {a="b"} :::\n', q('user:wired'))).resolves.toBe('<p>converted</p>'); // loaded
     const started = performance.now();

@@ -2,13 +2,17 @@ import { Logger } from '@nestjs/common';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { ExportMetadata } from '../../../common/helpers/types/export-metadata.types';
+// CCC #1032: the walks below pause once a slice's budget is spent (an archive may hold 250,000 entries)
+import { ImportSlicer } from '../../../editor-compat/import/import-slices';
 
 export async function buildAttachmentCandidates(
   extractDir: string,
+  slicer = new ImportSlicer(), // CCC #1032
 ): Promise<Map<string, string>> {
   const map = new Map<string, string>();
   async function walk(dir: string) {
     for (const ent of await fs.readdir(dir, { withFileTypes: true })) {
+      if (slicer.due()) await slicer.pause(); // CCC #1032
       const abs = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         await walk(abs);
@@ -70,12 +74,14 @@ export function resolveRelativeAttachmentPath(
 
 export async function collectMarkdownAndHtmlFiles(
   dir: string,
+  slicer = new ImportSlicer(), // CCC #1032
 ): Promise<string[]> {
   const results: string[] = [];
 
   async function walk(current: string) {
     const entries = await fs.readdir(current, { withFileTypes: true });
     for (const ent of entries) {
+      if (slicer.due()) await slicer.pause(); // CCC #1032
       const fullPath = path.join(current, ent.name);
       if (ent.isDirectory()) {
         await walk(fullPath);

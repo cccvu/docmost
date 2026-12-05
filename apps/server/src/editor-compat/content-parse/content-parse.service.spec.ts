@@ -1,12 +1,14 @@
 /**
- * #626: the bounds around untrusted-content conversion, tested against a scripted fixture worker (no parsers
- * loaded) so each failure mode is deterministic. The real worker is covered in content-parse.real-worker.spec.ts.
+ * #626: the bounds around untrusted-content conversion, tested against a scripted fixture child (no parsers
+ * loaded) so each failure mode is deterministic. The real converter is covered in content-parse.real-worker.spec.ts.
+ * wiki-v2 issue 1032: the fixture is a child PROCESS started through the real launcher (content-parse.testkit.ts); these
+ * specs run with no hot spare and no exit breakers (`NO_SPARE_NO_BREAKERS`), which pin the paths from before wiki-v2 issue 1032; the
+ * spare, the cooldown and the import breaker have their own spec (content-parse.child-process.spec.ts).
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
-import * as path from 'node:path';
+import type { ChildProcess } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
-import { Worker } from 'node:worker_threads';
 import { BadRequestException } from '@nestjs/common';
 import {
   batchConversion,
@@ -26,11 +28,9 @@ import {
   type BatchBudgetTurn,
   type ContentParseLimits,
   type ConversionQueue,
-  type SpawnWorker,
 } from './content-parse.service';
+import { exitOf, fixtureSpawner, NO_SPARE_NO_BREAKERS } from './content-parse.testkit';
 import { type ConversionBudgetClock } from './conversion-budget';
-
-const FIXTURE = path.join(__dirname, '__fixtures__', 'scripted.worker.cjs');
 
 const LIMITS: ContentParseLimits = {
   deadlineMs: 400,
@@ -49,6 +49,7 @@ const LIMITS: ContentParseLimits = {
   smallAgingMs: 400,
   // #716: no reload credit unless a spec turns it on (then a reload stops the waiters' clocks, capped per waiter).
   reloadCreditMs: 0,
+  ...NO_SPARE_NO_BREAKERS,
 };
 
 /** #716 M9: an interactive queue (`waitMs` absent = the pool's own wait). */
@@ -71,14 +72,7 @@ const makePool = (
   mode: string | string[] = 'normal',
   budgetClock?: ConversionBudgetClock,
 ) => {
-  const spawned: Worker[] = [];
-  const modes = Array.isArray(mode) ? mode : [mode];
-  const spawn: SpawnWorker = (memoryMb) => {
-    const workerData = { mode: modes[Math.min(spawned.length, modes.length - 1)] };
-    const w = new Worker(FIXTURE, { workerData, resourceLimits: { maxOldGenerationSizeMb: memoryMb } });
-    spawned.push(w);
-    return w;
-  };
+  const { spawn, spawned } = fixtureSpawner(mode);
   const merged = { ...LIMITS, ...limits };
   const budget = budgetClock ? new ConversionBudget(merged, budgetClock) : undefined;
   return { pool: new ContentParsePool(merged, spawn, budget), spawned };
@@ -168,7 +162,7 @@ describe('#626 the bounds', () => {
 
   it('a conversion that exhausts the heap cap kills only the worker → 422; this process carries on', async () => {
     const { pool, spawned } = track(makePool({ deadlineMs: 20_000 }));
-    const err = await pool.parse('oom', 'html', q('user:1')).catch((e) => e);
+    const err = await pool.parse('heap-limit', 'html', q('user:1')).catch((e) => e);
     expect(err).toBeInstanceOf(ContentTooComplexException);
     await expect(pool.parse('after', 'html', q('user:1'))).resolves.toEqual({ type: 'doc', label: 'after' });
     expect(spawned).toHaveLength(2);
@@ -176,7 +170,7 @@ describe('#626 the bounds', () => {
 
   it('a worker that dies mid-conversion is 503 engine_busy (retryable), and is replaced', async () => {
     const { pool, spawned } = track(makePool());
-    const err = await pool.parse('crash', 'html', q('user:1')).catch((e) => e);
+    const err = await pool.parse('exit', 'html', q('user:1')).catch((e) => e);
     expect(err).toBeInstanceOf(ContentParseBusyException);
     expect(err.getStatus()).toBe(503);
     expect(err.getResponse()).toMatchObject({ code: 'engine_busy' });
@@ -204,7 +198,8 @@ describe('#626 the worker is replaced whenever it is lost', () => {
   it('a worker that dies while idle is replaced, so the next conversion is not handed to a dead worker', async () => {
     const { pool, spawned } = track(makePool({ deadlineMs: 5_000 }));
     await pool.parse('a', 'html', q('user:1'));
-    await spawned[0].terminate();
+    spawned[0].kill('SIGKILL');
+    await exitOf(spawned[0]);
     const started = Date.now();
     // Handed to the dead worker, this would wait out the deadline and answer a wrong 422.
     await expect(pool.parse('b', 'html', q('user:1'))).resolves.toEqual({ type: 'doc', label: 'b' });
@@ -254,7 +249,7 @@ describe('#626 admission and fairness', () => {
   it('forgets a principal once it has nothing queued or running (no per-principal state leaks)', async () => {
     const { pool } = track(makePool());
     await Promise.all([pool.parse('a', 'html', q('user:A')), pool.parse('b', 'html', q('user:B'))]);
-    await pool.parse('crash', 'html', q('user:C')).catch(() => undefined);
+    await pool.parse('exit', 'html', q('user:C')).catch(() => undefined);
     // C's turn is released once the replacement worker is ready (#642), then C is forgotten too.
     const principals = (pool as unknown as { principals: Map<string, unknown> }).principals;
     await until(() => principals.size === 0);
@@ -406,7 +401,7 @@ describe('#642 the per-principal worker-time budget', () => {
   afterEach(() => jest.restoreAllMocks());
 
   /** Spend `user:A`'s budget with one conversion killed at the deadline; resolves once its reload is charged too. */
-  const spend = async (pool: ContentParsePool, spawned: Worker[]) => {
+  const spend = async (pool: ContentParsePool, spawned: ChildProcess[]) => {
     await expect(pool.parse('hang', 'html', q('user:A'))).rejects.toBeInstanceOf(
       ContentTooComplexException,
     );
@@ -875,10 +870,12 @@ describe('#716 small interactive conversions', () => {
   it('#731 the A1 trace: behind a killed conversion and an aged large one, a small write is served after the reload', async () => {
     // i2-M-r1 18:14:43–51: the abuser killed at the deadline, the reload, then an aged large conversion (the next
     // abuser's, killed at the deadline too) granted ahead of the small write, which gave up after its 8 s wait. Scaled:
-    // deadline 400, wait 600, reload ~200 (credited up to 300). Before the fix the small write here was a 503.
+    // deadline 400, wait 600, reload ~200 (credited up to 1 s). Before the fix the small write here was a 503.
+    // wiki-v2 issue 1032: the reload is now a process spawn (bash + node, ~100-300 ms more on a loaded runner) plus the
+    // fixture's 200 ms, so the credit covers it whole: what this pins is the order, not the credit cap (specs above).
     const { pool, spawned } = track(
       makePool(
-        { smallInputBytes: 12, smallAgingMs: 50, deadlineMs: 400, waitMs: 600, reloadCreditMs: 300 },
+        { smallInputBytes: 12, smallAgingMs: 50, deadlineMs: 400, waitMs: 600, reloadCreditMs: 1_000 },
         ['normal', 'slow-ready:200'],
       ),
     );

@@ -8,8 +8,23 @@ import { StorageService } from '../../storage/storage.service';
 import { ModuleRef } from '@nestjs/core';
 import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
+// CCC #1032: a failed import only ever replaces `processing`, with a message we wrote (UPSTREAM_MODIFICATIONS §331)
+// CCC #1032: and a stall reported while this process still runs the import is left to the run
+import {
+  beginImportRun,
+  endImportRun,
+  IMPORT_JOB_LOCK_MS,
+  importFailureAction,
+  importJobFailureMessage,
+  markImportTaskFailed,
+} from '../../../editor-compat/import/import-task-failure';
 
-@Processor(QueueName.FILE_TASK_QUEUE)
+// CCC #1032: a stalled job is failed, never re-run (a second run would import the archive again), and its lock
+// outlasts a short interruption of its renewal
+@Processor(QueueName.FILE_TASK_QUEUE, {
+  maxStalledCount: 0,
+  lockDuration: IMPORT_JOB_LOCK_MS,
+})
 export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   private readonly logger = new Logger(FileTaskProcessor.name);
 
@@ -26,7 +41,13 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
     try {
       switch (job.name) {
         case QueueJob.IMPORT_TASK:
-          await this.fileTaskService.processZIpImport(job.data.fileTaskId);
+          // CCC #1032: this process's live imports (a stall reported meanwhile is not a failure)
+          beginImportRun(job.data.fileTaskId);
+          try {
+            await this.fileTaskService.processZIpImport(job.data.fileTaskId);
+          } finally {
+            endImportRun(job.data.fileTaskId);
+          }
           break;
         case QueueJob.PDF_EXPORT_TASK:
           await this.processExportTask(job.data.fileTaskId);
@@ -108,13 +129,16 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   private async handleFailedImportJob(job: Job) {
     try {
       const fileTaskId = job.data.fileTaskId;
-      const reason = job.failedReason || 'Unknown error';
+      // CCC #1032: a stall while this process still runs the import changes nothing; the run's outcome stands
+      if (importFailureAction(job.failedReason, fileTaskId) === 'ignore-stall') {
+        this.logger.warn(
+          `IMPORT_STALL_IGNORED fileTaskId=${fileTaskId}: the job was reported stalled, but the import is still running in this process; the task and its archive are left to the run`,
+        );
+        return;
+      }
+      const reason = importJobFailureMessage(job.failedReason); // CCC #1032
 
-      await this.fileTaskService.updateTaskStatus(
-        fileTaskId,
-        FileTaskStatus.Failed,
-        reason,
-      );
+      await markImportTaskFailed(this.db, fileTaskId, reason); // CCC #1032: compare-and-set
 
       const fileTask = await this.fileTaskService.getFileTask(fileTaskId);
       if (fileTask) {

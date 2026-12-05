@@ -1,6 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as path from 'path';
-import { jsonToText } from '../../../collaboration/collaboration.util';
 import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import {
@@ -23,18 +22,25 @@ import { batchConversion, untrustedMarkdownToHtml } from '../../../editor-compat
 // CCC #643 (UPSTREAM_MODIFICATIONS, file-import-task.service.ts): per-file caps, and messages that name no server path.
 import {
   assertImportHtmlWithinBounds,
+  assertZipArchiveWithinBounds,
   assertZipPageFilesWithinCap,
   IMPORT_LIMITS,
   importTaskError,
 } from '../../../editor-compat/content-parse/import-limits';
-import { getProsemirrorContent } from '../../../common/helpers/prosemirror/utils';
-import { formatImportHtml } from '../utils/import-formatter';
+// CCC #1032 (UPSTREAM_MODIFICATIONS §176): each page's formatting runs in the converter child, the
+// backlinks are a bounded set of id pairs, and the Notion folder matching is indexed.
+import {
+  formatImportPage,
+  ImportBacklinkSet,
+  parseImportPage,
+} from '../../../editor-compat/import/import-format-engine';
+import { NotionFolderIndex } from '../../../editor-compat/import/notion-folder-index';
+import { readImportMetadata } from '../../../editor-compat/import/metadata-engine';
 import {
   buildAttachmentCandidates,
   collectMarkdownAndHtmlFiles,
   encodeFilePath,
   extractNotionPartialId,
-  readDocmostMetadata,
   stripNotionID,
 } from '../utils/import.utils';
 import { executeTx } from '@docmost/db/utils';
@@ -57,6 +63,11 @@ import { Queue } from 'bullmq';
 import { QueueName } from '../../queue/constants';
 import { importPageLevels } from '../../../editor-compat/import/import-page-levels';
 import { queueRolledBackImportAttachmentDeletion } from '../../../editor-compat/import/import-rollback';
+// CCC #1032: the tree build below runs in bounded slices with a turn of the event loop between them
+import {
+  ImportSlicer,
+  sortSliced,
+} from '../../../editor-compat/import/import-slices';
 
 @Injectable()
 export class FileImportTaskService {
@@ -75,6 +86,9 @@ export class FileImportTaskService {
     // CCC #716 I2: the queue PageService.forceDelete uses for a page's attachment files and rows
     @InjectQueue(QueueName.ATTACHMENT_QUEUE) private readonly attachmentQueue: Queue,
   ) {}
+
+  // CCC #1032: the tree build's slices (editor-compat/import/import-slices.ts); replaced in specs
+  importSlicer: () => ImportSlicer = () => new ImportSlicer();
 
   async processZIpImport(fileTaskId: string): Promise<void> {
     const fileTask = await this.db
@@ -179,10 +193,16 @@ export class FileImportTaskService {
   }): Promise<void> {
     const { extractDir, fileTask } = opts;
     const isNotion = fileTask.source === FileImportSource.Notion;
-    const allFiles = await collectMarkdownAndHtmlFiles(extractDir);
+    const slicer = this.importSlicer(); // CCC #1032: every long loop below pauses once a slice's budget is spent
+    const allFiles = await collectMarkdownAndHtmlFiles(extractDir, slicer);
     await assertZipPageFilesWithinCap(extractDir, allFiles); // CCC #643: before the transaction and any upload
-    const attachmentCandidates = await buildAttachmentCandidates(extractDir);
-    const docmostMetadata = await readDocmostMetadata(extractDir);
+    await assertZipArchiveWithinBounds(extractDir, allFiles, slicer); // CCC #1032: path depth, metadata size
+    const attachmentCandidates = await buildAttachmentCandidates(extractDir, slicer);
+    // CCC #626/#642: the importing user's conversion turn (one key per human), with the batch wait: one busy answer
+    // would fail the whole import.
+    const conversions = batchConversion(`file-task:${fileTask.id}`, fileTask.creatorId);
+    // CCC #1032: the metadata file is parsed in the converter child (editor-compat/import/metadata-engine.ts)
+    const docmostMetadata = await readImportMetadata(extractDir, allFiles, conversions, slicer);
 
     const space = await this.db
       .selectFrom('spaces')
@@ -212,12 +232,13 @@ export class FileImportTaskService {
         filePath: relPath,
         icon: pageMetadata?.icon ?? null,
       });
+      if (slicer.due()) await slicer.pause(); // CCC #1032
     }
 
     // Create placeholder pages for folders without corresponding files
     const foldersWithContent = new Set<string>();
 
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032: a loop that can pause
       const segments = page.filePath.split('/');
       segments.pop(); // remove filename
 
@@ -227,23 +248,31 @@ export class FileImportTaskService {
         currentPath = currentPath ? `${currentPath}/${segment}` : segment;
         foldersWithContent.add(currentPath); // All ancestor folders have content
       }
-    });
+      if (slicer.due(segments.length + 1)) await slicer.pause();
+    }
 
     // Determine if there's a single root container folder
     const rootLevelItems = new Set<string>();
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032
       const firstSegment = page.filePath.split('/')[0];
       rootLevelItems.add(firstSegment);
-    });
+      if (slicer.due()) await slicer.pause();
+    }
 
     // If all files are in a single root folder and no files at root level exist
     let skipRootFolder: string | null = null;
     if (rootLevelItems.size === 1) {
       const onlyRootItem = Array.from(rootLevelItems)[0];
       // Check if this is a folder (not a file at root)
-      const hasRootFiles = Array.from(pagesMap.keys()).some(
-        (filePath) => !filePath.includes('/'),
-      );
+      // CCC #1032: the same first-match scan, as a loop that can pause
+      let hasRootFiles = false;
+      for (const filePath of pagesMap.keys()) {
+        if (!filePath.includes('/')) {
+          hasRootFiles = true;
+          break;
+        }
+        if (slicer.due()) await slicer.pause();
+      }
       if (!hasRootFiles) {
         skipRootFolder = onlyRootItem;
       }
@@ -252,20 +281,27 @@ export class FileImportTaskService {
     // For each folder with content, create a placeholder page if no corresponding .md or .html exists
     // Process folders with partial UUIDs first so they claim their specific files
     // before plain folders (without partial UUIDs) take whatever remains.
-    const sortedFolders = isNotion
-      ? [...foldersWithContent].sort((a, b) => {
-          const aHasPartial = extractNotionPartialId(path.basename(a)) ? 0 : 1;
-          const bHasPartial = extractNotionPartialId(path.basename(b)) ? 0 : 1;
-          return aHasPartial - bHasPartial;
-        })
-      : [...foldersWithContent];
+    // CCC #1032: upstream's stable sort on a 0/1 key (partial id first) is this stable partition, in one pass
+    const sortedFolders: string[] = [];
+    const plainFolders: string[] = [];
+    for (const folderPath of foldersWithContent) {
+      const hasPartial = isNotion && extractNotionPartialId(path.basename(folderPath));
+      (hasPartial ? sortedFolders : plainFolders).push(folderPath);
+      if (slicer.due()) await slicer.pause();
+    }
+    for (const folderPath of plainFolders) sortedFolders.push(folderPath);
+    // CCC #1032: upstream's first-match scan of pagesMap, indexed (same pages, same order)
+    const notionFolders = isNotion
+      ? await NotionFolderIndex.build(pagesMap, slicer)
+      : null;
 
-    sortedFolders.forEach((folderPath) => {
+    for (const folderPath of sortedFolders) { // CCC #1032: a loop that can pause
+      if (slicer.due()) await slicer.pause();
       if (
         skipRootFolder &&
         folderPath?.toLowerCase() === skipRootFolder?.toLowerCase()
       ) {
-        return;
+        continue;
       }
 
       const mdPath = `${folderPath}.md`;
@@ -281,36 +317,20 @@ export class FileImportTaskService {
         if (isNotion) {
           const partialId = extractNotionPartialId(folderName);
           const strippedFolderName = stripNotionID(folderName);
-          const isSameDir = (fileDir: string) =>
-            fileDir === parentDir || (parentDir === '.' && !fileDir.includes('/'));
-
-          for (const [filePath, page] of pagesMap.entries()) {
-            if (!isSameDir(path.dirname(filePath))) continue;
-            if (page.name !== strippedFolderName) continue;
-
-            if (partialId) {
-              // Match partial UUID against the full UUID in the filename
-              const fileBase = path.basename(filePath, path.extname(filePath));
-              const fullIdMatch = fileBase.match(/[a-f0-9]{32}$/i);
-              if (!fullIdMatch) continue;
-              const fullId = fullIdMatch[0].toLowerCase();
-              if (!fullId.startsWith(partialId.prefix) || !fullId.endsWith(partialId.suffix)) {
-                continue;
-              }
-            }
-
-            pagesMap.delete(filePath);
-            page.filePath = mdPath;
-            pagesMap.set(mdPath, page);
-            matched = true;
-            break;
-          }
+          // CCC #1032: the first same-directory, same-name page (matching the partial id) in pagesMap
+          // order, moved to mdPath (delete + set), in O(1) (editor-compat/import/notion-folder-index.ts)
+          matched = notionFolders!.claim({
+            parentDir,
+            strippedName: strippedFolderName,
+            partialId,
+            mdPath,
+          });
         }
 
         if (!matched) {
           const encodedMdPath = encodeFilePath(mdPath);
           const placeholderMetadata = docmostMetadata?.pages[encodedMdPath];
-          pagesMap.set(mdPath, {
+          (notionFolders ?? pagesMap).set(mdPath, { // CCC #1032: kept in the index
             id: v7(),
             slugId: generateSlugId(),
             name: stripNotionID(folderName),
@@ -322,12 +342,13 @@ export class FileImportTaskService {
           });
         }
       }
-    });
+    }
 
     // parent/child linking
-    pagesMap.forEach((page, filePath) => {
+    for (const [filePath, page] of pagesMap) { // CCC #1032: a loop that can pause
       const segments = filePath.split('/');
       segments.pop();
+      if (slicer.due(segments.length + 1)) await slicer.pause();
       let parentPage = null;
       while (segments.length) {
         const tryMd = segments.join('/') + '.md';
@@ -343,28 +364,31 @@ export class FileImportTaskService {
         segments.pop();
       }
       if (parentPage) page.parentPageId = parentPage.id;
-    });
+    }
 
     // generate position keys
     const siblingsMap = new Map<string | null, ImportPageNode[]>();
 
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032
       const group = siblingsMap.get(page.parentPageId) ?? [];
       group.push(page);
       siblingsMap.set(page.parentPageId, group);
-    });
+      if (slicer.due()) await slicer.pause();
+    }
 
     const encodedPathsMap = new Map<string, string>();
     if (docmostMetadata) {
-      pagesMap.forEach((_, filePath) => {
+      for (const filePath of pagesMap.keys()) { // CCC #1032
         encodedPathsMap.set(filePath, encodeFilePath(filePath));
-      });
+        if (slicer.due()) await slicer.pause();
+      }
     }
 
     // Sort siblings by metadata position if available, otherwise alphabetically
-    const sortSiblings = (siblings: ImportPageNode[]) => {
+    // CCC #1032: `sortSliced` is `siblings.sort(cmp)` (stable, the same order), in slices
+    const sortSiblings = async (siblings: ImportPageNode[]) => {
       if (docmostMetadata) {
-        siblings.sort((a, b) => {
+        await sortSliced(siblings, (a, b) => {
           const posA =
             docmostMetadata.pages[encodedPathsMap.get(a.filePath)]?.position;
           const posB =
@@ -376,9 +400,9 @@ export class FileImportTaskService {
             return 0;
           }
           return a.name.localeCompare(b.name);
-        });
+        }, slicer);
       } else {
-        siblings.sort((a, b) => a.name.localeCompare(b.name));
+        await sortSliced(siblings, (a, b) => a.name.localeCompare(b.name), slicer);
       }
     };
 
@@ -386,7 +410,7 @@ export class FileImportTaskService {
     const rootSibs = siblingsMap.get(null);
 
     if (rootSibs?.length) {
-      sortSiblings(rootSibs);
+      await sortSiblings(rootSibs);
 
       // get first position key from the server
       const nextPosition = await this.pageService.nextPagePosition(
@@ -394,50 +418,56 @@ export class FileImportTaskService {
       );
 
       let prevPos: string | null = null;
-      rootSibs.forEach((page, idx) => {
+      for (const [idx, page] of rootSibs.entries()) { // CCC #1032: a loop that can pause
         if (idx === 0) {
           page.position = nextPosition;
         } else {
           page.position = generateJitteredKeyBetween(prevPos, null);
         }
         prevPos = page.position;
-      });
+        if (slicer.due()) await slicer.pause();
+      }
     }
 
     // non-root buckets (children & deeper levels)
-    siblingsMap.forEach((sibs, parentId) => {
-      if (parentId === null) return; // root already done
+    for (const [parentId, sibs] of siblingsMap) { // CCC #1032: a loop that can pause
+      if (parentId === null) continue; // root already done
 
-      sortSiblings(sibs);
+      await sortSiblings(sibs);
 
       let prevPos: string | null = null;
       for (const page of sibs) {
         page.position = generateJitteredKeyBetween(prevPos, null);
         prevPos = page.position;
+        if (slicer.due()) await slicer.pause();
       }
-    });
+    }
 
     // internal page links
     const filePathToPageMetaMap = new Map<
       string,
       { id: string; title: string; slugId: string }
     >();
-    pagesMap.forEach((page) => {
+    for (const page of pagesMap.values()) { // CCC #1032
       filePathToPageMetaMap.set(page.filePath, {
         id: page.id,
         title: page.name,
         slugId: page.slugId,
       });
-    });
+      if (slicer.due()) await slicer.pause();
+    }
 
     // Group pages by level (topological sort for parent-child relationships)
     // CCC #716 I1: the same BFS in linear time (upstream rescanned every page for each page, O(N²)).
-    const pagesByLevel = importPageLevels(pagesMap);
+    const pagesByLevel = await importPageLevels(pagesMap, slicer); // CCC #1032: in slices
 
     if (pagesMap.size < 1) return;
 
     // Process pages level by level sequentially to respect foreign key constraints
-    const allBacklinks: any[] = [];
+    // CCC #1032: compact, de-duplicated id pairs; past 1,000,000 the import fails before it commits
+    const allBacklinks = new ImportBacklinkSet(
+      Array.from(pagesMap.values(), (page) => page.id),
+    );
     const validPageIds = new Set<string>();
     const pageTitles = new Map<string, string>();
     let totalPagesProcessed = 0;
@@ -445,9 +475,6 @@ export class FileImportTaskService {
     // Sort levels to process in order
     const sortedLevels = Array.from(pagesByLevel.keys()).sort((a, b) => a - b);
 
-    // CCC #626/#642: the importing user's conversion turn (one key per human), with the batch wait: one busy answer
-    // would fail the whole import.
-    const conversions = batchConversion(`file-task:${fileTask.id}`, fileTask.creatorId);
     let currentFile: string | null = null; // CCC #643: the page a failure names
     const attempted = new Set<string>(); // CCC #716 I2: pages whose attachments were uploaded (committed outside trx)
     let committed = false; // CCC #716 I2
@@ -483,34 +510,37 @@ export class FileImportTaskService {
               }
             }
 
-            assertImportHtmlWithinBounds(content, this.logger); // CCC #643: before the first cheerio pass
+            assertImportHtmlWithinBounds(content, this.logger); // CCC #643: before the first DOM pass
             attempted.add(page.id); // CCC #716 I2
-            const htmlContent =
-              await this.importAttachmentService.processAttachments({
+            // CCC #1032: the attachment pass and the formatting run in the converter child (the import's
+            // turn); this thread performs the uploads and sends each pass only the map entries the page reaches
+            const { html: htmlContent, linkTargets } =
+              await this.importAttachmentService.rewriteAttachments({
                 html: content,
                 pageRelativePath: page.filePath,
                 extractDir,
                 pageId: page.id,
                 fileTask,
                 attachmentCandidates,
+                conversions,
+                linkTargetMap: filePathToPageMetaMap,
               });
 
-            const { html, backlinks, pageIcon } = await formatImportHtml({
+            const { html, backlinks, pageIcon } = await formatImportPage({
               html: htmlContent,
+              linkTargets,
               currentFilePath: page.filePath,
               filePathToPageMetaMap: filePathToPageMetaMap,
               creatorId: fileTask.creatorId,
               sourcePageId: page.id,
               workspaceId: fileTask.workspaceId,
               spaceSlug: space?.slug,
+              queue: conversions,
             });
 
-            const pmState = getProsemirrorContent(
-              await this.importService.processHTML(html, conversions),
-            );
-
-            const { title, prosemirrorJson } =
-              this.importService.extractTitleAndRemoveHeading(pmState);
+            // CCC #1032: converted in the child with its title, text and Yjs state (import-format-engine.ts)
+            const { title, prosemirrorJson, textContent, ydoc } =
+              await parseImportPage(html, conversions);
 
             const insertablePage: InsertablePage = {
               id: page.id,
@@ -518,8 +548,8 @@ export class FileImportTaskService {
               title: title || page.name,
               icon: page.icon || pageIcon || null,
               content: prosemirrorJson,
-              textContent: jsonToText(prosemirrorJson),
-              ydoc: await this.importService.createYdoc(prosemirrorJson),
+              textContent,
+              ydoc,
               position: page.position!,
               spaceId: fileTask.spaceId,
               workspaceId: fileTask.workspaceId,
@@ -533,7 +563,7 @@ export class FileImportTaskService {
             // Track valid page IDs, titles, and collect backlinks
             validPageIds.add(insertablePage.id);
             pageTitles.set(insertablePage.id, insertablePage.title);
-            allBacklinks.push(...backlinks);
+            allBacklinks.add(backlinks); // CCC #1032
             totalPagesProcessed++;
 
             // Log progress periodically
@@ -544,25 +574,17 @@ export class FileImportTaskService {
         }
         currentFile = null;
 
-        const filteredBacklinks = allBacklinks.filter(
-          ({ sourcePageId, targetPageId }) =>
-            validPageIds.has(sourcePageId) && validPageIds.has(targetPageId),
-        );
-
         // Insert backlinks in batches
-        if (filteredBacklinks.length > 0) {
-          const BACKLINK_BATCH_SIZE = 100;
-          for (
-            let i = 0;
-            i < filteredBacklinks.length;
-            i += BACKLINK_BATCH_SIZE
-          ) {
-            const backlinkChunk = filteredBacklinks.slice(
-              i,
-              Math.min(i + BACKLINK_BATCH_SIZE, filteredBacklinks.length),
-            );
-            await this.backlinkRepo.insertBacklink(backlinkChunk, trx);
-          }
+        // CCC #1032: the pairs between imported pages, in first-seen order, 100 at a time
+        let insertedBacklinks = 0;
+        const BACKLINK_BATCH_SIZE = 100;
+        for (const backlinkChunk of allBacklinks.batches(
+          fileTask.workspaceId,
+          validPageIds,
+          BACKLINK_BATCH_SIZE,
+        )) {
+          await this.backlinkRepo.insertBacklink(backlinkChunk, trx);
+          insertedBacklinks += backlinkChunk.length;
         }
 
         if (validPageIds.size > 0) {
@@ -573,7 +595,7 @@ export class FileImportTaskService {
         }
 
         this.logger.log(
-          `Successfully imported ${totalPagesProcessed} pages with ${filteredBacklinks.length} backlinks`,
+          `Successfully imported ${totalPagesProcessed} pages with ${insertedBacklinks} backlinks`,
         );
         txBodyFinished = true; // CCC #716 I2: COMMIT is next
       });

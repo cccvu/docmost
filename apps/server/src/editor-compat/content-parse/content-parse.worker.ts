@@ -1,29 +1,45 @@
 /**
- * #626 — the worker thread that converts untrusted HTML/Markdown.
+ * #626 — the conversions of untrusted HTML/Markdown, run in the converter CHILD PROCESS (wiki-v2 issue 1032).
  *
  * Fork-owned. Runs the SAME conversions the engine always ran (`markdownToHtml`, `htmlToJson`), but off the main
- * thread, so the parent (`content-parse.service.ts`) can bound them: a deadline enforced with `terminate()` (which
- * stops even a synchronous parse), a heap cap (`resourceLimits`), and the node and character caps below. Loaded once and reused:
- * loading the parsers takes ~0.5–1.4 s, too much to pay on every write.
+ * thread, so the parent (`content-parse.service.ts`) can bound them: a deadline enforced with SIGKILL (which stops even
+ * a synchronous parse), a kernel data cap (`ulimit -d`) and a V8 heap cap on the child's own command line, and the node
+ * and character caps below. Loaded once per child and reused: loading the parsers takes ~0.5–1.4 s, too much to pay on
+ * every write. This module holds the conversions only; `content-parse.child.ts` is the process entry and
+ * `content-parse.ops.ts` the op table that dispatches to them.
  *
  * #716: it also SERIALIZES a stored page for the native export (`serialize`: ProseMirror JSON → the export's HTML or
  * Markdown), which built a happy-dom window and, for Markdown, a jsdom one per page on the main thread: ~0.9 s for the
  * legit 990 KB page on a laptop, ~2.5 s for a table-heavy one (WS5 step 0). Everything it needs was already loaded
  * here (editor-ext imports Turndown, which loads jsdom), so no new heap.
  *
- * Protocol: posts `{ ready: true }` once loaded, then answers each `ParseRequest` with one `ParseReply` carrying the
- * same `id`. Never throws across the boundary: every failure is a reply.
+ * Protocol (content-parse.child.ts): the child posts `{ ready: true, canary }` once loaded, then answers each
+ * `ParseRequest` with one `ParseReply` carrying the same `id`. Never throws across the boundary: every failure is a
+ * reply.
  */
-import { parentPort } from 'node:worker_threads';
 import { markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml } from '../../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from '../html-to-markdown';
+import type { ChildOpName } from './converter-protocol';
+import { importPageFromJson, type ImportPageOptions } from '../import/import-page';
 
 export type ParseFormat = 'html' | 'markdown';
 
 export type ParseRequest =
-  /** HTML or Markdown → ProseMirror JSON, as a page write stores it. */
-  | { id: number; op: 'to-json'; format: ParseFormat; content: string; maxNodes: number; maxChars: number }
+  /**
+   * HTML or Markdown → ProseMirror JSON, as a page write stores it. wiki-v2 issue 1032: with `page` (an import), the
+   * result is the imported page's stored forms instead (import-page.ts `importPageFromJson`: title, content, text, Yjs
+   * state), built here rather than on the engine's main thread.
+   */
+  | {
+      id: number;
+      op: 'to-json';
+      format: ParseFormat;
+      content: string;
+      maxNodes: number;
+      maxChars: number;
+      page?: ImportPageOptions;
+    }
   /** Markdown → HTML only: the importers rewrite the HTML before it is converted to JSON. */
   | { id: number; op: 'markdown-to-html'; content: string; maxChars: number }
   /**
@@ -31,14 +47,49 @@ export type ParseRequest =
    * composed it upstream (the Markdown drops `<colgroup>` first). The output is capped at `maxChars` with an O(1)
    * length check, before and after Turndown.
    */
-  | { id: number; op: 'serialize'; format: ParseFormat; json: unknown; maxChars: number };
+  | { id: number; op: 'serialize'; format: ParseFormat; json: unknown; maxChars: number }
+  /**
+   * wiki-v2 issue 1032: an op a lazily loaded child module serves (`content-parse.ops.ts`: the import pre-pass ops live in
+   * `editor-compat/import/import-prepass`). `payload` is the op's own input; `maxChars` caps its output.
+   */
+  | { id: number; op: ChildOpName; payload: unknown; maxChars: number };
+
+export type { ChildOpName };
+
+/**
+ * Why a conversion was refused on its bounds. wiki-v2 issue 1032: `memory` is an allocation the child's data cap (or V8)
+ * refused inside the conversion (`RangeError: Array buffer allocation failed`), answered like every other bound;
+ * `attachments` is the import pre-pass's per-page attachment reference cap (editor-compat/import/import-bounds.ts),
+ * whose answer names its `limit`, as does `metadata`, the most entries of an export's metadata file an import reads.
+ */
+export type TooComplexDetail = 'nodes' | 'chars' | 'depth' | 'memory' | 'attachments' | 'metadata';
 
 export type ParseReply =
   | { id: number; ok: true; result: unknown; nodes?: number }
   | { id: number; ok: false; reason: 'invalid' }
-  | { id: number; ok: false; reason: 'too_complex'; detail: 'nodes' | 'chars' | 'depth' };
+  /** wiki-v2 issue 1032: the op's module could not be loaded in the child (answered 503, logged). */
+  | { id: number; ok: false; reason: 'unavailable' }
+  | { id: number; ok: false; reason: 'too_complex'; detail: TooComplexDetail; limit?: number };
 
-export type WorkerMessage = { ready: true } | ParseReply;
+/** `Omit` applied to each member of a union (plain `Omit` would merge them). */
+export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** A reply before the dispatcher stamps the request's `id` on it: what an op handler returns. */
+export type OpResult = DistributiveOmit<ParseReply, 'id'>;
+
+/**
+ * wiki-v2 issue 1032: the child's boot check of its kernel data cap (content-parse.child.ts `rlimitCanary`). `checked` is
+ * false where it cannot be checked (not Linux); `ok` is whether the cap is in force at the configured size.
+ */
+export interface RlimitCanary {
+  checked: boolean;
+  ok: boolean;
+  /** For the log line: why it failed, or why it was not checked. */
+  reason?: string;
+}
+
+/** What the child sends: once `ready` (with its canary), then one reply per request. */
+export type ChildMessage = { ready: true; canary?: RlimitCanary } | ParseReply;
 
 /**
  * Upstream's export strip (export.service.ts, before #716): tables' `<colgroup>` has no Markdown form. Since #145
@@ -88,44 +139,44 @@ export function countChars(json: unknown, limit: number): number {
   return count;
 }
 
-async function convert(req: ParseRequest): Promise<ParseReply> {
+/**
+ * A thrown conversion error, as a reply. Deep nesting overflows the parsers' recursion (`depth`); a string past V8's
+ * maximum length expanded beyond any cap before it could be counted (`chars`); wiki-v2 issue 1032: an allocation the child's
+ * data cap refused (`memory`). Anything else is content that does not convert (`invalid`).
+ */
+export function classifyThrown(err: unknown): OpResult {
+  if (err instanceof RangeError) {
+    if (/call stack/i.test(err.message)) return { ok: false, reason: 'too_complex', detail: 'depth' };
+    if (/invalid (string|array) length/i.test(err.message)) return { ok: false, reason: 'too_complex', detail: 'chars' };
+    if (/array buffer allocation failed|out of memory/i.test(err.message)) {
+      return { ok: false, reason: 'too_complex', detail: 'memory' };
+    }
+  }
+  return { ok: false, reason: 'invalid' };
+}
+
+/** One built-in conversion (`to-json`, `markdown-to-html`, `serialize`), as a reply without its id. */
+export async function convertRequest(req: ParseRequest): Promise<OpResult> {
   try {
     if (req.op === 'serialize') {
       const out = serializeForExport(req.json, req.format, req.maxChars);
-      if (out === null) return { id: req.id, ok: false, reason: 'too_complex', detail: 'chars' };
-      return { id: req.id, ok: true, result: out };
+      if (out === null) return { ok: false, reason: 'too_complex', detail: 'chars' };
+      return { ok: true, result: out };
     }
     if (req.op === 'markdown-to-html') {
       const html = await markdownToHtml(req.content);
-      if (html.length > req.maxChars) return { id: req.id, ok: false, reason: 'too_complex', detail: 'chars' };
-      return { id: req.id, ok: true, result: html };
+      if (html.length > req.maxChars) return { ok: false, reason: 'too_complex', detail: 'chars' };
+      return { ok: true, result: html };
     }
+    if (req.op !== 'to-json') return { ok: false, reason: 'invalid' };
     const html = req.format === 'markdown' ? await markdownToHtml(req.content) : req.content;
     const json = htmlToJson(html as string);
     const nodes = countNodes(json, req.maxNodes);
-    if (nodes > req.maxNodes) return { id: req.id, ok: false, reason: 'too_complex', detail: 'nodes' };
-    if (countChars(json, req.maxChars) > req.maxChars) return { id: req.id, ok: false, reason: 'too_complex', detail: 'chars' };
-    return { id: req.id, ok: true, result: json, nodes };
+    if (nodes > req.maxNodes) return { ok: false, reason: 'too_complex', detail: 'nodes' };
+    if (countChars(json, req.maxChars) > req.maxChars) return { ok: false, reason: 'too_complex', detail: 'chars' };
+    if (req.page) return { ok: true, result: importPageFromJson(json, req.page), nodes };
+    return { ok: true, result: json, nodes };
   } catch (err) {
-    // Deep nesting overflows the parsers' recursion: that is the input's complexity, not a malformed document.
-    if (err instanceof RangeError && /call stack/i.test(err.message)) {
-      return { id: req.id, ok: false, reason: 'too_complex', detail: 'depth' };
-    }
-    // A string past V8's maximum length: the input expanded beyond any cap before it could be counted.
-    if (err instanceof RangeError && /invalid (string|array) length/i.test(err.message)) {
-      return { id: req.id, ok: false, reason: 'too_complex', detail: 'chars' };
-    }
-    return { id: req.id, ok: false, reason: 'invalid' };
+    return classifyThrown(err);
   }
-}
-
-if (parentPort) {
-  const port = parentPort;
-  port.on('message', async (req: ParseRequest) => {
-    const reply = await convert(req);
-    // Let the parse window's asynchronous close() finish before the next job starts.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    port.postMessage(reply);
-  });
-  port.postMessage({ ready: true } satisfies WorkerMessage);
 }

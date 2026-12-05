@@ -9,7 +9,7 @@ import {
   CONTENT_PARSE_LIMITS,
   ContentParsePool,
   ContentTooComplexException,
-  spawnContentParseWorker,
+  spawnContentParseChild,
 } from './content-parse.service';
 import { serializeForExport } from './content-parse.worker';
 
@@ -26,12 +26,13 @@ jest.setTimeout(180_000);
 const SPEC_LIMITS = {
   ...CONTENT_PARSE_LIMITS,
   startupMs: STARTUP_MS,
+  spareChildren: 0, // wiki-v2 issue 1032: one ts-node-compiled child per pool is enough here
   deadlineMs: 60_000,
   budgetCapacityMs: 1e12,
   budgetRefillMsPerMinute: 1e12,
 };
 
-const pool = new ContentParsePool(SPEC_LIMITS, spawnContentParseWorker);
+const pool = new ContentParsePool(SPEC_LIMITS, spawnContentParseChild);
 afterAll(() => pool.close());
 const queue = { principal: 'user:serialize-spec', budgetKey: 'user:serialize-spec:export' };
 
@@ -112,7 +113,7 @@ describe('serialize in the real worker (#716)', () => {
     expect(starsMd.length).toBeGreaterThan(starsHtml.length);
     expect(serializeForExport(stars, 'html', starsHtml.length)).toBe(starsHtml);
     expect(serializeForExport(stars, 'markdown', starsHtml.length)).toBeNull();
-    const small = new ContentParsePool({ ...SPEC_LIMITS, maxChars: 100 }, spawnContentParseWorker);
+    const small = new ContentParsePool({ ...SPEC_LIMITS, maxChars: 100 }, spawnContentParseChild);
     try {
       await expect(small.serialize(doc, 'html', queue)).rejects.toBeInstanceOf(ContentTooComplexException);
     } finally {
