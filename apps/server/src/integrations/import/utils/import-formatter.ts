@@ -9,6 +9,8 @@ import { normalizeTableColumnWidths } from './table-utils';
 import { loadImportHtml } from '../../../editor-compat/import/bounded-html';
 import { resolveInternalLinkPath } from '../../../editor-compat/import/internal-link-path';
 import { unwrapNodeFromParagraphs } from '../../../editor-compat/import/paragraph-unwrap';
+// CCC #1053: Notion to-do lists with their nesting (UPSTREAM_MODIFICATIONS §329)
+import { convertNotionTodoLists } from '../../../editor-compat/import/notion-todo';
 
 // Check if text contains Unicode characters (for emojis/icons)
 function isUnicodeCharacter(text: string): boolean {
@@ -226,31 +228,8 @@ export function notionFormatter($: CheerioAPI, $root: Cheerio<any>) {
     });
 
   // to-do lists
-  $root.find('ul.to-do-list').each((_, list) => {
-    const $old = $(list);
-    const $new = $('<ul>').attr('data-type', 'taskList');
-    $old.find('li').each((_, li) => {
-      const $li = $(li);
-      const isChecked = $li.find('.checkbox.checkbox-on').length > 0;
-      const text =
-        $li
-          .find('span.to-do-children-unchecked, span.to-do-children-checked')
-          .first()
-          .text()
-          .trim() || '';
-      const $taskItem = $('<li>')
-        .attr('data-type', 'taskItem')
-        .attr('data-checked', String(isChecked));
-      const $label = $('<label>');
-      const $input = $('<input>').attr('type', 'checkbox');
-      if (isChecked) $input.attr('checked', '');
-      $label.append($input, $('<span>'));
-      const $container = $('<div>').append($('<p>').text(text));
-      $taskItem.append($label, $container);
-      $new.append($taskItem);
-    });
-    $old.replaceWith($new);
-  });
+  // CCC #1053: nested items, own checked state, inline marks and nested blocks kept (editor-compat/import/notion-todo.ts)
+  convertNotionTodoLists($, $root);
 
   // toggle blocks
   $root
