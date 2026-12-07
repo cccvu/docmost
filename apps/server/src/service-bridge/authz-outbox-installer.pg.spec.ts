@@ -287,6 +287,7 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
     expect(res.events.slice(0, 2)).toEqual([
       {
         seq: 1,
+        position: '3.1', // wiki-v2 #1051: the backfilled sentinel xid, then the row id
         type: 'SpaceMemberChanged',
         spaceId: uuid(1),
         userId: uuid(2),
@@ -296,6 +297,7 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
       },
       {
         seq: 2,
+        position: '3.2',
         type: 'SpaceMemberChanged',
         spaceId: uuid(1),
         userId: uuid(2),
@@ -383,8 +385,13 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
       const deadline = Date.now() + 15_000;
       for (;;) {
         const res = await feed.getChanges(cursor, 0, 100);
+        // wiki-v2 #1051: every live event carries its own position (pinned in authz-change-feed.service.spec.ts and
+        // service-bridge.contract.spec.ts); the shape assertions below compare the typed change without it.
+        for (const { position, ...ev } of res.events) {
+          expect(position).toMatch(/^\d+\.\d+$/);
+          out.push(ev as AuthzChangeEvent);
+        }
         cursor = res.nextCursor;
-        out.push(...res.events);
         if (out.length >= expected || Date.now() > deadline) return out;
         await sleep(25);
       }

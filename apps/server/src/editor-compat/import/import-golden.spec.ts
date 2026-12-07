@@ -87,6 +87,8 @@ jest.mock('p-limit', () => ({
 const mockConverterInputs: string[] = [];
 let mockOnConvert: ((html: string, json: unknown) => void) | null = null;
 const mockImportOps: Array<{ op: string; queue: unknown }> = [];
+// wiki-v2 #1051: each converted page's Yjs state, in conversion order (the rows must carry exactly these bytes)
+const mockConvertedYdocs: Buffer[] = [];
 jest.mock('../content-parse/content-parse.service', () => {
   const actual = jest.requireActual('../content-parse/content-parse.service');
   const { markdownToHtml } = jest.requireActual('@docmost/editor-ext');
@@ -110,7 +112,9 @@ jest.mock('../content-parse/content-parse.service', () => {
       const json = htmlToJson(html);
       mockOnConvert?.(html, json);
       const { importPageFromJson } = jest.requireActual('./import-page');
-      return structuredClone(importPageFromJson(json, page));
+      const reply = structuredClone(importPageFromJson(json, page));
+      mockConvertedYdocs.push(Buffer.from(reply.ydoc));
+      return reply;
     },
     // wiki-v2 issue 1032: the import pre-pass ops, as the converter child dispatches them (the op table's own
     // handlers, `IMPORT_PREPASS_OPS`), in process, with the payload and the result structured-cloned as IPC does.
@@ -343,7 +347,8 @@ function makeDoubles() {
       };
       return q;
     },
-    transaction: () => ({ execute: (cb: (trx: any) => Promise<any>) => cb({ insertInto: insert }) }),
+    // wiki-v2 #1051: the transaction reads the importer back (the in-transaction re-check) through the same double
+    transaction: () => ({ execute: (cb: (trx: any) => Promise<any>) => cb({ insertInto: insert, selectFrom: db.selectFrom }) }),
   };
   const attachmentQueue = { add: async (...args: any[]) => void queued.push(args[1]) };
   const attachmentService = new ImportAttachmentService(storage as any, db as any, attachmentQueue as any);
@@ -603,13 +608,25 @@ async function runZipImport(fixtureDir: string, source: 'generic' | 'notion') {
     { insertBacklink: async (rows: any[]) => void backlinkRows.push(...rows) } as any,
     doubles.db as any,
     attachmentService,
-    {} as any,
+    // wiki-v2 #1051: the importer's space decision (re-checked before and inside the insert transaction): allowed
+    { get: () => ({ createForUser: async () => ({ cannot: () => false }) }) } as any,
     { emit: (name: string, payload: any) => void events.push({ name, payload }) } as any,
     { logBatchWithContext: () => undefined } as any,
     doubles.attachmentQueue as any,
   );
+  mockConvertedYdocs.length = 0;
   try {
     await taskService.processGenericImport({ extractDir, fileTask: { ...FILE_TASK, source } as any });
+    // wiki-v2 #1051: the pages go through the spill (a temporary file) between conversion and insert; every row carries
+    // EXACTLY the Yjs bytes its conversion produced, in the same (level) order. (`hasYdoc` below stays the golden's pin:
+    // the bytes carry a random client id, so they cannot be part of the stored golden.)
+    const rows = doubles.pageRows as any[];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows).toHaveLength(mockConvertedYdocs.length);
+    rows.forEach((r, i) => {
+      expect(Buffer.isBuffer(r.ydoc)).toBe(true);
+      expect(Buffer.compare(r.ydoc, mockConvertedYdocs[i])).toBe(0);
+    });
   } finally {
     collectSpy.mockRestore();
     recorders.restore();

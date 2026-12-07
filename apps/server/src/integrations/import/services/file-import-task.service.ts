@@ -68,6 +68,10 @@ import {
   ImportSlicer,
   sortSliced,
 } from '../../../editor-compat/import/import-slices';
+// CCC #1051: pages are converted into a spill outside any transaction, then inserted in one short transaction; the
+// importer's right is re-checked before it and inside it (editor-compat/import/import-page-spill, import-authz-recheck)
+import { createImportPageSpill, disposeImportPageSpill, ImportPageSpill, insertSpilledImportPages } from '../../../editor-compat/import/import-page-spill';
+import { assertImporterMayStillImport } from '../../../editor-compat/import/import-authz-recheck';
 
 @Injectable()
 export class FileImportTaskService {
@@ -89,6 +93,8 @@ export class FileImportTaskService {
 
   // CCC #1032: the tree build's slices (editor-compat/import/import-slices.ts); replaced in specs
   importSlicer: () => ImportSlicer = () => new ImportSlicer();
+  // CCC #1051: the import's page spill (editor-compat/import/import-page-spill.ts); replaced in specs
+  importPageSpill = (): Promise<ImportPageSpill> => createImportPageSpill(this.logger);
 
   async processZIpImport(fileTaskId: string): Promise<void> {
     const fileTask = await this.db
@@ -479,9 +485,11 @@ export class FileImportTaskService {
     const attempted = new Set<string>(); // CCC #716 I2: pages whose attachments were uploaded (committed outside trx)
     let committed = false; // CCC #716 I2
     let txBodyFinished = false; // CCC #716 I2: set as the callback's last statement; a failure after it may have committed
+    let spill: ImportPageSpill | undefined; // CCC #1051
 
     try {
-      await executeTx(this.db, async (trx) => {
+      spill = await this.importPageSpill(); // CCC #1051: phase 1 converts every page into the spill, in no transaction
+      { // CCC #1051: no transaction is open in this block
         // Process pages level by level sequentially within the transaction
         for (const level of sortedLevels) {
           const levelPages = pagesByLevel.get(level)!;
@@ -558,7 +566,7 @@ export class FileImportTaskService {
               parentPageId: page.parentPageId,
             };
 
-            await trx.insertInto('pages').values(insertablePage).execute();
+            await spill.append(filePath, insertablePage); // CCC #1051: inserted in phase 2
 
             // Track valid page IDs, titles, and collect backlinks
             validPageIds.add(insertablePage.id);
@@ -572,6 +580,16 @@ export class FileImportTaskService {
             }
           }
         }
+        currentFile = null; // CCC #1051
+      }
+      await assertImporterMayStillImport(this.moduleRef, this.db, fileTask); // CCC #1051: re-checked before the inserts
+      await executeTx(this.db, async (trx) => {
+        // CCC #1051: phase 2, the import's only transaction: the spilled rows (root positions rebuilt here) and backlinks
+        await insertSpilledImportPages(trx, spill!, {
+          rootPages: siblingsMap.get(null) ?? [],
+          firstRootPosition: () => this.pageService.nextPagePosition(fileTask.spaceId, undefined, trx),
+          onFile: (file) => (currentFile = file),
+        });
         currentFile = null;
 
         // Insert backlinks in batches
@@ -587,19 +605,20 @@ export class FileImportTaskService {
           insertedBacklinks += backlinkChunk.length;
         }
 
-        if (validPageIds.size > 0) {
-          this.eventEmitter.emit(EventName.PAGE_CREATED, {
-            pageIds: Array.from(validPageIds),
-            workspaceId: fileTask.workspaceId,
-          });
-        }
-
+        await assertImporterMayStillImport(this.moduleRef, trx, fileTask); // CCC #1051: re-checked right before COMMIT
         this.logger.log(
           `Successfully imported ${totalPagesProcessed} pages with ${insertedBacklinks} backlinks`,
         );
         txBodyFinished = true; // CCC #716 I2: COMMIT is next
       });
       committed = true; // CCC #716 I2
+
+      if (validPageIds.size > 0) { // CCC #1051: only once committed (was emitted before COMMIT)
+        this.eventEmitter.emit(EventName.PAGE_CREATED, {
+          pageIds: Array.from(validPageIds),
+          workspaceId: fileTask.workspaceId,
+        });
+      }
 
       if (validPageIds.size > 0) {
         const auditPayloads = Array.from(validPageIds).map((pageId) => ({
@@ -628,6 +647,8 @@ export class FileImportTaskService {
         await queueRolledBackImportAttachmentDeletion(this.attachmentQueue, [...attempted], { bodyFinished: txBodyFinished }, this.logger);
       }
       throw importTaskError(error, { file: currentFile, logger: this.logger }); // CCC #643
+    } finally {
+      await disposeImportPageSpill(spill, this.logger); // CCC #1051: never throws
     }
   }
 

@@ -7,8 +7,11 @@
  * a rolled-back page's files only costs storage (what upstream always did).
  *
  * The caller says how far the transaction got (`bodyFinished`):
- * - `false`: the transaction callback threw, so Kysely rolled it back and COMMIT was never sent. No attempted page
- *   can exist (their ids are fresh v7s minted by this import), so every attempted page's attachments are queued.
+ * - `false`: no transaction began, or its callback threw, so Kysely rolled it back and COMMIT was never sent. Since
+ *   wiki-v2 #1051 the import converts every page (and uploads its attachments) BEFORE its transaction, into a spill
+ *   (`import-page-spill.ts`), and only its insert phase is a transaction, so a failure while converting, at the
+ *   re-check between the phases, or anywhere in the insert phase is this case. No attempted page can exist (their ids
+ *   are fresh v7s minted by this import), so every attempted page's attachments are queued.
  * - `true`: the callback finished, so the failure came from COMMIT or after it was sent. The server may have
  *   committed (a reset or timeout after COMMIT), so the outcome is unknown: nothing is queued, and one
  *   `IMPORT_ROLLBACK_CLEANUP outcome=unknown cleanup=skipped` line is logged. A "do the pages exist?" read cannot

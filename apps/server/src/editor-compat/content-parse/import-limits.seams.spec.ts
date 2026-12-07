@@ -9,7 +9,7 @@
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
-import { PayloadTooLargeException } from '@nestjs/common';
+import { NotFoundException, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -218,21 +218,38 @@ describe('#643 zip import (seam #176)', () => {
   const write = (rel: string, content: string | Buffer) => writeFileSync(join(extractDir, rel), content);
 
   const setup = () => {
-    const inserted: Array<{ id: string; parentPageId: string | null; title: string }> = [];
+    const inserted: Array<{ id: string; parentPageId: string | null; title: string; position: string; ydoc: Buffer }> = [];
+    // wiki-v2 #1051: `failInsertAt` fails the insert of that row (0-based); the transaction's own reads are recorded
+    let failInsertAt = -1;
+    let insertCalls = 0;
+    const userRead = (row: unknown) => {
+      const q: any = { select: () => q, where: () => q, executeTakeFirst: async () => row };
+      return q;
+    };
+    let importer: Record<string, unknown> | undefined = { id: 'user-1', deactivatedAt: null, deletedAt: null };
+    const trxReads: string[] = [];
     const trx = {
       insertInto: () => ({
-        values: (v: { id: string; parentPageId: string | null; title: string }) => {
-          inserted.push(v);
-          return { execute: async () => undefined };
+        values: (v: { id: string; parentPageId: string | null; title: string; position: string; ydoc: Buffer }) => {
+          const at = insertCalls++;
+          return {
+            execute: async () => {
+              if (at === failInsertAt) throw new Error('insert refused (stands in for a constraint or connection failure)');
+              inserted.push(v);
+            },
+          };
         },
       }),
+      selectFrom: (table: string) => (trxReads.push(table), userRead(table === 'users' ? importer : undefined)),
     };
     // #716 I2: `commitError` stands for a failure raised BY the COMMIT (a reset or timeout after it was sent): the
     // callback ran to its end, then the transaction rejected. The server may have committed.
     let commitError: Error | null = null;
     const failCommit = (e: Error) => (commitError = e);
+    let txOpen = false; // wiki-v2 #1051: whether the import's transaction callback is running
     const db = {
-      selectFrom: jest.fn(() => {
+      selectFrom: jest.fn((table: string) => {
+        if (table === 'users') return userRead(importer);
         // `execute` would answer "these pages do not exist" — the rollback must never rely on such a read.
         const q: any = {
           select: () => q,
@@ -244,12 +261,31 @@ describe('#643 zip import (seam #176)', () => {
       }),
       transaction: jest.fn(() => ({
         execute: async (fn: (t: unknown) => unknown) => {
-          const out = await fn(trx);
-          if (commitError) throw commitError;
-          return out;
+          txOpen = true;
+          try {
+            const out = await fn(trx);
+            if (commitError) throw commitError;
+            return out;
+          } finally {
+            txOpen = false;
+          }
         },
       })),
     };
+    // wiki-v2 #1051: the importer's space decision (SpaceAbilityFactory.createForUser), per call: true = may edit pages,
+    // false = may not, 'none' = no role (the factory's 404), an Error = the decision failed (thrown as is)
+    const decisions: Array<boolean | 'none' | Error> = [];
+    const decided: Array<{ userId: string; spaceId: string; txOpen: boolean }> = [];
+    const spaceAbility = {
+      createForUser: jest.fn(async (user: { id: string }, spaceId: string) => {
+        decided.push({ userId: user.id, spaceId, txOpen });
+        const d = decisions.length ? decisions.shift()! : true;
+        if (d instanceof Error) throw d;
+        if (d === 'none') throw new NotFoundException('Space permissions not found');
+        return { cannot: () => !d };
+      }),
+    };
+    const moduleRef = { get: jest.fn(() => spaceAbility) };
     // wiki-v2 issue 1032: the loop calls `rewriteAttachments` (the html, and the paths it links to)
     const importAttachmentService = {
       rewriteAttachments: jest.fn(async ({ html }: { html: string }) => ({ html, linkTargets: [] as string[] })),
@@ -265,15 +301,22 @@ describe('#643 zip import (seam #176)', () => {
     const logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn(), warn: jest.fn() };
     const attachmentQueue = { add: jest.fn(async () => undefined) }; // #716 I2
     const backlinkRepo = { insertBacklink: jest.fn(async () => undefined) };
+    let emittedWithTxOpen = false;
+    const emitter = { emit: jest.fn((..._a: unknown[]) => void (emittedWithTxOpen ||= txOpen)) };
+    // wiki-v2 #1051: the conversion phase reads the first root position outside the transaction (as before), the insert
+    // phase reads it again inside it (the root chain is rebuilt there)
+    const pageService = {
+      nextPagePosition: jest.fn(async (_space: string, _parent?: string, inTrx?: unknown) => (inTrx === trx ? 'a5' : 'a0')),
+    };
     const service = new FileImportTaskService(
       {} as any, // storageService
       importService as any,
-      { nextPagePosition: async () => 'a0' } as any,
+      pageService as any,
       backlinkRepo as any,
       db as any,
       importAttachmentService as any,
-      {} as any, // moduleRef
-      { emit: jest.fn() } as any,
+      moduleRef as any,
+      emitter as any,
       { logBatchWithContext: jest.fn() } as any,
       attachmentQueue as any,
     );
@@ -281,7 +324,13 @@ describe('#643 zip import (seam #176)', () => {
     const fileTask = { id: 'task-1', source: 'generic', spaceId: 'space-1', workspaceId: 'ws-1', creatorId: 'user-1' };
     const run = () => service.processGenericImport({ extractDir, fileTask: fileTask as any });
     const setAudit = (audit: unknown) => ((service as any).auditService = audit);
-    return { db, importAttachmentService, importService, logger, run, attachmentQueue, inserted, setAudit, failCommit, backlinkRepo };
+    return {
+      db, importAttachmentService, importService, logger, run, attachmentQueue, inserted, setAudit, failCommit, backlinkRepo,
+      service, spaceAbility, decisions, decided, emitter, pageService, trxReads,
+      failInsert: (at: number) => (failInsertAt = at),
+      setImporter: (row: Record<string, unknown> | undefined) => (importer = row),
+      emittedWithTxOpen: () => emittedWithTxOpen,
+    };
   };
 
   it('refuses an oversize page file by its path in the archive, before the transaction and any upload', async () => {
@@ -384,7 +433,7 @@ describe('#643 zip import (seam #176)', () => {
     expect(t.db.transaction).not.toHaveBeenCalled();
   });
 
-  it('wiki-v2 issue 1032: past the backlink cap the import fails inside the transaction (nothing commits), worded', async () => {
+  it('wiki-v2 issue 1032: past the backlink cap the import fails before its transaction (nothing commits), worded', async () => {
     write('docs/a.html', '<p>a</p>');
     write('docs/b.html', '<p>b</p>');
     write('docs/c.html', '<p>c</p>');
@@ -413,8 +462,10 @@ describe('#643 zip import (seam #176)', () => {
         'Import failed: this export has more than 2 links between pages; split it into smaller exports and import them one at a time',
       );
       expect(t.backlinkRepo.insertBacklink).not.toHaveBeenCalled();
-      expect(t.inserted).toHaveLength(3); // inside the transaction, which never committed
-      expect(t.attachmentQueue.add).toHaveBeenCalledTimes(3); // the rolled-back import's uploads are cleaned up
+      // wiki-v2 #1051: the cap is reached while converting (phase 1), so no transaction began and no row was written
+      expect(t.inserted).toHaveLength(0);
+      expect(t.db.transaction).not.toHaveBeenCalled();
+      expect(t.attachmentQueue.add).toHaveBeenCalledTimes(3); // the failed import's uploads are cleaned up
       // anti-vacuity: at the cap the same import commits and inserts its pairs
       mockBacklinkLimit = 3;
       const ok = setup();
@@ -545,6 +596,204 @@ describe('#643 zip import (seam #176)', () => {
     const err = await run().catch((e) => e);
     expect(err).toBeInstanceOf(ImportTaskFailure);
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('PAGE_ATTACHMENT_CLEANUP_ENQUEUE_FAILED'));
+  });
+  // ── wiki-v2 #1051: the conversion phase holds no transaction; the inserts are one short transaction ──────────────────
+
+  it('wiki-v2 #1051: every page is converted before the transaction opens, then inserted in level order inside it', async () => {
+    mkdirSync(join(extractDir, 'docs', 'x'), { recursive: true });
+    write('docs/x/y.html', '<p>y</p>');
+    write('docs/x.html', '<p>x</p>');
+    write('docs/top.html', '<p>t</p>');
+    const t = setup();
+    const convertedWithTx: boolean[] = [];
+    parse.mockImplementation(async () => (convertedWithTx.push(t.db.transaction.mock.calls.length > 0), DOC));
+    await t.run();
+    expect(convertedWithTx).toEqual([false, false, false]); // no page was converted after the transaction began
+    expect(t.db.transaction).toHaveBeenCalledTimes(1);
+    expect(t.inserted).toHaveLength(3);
+    const at = new Map(t.inserted.map((p, i) => [p.id, i]));
+    for (const p of t.inserted.filter((r) => r.parentPageId)) expect(at.get(p.parentPageId!)).toBeLessThan(at.get(p.id)!);
+    // the ydoc survives the spill byte for byte (a Buffer, as the converter's reply hands it over)
+    for (const p of t.inserted) expect(Buffer.isBuffer(p.ydoc) && p.ydoc.length > 0).toBe(true);
+  });
+
+  it('wiki-v2 #1051: the root pages take a chain rebuilt inside the transaction; child positions are the spilled ones', async () => {
+    mkdirSync(join(extractDir, 'docs', 'a'), { recursive: true });
+    write('docs/a.html', '<p>a</p>');
+    write('docs/a/child.html', '<p>child</p>');
+    write('docs/b.html', '<p>b</p>');
+    write('docs/c.html', '<p>c</p>');
+    // the single `docs/` folder is skipped (no file at the archive root): a, b and c are root pages, child is a's
+    const t = setup();
+    const spilled = new Map<string, string>();
+    const real = t.service.importPageSpill;
+    t.service.importPageSpill = async () => {
+      const spill = await real();
+      return {
+        append: (f: string, p: any) => (spilled.set(p.id, p.position), spill.append(f, p)),
+        get written() {
+          return spill.written;
+        },
+        read: () => spill.read(),
+        dispose: () => spill.dispose(),
+      };
+    };
+    await t.run();
+    const roots = t.inserted.filter((p) => !p.parentPageId);
+    expect(roots).toHaveLength(3);
+    const children = t.inserted.filter((p) => p.parentPageId);
+    expect(children).toHaveLength(1);
+    expect(children[0].position).toBe(spilled.get(children[0].id)); // a child keeps its spilled position
+    for (const r of roots) expect(r.position).not.toBe(spilled.get(r.id)); // a root's was rebuilt
+    // the first root takes the position read IN the transaction ('a5'), never the one read while converting ('a0')
+    expect(t.pageService.nextPagePosition).toHaveBeenCalledWith('space-1', undefined, expect.anything());
+    const sortedRoots = [...roots].sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+    expect(sortedRoots[0].position).toBe('a5');
+    for (const r of roots) expect(r.position >= 'a5').toBe(true);
+  });
+
+  it('wiki-v2 #1051: an insert-phase failure rolls back and queues the attachment deletion of EVERY page (all N)', async () => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    write('docs/c.html', '<p>c</p>');
+    const t = setup();
+    t.failInsert(1); // the second row's insert
+    const err = await t.run().catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err.message).toMatch(/^Import failed: docs\/[abc]\.html: /); // names the page whose insert failed
+    expect(err.message).not.toContain(extractDir);
+    const attempted = t.importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as unknown as { pageId: string }).pageId);
+    expect(attempted).toHaveLength(3); // every page was converted (phase 1) before the inserts began
+    expect(t.attachmentQueue.add.mock.calls.map((c: unknown[]) => (c[1] as { pageId: string }).pageId).sort()).toEqual([...attempted].sort());
+    expect(t.emitter.emit).not.toHaveBeenCalled(); // nothing committed: no PAGE_CREATED
+  });
+
+  it('wiki-v2 #1051: PAGE_CREATED is emitted only after COMMIT, never inside the transaction or on an unknown outcome', async () => {
+    write('docs/a.html', '<p>a</p>');
+    const ok = setup();
+    await ok.run();
+    expect(ok.emitter.emit).toHaveBeenCalledTimes(1);
+    expect(ok.emittedWithTxOpen()).toBe(false);
+
+    const unknown = setup();
+    unknown.failCommit(new Error('Connection terminated unexpectedly'));
+    await expect(unknown.run()).rejects.toBeInstanceOf(ImportTaskFailure);
+    expect(unknown.emitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 #1051: a spill cleanup that throws after COMMIT never fails the committed import (logged)', async () => {
+    write('docs/a.html', '<p>a</p>');
+    const t = setup();
+    const real = t.service.importPageSpill;
+    t.service.importPageSpill = async () => {
+      const spill = await real();
+      return {
+        append: (f: string, p: never) => spill.append(f, p),
+        get written() {
+          return spill.written;
+        },
+        read: () => spill.read(),
+        dispose: async () => {
+          await spill.dispose();
+          throw new Error('EBUSY: the spill could not be removed');
+        },
+      };
+    };
+    await expect(t.run()).resolves.toBeUndefined();
+    expect(t.inserted).toHaveLength(1);
+    expect(t.attachmentQueue.add).not.toHaveBeenCalled();
+    expect(t.logger.warn).toHaveBeenCalledWith(expect.stringContaining('IMPORT_SPILL_CLEANUP_FAILED step=dispose'));
+  });
+
+  it('wiki-v2 #1051: a spill that reads back short fails the import before COMMIT (no partial import), all N queued', async () => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    write('docs/c.html', '<p>c</p>');
+    const t = setup();
+    const real = t.service.importPageSpill;
+    t.service.importPageSpill = async () => {
+      const spill = await real();
+      return {
+        append: (f: string, p: never) => spill.append(f, p),
+        get written() {
+          return spill.written;
+        },
+        read: async function* () {
+          let n = 0;
+          for await (const row of spill.read()) if (n++ < 2) yield row; // the third row never arrives
+        },
+        dispose: () => spill.dispose(),
+      };
+    };
+    const err = await t.run().catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(t.logger.error).toHaveBeenCalledWith(expect.stringContaining('IMPORT_TASK_FAILED'), expect.objectContaining({ name: 'ImportSpillCorruptError' }));
+    expect(t.attachmentQueue.add).toHaveBeenCalledTimes(3); // the callback threw: a certain rollback
+    expect(t.emitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 #1051: the importer is re-checked before the transaction and inside it, right before COMMIT', async () => {
+    write('docs/a.html', '<p>a</p>');
+    const t = setup();
+    await t.run();
+    expect(t.decided).toEqual([
+      { userId: 'user-1', spaceId: 'space-1', txOpen: false }, // before the inserts
+      { userId: 'user-1', spaceId: 'space-1', txOpen: true }, // inside the transaction
+    ]);
+    expect(t.trxReads).toContain('users'); // the in-transaction check reads the importer through the transaction
+  });
+
+  it('wiki-v2 #1051: an importer who lost the space (or Edit on pages) is refused before the inserts: no transaction', async () => {
+    for (const d of ['none', false] as const) {
+      write('docs/a.html', '<p>a</p>');
+      const t = setup();
+      t.decisions.push(d);
+      const err = await t.run().catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toBe('Import failed: the importing user can no longer create pages in this space; nothing was imported');
+      expect(t.db.transaction).not.toHaveBeenCalled();
+      expect(t.inserted).toHaveLength(0);
+      expect(t.attachmentQueue.add).toHaveBeenCalledTimes(1); // the converted page's uploads are cleaned up
+    }
+  });
+
+  it('wiki-v2 #1051: a deactivated or deleted importer is refused before the inserts', async () => {
+    for (const row of [{ id: 'user-1', deactivatedAt: new Date(), deletedAt: null }, { id: 'user-1', deactivatedAt: null, deletedAt: new Date() }, undefined]) {
+      write('docs/a.html', '<p>a</p>');
+      const t = setup();
+      t.setImporter(row);
+      const err = await t.run().catch((e) => e);
+      expect(err?.message).toBe('Import failed: the importing user can no longer create pages in this space; nothing was imported');
+      expect(t.db.transaction).not.toHaveBeenCalled();
+    }
+  });
+
+  it('wiki-v2 #1051: a revocation between the first check and COMMIT is refused by the in-transaction check (rolled back)', async () => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    const t = setup();
+    t.decisions.push(true, 'none'); // allowed before the inserts, revoked by the time of the second check
+    const err = await t.run().catch((e) => e);
+    expect(err?.message).toBe('Import failed: the importing user can no longer create pages in this space; nothing was imported');
+    expect(t.db.transaction).toHaveBeenCalledTimes(1);
+    expect(t.inserted).toHaveLength(2); // written inside the transaction, which threw before COMMIT
+    expect(t.attachmentQueue.add).toHaveBeenCalledTimes(2); // a certain rollback: every page's uploads queued
+    expect(t.emitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 #1051: a decision the PDP cannot answer (503) fails the import closed with a retry message', async () => {
+    for (const at of [0, 1]) {
+      write('docs/a.html', '<p>a</p>');
+      const t = setup();
+      if (at === 1) t.decisions.push(true);
+      t.decisions.push(new ServiceUnavailableException('authorization is temporarily unavailable; retry shortly'));
+      const err = await t.run().catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toBe('Import failed: authorization is temporarily unavailable; retry shortly');
+      expect(t.db.transaction).toHaveBeenCalledTimes(at); // the second check runs inside the transaction
+      expect(t.attachmentQueue.add).toHaveBeenCalledTimes(1);
+      expect(t.emitter.emit).not.toHaveBeenCalled();
+    }
   });
 });
 

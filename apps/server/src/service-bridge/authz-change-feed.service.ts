@@ -97,8 +97,15 @@ function parsePayload(v: unknown): Record<string, unknown> {
   return {};
 }
 
+/** A live-feed event: the typed change plus its own feed `position` (wiki-v2 #1051). `position` is the row's opaque
+ *  `(xact_id, id)` cursor, in exactly `nextCursor`'s format, so a consumer that finished this event can checkpoint at
+ *  it; within one reply positions strictly increase (the read is ordered by `(xact_id, id)`). Snapshot events carry
+ *  no position (they are the reconciler's desired set, not outbox rows). */
+export type AuthzFeedEvent = AuthzChangeEvent & { position: string };
+
 export interface ChangesResult {
-  events: AuthzChangeEvent[];
+  /** 1.20.0 (wiki-v2 #1051): each event carries its own `position`. */
+  events: AuthzFeedEvent[];
   /** The opaque cursor to pass as `after` next time (advances past SKIPPED/null-mapping rows too, so a
    *  skipped row never re-delivers). Unchanged from `after` when no safe row existed after it. */
   nextCursor: string;
@@ -271,11 +278,12 @@ export class AuthzChangeFeedService implements OnModuleInit, OnModuleDestroy {
       raw = await this.awaitRows(cursor, cappedLimit, cappedWait, seq0);
     }
 
-    const events: AuthzChangeEvent[] = [];
+    const events: AuthzFeedEvent[] = [];
     const dropped: string[] = [];
     for (const r of raw) {
       const ev = mapOutboxRow(r.row);
-      if (ev) events.push(ev);
+      // wiki-v2 #1051: the event's own position, the same opaque cursor `nextCursor` is made of
+      if (ev) events.push({ ...ev, position: formatCursor(r.xactId, r.id) });
       else if (!isExpectedSkip(r.row)) dropped.push(`${r.row.tableName}:id=${r.row.id}:op=${r.row.op}`);
     }
     if (dropped.length > 0) {
