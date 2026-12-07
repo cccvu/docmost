@@ -127,7 +127,8 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
   const EXTRACT = '/tmp/ccc-import-slices';
   const hex32 = (i: number) => i.toString(16).padStart(32, '0');
 
-  /** Runs the tree build to the transaction; returns the slicer it used and the longest wait for a turn (ms). */
+  /** Runs the tree build to its first spill write (wiki-v2 #1051: where the conversion phase begins, the point the
+   *  transaction used to open); returns the slicer it used and the longest wait for a turn (ms). */
   async function treeBuild(source: string): Promise<{ slicer: ImportSlicer; maxGapMs: number }> {
     const selectFrom = () => {
       const chain: Record<string, unknown> = {};
@@ -137,11 +138,11 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     };
     const db = {
       selectFrom,
-      transaction: () => ({
+      transaction: jest.fn(() => ({
         execute: async () => {
           throw new Stop();
         },
-      }),
+      })),
     };
     const task = new FileImportTaskService(
       {} as never,
@@ -157,6 +158,11 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     );
     let slicer!: ImportSlicer;
     task.importSlicer = () => (slicer = new ImportSlicer());
+    let spillOpened = false;
+    task.importPageSpill = async () => {
+      spillOpened = true; // wiki-v2 #1051: the spill is made right before the first page is converted into it
+      throw new Stop();
+    };
     // A concurrent ticker: the longest time the event loop went without a turn.
     let last = performance.now();
     let maxGapMs = 0;
@@ -170,7 +176,9 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     setImmediate(tick);
     await expect(
       task.processGenericImport({ extractDir: EXTRACT, fileTask: { id: 't', spaceId: 's', workspaceId: 'w', creatorId: 'u', source } as never }),
-    ).rejects.toThrow(); // stopped at the transaction (worded as a failed import)
+    ).rejects.toThrow(); // stopped at the spill (worded as a failed import)
+    expect(spillOpened).toBe(true); // the tree build ran to its end, not to some earlier failure
+    expect(db.transaction).not.toHaveBeenCalled();
     await new Promise((resolve) => setImmediate(resolve)); // the ticker's turn after the last slice
     ticking = false;
     return { slicer, maxGapMs };

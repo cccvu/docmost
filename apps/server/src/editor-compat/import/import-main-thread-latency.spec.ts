@@ -138,7 +138,7 @@ function densePage(): string {
 /** A Notion export of `n` pages, each with a same-named folder holding one child page (matching only). */
 function notionFolders(n: number): Case {
   return {
-    name: `zip: Notion export, ${n.toLocaleString('en-US')} folders + ${(2 * n).toLocaleString('en-US')} pages (tree build; stopped at the transaction)`,
+    name: `zip: Notion export, ${n.toLocaleString('en-US')} folders + ${(2 * n).toLocaleString('en-US')} pages (tree build; stopped where the pages' conversion begins)`,
     kind: 'zip',
     expect: ['stopped'],
     full: true,
@@ -361,24 +361,29 @@ function makeDoubles(stopAtTransaction = false) {
   const selectFrom = (table: string) => {
     const chain: any = {};
     for (const m of ['select', 'selectAll', 'where', 'orderBy', 'limit']) chain[m] = () => chain;
-    chain.executeTakeFirst = async () => (table === 'spaces' ? { slug: 'eng' } : undefined);
+    // wiki-v2 #1051: `users` (the importer's re-check) answers an active user
+    chain.executeTakeFirst = async () =>
+      table === 'spaces' ? { slug: 'eng' } : table === 'users' ? { id: 'u', deactivatedAt: null, deletedAt: null } : undefined;
     return chain;
   };
   const db = {
     insertInto: insert,
     selectFrom,
     transaction: () => ({
-      execute: async (cb: (trx: unknown) => Promise<unknown>) => {
-        if (stopAtTransaction) {
-          counts.stopped = true;
-          throw new HarnessStop();
-        }
-        return cb({ insertInto: insert });
-      },
+      // wiki-v2 #1051: the transaction holds only the inserts (and reads the importer back for its re-check)
+      execute: async (cb: (trx: unknown) => Promise<unknown>) => cb({ insertInto: insert, selectFrom }),
     }),
   };
   const attachmentQueue = { add: async () => undefined };
-  return { counts, storage, db, attachmentQueue };
+  // wiki-v2 #1051: a tree-build-only case stops where the pages' conversion begins (the spill is made right before the
+  // first page is converted into it), the point the transaction used to open
+  const stopAtSpill = stopAtTransaction
+    ? async (): Promise<never> => {
+        counts.stopped = true;
+        throw new HarnessStop();
+      }
+    : null;
+  return { counts, storage, db, attachmentQueue, stopAtSpill };
 }
 
 class HarnessStop extends Error {}
@@ -398,7 +403,7 @@ interface Result {
 }
 
 function classify(err: unknown): { outcome: Expect | 'other'; detail: string } {
-  if (err instanceof HarnessStop) return { outcome: 'stopped', detail: 'reached the transaction' };
+  if (err instanceof HarnessStop) return { outcome: 'stopped', detail: 'reached the page spill' };
   if (err instanceof ImportTaskFailure) return { outcome: 'failed_task', detail: err.message };
   if (err instanceof HttpException) {
     const body = err.getResponse() as { code?: string; message?: string };
@@ -466,16 +471,18 @@ async function runZip(c: Case, creatorId: string): Promise<string> {
     { insertBacklink: async (rows: unknown[]) => void (d.counts.backlinks += rows.length) } as any,
     d.db as any,
     attachments,
-    {} as any,
+    // wiki-v2 #1051: the importer's space decision (re-checked before and inside the insert transaction): allowed
+    { get: () => ({ createForUser: async () => ({ cannot: () => false }) }) } as any,
     { emit: () => undefined } as any,
     { logBatchWithContext: () => undefined } as any,
     d.attachmentQueue as any,
   );
+  if (d.stopAtSpill) task.importPageSpill = d.stopAtSpill;
   const fileTask = { id: `task-${creatorId}`, spaceId: 'space-1', workspaceId: 'workspace-1', creatorId, source: spec.source, filePath: 'unused' };
   try {
     await task.processGenericImport({ extractDir: dir, fileTask: fileTask as any });
   } catch (err) {
-    // the import words every error as a failed task; the transaction double records that it stopped there
+    // the import words every error as a failed task; the spill double records that it stopped there (wiki-v2 #1051)
     if (d.counts.stopped) throw new HarnessStop();
     throw err;
   }
