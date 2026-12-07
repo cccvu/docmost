@@ -33,20 +33,25 @@ export function getFileTaskFolderPath(
 
 const COMPRESSION_HEADROOM = 10;
 const MIN_EXTRACTED_BYTES = 256 * 1024 * 1024;
-const MAX_ENTRIES = 250_000;
+// CCC #1035 (UPSTREAM_MODIFICATIONS §336): 250,000 → 50,000, a literal (this file imports no fork code); the fork pins
+// it equal to MAX_IMPORT_METADATA_ENTRIES and words the refusal for the user (import-limits.ts)
+export const MAX_ENTRIES = 50_000;
 
 type SizeBudget = { used: number; max: number };
 
+// CCC #1035 (§336): resolves to the bytes extracted, which bound what the import may upload (import-budget.ts)
 export async function extractZip(
   source: string,
   target: string,
-): Promise<void> {
+): Promise<number> {
   const { size: compressedSize } = await fs.promises.stat(source);
   const max = Math.max(
     compressedSize * COMPRESSION_HEADROOM,
     MIN_EXTRACTED_BYTES,
   );
-  return extractZipInternal(source, target, true, { used: 0, max });
+  const budget = { used: 0, max };
+  await extractZipInternal(source, target, true, budget);
+  return budget.used;
 }
 
 function extractZipInternal(
@@ -93,16 +98,16 @@ function extractZipInternal(
               zipfile.openReadStream(entry, (openErr, rs) => {
                 if (openErr) return reject(openErr);
                 const ws = fs.createWriteStream(nestedPath);
-                rs.on('error', reject);
-                ws.on('error', reject);
+                // CCC #1035 (§336): the inner zip is removed whether or not it is written and extracted
+                const removeInner = () => fs.rmSync(nestedPath, { force: true });
+                const fail = (e: unknown) => (removeInner(), reject(e));
+                rs.on('error', fail);
+                ws.on('error', fail);
                 ws.on('finish', () => {
                   zipfile.close();
                   extractZipInternal(nestedPath, target, false, budget)
-                    .then(() => {
-                      fs.unlinkSync(nestedPath);
-                      resolve();
-                    })
-                    .catch(reject);
+                    .finally(removeInner)
+                    .then(resolve, reject);
                 });
                 rs.pipe(ws);
               });
@@ -120,7 +125,12 @@ function extractZipInternal(
 
         if (zipfile.entryCount > MAX_ENTRIES) {
           zipfile.close();
-          return reject(new Error('Import archive has too many entries'));
+          // CCC #1035 (§336): names the limit (import-limits.ts AUTHORED_ARCHIVE_ERRORS shows it to the user)
+          return reject(
+            new Error(
+              'Import archive has more than 50,000 files and folders; an import is limited to 50,000',
+            ),
+          );
         }
 
         // Normal extraction

@@ -66,8 +66,27 @@ export const IMPORT_METADATA_FILE = 'docmost-metadata.json';
 /** The most bytes of a zip import's metadata file (the engine's pre-flight refuses a larger one). */
 export const MAX_IMPORT_METADATA_BYTES = 16 * 1024 * 1024;
 
-/** The most metadata entries an import reads: the extractor's entry cap (`extractZip`), every one a page file. */
-export const MAX_IMPORT_METADATA_ENTRIES = 250_000;
+/**
+ * The most metadata entries an import reads: the extractor's entry cap (`extractZip`'s `MAX_ENTRIES`, a literal in
+ * upstream file.utils.ts that imports no fork code; import-budget.spec.ts pins the two equal), every one a page file.
+ */
+export const MAX_IMPORT_METADATA_ENTRIES = 50_000;
+
+/**
+ * wiki-v2 issue 1035 — what one zip import may create. Each is checked before the work it bounds, and a refusal fails
+ * the whole import (nothing commits; any attachment already uploaded is queued for deletion), naming the limit:
+ *   - `MAX_IMPORT_PAGES`: pages, folder placeholders included, refused while the page tree is built
+ *     (import-limits.ts `assertImportPageCount`), so an archive of deep, distinct folders never allocates its tree;
+ *   - `MAX_IMPORT_UPLOADS`: attachment uploads (each page uploads its own copy of a file it references);
+ *   - `MAX_IMPORT_UPLOAD_BYTES`: the most bytes those uploads may store, whatever the archive held; below it the cap is
+ *     `IMPORT_UPLOAD_BYTES_RATIO` × what the archive unpacked to, never less than `MIN_IMPORT_UPLOAD_BYTES`
+ *     (import-budget.ts `importUploadByteCap`).
+ */
+export const MAX_IMPORT_PAGES = 10_000;
+export const MAX_IMPORT_UPLOADS = 25_000;
+export const MAX_IMPORT_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+export const MIN_IMPORT_UPLOAD_BYTES = 256 * 1024 * 1024;
+export const IMPORT_UPLOAD_BYTES_RATIO = 4;
 
 /**
  * The answer's message for a bound that names its limit, or undefined for the generic `content_too_complex` text.

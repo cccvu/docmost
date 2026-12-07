@@ -22,11 +22,15 @@ import { batchConversion, untrustedMarkdownToHtml } from '../../../editor-compat
 // CCC #643 (UPSTREAM_MODIFICATIONS, file-import-task.service.ts): per-file caps, and messages that name no server path.
 import {
   assertImportHtmlWithinBounds,
+  assertImportPageCount,
   assertZipArchiveWithinBounds,
   assertZipPageFilesWithinCap,
   IMPORT_LIMITS,
   importTaskError,
+  ImportTaskFailure,
 } from '../../../editor-compat/content-parse/import-limits';
+// CCC #1035: what one import may upload, charged per page before its uploads (editor-compat/import/import-budget.ts)
+import { ImportBudget } from '../../../editor-compat/import/import-budget';
 // CCC #1032 (UPSTREAM_MODIFICATIONS §176): each page's formatting runs in the converter child, the
 // backlinks are a bounded set of id pairs, and the Notion folder matching is indexed.
 import {
@@ -128,12 +132,13 @@ export class FileImportTaskService {
       unsafeCleanup: true,
     });
 
+    let extractedBytes = 0; // CCC #1035: bounds what the import may upload
     try {
       const fileStream = await this.storageService.readStream(
         fileTask.filePath,
       );
       await pipeline(fileStream, createWriteStream(tmpZipPath));
-      await extractZip(tmpZipPath, tmpExtractDir);
+      extractedBytes = await extractZip(tmpZipPath, tmpExtractDir);
     } catch (err) {
       await cleanupTmpFile();
       await cleanupTmpDir();
@@ -149,6 +154,7 @@ export class FileImportTaskService {
         await this.processGenericImport({
           extractDir: tmpExtractDir,
           fileTask,
+          extractedBytes, // CCC #1035
         });
       }
 
@@ -161,7 +167,10 @@ export class FileImportTaskService {
           this.logger.error(
             'Confluence import requested but EE module not bundled in this build',
           );
-          return;
+          // CCC #1035: a worded failure (cleaned up below), never a task left processing with its files behind
+          throw new ImportTaskFailure(
+            'Import failed: Confluence imports are not supported. Export the space as HTML or Markdown and import that instead.',
+          );
         }
         const confluenceImportService = this.moduleRef.get(
           ConfluenceModule.ConfluenceImportService,
@@ -196,8 +205,10 @@ export class FileImportTaskService {
   async processGenericImport(opts: {
     extractDir: string;
     fileTask: FileTask;
+    extractedBytes?: number; // CCC #1035: what the archive unpacked to (extractZip)
   }): Promise<void> {
     const { extractDir, fileTask } = opts;
+    const budget = new ImportBudget({ extractedBytes: opts.extractedBytes }); // CCC #1035: one per import
     const isNotion = fileTask.source === FileImportSource.Notion;
     const slicer = this.importSlicer(); // CCC #1032: every long loop below pauses once a slice's budget is spent
     const allFiles = await collectMarkdownAndHtmlFiles(extractDir, slicer);
@@ -254,6 +265,7 @@ export class FileImportTaskService {
         currentPath = currentPath ? `${currentPath}/${segment}` : segment;
         foldersWithContent.add(currentPath); // All ancestor folders have content
       }
+      assertImportPageCount(foldersWithContent.size - 1); // CCC #1035: each folder but a skipped root is a page
       if (slicer.due(segments.length + 1)) await slicer.pause();
     }
 
@@ -349,6 +361,8 @@ export class FileImportTaskService {
         }
       }
     }
+
+    assertImportPageCount(pagesMap.size); // CCC #1035: placeholders included
 
     // parent/child linking
     for (const [filePath, page] of pagesMap) { // CCC #1032: a loop that can pause
@@ -532,6 +546,7 @@ export class FileImportTaskService {
                 attachmentCandidates,
                 conversions,
                 linkTargetMap: filePathToPageMetaMap,
+                budget, // CCC #1035
               });
 
             const { html, backlinks, pageIcon } = await formatImportPage({

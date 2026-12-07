@@ -13,6 +13,8 @@ import { importFileSizeLimit, IMPORT_PAGE_FILE_BYTES, isImportPageFileName } fro
 import { CONTENT_PARSE_LIMITS, ContentTooComplexException, ConversionBudgetExhaustedException } from './content-parse.service';
 import {
   assertImportHtmlWithinBounds,
+  assertImportPageCount,
+  assertZipArchiveWithinBounds,
   assertImportPageFileSize,
   assertZipPageFilesWithinCap,
   formatImportSize,
@@ -48,6 +50,8 @@ describe('#643 IMPORT_LIMITS', () => {
     expect(formatImportSize(CAP + 1, true)).toBe('4.1 MB');
     expect(formatImportSize(12.3 * 1024 * 1024)).toBe('12.3 MB');
     expect(formatImportSize(512 * 1024)).toBe('512 KB');
+    expect(formatImportSize(2 * 1024 ** 3)).toBe('2 GB'); // wiki-v2 #1035: the per-import upload ceiling
+    expect(formatImportSize(1024 ** 3 + 1, true)).toBe('1.1 GB');
   });
 
   it('page files are .md and .html, by extension or name', () => {
@@ -165,6 +169,36 @@ describe('#643 assertZipPageFilesWithinCap: the zip pre-flight', () => {
   });
 });
 
+describe('wiki-v2 #1035 the page cap: 10,000 pages per import, placeholders included', () => {
+  const REFUSAL =
+    'Import failed: the archive holds more than 10,000 pages (page files and folders); an import is limited to ' +
+    '10,000 pages. Split the export into smaller exports and import them one at a time.';
+
+  it('assertImportPageCount: 10,000 passes, 10,001 refuses naming the limit', () => {
+    expect(() => assertImportPageCount(10_000)).not.toThrow();
+    const err = (() => {
+      try {
+        assertImportPageCount(10_001);
+      } catch (e) {
+        return e as Error;
+      }
+    })();
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err!.message).toBe(REFUSAL);
+  });
+
+  it('the zip pre-flight refuses more page files than the cap before it looks at any one of them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'docmost-extract-'));
+    try {
+      const files = (n: number) => Array.from({ length: n }, (_, i) => join(dir, `p${i}.md`)); // never read
+      await expect(assertZipArchiveWithinBounds(dir, files(10_000))).resolves.toBeUndefined();
+      await expect(assertZipArchiveWithinBounds(dir, files(10_001))).rejects.toThrow(REFUSAL);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('#643 importTaskError: a zip task fails only with messages we wrote', () => {
   const extractDir = '/tmp/docmost-extract-AbC123';
   const fsError = (code: string) =>
@@ -213,9 +247,9 @@ describe('#643 importTaskError: a zip task fails only with messages we wrote', (
     expect(importTaskError(new PayloadTooLargeException("'x.md' is 5 MB"), { logger: log }).message).toBe(
       "Import failed: 'x.md' is 5 MB",
     );
-    expect(
-      importTaskError(new Error('Import archive has too many entries'), { logger: log }).message,
-    ).toBe('Import failed: Import archive has too many entries');
+    // wiki-v2 #1035: the entry cap's refusal names its limit (extract-zip.spec.ts throws it from a real archive)
+    const entries = 'Import archive has more than 50,000 files and folders; an import is limited to 50,000';
+    expect(importTaskError(new Error(entries), { logger: log }).message).toBe(`Import failed: ${entries}`);
     expect(log.error).not.toHaveBeenCalled();
   });
 

@@ -10,7 +10,7 @@
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import { NotFoundException, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Readable } from 'stream';
@@ -59,6 +59,17 @@ jest.mock('../import/import-page-levels', () => {
   return { importPageLevels: jest.fn((...a: unknown[]) => actual.importPageLevels(...a)) };
 });
 jest.mock('../../integrations/import/services/import-attachment.service', () => ({ ImportAttachmentService: class {} }));
+// wiki-v2 #1035: every temp file and dir a zip task creates, so a test can check that none is left behind
+const mockTmpPaths: string[] = [];
+jest.mock('tmp-promise', () => {
+  const actual = jest.requireActual('tmp-promise');
+  const recorded = (make: (o: unknown) => Promise<{ path: string }>) => async (o: unknown) => {
+    const made = await make(o);
+    mockTmpPaths.push(made.path);
+    return made;
+  };
+  return { ...actual, file: recorded(actual.file), dir: recorded(actual.dir) };
+});
 
 import {
   closeContentParser,
@@ -74,6 +85,8 @@ import { FileImportTaskService } from '../../integrations/import/services/file-i
 import { FileTaskProcessor } from '../../integrations/import/processors/file-task.processor';
 import { QueueJob } from '../../integrations/queue/constants';
 import { importPageLevels } from '../import/import-page-levels';
+import { ImportBudget } from '../import/import-budget';
+import { NotionFolderIndex } from '../import/notion-folder-index';
 
 jest.setTimeout(180_000);
 afterAll(() => closeContentParser());
@@ -322,7 +335,12 @@ describe('#643 zip import (seam #176)', () => {
     );
     (service as any).logger = logger;
     const fileTask = { id: 'task-1', source: 'generic', spaceId: 'space-1', workspaceId: 'ws-1', creatorId: 'user-1' };
-    const run = () => service.processGenericImport({ extractDir, fileTask: fileTask as any });
+    const run = (opts: { source?: string; extractedBytes?: number } = {}) =>
+      service.processGenericImport({
+        extractDir,
+        fileTask: { ...fileTask, source: opts.source ?? fileTask.source } as any,
+        extractedBytes: opts.extractedBytes,
+      });
     const setAudit = (audit: unknown) => ((service as any).auditService = audit);
     return {
       db, importAttachmentService, importService, logger, run, attachmentQueue, inserted, setAudit, failCommit, backlinkRepo,
@@ -513,6 +531,89 @@ describe('#643 zip import (seam #176)', () => {
     expect(withParent).toHaveLength(2); // y under x, z under y
     for (const p of withParent) expect(at.get(p.parentPageId!)).toBeLessThan(at.get(p.id)!);
     expect(importPageLevels).toHaveBeenCalled(); // through the linear helper, not upstream's O(N²) BFS
+  });
+
+  // wiki-v2 #1035: the page cap (10,000, placeholders included) is enforced WHILE the tree is built
+  const PAGE_REFUSAL =
+    'Import failed: the archive holds more than 10,000 pages (page files and folders); an import is limited to ' +
+    '10,000 pages. Split the export into smaller exports and import them one at a time.';
+
+  it('wiki-v2 #1035: an archive of deep, distinct folders is refused while its folders are collected, before any placeholder', async () => {
+    // 200 files, each 61 folders deep under its own top folder: 12,200 distinct folders from 200 page files
+    const chain = Array.from({ length: 60 }, () => 'd').join('/');
+    for (let i = 0; i < 200; i++) {
+      mkdirSync(join(extractDir, `f${i}`, chain), { recursive: true });
+      write(`f${i}/${chain}/p.html`, '<p>p</p>');
+    }
+    const build = jest.spyOn(NotionFolderIndex, 'build');
+    try {
+      for (const source of ['generic', 'notion']) {
+        const t = setup();
+        const err = await t.run({ source }).catch((e) => e);
+        expect(err).toBeInstanceOf(ImportTaskFailure);
+        expect(err.message).toBe(PAGE_REFUSAL);
+        expect(t.pageService.nextPagePosition).not.toHaveBeenCalled();
+        expect(t.importAttachmentService.rewriteAttachments).not.toHaveBeenCalled();
+        expect(t.db.transaction).not.toHaveBeenCalled();
+      }
+      expect(build).not.toHaveBeenCalled(); // the Notion folder index comes after the folders are collected
+    } finally {
+      build.mockRestore();
+    }
+  });
+
+  it('wiki-v2 #1035: 10,000 pages with their folder placeholders pass the tree build; 10,002 are refused', async () => {
+    rmSync(join(extractDir, 'docs'), { recursive: true });
+    const pages = (from: number, to: number) => {
+      for (let i = from; i < to; i++) {
+        mkdirSync(join(extractDir, `d${i}`));
+        write(`d${i}/p.html`, '<p>p</p>'); // one page file and one placeholder ('d<i>.md') per folder
+      }
+    };
+    pages(0, 5_000);
+    const atCap = setup();
+    // the tree was built and checked: the first step after it reads the space's first root position
+    atCap.pageService.nextPagePosition.mockRejectedValueOnce(new Error('stop: the tree was built'));
+    await expect(atCap.run()).rejects.toThrow('stop: the tree was built');
+
+    pages(5_000, 5_001); // 5,001 files + 5,001 placeholders
+    const over = setup();
+    const err = await over.run().catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err.message).toBe(PAGE_REFUSAL);
+    expect(over.pageService.nextPagePosition).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 #1035: one upload budget for the whole import, its byte cap from what the archive unpacked to', async () => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    const t = setup();
+    await t.run({ extractedBytes: 100 * 1024 * 1024 });
+    const budgets = t.importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as { budget?: unknown }).budget);
+    expect(budgets).toHaveLength(2);
+    expect(budgets[0]).toBeInstanceOf(ImportBudget);
+    expect(budgets[1]).toBe(budgets[0]);
+    expect((budgets[0] as ImportBudget).maxImportBytes).toBe(400 * 1024 * 1024);
+  });
+
+  it('wiki-v2 #1035: a budget refusal fails the import before its transaction and queues the deletion of every page tried', async () => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    write('docs/c.html', '<p>c</p>');
+    const t = setup();
+    t.importAttachmentService.rewriteAttachments.mockImplementation(async (opts: any) => {
+      if (opts.pageRelativePath === 'docs/b.html') {
+        opts.budget.charge(opts.pageRelativePath, [{ name: 'docs/big.mp4', bytes: opts.budget.maxAttachmentBytes + 1 }]);
+      }
+      return { html: opts.html, linkTargets: [] };
+    });
+    const err = await t.run().catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err.message).toMatch(/^Import failed: 'docs\/b\.html' attaches 'docs\/big\.mp4' \([\d.]+ MB\); each attachment in an import is limited to [\d.]+ MB$/);
+    expect(t.db.transaction).not.toHaveBeenCalled();
+    const tried = t.importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as unknown as { pageId: string }).pageId);
+    expect(tried).toHaveLength(2); // page c was never reached
+    expect(t.attachmentQueue.add.mock.calls.map((c) => (c as unknown[])[1])).toEqual(tried.map((pageId) => ({ pageId })));
   });
 
   it('#716 I2: a rolled-back import queues the attachment deletion of every page it uploaded for', async () => {
@@ -804,10 +905,10 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
     for (const [name, content] of Object.entries(files)) zip.file(name, content);
     return zip.generateAsync({ type: 'nodebuffer' });
   };
-  const setup = (readStream: () => Promise<Readable>) => {
+  const setup = (readStream: () => Promise<Readable>, task: typeof TASK = TASK) => {
     const db = {
       selectFrom: () => {
-        const q: any = { selectAll: () => q, select: () => q, where: () => q, executeTakeFirst: async () => TASK };
+        const q: any = { selectAll: () => q, select: () => q, where: () => q, executeTakeFirst: async () => task };
         return q;
       },
       transaction: jest.fn(),
@@ -896,6 +997,40 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
     expect(seen).toContain('docmost-extract');
     expect(message).toBe('Import failed: the archive could not be read; try again later');
     expect(message).not.toContain(seen);
+  });
+
+  it('wiki-v2 #1035: an archive past the entry cap is refused before extraction, with a stored message naming the limit', async () => {
+    const zip = new JSZip();
+    for (let i = 0; i <= 50_000; i++) zip.folder(`d${i}`); // 50,001 entries (folders count)
+    const buf = await zip.generateAsync({ type: 'nodebuffer' });
+    const { service, stored } = setup(async () => Readable.from([buf]));
+    const generic = jest.spyOn(service, 'processGenericImport');
+    expect(await stored()).toBe(
+      'Import failed: Import archive has more than 50,000 files and folders; an import is limited to 50,000',
+    );
+    expect(generic).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 #1035: the import is handed the bytes the archive unpacked to', async () => {
+    const zip = await zipOf({ 'docs/a.md': '# a', 'img/x.bin': Buffer.alloc(1000) });
+    const { service } = setup(async () => Readable.from([zip]));
+    const generic = jest.spyOn(service, 'processGenericImport').mockResolvedValueOnce(undefined);
+    jest.spyOn(service, 'updateTaskStatus').mockResolvedValueOnce(undefined);
+    await service.processZIpImport(TASK.id);
+    expect(generic).toHaveBeenCalledWith(expect.objectContaining({ extractedBytes: 3 + 1000 }));
+  });
+
+  it('wiki-v2 #1035: a Confluence task fails with a worded message, and leaves no temp file behind', async () => {
+    const zip = await zipOf({ 'Page.html': '<p>x</p>' });
+    const { service, stored } = setup(async () => Readable.from([zip]), { ...TASK, source: 'confluence' });
+    const generic = jest.spyOn(service, 'processGenericImport');
+    mockTmpPaths.length = 0;
+    expect(await stored()).toBe(
+      'Import failed: Confluence imports are not supported. Export the space as HTML or Markdown and import that instead.',
+    );
+    expect(generic).not.toHaveBeenCalled();
+    expect(mockTmpPaths).toHaveLength(2); // the downloaded zip and the extract dir
+    for (const p of mockTmpPaths) expect(existsSync(p)).toBe(false);
   });
 
   it('a download/extract failure is stored as an authored archive message', async () => {
