@@ -199,6 +199,57 @@ describe('wiki-v2 issue 1032: NotionFolderIndex is upstream’s matching, exactl
   });
 });
 
+describe('wiki-v2 issue 1053: a claimed page remembers the archive file it was read from', () => {
+  it('sourceOf is the page’s original key; unclaimed pages and placeholders have none', () => {
+    const pagesMap = new Map<string, Page>([
+      ['A 0123456789abcdef0123456789abcdef.html', { name: 'A', filePath: 'A 0123456789abcdef0123456789abcdef.html', id: 0 }],
+      ['Other 0123456789abcdef0123456789abcdef.html', { name: 'Other', filePath: 'Other 0123456789abcdef0123456789abcdef.html', id: 1 }],
+    ]);
+    const [a, other] = [...pagesMap.values()];
+    const { index } = runFolders(pagesMap, ['A', 'Ghost'], 'index');
+    expect(a.filePath).toBe('A.md'); // the tree key is unchanged (upstream's)
+    expect(index!.sourceOf(a)).toBe('A 0123456789abcdef0123456789abcdef.html');
+    expect(index!.sourceOf(other)).toBeUndefined();
+    expect(index!.sourceOf(pagesMap.get('Ghost.md')!)).toBeUndefined();
+  });
+
+  it('a page claimed again keeps its FIRST source (the file on disk), never an earlier claim’s .md path', () => {
+    const file = 'Solo 9f8e0000000000000000000000007a6b.html';
+    const pagesMap = new Map<string, Page>([[file, { name: 'Solo', filePath: file, id: 0 }]]);
+    const { index, claimed } = runFolders(pagesMap, ['Solo 9f8e-7a6b', 'Solo'], 'index');
+    expect(claimed).toEqual(['Solo 9f8e-7a6b', 'Solo']);
+    const page = pagesMap.get('Solo.md')!;
+    expect(index!.sourceOf(page)).toBe(file);
+  });
+
+  it('a placeholder page a later root folder claims still has no source (it has no file)', () => {
+    const pagesMap = new Map<string, Page>();
+    const { index, claimed } = runFolders(pagesMap, ['A/Notes', 'Notes'], 'index');
+    expect(claimed).toEqual(['Notes']); // the root folder claimed the placeholder `A/Notes.md` (upstream's isSameDir)
+    expect([...pagesMap.keys()]).toEqual(['Notes.md']);
+    expect(index!.sourceOf(pagesMap.get('Notes.md')!)).toBeUndefined();
+  });
+
+  it('over the random archives: every moved page’s source is its original key, and every other page has none', () => {
+    let moved = 0;
+    for (let seed = 1; seed <= 400; seed++) {
+      const { pagesMap, folders } = randomArchive(seed);
+      const originalKey = new Map([...pagesMap].map(([k, p]) => [p, k]));
+      const { index } = runFolders(pagesMap, folders, 'index');
+      for (const page of pagesMap.values()) {
+        const original = originalKey.get(page);
+        if (original !== undefined && original !== page.filePath) {
+          moved++;
+          expect(index!.sourceOf(page)).toBe(original);
+        } else {
+          expect(index!.sourceOf(page)).toBeUndefined();
+        }
+      }
+    }
+    expect(moved).toBeGreaterThan(200); // not vacuous
+  });
+});
+
 describe('wiki-v2 issue 1032: NotionFolderIndex is linear', () => {
   /** n files named `Notes <full id>` at the root, and n partial-id folders that match none of them. */
   function worstCase(n: number) {

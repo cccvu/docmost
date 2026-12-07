@@ -460,6 +460,11 @@ export class FileImportTaskService {
         title: page.name,
         slugId: page.slugId,
       });
+      // CCC #1053: a folder-claimed Notion page is also found by its file's path (a real page's key always wins)
+      const source = notionFolders?.sourceOf(page);
+      if (source && !filePathToPageMetaMap.has(source)) {
+        filePathToPageMetaMap.set(source, filePathToPageMetaMap.get(page.filePath)!);
+      }
       if (slicer.due()) await slicer.pause();
     }
 
@@ -495,8 +500,10 @@ export class FileImportTaskService {
           const levelPages = pagesByLevel.get(level)!;
 
           for (const [filePath, page] of levelPages) {
-            currentFile = filePath;
-            const absPath = path.join(extractDir, filePath);
+            // CCC #1053: a folder-claimed Notion page's key (`<folder>.md`) has no file: read its claimed file
+            const src = notionFolders?.sourceOf(page) ?? filePath;
+            currentFile = src;
+            const absPath = path.join(extractDir, src);
             let content = '';
 
             // Check if file exists (placeholder pages won't have physical files)
@@ -525,7 +532,7 @@ export class FileImportTaskService {
             const { html: htmlContent, linkTargets } =
               await this.importAttachmentService.rewriteAttachments({
                 html: content,
-                pageRelativePath: page.filePath,
+                pageRelativePath: src, // CCC #1053
                 extractDir,
                 pageId: page.id,
                 fileTask,
@@ -537,7 +544,7 @@ export class FileImportTaskService {
             const { html, backlinks, pageIcon } = await formatImportPage({
               html: htmlContent,
               linkTargets,
-              currentFilePath: page.filePath,
+              currentFilePath: src, // CCC #1053
               filePathToPageMetaMap: filePathToPageMetaMap,
               creatorId: fileTask.creatorId,
               sourcePageId: page.id,
@@ -566,7 +573,7 @@ export class FileImportTaskService {
               parentPageId: page.parentPageId,
             };
 
-            await spill.append(filePath, insertablePage); // CCC #1051: inserted in phase 2
+            await spill.append(src, insertablePage); // CCC #1051: inserted in phase 2; #1053: a failure names the file
 
             // Track valid page IDs, titles, and collect backlinks
             validPageIds.add(insertablePage.id);
