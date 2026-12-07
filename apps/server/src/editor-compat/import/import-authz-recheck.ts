@@ -6,10 +6,12 @@
  * member removed, demoted or deactivated meanwhile still had every page committed. The import now re-checks the SAME
  * decision twice (seam #176):
  *   - before its insert transaction (fail fast, before any insert work), and
- *   - inside that transaction, immediately before COMMIT, which narrows the check-then-act window to one decision
- *     round trip, the same window as any request that checks and then writes.
+ *   - inside that transaction, immediately before COMMIT.
  * In remote mode the decision is the PDP's (`PdpSpaceMemberRepo`, at the platform's freshness watermark), so a
- * revocation already confirmed by settle is refused. A decision the PDP cannot answer is its retryable 503
+ * revocation already confirmed by settle is refused. A revocation committed WHILE the insert transaction is open is
+ * not: the authz change feed withholds it behind this transaction's own xid until COMMIT, so the PDP cannot have it
+ * yet. The window that remains is therefore the insert phase (seconds; about 9 s for 40k pages), no longer the whole
+ * import. A deactivated or deleted importer is refused regardless (the user row is read inside the transaction). A decision the PDP cannot answer is its retryable 503
  * (`authzUnavailable`), which fails the import closed: the transaction rolls back and the task's message says to retry.
  * Both checks only narrow: neither can let an import through that the submit-time check would have refused.
  *

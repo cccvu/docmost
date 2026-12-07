@@ -109,6 +109,9 @@ class FileImportPageSpill implements ImportPageSpill {
     this.writeMs += performance.now() - started;
   }
 
+  /** `IMPORT_SPILL ... readMs=` spans the read-back AND the inserts: `insertSpilledImportPages` consumes this generator
+   *  row by row, so the line is logged after the last insert. It is the insert phase's duration (the xid hold, less
+   *  the backlinks and the re-check). */
   async *read(): AsyncGenerator<SpilledImportPage> {
     if (this.sealed) throw new Error('the import page spill is read once');
     this.sealed = true;
