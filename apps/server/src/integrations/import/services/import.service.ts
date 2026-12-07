@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   PayloadTooLargeException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { MultipartFile } from '@fastify/multipart';
@@ -56,6 +57,13 @@ import {
 } from '../../../editor-compat/import/import-format-engine';
 import type { ImportPageOptions } from '../../../editor-compat/import/import-page';
 import type { CheckedImportPage } from '../../../editor-compat/import/import-replies';
+// CCC wiki-v2 #1035 (UPSTREAM_MODIFICATIONS #147): at most one queued or running zip import per user and ten per
+// workspace, and a task whose job cannot be queued is marked failed.
+import {
+  assertImportQueueRoom,
+  insertWithinImportQueue,
+} from '../../../editor-compat/import/import-admission';
+import { markImportTaskFailed } from '../../../editor-compat/import/import-task-failure';
 
 // CCC #1032: a single-file import takes its title from a heading of any level (as `extractTitleAndRemoveHeading` below)
 const PAGE_TITLE_ANY_LEVEL: ImportPageOptions = { anyHeadingLevel: true };
@@ -367,6 +375,17 @@ export class ImportService {
     workspaceId: string,
   ) {
     const file = await filePromise;
+
+    // CCC wiki-v2 #1035: the Confluence importer is part of Docmost's enterprise code, which this build never has
+    // (ADR 0035); refuse it here, before any byte is stored, rather than queue a task that cannot run.
+    if (source === 'confluence') {
+      throw new BadRequestException(
+        'Confluence import is not available on this server. Import a Notion export or a zip of Markdown and HTML files instead.',
+      );
+    }
+    // CCC wiki-v2 #1035: the cheap queue check, before the upload is streamed (a refusal spends no bytes or storage).
+    await assertImportQueueRoom(this.db, { userId, workspaceId });
+
     const fileExtension = path.extname(file.filename).toLowerCase();
     const fileName = sanitizeFileName(
       path.basename(file.filename, fileExtension),
@@ -398,7 +417,12 @@ export class ImportService {
 
     const fileSize = getBytesRead();
 
-    const fileTask = await this.db
+    // CCC wiki-v2 #1035: the queue decision, counted and inserted under the workspace's import lock; when it refuses
+    // (or the insert fails), the archive just stored is deleted.
+    let fileTask;
+    try {
+      fileTask = await insertWithinImportQueue(this.db, { userId, workspaceId }, (trx) =>
+        trx
       .insertInto('fileTasks')
       .values({
         id: fileTaskId,
@@ -414,11 +438,38 @@ export class ImportService {
         workspaceId: workspaceId,
       })
       .returningAll()
-      .executeTakeFirst();
+      .executeTakeFirst(),
+      );
+    } catch (err) {
+      await this.deletePartialImport(filePath, 'refused import');
+      throw err;
+    }
 
-    await this.fileTaskQueue.add(QueueJob.IMPORT_TASK, {
-      fileTaskId: fileTaskId,
-    });
+    try {
+      await this.fileTaskQueue.add(QueueJob.IMPORT_TASK, {
+        fileTaskId: fileTaskId,
+      });
+    } catch (err) {
+      // CCC wiki-v2 #1035: a task whose job was never queued would stay `processing` and hold its user's import slot.
+      // Mark it failed and delete its archive (a job that was queued after all then finds a failed task and stops).
+      this.logger.error(
+        `IMPORT_ENQUEUE_FAILED task=${fileTaskId}: ${err instanceof Error ? err.message : err}`,
+      );
+      await markImportTaskFailed(
+        this.db,
+        fileTaskId,
+        'Import failed: the import could not be queued; try again',
+      ).catch((markErr) =>
+        this.logger.warn(
+          `Failed to mark unqueued import task ${fileTaskId} failed: ${markErr instanceof Error ? markErr.message : markErr}`,
+        ),
+      );
+      await this.deletePartialImport(filePath, 'unqueued import');
+      throw new ServiceUnavailableException({
+        message: 'The import could not be queued, so nothing was imported. Try again shortly.',
+        code: 'import_not_queued',
+      });
+    }
 
     return fileTask;
   }

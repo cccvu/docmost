@@ -7,6 +7,7 @@ import { PublicDiscoveryModule } from './public-discovery/public-discovery.modul
 import { ServiceBridgeModule } from '../service-bridge/service-bridge.module';
 import { ShareLifecycleModule } from './share-lifecycle/share-lifecycle.module';
 import { ExportAdmissionModule } from './request-controls/export-admission.module';
+import { ImportAdmissionModule } from './request-controls/import-admission.module';
 import { RetryAfterModule } from './request-controls/retry-after.module';
 import { NativeFormatModule } from './native-format/native-format.module';
 import { StorableTextModule } from './request-controls/storable-text.module';
@@ -25,7 +26,8 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
  * (their deps are all @Global, so no upstream edit is needed to register the routes — AuthzModule is
  * already in the graph via database.module), and the remote-mode breadcrumb redaction on a native upstream route
  * (NativeRouteAuthzModule, #574), and the public-share expiry feature (ShareLifecycleModule, #335), and the native
- * export admission (ExportAdmissionModule, #699: a resource bound, in both modes), and the engine-wide `Retry-After` on
+ * export admission (ExportAdmissionModule, #699: a resource bound, in both modes), the zip import upload admission
+ * (ImportAdmissionModule, wiki-v2 #1035: likewise), and the engine-wide `Retry-After` on
  * every 503 (RetryAfterModule, #696), and the remote-mode refusal of a non-json `format` on the native page routes
  * (NativeFormatModule, #716: their echo converts a whole page on the event loop), and the refusal of a NUL or lone
  * surrogate in any request before its handler, with its Postgres backstop (StorableTextModule, #781), the
@@ -42,6 +44,7 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
     ServiceBridgeModule,
     ShareLifecycleModule, // #335: public-share expiry (installer, sweeper, API) — remote only
     ExportAdmissionModule, // #699: at most 1 heavy export per principal, 8 per process — both modes
+    ImportAdmissionModule, // wiki-v2 #1035: at most 1 zip import upload per principal, 4 per process — both modes
     RetryAfterModule, // #696: every 503 carries Retry-After (kept when already set) — both modes
     NativeFormatModule, // #716: remote mode refuses a non-json `format` on native /api/pages/info|create|update
     StorableTextModule, // #781: NUL / lone surrogate in a request → 400 invalid_characters before the handler — both modes
