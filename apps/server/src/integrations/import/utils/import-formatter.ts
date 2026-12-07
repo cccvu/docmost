@@ -7,7 +7,7 @@ import { normalizeTableColumnWidths } from './table-utils';
 // CCC #1032: runs in the converter child (no Nest); the bounded loader, the shared link resolution, the O(1) unwrap
 // (UPSTREAM_MODIFICATIONS §329)
 import { loadImportHtml } from '../../../editor-compat/import/bounded-html';
-import { resolveInternalLinkPath } from '../../../editor-compat/import/internal-link-path';
+import { resolveInternalLink } from '../../../editor-compat/import/internal-link-path'; // CCC #1053: with its fragment
 import { unwrapNodeFromParagraphs } from '../../../editor-compat/import/paragraph-unwrap';
 // CCC #1053: Notion to-do lists with their nesting (UPSTREAM_MODIFICATIONS §329)
 import { convertNotionTodoLists } from '../../../editor-compat/import/notion-todo';
@@ -304,9 +304,10 @@ export async function rewriteInternalLinksToMentionHtml(
     const $a = $(el);
     const raw = $a.attr('href')!;
     // CCC #1032: a malformed escape falls back to the raw path, unlogged (the child's output carries no content)
-    const resolved = resolveInternalLinkPath(raw, currentFilePath);
-    if (resolved === null) return;
-    const meta = filePathToPageMetaMap.get(resolved);
+    // CCC #1053: the fragment is split off first and carried as the target's anchor id; a same-page `#…` has no path
+    const link = resolveInternalLink(raw, currentFilePath);
+    if (link === null || link.path === null) return;
+    const meta = filePathToPageMetaMap.get(link.path);
     if (!meta) return;
 
     const linkText = $a.text().trim();
@@ -327,6 +328,7 @@ export async function rewriteInternalLinksToMentionHtml(
           'data-creator-id': creatorId,
         })
         .text(meta.title);
+      if (link.anchorId) $mention.attr('data-anchor-id', link.anchorId); // CCC #1053
       $a.replaceWith($mention);
     } else {
       const titleSlug = slugify(meta.title?.substring(0, 70) || 'untitled');
@@ -335,7 +337,7 @@ export async function rewriteInternalLinksToMentionHtml(
         ? `/s/${spaceSlug}/p/${pageSlug}`
         : `/p/${pageSlug}`;
 
-      $a.attr('href', internalHref);
+      $a.attr('href', link.anchorId ? `${internalHref}#${link.anchorId}` : internalHref); // CCC #1053
       $a.attr('data-internal', 'true');
     }
 
