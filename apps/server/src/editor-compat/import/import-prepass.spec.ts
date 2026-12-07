@@ -16,6 +16,7 @@ import { type ImportFormatRequest, type ImportLinkMeta, runImportFormat } from '
 import { linkTargetsOf } from './import-refs';
 import { pageLinkSubset } from './import-format-engine';
 import { resolveInternalLinkPath } from './internal-link-path';
+import { applyImportAnchors } from './import-anchors';
 import { stripNotionID } from '../../integrations/import/utils/import.utils';
 import { formatImportHtml, normalizeImportHtml } from '../../integrations/import/utils/import-formatter';
 
@@ -63,13 +64,15 @@ const catchErr = async (fn: () => Promise<unknown>): Promise<unknown> => {
   return undefined;
 };
 
-/** Today's single-file pre-pass with plain cheerio (`ImportService.processHTML`'s first step). */
+/** Today's single-file pre-pass with plain cheerio (`ImportService.processHTML`'s first step; its anchors since #1053). */
 function plainPrepass(html: string): string {
   const $ = load(html);
   normalizeImportHtml($, $.root());
+  applyImportAnchors($);
   return $.html() || '';
 }
 
+/** `filePath` is the file the passes resolve the page's links from: its tree key, or its source file (#1053). */
 type ZipPage = { name: string; filePath: string; page: string; formatInput: string; stage: any };
 
 /** Every golden zip page: its formatter input, and the archive's page map (labels as ids, as the goldens print them). */
@@ -84,9 +87,15 @@ function zipCorpus(): { pages: ZipPage[]; maps: Map<string, Map<string, ImportLi
       const name = stripNotionID(path.basename(p.filePath, path.extname(p.filePath)));
       map.set(p.filePath, { id: p.page, title: name, slugId: p.page.replace('page', 'slug') });
     }
+    const stages = golden(`${name}.stages`);
+    // wiki-v2 #1053: a folder-claimed Notion page is also found by its source file (a real page's key wins)
+    for (const s of stages) {
+      if (s.sourcePath && !map.has(s.sourcePath)) map.set(s.sourcePath, map.get(s.filePath)!);
+    }
     maps.set(name, map);
-    for (const s of golden(`${name}.stages`)) {
-      pages.push({ name, filePath: s.filePath, page: s.page, formatInput: s.attachments.html, stage: s });
+    for (const s of stages) {
+      const filePath = s.sourcePath ?? s.filePath;
+      pages.push({ name, filePath, page: s.page, formatInput: s.attachments.html, stage: s });
     }
   }
   return { pages, maps };
