@@ -62,6 +62,9 @@ const ENGINE_IMPORT_MODULES = [
   'editor-compat/import/metadata-engine.ts',
   'editor-compat/import/import-replies.ts',
   'editor-compat/import/key-filter.ts',
+  // wiki-v2 #1051: the zip import's page spill and its authz re-check (the conversion phase holds no transaction)
+  'editor-compat/import/import-page-spill.ts',
+  'editor-compat/import/import-authz-recheck.ts',
 ];
 
 /** The modules only the converter child loads (paths relative to apps/server/src). One line each: edit freely. */
