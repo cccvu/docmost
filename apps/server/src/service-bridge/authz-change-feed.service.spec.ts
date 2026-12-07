@@ -107,6 +107,42 @@ describe('AuthzChangeFeedService (R2 commit-safe cursor)', () => {
     expect(res.nextCursor).toBe('50.7'); // advanced past the skipped id 7, in (xact_id, id) space
   });
 
+  it('wiki-v2 #1051: each event carries its own position, in the nextCursor format, strictly increasing within a reply', async () => {
+    // The relay checkpoints at an event's position (a segment's last event), so a position must be exactly the cursor
+    // that event's row would leave `nextCursor` at, and later events must have later positions. A skipped row between
+    // two events gets no event and no position, yet `nextCursor` still advances past it.
+    const rows = [
+      memberRow(6, '50'),
+      { id: 7, op: 'INSERT', table_name: 'users', payload_json: JSON.stringify({ id: 'u9' }), xact_id: '50' }, // skipped
+      memberRow(8, '50'),
+      memberRow(3, '51'), // a later transaction with a LOWER id: ordered by (xact_id, id), never by id
+      memberRow(12, '100'), // xid8 values compare as integers, never as strings ("100" < "51" as text)
+    ];
+    const { svc } = feed(responder({ head: { xact_id: '100', id: '12' }, rows, oldestAgeMs: null }));
+    const res = await svc.getChanges('49.0', 0, 500);
+    expect(res.events.map((e) => e.position)).toEqual(['50.6', '50.8', '51.3', '100.12']);
+    expect(res.events.map((e) => e.seq)).toEqual([6, 8, 3, 12]); // seq stays the diagnostic row id
+    expect(res.nextCursor).toBe('100.12'); // the last event's position: the same format, the same value
+    const asPair = (p: string) => p.split('.').map((n) => BigInt(n));
+    for (let i = 1; i < res.events.length; i++) {
+      const [ax, ai] = asPair(res.events[i - 1].position);
+      const [bx, bi] = asPair(res.events[i].position);
+      expect(bx > ax || (bx === ax && bi > ai)).toBe(true);
+    }
+    for (const e of res.events) expect(e.position).toMatch(/^\d+\.\d+$/);
+  });
+
+  it('wiki-v2 #1051: a reply whose last row is skipped still ends at nextCursor past the last event position', async () => {
+    const rows = [
+      memberRow(6, '50'),
+      { id: 9, op: 'INSERT', table_name: 'users', payload_json: JSON.stringify({ id: 'u9' }), xact_id: '52' }, // skipped
+    ];
+    const { svc } = feed(responder({ head: { xact_id: '52', id: '9' }, rows, oldestAgeMs: null }));
+    const res = await svc.getChanges('49.0', 0, 500);
+    expect(res.events.map((e) => e.position)).toEqual(['50.6']);
+    expect(res.nextCursor).toBe('52.9');
+  });
+
   it('warns AUTHZ_CHANGE_EVENT_DROPPED when a KNOWN authz table row does not map (defect detector, incident #181) and stays silent for unknown tables', async () => {
     // The second #181 defect (every live event dropped by a key-shape mismatch) survived a whole release because a
     // null mapping was silent. A row from a table the mapper KNOWS that still maps to null is a mapper/payload

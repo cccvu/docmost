@@ -58,7 +58,7 @@ import {
   ContentActivityListDto,
 } from './dto/content-activity.dto';
 import { AuthzChangeEvent, AuthzChangeEventType } from './authz-change-event';
-import { ChangesResult } from './authz-change-feed.service';
+import { AuthzFeedEvent, ChangesResult } from './authz-change-feed.service';
 import { MintSessionDto } from './dto/mint-session.dto';
 import {
   KEEP_TOKEN_MAX_LENGTH,
@@ -249,6 +249,16 @@ describe('service-bridge.openapi.json is the canonical inbound contract (provide
     PageRestrictionChanged: { seq: true, type: true, pageId: true, restricted: true },
     PagePermissionChanged: { seq: true, type: true, pageId: true, userId: true, groupId: true, role: true, removed: true },
   };
+  // wiki-v2 #1051 (1.20.0): the LIVE feed's events are `AuthzFeedEvent`s, each variant plus its own `position`.
+  type FeedKeysOf<T extends AuthzChangeEventType> = Record<keyof Extract<AuthzFeedEvent, { type: T }>, true>;
+  const FORK_FEED_EVENT_KEYS: { [T in AuthzChangeEventType]: FeedKeysOf<T> } = {
+    SpaceChanged: { ...FORK_EVENT_KEYS.SpaceChanged, position: true },
+    SpaceMemberChanged: { ...FORK_EVENT_KEYS.SpaceMemberChanged, position: true },
+    GroupMemberChanged: { ...FORK_EVENT_KEYS.GroupMemberChanged, position: true },
+    PageStructureChanged: { ...FORK_EVENT_KEYS.PageStructureChanged, position: true },
+    PageRestrictionChanged: { ...FORK_EVENT_KEYS.PageRestrictionChanged, position: true },
+    PagePermissionChanged: { ...FORK_EVENT_KEYS.PagePermissionChanged, position: true },
+  };
   const FORK_CHANGES_KEYS: Record<keyof ChangesResult, true> = { events: true, nextCursor: true, head: true, oldestPendingAgeMs: true, dropped: true };
   const FORK_SNAPSHOT_KEYS: Record<keyof SnapshotResult, true> = { events: true, nextCursor: true, baseline: true };
   const sortedKeys = (o: object): string[] => Object.keys(o).sort();
@@ -270,6 +280,33 @@ describe('service-bridge.openapi.json is the canonical inbound contract (provide
     }
     const forkKeys = Object.fromEntries(Object.entries(FORK_EVENT_KEYS).map(([t, k]) => [t, sortedKeys(k)]));
     expect(documentKeys).toEqual(forkKeys);
+  });
+
+  it('wiki-v2 #1051 tether (provider): every AuthzFeedEvent variant is its AuthzChangeEvent variant plus `position`, closed and all required', () => {
+    const feedVariants: any[] = SPEC.components.schemas.AuthzFeedEvent.oneOf;
+    const changeVariants: any[] = SPEC.components.schemas.AuthzChangeEvent.oneOf;
+    const documentKeys: Record<string, string[]> = {};
+    for (const v of feedVariants) {
+      expect(v.additionalProperties).toBe(false);
+      expect([...v.required].sort()).toEqual(sortedKeys(v.properties)); // position is REQUIRED on the live feed
+      expect(v.properties.position).toEqual({ type: 'string', pattern: '^[0-9]+\\.[0-9]+$' });
+      // no drift between the two documents' variants: the feed variant is the change variant, plus position
+      const twin = changeVariants.find((c) => c.properties.type.const === v.properties.type.const);
+      const { position: _position, ...rest } = v.properties;
+      expect(rest).toEqual(twin.properties);
+      documentKeys[v.properties.type.const] = sortedKeys(v.properties);
+    }
+    const forkKeys = Object.fromEntries(Object.entries(FORK_FEED_EVENT_KEYS).map(([t, k]) => [t, sortedKeys(k)]));
+    expect(documentKeys).toEqual(forkKeys);
+    // the changes response serves feed events; the snapshot keeps the bare change events (no outbox position)
+    expect(SPEC.components.schemas.AuthzChangesResponse.properties.events.items).toEqual({ $ref: '#/components/schemas/AuthzFeedEvent' });
+    expect(SPEC.components.schemas.AuthzSnapshotResponse.properties.events.items).toEqual({ $ref: '#/components/schemas/AuthzChangeEvent' });
+    // the pattern accepts exactly the cursor format the feed emits
+    const re = new RegExp(feedVariants[0].properties.position.pattern);
+    expect(re.test('50.6')).toBe(true);
+    expect(re.test('18446744073709551615.9007199254740993')).toBe(true);
+    expect(re.test('50')).toBe(false);
+    expect(re.test('x.1')).toBe(false);
   });
 
   it('#179 tether (provider): the changes and snapshot response schemas have exactly the keys the controller returns', () => {

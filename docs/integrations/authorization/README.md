@@ -137,7 +137,9 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   otherwise). The durable outbox is the source of truth (LISTEN/NOTIFY is a wakeup-only latency optimization);
   a cursor at/below the retention high-water mark returns `409 {stale, head}` so the platform rebaselines
   (reconcile, then reset its cursor to the snapshot `baseline`) rather than skipping. A batch whose `dropped` is
-  non-zero (1.6.0) advanced past rows that mapped to no event: record it as skipped until a reconcile repairs it. This replaces the
+  non-zero (1.6.0) advanced past rows that mapped to no event: record it as skipped until a reconcile repairs it. Since 1.20.0 (wiki-v2 #1051) every event also carries `position`, its own cursor in `nextCursor`'s
+  format, strictly increasing within a reply, so a consumer can checkpoint after any event of a batch; a fork before
+  1.20.0 omits it (checkpoint only at `nextCursor`). This replaces the
   platform reaching directly into Docmost's database, so it needs no Docmost DB credentials.
   `POST /api/service/authz/pages/state` (1.7.0, scope `pages:authz:read`) serves the CURRENT authorization
   structure of pages — placement, own restriction, and whether the page or any ancestor (trashed ones included) is
