@@ -81,19 +81,6 @@ export function restoreNeedsEdit(): ForbiddenException {
   });
 }
 
-/**
- * 409: the restore root's parent is live in ANOTHER space (it was moved there after this page was trashed, and a move
- * takes only live pages). Restoring would bring the page back in its own space under a parent in another one, where
- * no page tree shows it. Same case as the platform `/v1` restore's `cross_space_parent` refusal; fixed text, no page.
- */
-export function restoreCrossSpaceParent(): ConflictException {
-  return new ConflictException({
-    message:
-      'The page this one was under has moved to another space, so nothing was restored. Move that page back to this space first.',
-    code: 'cross_space_parent',
-  });
-}
-
 /** 503, retryable: the restore could not establish its authorization (fence unconfirmed, PDP unreachable). */
 export function restoreUnconfirmed(): ServiceUnavailableException {
   return new ServiceUnavailableException({
@@ -102,9 +89,12 @@ export function restoreUnconfirmed(): ServiceUnavailableException {
   });
 }
 
-/** What a person is told when the #545 g2 guard refuses a restore's detach (the move wording does not fit). */
+/**
+ * What a person is told when the #545 g2 guard refuses a restore's detach (the move wording does not fit). Neutral on
+ * purpose (#1072): the parent may be trashed, or live in a space the person cannot see, and the text says neither.
+ */
 export const RESTORE_RESTRICTION_STRIP_MESSAGE =
-  'Restoring this page would take it out of its restricted section, so nothing was restored. Restore the page it was under first.';
+  'Restoring this page would take it out of its restricted section, so nothing was restored. Ask someone who can edit that section to restore it.';
 
 /**
  * The 409 for a page-guard refusal of a restore, or null for any other error. The interceptor that maps the guards for

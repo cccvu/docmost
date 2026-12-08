@@ -113,18 +113,21 @@ export async function walkLive(trx: KyselyTransaction, rootId: string): Promise<
  * (`IS NOT DISTINCT FROM`, so a null actor matches a null actor). `PageRepo.removePage` writes one timestamp and one
  * actor to every row of its call, and its walk stops at a page already in the trash, so a sub-page trashed on its own,
  * earlier, carries another stamp and is not reached; nor is anything under it. A live root has no batch (`[]`).
- * `UNION`, not `UNION ALL`: a legacy cycle ends instead of recursing. Called under {@link lockSubtree}'s locks, it is
- * the set a restore decides on.
+ * `UNION`, not `UNION ALL`: a legacy cycle ends instead of recursing. Never across a space (#1072): an older
+ * move-to-space of a trashed root took the root alone and left its batch in the old space, and the restore of either
+ * part must bring it back in its own space (upstream 60047d64d's restore walk stays in one space too); a part left out
+ * stays a trash root there. Called under {@link lockSubtree}'s locks, it is the set a restore decides on.
  */
 export async function walkTrashBatch(trx: KyselyTransaction, rootId: string): Promise<string[]> {
   const { rows } = await sql<{ id: string }>`
-    with recursive batch (id, deleted_at, deleted_by_id) as (
-      select id, deleted_at, deleted_by_id from pages where id = ${rootId} and deleted_at is not null
+    with recursive batch (id, space_id, deleted_at, deleted_by_id) as (
+      select id, space_id, deleted_at, deleted_by_id from pages where id = ${rootId} and deleted_at is not null
       union
-      select p.id, p.deleted_at, p.deleted_by_id
+      select p.id, p.space_id, p.deleted_at, p.deleted_by_id
         from pages p join batch b on p.parent_page_id = b.id
        where p.deleted_at is not distinct from b.deleted_at
          and p.deleted_by_id is not distinct from b.deleted_by_id
+         and p.space_id = b.space_id
     )
     select id from batch`.execute(trx);
   return rows.map((r) => r.id);
