@@ -10,7 +10,7 @@ import {
 } from "./request-error";
 
 // English literals with i18next-style interpolation (the app falls back to the key).
-const t: Translate = (key, options) =>
+const t: Translate = (key: string, options?: Record<string, unknown>) =>
   key.replace(/{{(\w+)}}/g, (_m, name: string) =>
     String(options?.[name] ?? ""),
   );
