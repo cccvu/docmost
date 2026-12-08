@@ -160,6 +160,15 @@ export function sanitizeBrandAssetUrl(url: unknown): string | undefined {
   if (typeof url !== "string") return undefined;
   if (!url.startsWith(BRAND_ASSET_PREFIX)) return undefined;
   if (url.includes("..") || url.includes("\\") || url.includes("//")) return undefined;
+  // A percent-encoded dot segment (`%2e%2e`) is resolved by the URL parser, not caught by the `..` test above, and
+  // would climb out of /brand/ (#286). Brand asset URLs never need a `%`, so refuse any, and re-check the resolved
+  // path still sits under the prefix.
+  if (url.includes("%")) return undefined;
+  try {
+    if (!new URL(url, "http://brand.invalid").pathname.startsWith(BRAND_ASSET_PREFIX)) return undefined;
+  } catch {
+    return undefined;
+  }
   return url;
 }
 
