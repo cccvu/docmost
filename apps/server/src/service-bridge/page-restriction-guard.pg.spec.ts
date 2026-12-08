@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { PageService } from '../core/page/services/page.service';
@@ -40,6 +40,8 @@ const SCHEMA = 'page_restriction_guard_pg_spec';
 const WS = uuid(100);
 const S1 = uuid(50);
 const S2 = uuid(51);
+/** A third space: where a legacy strand (a trashed page left behind by an older move) can sit. */
+const S3 = uuid(52);
 const USER = uuid(900);
 const POS = 'a0';
 
@@ -57,11 +59,19 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
   const hidden = new Set<string>();
   /** The events the engine emitted (#556: a refused restore emits none). */
   const emitted: string[] = [];
+  /** What the move handed the (stubbed) attachment repo and AI queue (#1072: attachments follow the trash too). */
+  const attachmentMoves: string[][] = [];
+  const aiJobs: { job: string; pageIds?: string[] }[] = [];
+  /** #1072: runs once inside the access filter — between the move's plan and its locks — to change the tree. */
+  let duringPlan: (() => Promise<void>) | null = null;
+  /** One trash call's stamp, so pages trashed "together" form one batch (as `PageRepo.removePage` writes them). */
+  const STAMP = new Date('2026-03-01T00:00:00.000Z');
 
-  const page = (id: string, parent: string | null, opts: { space?: string; trashed?: boolean } = {}) => pg`
+  /** `trashed: true` stamps the row now; a Date stamps it with that time (one batch = one stamp). */
+  const page = (id: string, parent: string | null, opts: { space?: string; trashed?: boolean | Date } = {}) => pg`
     insert into pages (id, workspace_id, space_id, parent_page_id, position, deleted_at, deleted_by_id)
     values (${id}, ${WS}, ${opts.space ?? S1}, ${parent}, ${POS},
-            ${opts.trashed ? new Date() : null}, ${opts.trashed ? USER : null})`;
+            ${opts.trashed instanceof Date ? opts.trashed : opts.trashed ? new Date() : null}, ${opts.trashed ? USER : null})`;
   const restrict = (id: string) =>
     pg`insert into page_access (page_id, workspace_id, space_id, access_level) values (${id}, ${WS}, ${S1}, 'members')`;
   const row = async (id: string) =>
@@ -133,10 +143,10 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
         page_access_id uuid not null references page_access (id) on delete cascade,
         user_id uuid, group_id uuid, role varchar not null
       )`;
-    for (const t of ['shares', 'comments', 'page_verifications', 'notifications']) {
+    for (const t of ['shares', 'comments', 'page_verifications', 'notifications', 'page_history']) {
       await pg.unsafe(`create table ${t} (id uuid primary key default gen_random_uuid(), page_id uuid, space_id uuid)`);
     }
-    await pg`insert into spaces (id, workspace_id) values (${S1}, ${WS}), (${S2}, ${WS})`;
+    await pg`insert into spaces (id, workspace_id) values (${S1}, ${WS}), (${S2}, ${WS}), (${S3}, ${WS})`;
 
     await (new AuthzOutboxInstaller(db as never, 'remote') as unknown as { install(): Promise<void> }).install();
     await new PageCycleGuardInstaller(db as never, 'remote').install();
@@ -147,16 +157,26 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
     pageRepo = new PageRepo(db as never, {} as never, events as never);
     permRepo = new PagePermissionRepo(db as never, {} as never, {} as never);
     const queue = { add: async () => undefined };
+    const aiQueue = { add: async (job: string, data: { pageIds?: string[] }) => void aiJobs.push({ job, pageIds: data?.pageIds }) };
     pages = new PageService(
       pageRepo,
       {
-        filterAccessiblePageIds: async ({ pageIds }: { pageIds: string[] }) => pageIds.filter((id) => !hidden.has(id)),
+        filterAccessiblePageIds: async ({ pageIds }: { pageIds: string[] }) => {
+          if (duringPlan) {
+            const hook = duringPlan;
+            duringPlan = null;
+            await hook();
+          }
+          return pageIds.filter((id) => !hidden.has(id));
+        },
       } as never,
-      { updateAttachmentsByPageId: async () => undefined } as never,
+      {
+        updateAttachmentsByPageId: async (_set: unknown, ids: string[]) => void attachmentMoves.push([...ids].sort()),
+      } as never,
       db as never,
       {} as never,
       queue as never,
-      queue as never,
+      aiQueue as never,
       queue as never,
       events as never,
       {} as never,
@@ -168,6 +188,12 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
   afterEach(async () => {
     hidden.clear();
     emitted.length = 0;
+    attachmentMoves.length = 0;
+    aiJobs.length = 0;
+    duringPlan = null;
+    for (const t of ['shares', 'comments', 'page_verifications', 'notifications', 'page_history']) {
+      await pg.unsafe(`delete from ${t}`);
+    }
     await pg`delete from page_access`;
     await pg`delete from pages`;
     await pg`delete from authz_outbox`;
@@ -225,15 +251,11 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
 
     // The move-to-space's descendant UPDATE sets space_id to the target on every moved row — also on a row already
     // IN the target space — and upstream then deletes every moved row's restriction. So g1 must hold on a row whose
-    // space_id "does not change". Reachable with native steps only: a move skips a trashed child, which stays behind
-    // under a parent now in another space; it is restored, restricted, and the parent is moved back.
-    it('refuses a restricted descendant ALREADY in the target space (a stranded child), keeping its restriction', async () => {
-      await page(uuid(1), null);
-      await page(uuid(2), uuid(1), { trashed: true });
-      expect(await outcome(moveToSpace(uuid(1), S2))).toBe('resolved');
-      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: uuid(1) }); // skipped while trashed
-      await pageRepo.restorePage(uuid(2), WS);
-      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: uuid(1), deletedAt: null });
+    // space_id "does not change". Since #1072 a move carries trashed sub-pages, so native steps no longer strand a
+    // child in the old space; the state is legacy-only (moves before #1072, or the #527 create race), seeded here.
+    it('refuses a restricted descendant ALREADY in the target space (a legacy stranded child), keeping its restriction', async () => {
+      await page(uuid(1), null, { space: S2 });
+      await page(uuid(2), uuid(1)); // in S1, under a parent in S2: what an older move left behind
       await restrict(uuid(2));
 
       expect(await outcome(moveToSpace(uuid(1), S1))).toBe(RESTRICTED_SPACE_MOVE);
@@ -252,6 +274,187 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       expect(await row(uuid(2))).toMatchObject({ spaceId: S2, parentPageId: uuid(1) });
       expect(await row(uuid(3))).toMatchObject({ spaceId: S1, parentPageId: null });
       expect(await accessRows()).toEqual([{ pageId: uuid(3), spaceId: S1 }]);
+    });
+  });
+
+  describe('#1072: a move-to-space carries the trashed sub-pages (upstream 60047d64d), through the same access filter', () => {
+    const tables = ['shares', 'comments', 'page_verifications', 'notifications', 'page_history'] as const;
+    const sideRowSpaces = async (pageId: string) =>
+      Object.fromEntries(
+        await Promise.all(
+          tables.map(async (t) => [t, (await pg.unsafe(`select space_id from ${t} where page_id = $1`, [pageId]))[0]?.space_id]),
+        ),
+      );
+    const moveError = (p: Promise<unknown>) => p.then(() => null, (e) => e as Error);
+
+    it('a trashed child and grandchild move WITH their parent, keeping parent and trash stamp; a later restore lands them under it', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      await page(uuid(4), uuid(3), { trashed: STAMP });
+      await page(uuid(5), uuid(1), { trashed: STAMP }); // directly under the moved root
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe('resolved');
+      expect(await row(uuid(1))).toMatchObject({ spaceId: S2, parentPageId: null, deletedAt: null });
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S2, parentPageId: uuid(1), deletedAt: null });
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S2, parentPageId: uuid(2), deletedAt: STAMP });
+      expect(await row(uuid(4))).toMatchObject({ spaceId: S2, parentPageId: uuid(3), deletedAt: STAMP });
+      expect(await row(uuid(5))).toMatchObject({ spaceId: S2, parentPageId: uuid(1), deletedAt: STAMP });
+
+      // The restore keeps the parent (same space, live): the page comes back where it was, in the new space.
+      await pageRepo.restorePage(uuid(3), WS);
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S2, parentPageId: uuid(2), deletedAt: null });
+      expect(await row(uuid(4))).toMatchObject({ spaceId: S2, parentPageId: uuid(3), deletedAt: null });
+    });
+
+    it('history, comments, shares, verifications, notifications and attachments follow; the AI job and childPageIds stay live-only', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      for (const t of tables) {
+        for (const id of [uuid(2), uuid(3)]) await pg.unsafe(`insert into ${t} (page_id, space_id) values ($1, $2)`, [id, S1]);
+      }
+      const { childPageIds } = await moveToSpace(uuid(1), S2);
+      expect(childPageIds).toEqual([uuid(2)]);
+      for (const id of [uuid(2), uuid(3)]) {
+        expect(await sideRowSpaces(id)).toEqual(Object.fromEntries(tables.map((t) => [t, S2])));
+      }
+      expect(attachmentMoves).toEqual([[uuid(1), uuid(2), uuid(3)]]);
+      expect(aiJobs).toEqual([{ job: expect.any(String), pageIds: [uuid(1), uuid(2)] }]);
+    });
+
+    it('a TRASHED root is 404 “Page to move not found” — never moved alone without its trash; nothing changes', async () => {
+      await page(uuid(1), null, { trashed: STAMP });
+      await page(uuid(2), uuid(1), { trashed: STAMP });
+      const outboxBefore = await outboxCount();
+      const err = await moveError(moveToSpace(uuid(1), S2));
+      expect(err).toBeInstanceOf(NotFoundException);
+      expect(err!.message).toBe('Page to move not found');
+      expect(await row(uuid(1))).toMatchObject({ spaceId: S1, deletedAt: STAMP });
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: uuid(1) });
+      expect(await outboxCount()).toBe(outboxBefore);
+    });
+
+    it('a root the mover cannot see is 404 too (nothing moved, nothing orphaned)', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      hidden.add(uuid(1));
+      expect(await moveError(moveToSpace(uuid(1), S2))).toBeInstanceOf(NotFoundException);
+      expect(await row(uuid(1))).toMatchObject({ spaceId: S1, parentPageId: null });
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: uuid(1) });
+    });
+
+    it('a VISIBLE restricted trashed sub-page refuses the WHOLE move (g1); every row and restriction unchanged', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      await restrict(uuid(3));
+      const outboxBefore = await outboxCount();
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe(RESTRICTED_SPACE_MOVE);
+      for (const id of [uuid(1), uuid(2), uuid(3)]) expect((await row(id)).spaceId).toBe(S1);
+      expect(await row(uuid(3))).toMatchObject({ parentPageId: uuid(2), deletedAt: STAMP });
+      expect(await accessRows()).toEqual([{ pageId: uuid(3), spaceId: S1 }]);
+      expect(await outboxCount()).toBe(outboxBefore);
+    });
+
+    it('a HIDDEN restricted trashed sub-page is orphaned as a trash root in the source space, still restricted, its subtree with it', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      await page(uuid(4), uuid(3), { trashed: STAMP });
+      await restrict(uuid(3));
+      hidden.add(uuid(3)).add(uuid(4));
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe('resolved');
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S2, parentPageId: uuid(1) });
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S1, parentPageId: null, deletedAt: STAMP });
+      expect(await row(uuid(4))).toMatchObject({ spaceId: S1, parentPageId: uuid(3), deletedAt: STAMP });
+      expect(await accessRows()).toEqual([{ pageId: uuid(3), spaceId: S1 }]);
+    });
+
+    it('a hidden page INSIDE a restricted section is never orphaned out of it (only the section top is)', async () => {
+      // 1 → 2 (live, hidden, restricted) → 3 (trashed, hidden, no restriction of its own); and 1 → 5 (trashed, hidden,
+      // restricted) → 6 (trashed, hidden). The pages under a hidden page are not the move's to re-parent.
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      await page(uuid(5), uuid(1), { trashed: STAMP });
+      await page(uuid(6), uuid(5), { trashed: STAMP });
+      await restrict(uuid(2));
+      await restrict(uuid(5));
+      for (const id of [uuid(2), uuid(3), uuid(5), uuid(6)]) hidden.add(id);
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe('resolved');
+      expect(await row(uuid(1))).toMatchObject({ spaceId: S2 });
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: null });
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S1, parentPageId: uuid(2), deletedAt: STAMP });
+      expect(await row(uuid(5))).toMatchObject({ spaceId: S1, parentPageId: null, deletedAt: STAMP });
+      expect(await row(uuid(6))).toMatchObject({ spaceId: S1, parentPageId: uuid(5), deletedAt: STAMP });
+      expect(await accessRows()).toEqual([
+        { pageId: uuid(2), spaceId: S1 },
+        { pageId: uuid(5), spaceId: S1 },
+      ]);
+    });
+
+    it('a legacy strand in a THIRD space is not pulled along (the trash walk stays in the source space)', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1), { space: S3, trashed: STAMP }); // left in S3 by an older move of 1
+      await page(uuid(3), uuid(2), { space: S3, trashed: STAMP });
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe('resolved');
+      expect(await row(uuid(1))).toMatchObject({ spaceId: S2 });
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S3, parentPageId: uuid(1), deletedAt: STAMP });
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S3, parentPageId: uuid(2), deletedAt: STAMP });
+    });
+
+    it.each([
+      ['a planned sub-page is trashed', () => pg`update pages set deleted_at = now(), deleted_by_id = ${USER} where id = ${uuid(2)}`],
+      ['a trashed sub-page appears', () => page(uuid(4), uuid(3), { trashed: STAMP })],
+      ['a planned trashed sub-page is restored', () => pg`update pages set deleted_at = null, deleted_by_id = null where id = ${uuid(3)}`],
+      ['a planned sub-page is re-parented', () => pg`update pages set parent_page_id = ${uuid(1)} where id = ${uuid(3)}`],
+    ])('the tree changes between the plan and the locks (%s) → 409, NOTHING written', async (_name, change) => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      const snapshot = async () =>
+        JSON.stringify(await pg`select id, space_id, parent_page_id, deleted_at from pages order by id`);
+      // The tree as the concurrent change left it (committed before the move's transaction): the move adds nothing.
+      let before = '';
+      let outboxBefore = 0;
+      duringPlan = async () => {
+        await change();
+        before = await snapshot();
+        outboxBefore = await outboxCount();
+      };
+      const err = await moveError(moveToSpace(uuid(1), S2));
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getResponse()).toMatchObject({ code: 'move_subtree_changed' });
+      expect(before).not.toBe('');
+      expect(await snapshot()).toBe(before);
+      expect(await outboxCount()).toBe(outboxBefore);
+      expect(aiJobs).toEqual([]);
+      // A retry plans again and moves whatever the tree now is.
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe('resolved');
+      expect((await row(uuid(1))).spaceId).toBe(S2);
+    });
+
+    it('a trash of a planned page that holds its lock makes the move WAIT, then the re-walk sees it → 409', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      const x = await side.reserve();
+      let moving!: Promise<Error | null>;
+      try {
+        await x`begin`;
+        await x`update pages set deleted_at = now(), deleted_by_id = ${USER} where id = ${uuid(2)}`;
+        moving = moveError(moveToSpace(uuid(1), S2));
+        for (let i = 0; i < 150; i++) {
+          const [{ c }] = await pg<{ c: number }[]>`select count(*)::int as c from pg_locks where not granted`;
+          if (c > 0) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await x`commit`;
+      } finally {
+        x.release();
+      }
+      expect(await moving).toBeInstanceOf(ConflictException);
+      expect(await row(uuid(1))).toMatchObject({ spaceId: S1 });
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, deletedAt: expect.any(Date) });
     });
   });
 

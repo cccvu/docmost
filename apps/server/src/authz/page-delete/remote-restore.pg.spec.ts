@@ -124,11 +124,11 @@ d('RemoteRestoreService on real Postgres (#556)', () => {
     platform.locked = new Set(rows.map((r) => r.id));
   };
 
-  /** A page; `trashed` stamps it as one trash call would: [time, actor]. */
-  const page = (id: string, parent: string | null, trashed?: [Date, string | null]) => pg`
+  /** A page; `trashed` stamps it as one trash call would: [time, actor]. In S1 unless `space` says otherwise. */
+  const page = (id: string, parent: string | null, trashed?: [Date, string | null], space: string = S1) => pg`
     insert into pages (id, slug_id, title, workspace_id, space_id, parent_page_id, position, last_updated_by_id,
                        content, updated_at, deleted_at, deleted_by_id)
-    values (${id}, ${`slug-${id.slice(-4)}`}, 'Title', ${WS}, ${S1}, ${parent}, 'a0000', ${USER},
+    values (${id}, ${`slug-${id.slice(-4)}`}, 'Title', ${WS}, ${space}, ${parent}, 'a0000', ${USER},
             ${pg.json({ type: 'doc', content: [] })}, '2026-09-26 10:00:00.123456+00',
             ${trashed ? trashed[0] : null}, ${trashed ? trashed[1] : null})`;
   const restrict = (id: string) =>
@@ -141,6 +141,8 @@ d('RemoteRestoreService on real Postgres (#556)', () => {
           select id, deleted_at as "deletedAt", parent_page_id as "parentPageId" from pages where id in ${pg(ids)}`
       ).map((r) => [r.id, `${r.deletedAt ? 'trashed' : 'live'} under ${r.parentPageId ?? 'root'}`]),
     );
+  const spaceOf = async (id: string) =>
+    (await pg<{ spaceId: string }[]>`select space_id as "spaceId" from pages where id = ${id}`)[0]?.spaceId;
   const outboxCount = async () => (await pg<{ c: number }[]>`select count(*)::int as c from authz_outbox`)[0].c;
   /** Resolves once some other session waits on a lock (`advisory` = only the guards' per-workspace lock counts). */
   const waitForLockWaiter = async (locktype?: 'advisory') => {
@@ -294,25 +296,66 @@ d('RemoteRestoreService on real Postgres (#556)', () => {
       expect(await state(uuid(1), uuid(2))).toEqual({ [uuid(1)]: 'trashed under root', [uuid(2)]: 'live under root' });
     });
 
-    it('a page whose parent is live in ANOTHER space now → 409 cross_space_parent; NOTHING changes (#870)', async () => {
-      // P (1) → C (2). C is trashed; then P moves to S2, which moves only live pages, so C stays in S1 under P. Before
-      // #870 the restore brought C back live in S1 under a parent in S2: in no sidebar at all.
-      await page(uuid(1), null);
+    it('a page whose parent is live in ANOTHER space (a legacy strand) comes back at the root of its OWN space (#1072)', async () => {
+      // P (1) → C (2). C was trashed; then an older move-to-space (before #1072) took P to S2 alone, leaving C in S1
+      // under it. The restore detaches C (upstream 60047d64d's rule): live at S1's root, where its space's tree shows it.
+      await page(uuid(1), null, undefined, S2);
       await page(uuid(2), uuid(1), [LATER, USER]);
       // Control: the same shape with the parent still in this space restores under it.
       await page(uuid(3), null);
       await page(uuid(4), uuid(3), [LATER, USER]);
-      await pg`update pages set space_id = ${S2} where id = ${uuid(1)}`; // the move-to-space of P (its live rows)
       await project();
-      const outboxBefore = await outboxCount();
-      expect(await outcome(restore.restore(ACTOR, uuid(2), WS))).toBe('409:cross_space_parent');
-      expect(await state(uuid(1), uuid(2))).toEqual({ [uuid(1)]: 'live under root', [uuid(2)]: `trashed under ${uuid(1)}` });
-      expect(audits).toEqual([]);
-      expect(restoredEvents()).toEqual([]);
-      expect(await outboxCount()).toBe(outboxBefore);
+      expect(await outcome(restore.restore(ACTOR, uuid(2), WS))).toBe('applied');
+      expect(await state(uuid(1), uuid(2))).toEqual({ [uuid(1)]: 'live under root', [uuid(2)]: 'live under root' });
+      expect([await spaceOf(uuid(1)), await spaceOf(uuid(2))]).toEqual([S2, S1]);
+      expect(audits).toEqual(['page.restored']);
 
       expect(await outcome(restore.restore(ACTOR, uuid(4), WS))).toBe('applied');
       expect(await state(uuid(4))).toEqual({ [uuid(4)]: `live under ${uuid(3)}` });
+    });
+
+    it('a strand under a RESTRICTED parent in another space stays refused: the PDP denies it (403), and g2 backs it (409)', async () => {
+      await page(uuid(1), null, undefined, S2);
+      await page(uuid(2), uuid(1), [LATER, USER]);
+      await restrict(uuid(1));
+      await project(); // the PDP's `locked` follows #parent across spaces
+      expect(await outcome(restore.restore(ACTOR, uuid(2), WS))).toBe('403:restore_needs_edit');
+      expect(await state(uuid(2))).toEqual({ [uuid(2)]: `trashed under ${uuid(1)}` });
+
+      // A direct grant gets past the PDP; the detach would then take an unrestricted page out of its restricted
+      // section, so the database refuses it and the whole restore rolls back, with a text naming no space.
+      platform.granted.add(uuid(2));
+      const outboxBefore = await outboxCount();
+      const err = await restore.restore(ACTOR, uuid(2), WS).then(
+        () => null,
+        (e) => e as HttpException,
+      );
+      expect([err?.getStatus(), err?.getResponse()]).toEqual([
+        409,
+        { message: RESTORE_RESTRICTION_STRIP_MESSAGE, code: RESTRICTION_STRIP },
+      ]);
+      expect(RESTORE_RESTRICTION_STRIP_MESSAGE).not.toMatch(/space/i);
+      expect(await state(uuid(2))).toEqual({ [uuid(2)]: `trashed under ${uuid(1)}` });
+      expect(await outboxCount()).toBe(outboxBefore);
+      expect(restoredEvents()).toEqual([]);
+    });
+
+    it('a legacy batch split across spaces never comes back across them: each half restores in its own space', async () => {
+      // An older move of the TRASHED root R (1) took it to S2 alone; its batch C (2) and D (3) stayed in S1 under it.
+      await page(uuid(1), null, [LATER, USER], S2);
+      await page(uuid(2), uuid(1), [LATER, USER]);
+      await page(uuid(3), uuid(2), [LATER, USER]);
+      await project();
+      expect(await outcome(restore.restore(ACTOR, uuid(1), WS))).toBe('applied');
+      expect(await state(uuid(1), uuid(2), uuid(3))).toEqual({
+        [uuid(1)]: 'live under root',
+        [uuid(2)]: `trashed under ${uuid(1)}`,
+        [uuid(3)]: `trashed under ${uuid(2)}`,
+      });
+      expect([...platform.asked]).toEqual([uuid(1)]);
+      expect(await outcome(restore.restore(ACTOR, uuid(2), WS))).toBe('applied');
+      expect(await state(uuid(2), uuid(3))).toEqual({ [uuid(2)]: 'live under root', [uuid(3)]: `live under ${uuid(2)}` });
+      expect([await spaceOf(uuid(1)), await spaceOf(uuid(2)), await spaceOf(uuid(3))]).toEqual([S2, S1, S1]);
     });
 
     it('the batch is the EXACT stamp: same time with another actor, or another time, is not in it; a null actor matches a null actor', async () => {

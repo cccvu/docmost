@@ -275,7 +275,7 @@ export class PageRepo {
     // First, check if the page being restored has a deleted parent
     const pageToRestore = await trx
       .selectFrom('pages')
-      .select(['id', 'parentPageId'])
+      .select(['id', 'parentPageId', 'spaceId']) // CCC seam #172 (wiki-v2 #1072, upstream 60047d64d)
       .where('id', '=', pageId)
       .executeTakeFirst();
 
@@ -288,12 +288,16 @@ export class PageRepo {
     if (pageToRestore.parentPageId) {
       const parent = await trx
         .selectFrom('pages')
-        .select(['id', 'deletedAt'])
+        .select(['id', 'deletedAt', 'spaceId'])
         .where('id', '=', pageToRestore.parentPageId)
         .executeTakeFirst();
 
-      // If parent is deleted, we should detach this page from it
-      shouldDetachFromParent = parent?.deletedAt !== null;
+      // If parent is deleted or in another space, we should detach this page from it
+      // CCC seam #172 (wiki-v2 #1072, upstream 60047d64d): a parent in another space (a legacy strand) detaches too.
+      shouldDetachFromParent =
+        !parent ||
+        parent.deletedAt !== null ||
+        parent.spaceId !== pageToRestore.spaceId;
     }
 
     // Find all descendants to restore
@@ -303,13 +307,15 @@ export class PageRepo {
       .withRecursive('page_descendants', (db) =>
         db
           .selectFrom('pages')
-          .select(['id'])
+          .select(['id', 'spaceId'])
           .where('id', '=', pageId)
           .unionAll((exp) =>
             exp
               .selectFrom('pages as p')
-              .select(['p.id'])
-              .innerJoin('page_descendants as pd', 'pd.id', 'p.parentPageId'),
+              .select(['p.id', 'p.spaceId'])
+              .innerJoin('page_descendants as pd', 'pd.id', 'p.parentPageId')
+              // CCC seam #172 (wiki-v2 #1072, upstream 60047d64d): never across spaces
+              .whereRef('p.spaceId', '=', 'pd.spaceId'),
           ),
       )
       .selectFrom('page_descendants')

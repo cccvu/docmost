@@ -54,8 +54,9 @@ const sameSet = (a: readonly string[], b: readonly string[]) => {
  * CCC authorization integration — NOT upstream Docmost code (#661, #634; ADR 0026).
  *
  * The ONE trash routine in `AUTHZ_MODE=remote`. Upstream checks edit on the ROOT only, and `PageRepo.removePage` then
- * trashes every live descendant — restricted ones the caller cannot even view, ones left in another space by a
- * move-to-space, ones a delegated service account cannot edit — and the retention job later purges them with no
+ * trashes every live descendant — restricted ones the caller cannot even view, ones left in another space by an
+ * older move-to-space (before #1072 a move left trashed sub-pages behind; now it carries them, so these are legacy or
+ * the #527 create race), ones a delegated service account cannot edit — and the retention job later purges them with no
  * decision at all. Here a trash needs an affirmative PDP `page#edit` on EVERY page it trashes, for the human and for a
  * delegated service account the platform named (`acting-service.ts`, #670), and trashes exactly the pages decided:
  *
@@ -68,7 +69,8 @@ const sameSet = (a: readonly string[], b: readonly string[]) => {
  *
  * 1. `FOR NO KEY UPDATE` (the #616 rule; `FOR UPDATE` would block every restrict in the workspace behind g0's advisory
  *    lock, and could deadlock with a move). It excludes every other writer of these rows: a concurrent restore of a
- *    trashed descendant (which would make it live, and undecided) waits for us; so does a move of a subtree page.
+ *    trashed descendant (which would make it live, and undecided) waits for us; so does a move of a subtree page, and a
+ *    move-to-space that planned before us re-walks under its own locks after we commit and refuses (#1072, 409).
  *    A restrict is NOT blocked: a trash is reversible, and a restriction that commits after the decision is ordered
  *    after the trash, as for every other eventual check (ADR 0026).
  * 4. A deny is never final on the first look: the PDP may simply not have caught up (a page created or unrestricted a

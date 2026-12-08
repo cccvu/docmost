@@ -54,8 +54,6 @@ type Opts = {
   canEdit?: boolean;
   spaceEdit?: boolean;
   pdpGate?: Promise<void>;
-  /** The root's parent as the `FOR SHARE` read sees it (default: none found). */
-  parent?: { spaceId: string; deletedAt: Date | null } | null;
 };
 
 const build = (opts: Opts = {}) => {
@@ -82,8 +80,8 @@ const build = (opts: Opts = {}) => {
       return ids.map((id) => ({ id, spaceId: 'space-1', workspaceId: WS, parentPageId: null, deletedAt: new Date() }));
     }
     if (/for share/i.test(q.sql)) {
-      calls.push(`parent-read:${q.parameters.join(',')}`);
-      return opts.parent ? [opts.parent] : [];
+      calls.push(`share-lock:${q.parameters.join(',')}`);
+      return [];
     }
     if (/from "authz_outbox"|from authz_outbox/i.test(q.sql)) {
       calls.push(`fence-read:${spy.tx.join('>') || 'no-tx'}`);
@@ -188,7 +186,6 @@ describe('RemoteRestoreService — the order of the routine', () => {
       'read-target',
       'walk-batch',
       'decide:human:page-a,page-b', // the batch, sorted: never the live page-c
-      'parent-read:page-p', // #870: the root's parent, FOR SHARE, after the decisions
       'restorePage:page-a:ws-1:trx:page-a,page-b',
       'audit:page.restored:begin>commit',
       'read-back:page-a:begin>commit',
@@ -219,6 +216,8 @@ describe('RemoteRestoreService — the order of the routine', () => {
     expect(walk).not.toMatch(/union all/);
     expect(walk).toMatch(/p\.deleted_at is not distinct from b\.deleted_at/);
     expect(walk).toMatch(/p\.deleted_by_id is not distinct from b\.deleted_by_id/);
+    // #1072: never across spaces — a legacy batch split by an older move restores each half in its own space.
+    expect(walk).toMatch(/p\.space_id = b\.space_id/);
   });
 
   it('audits exactly the native handler’s `page.restored` payload, about the locked target, after the commit', async () => {
@@ -245,35 +244,13 @@ describe('RemoteRestoreService — the order of the routine', () => {
   });
 });
 
-describe('RemoteRestoreService — a parent in another space (#870)', () => {
-  it('a LIVE parent in another space → 409 cross_space_parent, rolled back, nothing restored (a fixed body)', async () => {
-    const t = build({ parent: { spaceId: 'space-2', deletedAt: null } });
-    expect(await refusal(t.service.restore(USER, 'page-a', WS))).toEqual({
-      status: 409,
-      body: {
-        message:
-          'The page this one was under has moved to another space, so nothing was restored. Move that page back to this space first.',
-        code: 'cross_space_parent',
-      },
-    });
-    expect(t.pageRepo.restorePage).not.toHaveBeenCalled();
-    nothingChanged(t);
-  });
-
-  it.each([
-    ['a live parent in the same space', { spaceId: 'space-1', deletedAt: null }],
-    ['a TRASHED parent in another space (the root is detached to its space root)', { spaceId: 'space-2', deletedAt: new Date() }],
-    ['no parent row', null],
-  ])('%s → restored', async (_name, parent) => {
-    const t = build({ parent });
+describe('RemoteRestoreService — a parent in another space (#1072: restored at its own space root)', () => {
+  it('takes no FOR SHARE parent read and refuses nothing for it: restorePage decides the detach in the same transaction', async () => {
+    const t = build();
     await expect(t.service.restore(USER, 'page-a', WS)).resolves.toMatchObject({ outcome: 'applied' });
+    expect(t.calls.some((c) => c.startsWith('share-lock:'))).toBe(false);
+    expect(t.spy.calls.some((q) => /for share/i.test(q.sql))).toBe(false);
     expect(t.pageRepo.restorePage).toHaveBeenCalledTimes(1);
-  });
-
-  it('a root with no parent reads none', async () => {
-    const t = build({ target: { parentPageId: null } });
-    await t.service.restore(USER, 'page-a', WS);
-    expect(t.calls.some((c) => c.startsWith('parent-read:'))).toBe(false);
   });
 });
 

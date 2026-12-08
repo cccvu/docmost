@@ -50,7 +50,8 @@ $fn$`;
  *    Only the engine's move-to-space sets `space_id`, and it then deletes every moved page's `page_access` rows and
  *    re-roots the page (#493 G2) — including a page whose `space_id` already equals the target (a descendant left
  *    in that space by an earlier move that skipped it while trashed, then restored and restricted). So "the value
- *    did not change" is no reason to skip the check.
+ *    did not change" is no reason to skip the check. Since #1072 a move carries the trashed sub-pages too (each one
+ *    judged here like a live one), so that state is legacy-only: moves before #1072, or the #527 create race.
  *    And (#589, red-team F1) a REAL space change of a page whose OLD space is archived is refused with its own code:
  *    an archived space is frozen against irreversible removal, and a direct space admin (who keeps `edit` there)
  *    could otherwise move its pages out and purge them from the live space. A move WITHIN the archived space, and a

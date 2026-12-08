@@ -140,7 +140,7 @@ d('ConditionalPageOpsController on real Postgres (#616)', () => {
         page_access_id uuid not null references page_access (id) on delete cascade,
         user_id uuid, group_id uuid, role varchar not null
       )`;
-    for (const t of ['shares', 'comments', 'page_verifications', 'notifications']) {
+    for (const t of ['shares', 'comments', 'page_verifications', 'notifications', 'page_history']) {
       await pg.unsafe(`create table ${t} (id uuid primary key default gen_random_uuid(), page_id uuid, space_id uuid)`);
     }
     await pg`insert into users (id, name) values (${USER}, 'Actor')`;
@@ -483,6 +483,22 @@ d('ConditionalPageOpsController on real Postgres (#616)', () => {
       ).toBe(`error:${RESTRICTED_SPACE_MOVE}`);
       expect(await row(uuid(3))).toMatchObject({ spaceId: S1 });
       expect(await outboxCount()).toBe(outboxBefore);
+    });
+
+    it('#1072 move-to-space carries the trashed sub-pages (one tree filter over live and trashed), keeping parent and stamp', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: true });
+      await page(uuid(4), uuid(3), { trashed: true });
+      const stamps = [(await row(uuid(3))).deletedAt, (await row(uuid(4))).deletedAt];
+      expect(
+        await outcome(controller.conditionalMoveToSpace({ pageId: uuid(1), spaceId: S2, expectedEtags: ['*'] } as never, ACTOR, WORKSPACE)),
+      ).toBe('applied');
+      expect(filterCalls).toBe(1);
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S2, parentPageId: uuid(1), deletedAt: null });
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S2, parentPageId: uuid(2), deletedAt: stamps[0] });
+      expect(await row(uuid(4))).toMatchObject({ spaceId: S2, parentPageId: uuid(3), deletedAt: stamps[1] });
+      expect(audits).toEqual(['page.moved_to_space']);
     });
 
     describe('#716 move-to-space when the PDP tree filter cannot answer (point decisions healthy)', () => {
