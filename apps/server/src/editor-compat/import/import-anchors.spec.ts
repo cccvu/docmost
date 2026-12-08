@@ -98,6 +98,14 @@ describe('applyImportAnchors: element ids', () => {
     expect(linkOf($, 'to slug').href).toBe('#anchor-intro-1');
   });
 
+  it('a heading slug of the editor\'s 12-letter form gets the id a link from another page computes', () => {
+    const $ = anchored('<h2>Installation</h2><h2>Anchor foo</h2><p><a href="#installation">same</a></p>');
+    expect(dataIds($)).toEqual([targetIdFor('installation'), targetIdFor('anchor-foo')]);
+    expect(dataIds($)).toEqual(['installation', 'anchor-foo']);
+    expect(linkOf($, 'same').href).toBe('#installation');
+    expect(anchored('<h2>Installation</h2><h2>Anchor foo</h2>', 2).html()).toBe(anchored('<h2>Installation</h2><h2>Anchor foo</h2>').html());
+  });
+
   it('a heading "Mention" never becomes id="mention" (the client uses that DOM id)', () => {
     const $ = anchored('<h1>Mention</h1><h2 id="mention">x</h2>');
     expect(dataIds($)).not.toContain('mention');
@@ -220,13 +228,14 @@ describe('cross-page anchors (formatImportHtml, rewriteInternalLinksToMentionHtm
 
   it("the id a cross-page link carries is the id the target page's pre-pass gives that heading", async () => {
     const target = await runImportFormat({
-      html: '<html><body><h2 id="Install-Guide">Install</h2><h2>Getting Started</h2><h2>日本語</h2></body></html>',
+      html: '<html><body><h2 id="Install-Guide">Install</h2><h2>Getting Started</h2><h2>日本語</h2><h2>Installation</h2><h2>Anchor foo</h2></body></html>',
       maxChars: 1_000_000,
     });
     const targetIds = dataIds(load(target.html));
-    expect(targetIds).toHaveLength(3);
+    expect(targetIds).toHaveLength(5);
     const { $ } = await format(
-      '<p><a href="Other.html#Install-Guide">Other</a> <a href="Other.html#getting-started">Other</a> <a href="Other.html#%E6%97%A5%E6%9C%AC%E8%AA%9E">Other</a></p>',
+      '<p><a href="Other.html#Install-Guide">Other</a> <a href="Other.html#getting-started">Other</a> <a href="Other.html#%E6%97%A5%E6%9C%AC%E8%AA%9E">Other</a>' +
+        ' <a href="Other.html#installation">Other</a> <a href="Other.html#anchor-foo">Other</a></p>',
     );
     const anchors = $('span[data-type="mention"]').toArray().map((el) => $(el).attr('data-anchor-id'));
     expect(anchors).toEqual(targetIds);

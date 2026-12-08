@@ -89,7 +89,8 @@ export function decodeFragment(raw: string): string {
  *
  * 1. Explicit ids, in document order, on `h1–h6`/`p` only: an existing `data-id` is kept; an `id` becomes
  *    `targetIdFor(id)` in `data-id`. A later element whose id is taken loses it (the editor gives it a random one).
- * 2. Headings with neither get `anchor-<slug>`, deduplicated GitHub's way (`-1`, `-2`, …) past every id in use.
+ * 2. Headings with neither get `targetIdFor(slug)` (`anchor-<slug>`, or the slug itself when it is of the editor's
+ *    own form or already assigned), deduplicated GitHub's way (`-1`, `-2`, …) past every id in use.
  * 3. Every `href="#…"` link is marked internal (it scrolls in place, never opens `https://#…`) and points at the
  *    element whose source id is the fragment, else the heading whose slug is the fragment's slug, else at
  *    `targetIdFor(fragment)` (no element: a click does nothing).
@@ -139,9 +140,11 @@ export function applyImportAnchors($: CheerioAPI): void {
     if (!slug) continue;
     let n = nextSuffix.get(slug) ?? 0;
     let candidate = n === 0 ? slug : `${slug}-${n}`;
-    while (bySlug.has(candidate) || used.has(PREFIX + anchorIdFor(candidate))) candidate = `${slug}-${++n}`;
+    while (bySlug.has(candidate) || used.has(targetIdFor(candidate))) candidate = `${slug}-${++n}`;
     nextSuffix.set(slug, n + 1);
-    const id = PREFIX + anchorIdFor(candidate);
+    // `targetIdFor`, the rule a link from another page computes for `#<slug>`: a slug of the editor's own form
+    // (`installation`, 12 lowercase letters) or of an assigned id stays verbatim on both sides.
+    const id = targetIdFor(candidate);
     used.add(id);
     bySlug.set(candidate, id);
     el.attribs['data-id'] = id;
