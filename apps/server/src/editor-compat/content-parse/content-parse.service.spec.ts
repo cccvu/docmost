@@ -668,7 +668,7 @@ describe('#642 the per-principal worker-time budget', () => {
   });
 
   it('a batch is gated once: admitted on its first conversion, its later ones are charged but never wait or fail', async () => {
-    // The zip import converts inside its open transaction: a budget wait per page would hold it for minutes.
+    // A zip import converts thousands of pages in one batch: a budget wait per page would stall it for minutes.
     // #716 I8: deterministic — no refill (exact charges) and a deadline far past every fixture sleep, so the CI
     // runner's timer stalls can no longer turn a fixture sleep into a deadline kill (the observed flake).
     // wiki-v2 #736: every budget and sleep ×10 (was capacity 200, sleeps 210 + 60): the same ratios and checks, with

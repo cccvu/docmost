@@ -10,7 +10,7 @@
  *   - a conversion's wait for its turn (the queue's `signal`, content-parse.service.ts); one already running ends
  *     within the converter's own deadline and its result is discarded;
  *   - attachment uploads (the storage driver's `signal`: S3 aborts the multipart upload, local storage its pipeline);
- *     an aborted upload is never retried;
+ *     an aborted upload is never retried, and a retry's backoff ends at the deadline (`pauseUntilDeadline`);
  *   - the insert transaction: it may start only with `IMPORT_INSERT_MIN_MS` left. Its first statement
  *     (`boundImportInsert`) bounds each statement (`statement_timeout`) and each lock wait (`lock_timeout`) in it, and
  *     at the deadline the statement it is running is cancelled from another connection (`pg_cancel_backend`, aimed
@@ -165,6 +165,23 @@ export async function boundImportInsert(
   if (signal.aborted) cancel();
   else signal.addEventListener('abort', cancel, { once: true });
   return () => signal.removeEventListener('abort', cancel);
+}
+
+/**
+ * A pause of `ms` (an upload's retry backoff) that ends at once when `signal` aborts. It always resolves: the caller
+ * checks the signal after it (an aborted upload is never retried).
+ */
+export function pauseUntilDeadline(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 }
 
 /**

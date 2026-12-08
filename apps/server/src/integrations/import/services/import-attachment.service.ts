@@ -28,6 +28,8 @@ import {
 // CCC #1035 (§330): the import's upload budget, and what a failed upload does (fail the import; no object without a row)
 import { ImportBudget } from '../../../editor-compat/import/import-budget';
 import { importUploadsFailure, settleFailedImportUpload } from '../../../editor-compat/import/import-upload-outcome';
+// CCC #1035: a retry's backoff ends at the import's deadline (editor-compat/import/import-deadline.ts)
+import { pauseUntilDeadline } from '../../../editor-compat/import/import-deadline';
 
 interface AttachmentInfo {
   href: string;
@@ -333,9 +335,9 @@ export class ImportAttachmentService {
         );
 
         if (attempt < this.MAX_RETRIES) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, this.RETRY_DELAY * attempt),
-          );
+          // CCC #1035: the backoff ends at the deadline, and the upload is then not retried (settled below)
+          await pauseUntilDeadline(this.RETRY_DELAY * attempt, opts.signal);
+          if (opts.signal?.aborted) break;
         }
       }
     }

@@ -47,8 +47,9 @@
  *     the reload it caused. A key whose bucket is empty (≤ 0) is refused at admission, before it queues: 429
  *     `conversion_budget_exhausted` with the seconds until it is positive again. A batch caller (`batchConversion`)
  *     is admitted ONCE, on its first conversion, where it waits for the refill within its batch wait instead; its
- *     later conversions are charged but never gated, because the zip import converts inside its open transaction and
- *     a budget wait there would hold the connection and the inserted rows (one turn at a time still applies).
+ *     later conversions are charged but never gated: a budget wait per page would stretch a large import past its
+ *     30-minute deadline (wiki-v2 issue 1035), and since wiki-v2 #1051 the zip import converts with no transaction
+ *     open, so the budget's other bounds (the overdraft refusal, one turn at a time) are what limit it.
  *     Actorless keys (`background`, `batch:<id>`) are exempt. The bucket itself is `ConversionBudget`
  *     (conversion-budget.ts, #716 M7); an admitted batch is refused 429 once it overdraws past `batchOverdraftMs`
  *     (#716 I3). A human with no Docmost user converts under `identity:<platform id>` (#716 I6), never `background`.
@@ -198,8 +199,9 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
  *     on the main thread. Real content carries ~1.3–1.7 characters of strings per input character (the repo's own
  *     docs: 1.31 MiB of Markdown → 1.68 Mi), so a 1 MiB body stays ≤~2 Mi; input that would reach 8 Mi does not
  *     convert within the deadline anyway.
- *   - batch wait 60 s: a zip import converts every page inside one transaction with no retry, so one busy answer
- *     failed the whole import. Nobody waits on a response for it, and the converter is ~one job per principal away.
+ *   - batch wait 60 s: a zip import converts every page with no retry (before its insert transaction, wiki-v2 #1051),
+ *     so one busy answer fails the whole import. Nobody waits on a response for it, and the converter is ~one job per
+ *     principal away. The wait also ends at the import's deadline (wiki-v2 issue 1035, the queue's `signal`).
  *   - budget 30 s, refilled 15 s a minute (#642): the fairness rerun after the echo fix had one abuser looping
  *     deadline-length conversions on the single converter (7 s + kill + reload > the 8 s wait), and 35% of a second
  *     person's small writes were refused busy. 15 s a minute is a quarter of the converter per human, sustained; the
@@ -1135,7 +1137,7 @@ export interface InteractiveConversionQueue extends ConversionQueueBase {
 
 /**
  * #642: work nobody waits on a response for: an empty budget is waited out within `waitMs`, not refused. Always carries
- * its `budgetTurn` (#716 M9: a batch without one would be gated on every conversion, inside the import's transaction).
+ * its `budgetTurn` (#716 M9: a batch without one would be gated on every conversion of the import).
  */
 export interface BatchConversionQueue extends ConversionQueueBase {
   batch: true;

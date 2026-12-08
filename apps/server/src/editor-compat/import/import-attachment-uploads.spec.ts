@@ -334,6 +334,26 @@ describe('wiki-v2 #1035 uploads stop at the import deadline', () => {
     expect(h.deleted).toEqual([expect.stringMatching(/\/diagram\.drawio\.svg$/)]);
   });
 
+  it('a retry backoff ends at the deadline: no second attempt, the page fails with the deadline failure at once', async () => {
+    writeFileSync(join(dir, 'img', 'flaky.png'), 'x');
+    const { svc, storage, deleted, logger } = service({ failUpload: new Set(['flaky.png']) });
+    (svc as any).RETRY_DELAY = 60_000; // a backoff the deadline must cut short (the spec would time out otherwise)
+    const d = deadline();
+    const run = page(svc, imgs('flaky.png'), undefined, 'docs/page.html', d.signal).catch((e) => e);
+    // the first attempt failed and its backoff began
+    const by = performance.now() + 10_000;
+    while (!logger.warn.mock.calls.some(([m]) => String(m).startsWith('Upload attempt 1/2 failed for flaky.png'))) {
+      if (performance.now() > by) throw new Error('the first attempt never failed');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const expiredAt = performance.now();
+    d.expire();
+    expect(await run).toBe(d.reason);
+    expect(performance.now() - expiredAt).toBeLessThan(5_000); // not the 60 s backoff
+    expect(storage.uploadStream).toHaveBeenCalledTimes(1); // never retried
+    expect(deleted).toEqual([expect.stringMatching(/\/flaky\.png$/)]); // settled: no row, so its object is deleted
+  });
+
   it('with the signal and no deadline, uploads run as before', async () => {
     writeFileSync(join(dir, 'img', 'a.png'), 'x');
     const { svc, uploaded } = service();
