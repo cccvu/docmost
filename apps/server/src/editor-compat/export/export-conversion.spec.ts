@@ -236,4 +236,22 @@ describe('renderExportPage (#716)', () => {
     expect(other).toBeUndefined(); // as upstream: no other format
     expect(serialize).toHaveBeenCalledTimes(2);
   });
+
+  it('the HTML <title> is the page title as text: markup characters are entity-encoded', async () => {
+    serialize.mockImplementation(async () => '<p>x</p>');
+    const [marked, empty] = await withExportConversion(
+      ONE,
+      async () => [
+        await renderExportPage(DOC, 'html', `</title><b>Q&A</b> "x" 'y'`),
+        await renderExportPage(DOC, 'html', ''),
+      ],
+      { socket: null },
+    );
+    expect(marked).toContain(
+      '<title>&lt;/title&gt;&lt;b&gt;Q&amp;A&lt;/b&gt; &quot;x&quot; &#39;y&#39;</title>',
+    );
+    expect(marked).not.toContain('<b>');
+    expect(marked.match(/<\/title>/g)).toHaveLength(1);
+    expect(empty).toContain('<title>untitled</title>'); // no title: upstream's fallback, unchanged
+  });
 });
