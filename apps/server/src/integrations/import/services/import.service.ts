@@ -57,7 +57,7 @@ import {
 } from '../../../editor-compat/import/import-format-engine';
 import type { ImportPageOptions } from '../../../editor-compat/import/import-page';
 import type { CheckedImportPage } from '../../../editor-compat/import/import-replies';
-// CCC wiki-v2 #1035 (UPSTREAM_MODIFICATIONS #147): at most one queued or running zip import per user and ten per
+// CCC #1035 (UPSTREAM_MODIFICATIONS #147): at most one queued or running zip import per user and ten per
 // workspace, and a task whose job cannot be queued is marked failed.
 import {
   assertImportQueueRoom,
@@ -376,14 +376,14 @@ export class ImportService {
   ) {
     const file = await filePromise;
 
-    // CCC wiki-v2 #1035: the Confluence importer is part of Docmost's enterprise code, which this build never has
+    // CCC #1035: the Confluence importer is part of Docmost's enterprise code, which this build never has
     // (ADR 0035); refuse it here, before any byte is stored, rather than queue a task that cannot run.
     if (source === 'confluence') {
       throw new BadRequestException(
         'Confluence import is not available on this server. Import a Notion export or a zip of Markdown and HTML files instead.',
       );
     }
-    // CCC wiki-v2 #1035: the cheap queue check, before the upload is streamed (a refusal spends no bytes or storage).
+    // CCC #1035: the cheap queue check, before the upload is streamed (a refusal spends no bytes or storage).
     await assertImportQueueRoom(this.db, { userId, workspaceId });
 
     const fileExtension = path.extname(file.filename).toLowerCase();
@@ -417,7 +417,7 @@ export class ImportService {
 
     const fileSize = getBytesRead();
 
-    // CCC wiki-v2 #1035: the queue decision, counted and inserted under the workspace's import lock; when it refuses
+    // CCC #1035: the queue decision, counted and inserted under the workspace's import lock; when it refuses
     // (or the insert fails), the archive just stored is deleted.
     let fileTask;
     try {
@@ -450,7 +450,7 @@ export class ImportService {
         fileTaskId: fileTaskId,
       });
     } catch (err) {
-      // CCC wiki-v2 #1035: a task whose job was never queued would stay `processing` and hold its user's import slot.
+      // CCC #1035: a task whose job was never queued would stay `processing` and hold its user's import slot.
       // Mark it failed and delete its archive (a job that was queued after all then finds a failed task and stops).
       this.logger.error(
         `IMPORT_ENQUEUE_FAILED task=${fileTaskId}: ${err instanceof Error ? err.message : err}`,

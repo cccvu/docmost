@@ -26,7 +26,7 @@ describe('ImportService — #308 oversize import fails closed (413), never trunc
       upload: jest.fn().mockResolvedValue(undefined),
       delete: jest.fn().mockResolvedValue(undefined),
     };
-    // CCC wiki-v2 #1035: importZip first counts the active imports (none here); the insert must NOT be reached.
+    // CCC #1035: importZip first counts the active imports (none here); the insert must NOT be reached.
     const noActiveImports: any = new Proxy(
       {},
       { get: (_t, prop) => (prop === 'executeTakeFirst' ? async () => ({ user: 0, workspace: 0 }) : () => noActiveImports) },
