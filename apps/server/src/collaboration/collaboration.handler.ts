@@ -49,6 +49,7 @@ import {
 import {
   assertDocWritable,
   liveWedged,
+  PageCompactingException,
   refusesGrowth,
   rethrowDirectOpenRefusal,
 } from '../authz/page-write/compaction';
@@ -402,9 +403,14 @@ export class CollaborationHandler {
           );
           // #716 O2: once the mutation began, the live document holds (some of) this write and a later store may
           // persist it: answering a retryable error would invite a second append. Unknown outcome, said so.
+          // CCC #645: a page that compacts, drains or is wedged refused before any mutation: `busy` (503 engine_busy).
           return mutationStarted
             ? { applied: false, reason: 'applied_unconfirmed' }
-            : { applied: false, reason: 'error' };
+            : {
+                applied: false,
+                reason:
+                  err instanceof PageCompactingException ? 'busy' : 'error',
+              };
         }
         // #716 R4: applied, but the stores that followed (the one after the transaction and disconnect's, the in-request retry) failed
         // to persist it. The append lives only in the resident document, and `disconnect()` unloads a document

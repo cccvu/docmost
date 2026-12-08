@@ -35,7 +35,7 @@ export async function queueRolledBackImportAttachmentDeletion(
     return;
   }
   logger.log(
-    `IMPORT_ROLLBACK_CLEANUP outcome=rolled_back cleanup=queued pages=${attemptedPageIds.length}: the import's transaction rolled back before COMMIT; the attachments it uploaded are queued for deletion`,
+    `IMPORT_ROLLBACK_CLEANUP outcome=rolled_back cleanup=queued pages=${attemptedPageIds.length}: the import failed before COMMIT (any transaction it opened rolled back); the attachments it uploaded are queued for deletion`, // wiki-v2 issue 1080: also before any transaction
   );
   await queuePageAttachmentDeletion(queue, attemptedPageIds, logger as Logger);
 }

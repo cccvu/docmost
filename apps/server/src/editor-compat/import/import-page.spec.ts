@@ -49,3 +49,47 @@ describe('import-page: the stored forms of an imported page', () => {
     }
   });
 });
+
+/**
+ * wiki-v2 #1016: the engine checks the JSON the child returns (import-format-engine.ts `parseImportPage`), and relies on
+ * the Yjs state being built from that very object, so the content rules hold for both forms. Pinned on inputs past the
+ * rules too: the Yjs state is exactly `toYdoc` of the returned content, and the content is not changed after the build.
+ */
+describe('wiki-v2 #1016: the Yjs state is built from the very content the child returns', () => {
+  const row = (cells: string) => `<tr>${cells}</tr>`;
+  const cell = (attrs: Record<string, unknown>) => ({ type: 'tableCell', attrs, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x' }] }] });
+  const tableJson = (...cells: Array<Record<string, unknown>>) => ({ type: 'doc', content: [{ type: 'table', content: [{ type: 'tableRow', content: cells.map(cell) }] }] });
+  const inputs: Array<[string, () => unknown]> = [
+    ['colspan 600 + 600', () => htmlToJson(`<table>${row('<td colspan="600">a</td><td colspan="600">b</td>')}</table>`)],
+    ['2501 rows', () => htmlToJson(`<table>${row('<td>a</td>').repeat(2501)}</table>`)],
+    ['a 10,001-entry colwidth', () => htmlToJson(`<table>${row(`<td colwidth="${new Array(10_001).fill(1).join(',')}">a</td>`)}</table>`)],
+    ['130 nested blockquotes', () => htmlToJson('<blockquote>'.repeat(130) + '<p>deep</p>' + '</blockquote>'.repeat(130))],
+    ['colwidth="a"', () => htmlToJson(`<table>${row('<td colwidth="a">a</td>')}</table>`)],
+    ['null spans', () => tableJson({ colspan: null, rowspan: null })],
+    ['an attribute the schema does not declare', () => tableJson({ colspan: 1, rowspan: 1, notInSchema: 'x' })],
+  ];
+  const decoded = (update: Uint8Array) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, update);
+    return TiptapTransformer.fromYdoc(doc, 'default');
+  };
+
+  it.each(inputs)('%s: fromYdoc(ydoc) equals fromYdoc(toYdoc(content))', (_name, input) => {
+    const out = importPageFromJson(input(), {});
+    expect(decoded(out.ydoc)).toEqual(TiptapTransformer.fromYdoc(TiptapTransformer.toYdoc(out.content, 'default', tiptapExtensions), 'default'));
+  });
+
+  it.each(inputs)('%s: toYdoc is given the returned content object itself, which nothing changes afterwards', (_name, input) => {
+    const toYdoc = jest.spyOn(TiptapTransformer, 'toYdoc');
+    try {
+      const out = importPageFromJson(input(), {});
+      expect(toYdoc).toHaveBeenCalledTimes(1);
+      expect(toYdoc.mock.calls[0][0]).toBe(out.content);
+      const snapshot = structuredClone(out.content);
+      expect(jsonToText(out.content)).toBe(out.textContent);
+      expect(out.content).toEqual(snapshot);
+    } finally {
+      toYdoc.mockRestore();
+    }
+  });
+});

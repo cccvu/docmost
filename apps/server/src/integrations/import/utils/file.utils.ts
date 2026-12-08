@@ -107,6 +107,7 @@ function extractZipInternal(
               }
 
               zipfile.openReadStream(entry, (openErr, rs) => {
+                if (signal?.aborted) return void rs?.destroy(); // CCC #1080 (§336): a stream opened after the abort is never written
                 if (openErr) return reject(openErr);
                 const ws = fs.createWriteStream(nestedPath);
                 // CCC #1035 (§336): the inner zip is removed whether or not it is written and extracted
@@ -137,10 +138,12 @@ function extractZipInternal(
 
         if (zipfile.entryCount > MAX_ENTRIES) {
           zipfile.close();
-          // CCC #1035 (§336): names the limit (import-limits.ts AUTHORED_ARCHIVE_ERRORS shows it to the user)
+          // CCC #1035 (§336): names the limit (import-limits.ts AUTHORED_ARCHIVE_ERRORS shows it to the user); CCC #1080:
+          // built from MAX_ENTRIES, so the text cannot drift from the cap
+          const cap = MAX_ENTRIES.toLocaleString('en-US');
           return reject(
             new Error(
-              'Import archive has more than 50,000 files and folders; an import is limited to 50,000',
+              `Import archive has more than ${cap} files and folders; an import is limited to ${cap}`,
             ),
           );
         }
@@ -215,6 +218,7 @@ function extractZipInternal(
           }
 
           zipfile.openReadStream(entry, (openErr, rs) => {
+            if (signal?.aborted) return void rs?.destroy(); // CCC #1080 (§336): a stream opened after the abort is never written
             if (openErr) return reject(openErr);
 
             let ws: fs.WriteStream;

@@ -257,7 +257,7 @@ d('compaction on real Postgres (#827)', () => {
     expect((after.content as { content: unknown[] }).content).toHaveLength(6);
   });
 
-  it('the conditional write on a page whose load trips answers error (a 503), never applied_unconfirmed', async () => {
+  it('the conditional write on a page whose load trips answers busy (a 503 engine_busy), never applied_unconfirmed', async () => {
     const { live: seed, content } = churned(1);
     await insert(content, Y.encodeStateAsUpdate(seed));
     const s = stack();
@@ -273,7 +273,7 @@ d('compaction on real Postgres (#827)', () => {
         operation: 'append',
         user: USER,
       });
-      expect(outcome).toEqual({ applied: false, reason: 'error' });
+      expect(outcome).toEqual({ applied: false, reason: 'busy' }); // wiki-v2 #645
     } finally {
       restore();
     }
@@ -296,7 +296,7 @@ d('compaction on real Postgres (#827)', () => {
     markCompacting(doc);
     await expect(write('append')).rejects.toBeInstanceOf(PageCompactingException);
     await expect(write('replace')).rejects.toBeInstanceOf(PageCompactingException);
-    await expect(conditional('append')).resolves.toEqual({ applied: false, reason: 'error' }); // a 503, never unknown
+    await expect(conditional('append')).resolves.toEqual({ applied: false, reason: 'busy' }); // a 503 engine_busy, never unknown
     expect(liveContentDigest(doc)).toBe(digest);
     clearCompacting(doc);
 

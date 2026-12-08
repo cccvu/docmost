@@ -8,7 +8,8 @@
  *     reads are in it, so an answer on a prefix is the whole file's);
  *   - a larger file gets the answer its first 1 MiB holds: PNG, GIF and WebP carry their size in the first 30 bytes,
  *     JPEG in the SOF segment (behind the APP segments: EXIF, ICC, XMP), AVIF/HEIC in the `meta` box near the start.
- *     A file whose size lies past 1 MiB (a JPEG with over 1 MiB of APP segments) gets none: the caller's default width.
+ *     A file whose size lies past 1 MiB (a JPEG with over 1 MiB of APP segments, or an AVIF/HEIC file that stores its
+ *     `mdat` box before `meta`) gets none: the caller's default width.
  */
 import { createReadStream } from 'fs';
 import { Readable } from 'stream';

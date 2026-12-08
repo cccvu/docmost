@@ -3,8 +3,9 @@
  * charged with each page's planned uploads before the first of them starts (import-attachment.service.ts, §330).
  *
  * Fork-owned; engine side only (the converter child never loads it). Three caps, each worded with its limit:
- *   - bytes per attachment: the editor's upload limit (`FILE_UPLOAD_SIZE_LIMIT`, default 50 MB), parsed once; an
- *     invalid value fails closed to 50 MiB. The whole import is refused, naming the files, rather than skipping one;
+ *   - bytes per attachment: the editor's upload limit (`FILE_UPLOAD_SIZE_LIMIT`, default `50mb`, i.e. 50 MiB), parsed
+ *     once; an invalid value falls back to the same 50 MiB. The whole import is refused, naming the files, rather than
+ *     skipping one (messages label binary sizes "MB", as the setting's `50mb` and upstream do);
  *   - uploads per import: `MAX_IMPORT_UPLOADS`;
  *   - bytes per import: `importUploadByteCap` of what the archive unpacked to. A file referenced from N pages is
  *     uploaded N times (an attachment belongs to its page: view, share, delete and move all key on its page), so it is
@@ -128,10 +129,11 @@ export class ImportBudget {
     if (total > this.maxImportBytes) {
       const cap = formatImportSize(this.maxImportBytes);
       throw new ImportTaskFailure(
-        `Import failed: '${shown(page)}' would take this import's attachments past ${cap}; this import may upload at ` +
-          `most ${cap} (${IMPORT_UPLOAD_BYTES_RATIO} times the archive's unpacked size, at least ` +
-          `${formatImportSize(MIN_IMPORT_UPLOAD_BYTES)} and at most ${formatImportSize(MAX_IMPORT_UPLOAD_BYTES)}), ` +
-          'and a file referenced from several pages counts once for each page. Split the export into smaller exports ' +
+        // wiki-v2 issue 1080: the cap named once, with how it was set
+        `Import failed: '${shown(page)}' would take this import's attachments past ${cap} ` +
+          `(${IMPORT_UPLOAD_BYTES_RATIO} times the archive's unpacked size, at least ` +
+          `${formatImportSize(MIN_IMPORT_UPLOAD_BYTES)} and at most ${formatImportSize(MAX_IMPORT_UPLOAD_BYTES)}); ` +
+          'a file referenced from several pages counts once for each page. Split the export into smaller exports ' +
           'and import them one at a time.',
       );
     }

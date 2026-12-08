@@ -28,12 +28,17 @@ export interface ConversionBudgetLimits {
 /**
  * 429 (#642): this key has used its share of the converter's time. Refused at admission (nothing queued, nothing
  * applied); `retryAfterSeconds` is when its bucket is positive again. RetryAfterFilter turns it into `Retry-After`.
+ * wiki-v2 issue 1055: `message` words another cause of the same refusal (the import exit stops); the code, status and
+ * Retry-After stay the same.
  */
 export class ConversionBudgetExhaustedException extends HttpException {
-  constructor(readonly retryAfterSeconds: number) {
+  constructor(
+    readonly retryAfterSeconds: number,
+    message = `this account is using the content converter heavily; retry in ${retryAfterSeconds} s`,
+  ) {
     super(
       {
-        message: `this account is using the content converter heavily; retry in ${retryAfterSeconds} s`,
+        message,
         code: 'conversion_budget_exhausted',
       },
       HttpStatus.TOO_MANY_REQUESTS,

@@ -19,7 +19,10 @@
  *   - `maxDepth` open elements at once, 512 as browsers bound the DOM tree depth. Counted with parse5's
  *     `onItemPush`/`onItemPop` and reset to 0 at the start of every parse (`createDocument` for a document,
  *     `createElement('documentmock')` for a fragment): parse5 never pops the root elements, so a counter that is not
- *     reset would drift upward by one or two per fragment parse.
+ *     reset would drift upward by one or two per fragment parse. wiki-v2 issue 1055: parse5 never attaches its
+ *     fragment root `documentmock`, while one from the input is attached right after it is created (`appendChild` or,
+ *     foster-parented, `insertBefore`), before anything else is created. So an attached `documentmock` undoes the
+ *     fragment-parse start (the depth, the count, the fake root `<html>` skip) and is charged like any other element.
  *   - `maxChars` characters created: text (every `insertText`/`insertTextBefore`), comments, and each created
  *     element's attribute names and values (and the ones `adoptAttributes` adds).
  *
@@ -84,6 +87,15 @@ function countingAdapter(limits: ImportHtmlLimits, budget: MutableBudget): { ada
   let pendingBareTemplate = false;
   // The fake root `<html>` parse5 inserts right after `documentmock`.
   let skipNextRootHtml = false;
+  // The `documentmock` just created, with the state its fragment-parse start replaced: undone if it is attached (an
+  // element from the input). Cleared by the next element or document created.
+  let startedBy: {
+    el: Element;
+    attrs: Attr[];
+    depth: number;
+    pendingBareTemplate: boolean;
+    skipNextRootHtml: boolean;
+  } | null = null;
 
   const chargeElement = (): void => {
     budget.elements++;
@@ -99,22 +111,40 @@ function countingAdapter(limits: ImportHtmlLimits, budget: MutableBudget): { ada
     return n;
   };
 
+  // An attached `documentmock` came from the input: restore what its creation reset, and charge it.
+  const attached = (node: unknown): void => {
+    if (startedBy === null || node !== startedBy.el) return;
+    const saved = startedBy;
+    startedBy = null;
+    budget.depth = saved.depth;
+    budget.fragmentParses--;
+    skipNextRootHtml = saved.skipNextRootHtml;
+    if (saved.pendingBareTemplate) chargeElement(); // the `<template>` before it was not a fragment context
+    chargeElement();
+    chargeChars(attrChars(saved.attrs));
+  };
+
   const adapter = {
     ...base,
     createDocument() {
+      startedBy = null;
       budget.depth = 0;
       pendingBareTemplate = false;
       skipNextRootHtml = false;
       return base.createDocument();
     },
     createElement(tagName: string, namespaceURI: Parameters<Adapter['createElement']>[1], attrs: Attr[]): Element {
+      startedBy = null;
       if (tagName === 'documentmock') {
         // A fragment parse starts: its context template was scaffolding, and the depth starts over.
+        const saved = { depth: budget.depth, pendingBareTemplate, skipNextRootHtml };
         pendingBareTemplate = false;
         skipNextRootHtml = true;
         budget.depth = 0;
         budget.fragmentParses++;
-        return base.createElement(tagName, namespaceURI, attrs as any);
+        const el = base.createElement(tagName, namespaceURI, attrs as any);
+        startedBy = { el, attrs, ...saved };
+        return el;
       }
       if (skipNextRootHtml) {
         skipNextRootHtml = false;
@@ -143,7 +173,12 @@ function countingAdapter(limits: ImportHtmlLimits, budget: MutableBudget): { ada
     // Foster parenting inserts before an open <table>, which is its parent's LAST child: upstream's adapter finds the
     // reference with `indexOf` from the front, O(siblings) per insert, so 100k fostered nodes took ~5 s. A node is in
     // its parent's children once, so `lastIndexOf` finds the same index, from the end.
+    appendChild(parentNode, newNode) {
+      attached(newNode);
+      base.appendChild(parentNode, newNode);
+    },
     insertBefore(parentNode, newNode, referenceNode) {
+      attached(newNode);
       const insertionIdx = parentNode.children.lastIndexOf(referenceNode);
       const { prev } = referenceNode;
       if (prev) {

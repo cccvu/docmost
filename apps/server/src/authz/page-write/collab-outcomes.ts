@@ -47,6 +47,10 @@ export type ConditionalUpdateOutcome = {
    * (or applied) on the live document but a throw or a failed store left it unconfirmed as saved: NEITHER applied
    * nor not-applied, so never a retryable 503 (→ 500 `write_outcome_unknown`, which the platform answers 504 "may
    * have been applied"). A keyed retry is still safe: the key rides the live document with the content.
+   *
+   * wiki-v2 #645: `'busy'` — the page refused the write before any mutation because it compacts, drains, is wedged or
+   * was superseded, or its load was refused as too costly (`PageCompactingException`): nothing was applied, and the
+   * caller answers the same retryable `503 engine_busy` the native write gives.
    */
   reason?:
     | 'precondition'
@@ -54,5 +58,6 @@ export type ConditionalUpdateOutcome = {
     | 'unknown'
     | 'duplicate'
     | 'too_large'
-    | 'applied_unconfirmed';
+    | 'applied_unconfirmed'
+    | 'busy';
 };

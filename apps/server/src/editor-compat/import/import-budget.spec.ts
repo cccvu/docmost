@@ -108,17 +108,18 @@ describe('wiki-v2 #1035 ImportBudget.charge', () => {
     budget.charge('a.md', [file('logo.png', 200 * MiB)]);
     budget.charge('b.md', [file('logo.png', 56 * MiB)]); // 256 MiB: exactly at the cap
     const err = refusal(() => budget.charge('c.md', [file('logo.png', 1)]));
+    // wiki-v2 issue 1080: the cap is named once, with how it was set
     expect(err.message).toBe(
-      "Import failed: 'c.md' would take this import's attachments past 256 MB; this import may upload at most 256 MB " +
-        "(4 times the archive's unpacked size, at least 256 MB and at most 2 GB), and a file referenced from several " +
-        'pages counts once for each page. Split the export into smaller exports and import them one at a time.',
+      "Import failed: 'c.md' would take this import's attachments past 256 MB (4 times the archive's unpacked size, " +
+        'at least 256 MB and at most 2 GB); a file referenced from several pages counts once for each page. Split the ' +
+        'export into smaller exports and import them one at a time.',
     );
   });
 
   it('bytes per import: the cap follows what the archive held', () => {
     const budget = new ImportBudget({ extractedBytes: 100 * MiB, maxAttachmentBytes: 400 * MiB });
     budget.charge('a.md', [file('a.bin', 400 * MiB)]);
-    expect(refusal(() => budget.charge('b.md', [file('b.bin', 1)])).message).toContain('at most 400 MB');
+    expect(refusal(() => budget.charge('b.md', [file('b.bin', 1)])).message).toContain("attachments past 400 MB (4 times the archive's");
   });
 
   it('bytes per attachment: at the limit passes; one byte more refuses the whole import, naming up to 3 files', () => {

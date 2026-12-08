@@ -144,7 +144,9 @@ function sqlState(err: unknown): string | undefined {
  * It also reads the transaction's backend pid and start time, and arms the deadline: when the signal aborts, `pool`
  * cancels the statement this transaction is running (`pg_cancel_backend`, sqlstate 57014: the callback throws, the
  * transaction rolls back, the session is kept). The cancel names the pid AND the start time, so one that arrives after
- * the transaction ended (its connection back in the pool, running someone else's transaction) cancels nothing.
+ * the transaction ended (its connection back in the pool, running someone else's transaction) cancels nothing, except
+ * in a narrow race between reading the row and sending the signal (wiki-v2 issue 1080). It cancels only the statement
+ * running at that moment: the checks before each insert, each backlink batch and COMMIT still hold.
  * Returns `release`, which disarms it: call it right before the callback returns (COMMIT is never cancelled).
  */
 export async function boundImportInsert(
@@ -161,7 +163,7 @@ export async function boundImportInsert(
   const cancel = () =>
     void sql`select pg_cancel_backend(pid) from pg_stat_activity where pid = ${pid} and extract(epoch from xact_start) = ${started}::numeric`
       .execute(pool)
-      .catch(() => undefined); // best effort: the checks before each insert and before COMMIT still hold
+      .catch(() => undefined); // best effort: the checks before each insert, each backlink batch and COMMIT still hold
   if (signal.aborted) cancel();
   else signal.addEventListener('abort', cancel, { once: true });
   return () => signal.removeEventListener('abort', cancel);

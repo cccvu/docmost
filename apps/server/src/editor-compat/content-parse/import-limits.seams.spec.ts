@@ -520,6 +520,46 @@ describe('#643 zip import (seam #176)', () => {
     }
   });
 
+  it('wiki-v2 issue 1080: the deadline is checked before each backlink batch, so none runs after it passes', async () => {
+    // 11 pages that each link to all 11: 121 distinct pairs, two batches of at most 100
+    const files = Array.from({ length: 11 }, (_, i) => `docs/p${i}.html`);
+    for (const f of files) write(f, '<p>x</p>');
+    importOp.mockImplementation(async (op: string, payload: { html: string; zip: { sourcePageId: string; links: Array<[string, { id: string }]> } }) =>
+      op !== 'import-format'
+        ? echoImportOp(op, payload)
+        : {
+            html: payload.html,
+            backlinks: payload.zip.links.map(([, meta]) => ({ sourcePageId: payload.zip.sourcePageId, targetPageId: meta.id, workspaceId: 'ws-1' })),
+          },
+    );
+    const linkAll = (x: ReturnType<typeof setup>) =>
+      x.importAttachmentService.rewriteAttachments.mockImplementation((async ({ html }: { html: string }) => ({ html, linkTargets: files })) as never);
+
+    // anti-vacuity: with time left, both batches are inserted and the import commits
+    const ok = setup();
+    linkAll(ok);
+    await ok.run();
+    expect(ok.backlinkRepo.insertBacklink).toHaveBeenCalledTimes(2);
+    expect(ok.backlinkRepo.insertBacklink.mock.calls.map((c) => ((c as unknown[])[0] as unknown[]).length)).toEqual([100, 21]);
+
+    const t = setup();
+    linkAll(t);
+    const deadline = new ImportDeadline();
+    mockBounded.length = 0;
+    try {
+      t.backlinkRepo.insertBacklink.mockImplementation(async () => deadline.expire()); // passes during the first batch
+      const err = await t.run({ deadline }).catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toBe(IMPORT_DEADLINE_MESSAGE);
+      expect(t.backlinkRepo.insertBacklink).toHaveBeenCalledTimes(1);
+      expect(mockBounded.map((b) => b.released)).toEqual([false]); // never reached the release before COMMIT
+      expect(t.logger.log).toHaveBeenCalledWith(expect.stringContaining('IMPORT_ROLLBACK_CLEANUP outcome=rolled_back'));
+      expect(t.emitter.emit).not.toHaveBeenCalled();
+    } finally {
+      deadline.dispose();
+    }
+  });
+
   it('#716 I5: one shared batch queue for the whole import — the creator’s turn, admitted once', async () => {
     write('docs/a.md', '# a');
     write('docs/b.md', '# b');
@@ -682,8 +722,10 @@ describe('#643 zip import (seam #176)', () => {
         queued: 'two',
         tx: false,
         // what the converter answers for an abnormal exit (`exited`: ContentParseBusyException, 503 engine_busy), worded by
-        // importTaskError and stored on the task
-        message: (second) => `Import failed: ${second}: the wiki engine is busy converting content; the content was not applied — retry shortly`,
+        // importTaskError and stored on the task (wiki-v2 issue 1080: it says the converter stopped, not "retry shortly")
+        message: (second) =>
+          `Import failed: ${second}: the content converter stopped while converting this content, so it was not applied; ` +
+          'if it happens again, split it into smaller pages',
         arm: () => {
           exitPool ??= new ContentParsePool(
             { ...CONTENT_PARSE_LIMITS, startupMs: 90_000, spareChildren: 0 },
@@ -1130,22 +1172,28 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
         ],
       });
     const processor = new FileTaskProcessor(
-      { getFileTask: async () => null } as any,
+      { getFileTask: async () => null, processZIpImport: (id: string) => service.processZIpImport(id) } as any,
       { delete: jest.fn() } as any,
       {} as any,
       taskDb as any,
     );
     (processor as any).logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn() };
-    /** Run the task as the queue does, and return the errorMessage it stores (BullMQ's failedReason = err.message). */
+    /**
+     * Run the task as the queue does, and return the errorMessage it stores. wiki-v2 issue 1055: the run records it
+     * itself (process()), and the failed event that follows (BullMQ's failedReason = err.message) stores the same.
+     */
     const stored = async (): Promise<string> => {
-      const err = await service.processZIpImport(TASK.id).then(
+      const job = { name: QueueJob.IMPORT_TASK, data: { fileTaskId: TASK.id } };
+      const err = await processor.process(job as any).then(
         () => {
           throw new Error('the import was expected to fail');
         },
         (e) => e,
       );
       expect(err).toBeInstanceOf(ImportTaskFailure);
-      await processor.onFailed({ name: QueueJob.IMPORT_TASK, data: { fileTaskId: TASK.id }, failedReason: err.message } as any);
+      expect(updates).toHaveLength(1);
+      updateTaskStatus(TASK.id, 'failed', err.message);
+      await processor.onFailed({ ...job, failedReason: err.message } as any);
       updateTaskStatus(TASK.id, 'failed', err.message);
       return err.message;
     };

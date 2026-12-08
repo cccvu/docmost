@@ -136,3 +136,17 @@ describe("Placeholder bounds guard (seam §292, #1002)", () => {
     expect(at(-1)).toBe(fallback);
   });
 });
+
+// CCC #1080: link-view.tsx's "Copy link" builds its URL through copyLinkUrl (seam §342), so a same-page #anchor
+// copies this page's URL; upstream's expression copied the site root with the anchor.
+describe("#1080 copy-link call site", () => {
+  it("link-view.tsx copies through copyLinkUrl with the location read at call time", () => {
+    const source = read("features/editor/components/link/link-view.tsx");
+    expect(source).toMatch(
+      /sanitizeUrl\(\s*copyLinkUrl\(\s*href\s*,\s*isInternal\s*,\s*window\.location\s*\)\s*,?\s*\)/,
+    );
+    expect(source).not.toMatch(
+      /isInternal\s*\?\s*`\$\{window\.location\.origin\}\$\{href\}`/,
+    );
+  });
+});

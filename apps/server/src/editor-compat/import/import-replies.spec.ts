@@ -217,4 +217,11 @@ describe('the attachment service fails closed on a bad reply', () => {
       'Import failed: page.html: The import could not be processed.',
     );
   });
+
+  it('wiki-v2 issue 1055: the refusal carries a code, as every other import refusal does', () => {
+    const err = new ImportReplyError('import-format', 'html');
+    expect(err.getStatus()).toBe(500);
+    expect(err.getResponse()).toEqual({ message: 'The import could not be processed.', code: 'import_reply_invalid' });
+    expect(err.message).toBe('The import could not be processed.');
+  });
 });
