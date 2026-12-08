@@ -31,7 +31,8 @@ export function queryRetryDelay(_failureCount: number, error: unknown): number {
 }
 
 // `i18n.t` is an unbound class method; call it through the instance.
-const translate: Translate = (key, options) => i18n.t(key, options);
+const translate: Translate = (key: string, options?: Record<string, unknown>) =>
+  i18n.t(key, options);
 
 function notifyRateLimited(error: unknown) {
   // One toast however many queries a page fires: Mantine skips a show() whose id is already in the store.

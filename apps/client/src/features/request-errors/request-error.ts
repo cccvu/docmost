@@ -7,11 +7,12 @@ import { getApiErrorMessage } from "@/lib/api-error";
 // from the WAF (JSON `{error, message}` + `Retry-After: 60`), the fork's limiter (Nest's `{statusCode,
 // message}` + a short `Retry-After`), or a proxy in between (an HTML body, no header).
 
-// The narrow slice of i18next's `t` these helpers call; `TFunction` and a test stub both satisfy it.
-export type Translate = (
-  key: string,
-  options?: Record<string, unknown>,
-) => string;
+// The narrow slice of i18next's `t` these helpers call; `TFunction` and a test stub both satisfy it. Two call
+// signatures, not one optional `options`: i18next 27's `TFunction` is assignable only to this shape (wiki-v2 #1026).
+export type Translate = {
+  (key: string): string;
+  (key: string, options: Record<string, unknown>): string;
+};
 
 // A server message is shown verbatim on a 429, so bound it: it is untrusted text in a toast.
 const MAX_SERVER_MESSAGE_CHARS = 200;

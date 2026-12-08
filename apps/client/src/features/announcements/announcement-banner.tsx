@@ -36,7 +36,11 @@ import {
 import type { AnnouncementState } from "./use-announcement";
 import classes from "./announcement-banner.module.css";
 
-type T = (key: string, options?: Record<string, unknown>) => string;
+// i18next's `t`, narrowed (two call signatures: i18next 27's `TFunction` fits only this shape).
+type T = {
+  (key: string): string;
+  (key: string, options: Record<string, unknown>): string;
+};
 
 const SEVERITY_ICON = {
   info: IconInfoCircle,
