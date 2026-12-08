@@ -10,7 +10,7 @@
  * MOVED FROM UPSTREAM. The body of `ImportAttachmentService.processAttachments` (its DOM loop, the Confluence alias
  * loop, the Draw.io pairing `analyzeAttachments` and the size post-pass) lives here now. On an upstream bump, port
  * changes of that method to this file (UPSTREAM_MODIFICATIONS §330). It is the same code with these changes, and the
- * same output (import-golden.spec.ts pins it byte for byte):
+ * same output but for the one divergence named below (import-golden.spec.ts pins it byte for byte):
  *   - the HTML is loaded with the bounded loader (bounded-html.ts) and the output is capped at `maxChars`;
  *   - a page with more than `maxAttachmentRefs` (5,000) attachment references is refused before any work
  *     (`ImportAttachmentRefsError`, answered 422 `content_too_complex`, naming the limit). Every element the pass would
@@ -25,11 +25,16 @@
  *     entries)) are a Set and a Map; the size post-pass stats each file once;
  *   - what upstream logged (a malformed path, an unreadable diagram, a size that could not be read) is counted in
  *     `warnings`, which the engine logs without any content.
+ * One deliberate divergence in output (wiki-v2 issue 1053): the Draw.io diagrams and the attachments a page never
+ * references are appended to the page's `<body>`, where upstream appended them to the document node, after `</html>`.
+ * Only a caller passing `pageAttachments` reaches it (the Confluence shape); the confluence-style golden pins it. Keep
+ * it when porting §330 changes.
  */
 import { promises as fs, constants as fsConstants } from 'fs';
 import * as path from 'path';
 import { v7 } from 'uuid';
-import type { CheerioAPI } from 'cheerio';
+import type { Cheerio, CheerioAPI } from 'cheerio';
+import type { AnyNode } from 'domhandler';
 import { getMimeType } from '../../common/helpers/file.helper';
 import { sanitizeFileName } from '../../common/helpers/utils';
 import { cleanUrlString } from '../../integrations/import/utils/file.utils';
@@ -782,6 +787,12 @@ export async function rewriteImportAttachments(
       }
     });
 
+  // CCC #1053: the page's <body> (the loader always builds one; the document node only as a fallback)
+  const appendTarget = (): Cheerio<AnyNode> => {
+    const body = $('body').first();
+    return body.length ? body : $.root();
+  };
+
   // Add Draw.io diagrams that weren't referenced in the HTML content
   for (const [drawioHref] of drawioPairs) {
     const drawioSvg = drawioSvgMap.get(drawioHref);
@@ -799,7 +810,7 @@ export async function rewriteImportAttachments(
       .attr('data-align', 'center')
       .attr('data-attachment-id', drawioSvg.attachmentId);
 
-    $.root().append($drawio);
+    appendTarget().append($drawio); // CCC #1053: upstream appended to the document node, after </html>
   }
 
   // Process attachments from the attachment section that weren't referenced in HTML
@@ -843,7 +854,7 @@ export async function rewriteImportAttachments(
       .attr('data-attachment-mime', mime)
       .attr('data-attachment-id', attachmentId);
 
-    $.root().append($attachmentDiv);
+    appendTarget().append($attachmentDiv); // CCC #1053
   }
 
   // Post-process DOM elements to add file sizes (upstream ran this after the uploads; the files are the same)

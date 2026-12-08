@@ -128,7 +128,8 @@ export function importBacklinksTooManyMessage(limit: number = MAX_IMPORT_BACKLIN
 /**
  * The zip import's backlinks, kept as compact, de-duplicated (source, target) pairs of page indexes instead of one
  * object per link: a number per pair, in first-seen order (upstream's insertion order). Past `limit` distinct pairs
- * `add` throws an `ImportTaskFailure` that names the limit, inside the import's transaction, so nothing is committed.
+ * `add` throws an `ImportTaskFailure` that names the limit while the pages convert (before the insert transaction,
+ * wiki-v2 #1051), so nothing is committed.
  * A pair naming a page outside the import is dropped (upstream filtered those before the insert too).
  */
 export class ImportBacklinkSet {

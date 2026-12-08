@@ -663,3 +663,30 @@ describe('link targets and the output cap', () => {
     }
   });
 });
+
+// ───────────────────────────── where unreferenced attachments go ─────────────────────────────
+
+describe('wiki-v2 issue 1053: unreferenced attachments are appended inside <body>, never after </html>', () => {
+  // The Confluence-style caller's shape (import-golden.spec.ts): a Draw.io pair and attachments the page never names.
+  const pageAttachments: ImportPageAttachment[] = [
+    { href: 'attachments/100/diagram.drawio', fileName: 'diagram.drawio', mimeType: 'application/vnd.jgraph.mxfile' },
+    { href: 'attachments/100/diagram.drawio.png', fileName: 'diagram.drawio.png', mimeType: 'image/png' },
+    { href: 'attachments/100/extra.txt', fileName: 'extra.txt', mimeType: 'text/plain' },
+  ];
+
+  it.each([
+    ['a whole document', '<html><head><title>T</title></head><body><p>Body</p></body></html>'],
+    ['a fragment', '<p>Body</p>'],
+  ])('%s: the Draw.io diagram and the attachment are the body’s last children', async (_label, html) => {
+    const full = await buildAttachmentCandidates(path.join(FIXTURES, 'confluence-style'));
+    const out = await runImportAttachments(
+      request(html, full, { pageRelativePath: 'Page.html', pageAttachments, isConfluenceImport: true }),
+    );
+    expect(out.html.endsWith('</body></html>')).toBe(true); // nothing after the document
+    const $ = load(out.html);
+    const appended = $('body').children().toArray().slice(-2).map((el) => $(el).attr('data-type'));
+    expect(appended).toEqual(['drawio', 'attachment']);
+    expect($('body > p').text()).toBe('Body');
+    expect($.root().children().toArray().map((el) => (el as any).name)).toEqual(['html']);
+  });
+});

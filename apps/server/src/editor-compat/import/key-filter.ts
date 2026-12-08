@@ -25,7 +25,7 @@ export interface KeyFilter {
 const BITS_PER_KEY = 12;
 const HASHES = 6;
 const MIN_BITS = 1024;
-/** 2^28 bits (32 MiB): far past any archive (250,000 entries at most); a bigger request is clamped. */
+/** 2^28 bits (32 MiB): far past any archive (50,000 entries at most, wiki-v2 issue 1035); a bigger request is clamped. */
 const MAX_BITS = 1 << 28;
 
 /** An empty filter sized for `capacity` keys. */

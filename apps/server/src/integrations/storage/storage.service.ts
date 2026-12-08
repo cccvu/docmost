@@ -15,7 +15,8 @@ export class StorageService {
     this.logger.debug(`File uploaded successfully. Path: ${filePath}`);
   }
 
-  async uploadStream(filePath: string, fileContent: Readable, options?: { recreateClient?: boolean }) {
+  // CCC #1035 (§337): `signal` passed to the driver
+  async uploadStream(filePath: string, fileContent: Readable, options?: { recreateClient?: boolean; signal?: AbortSignal }) {
     await this.storageDriver.uploadStream(filePath, fileContent, options);
     this.logger.debug(`File uploaded successfully. Path: ${filePath}`);
   }

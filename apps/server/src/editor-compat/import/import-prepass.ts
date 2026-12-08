@@ -11,7 +11,8 @@
  * `limit`); the engine answers it 422 `content_too_complex` (import-prepass.child-safety.spec.ts pins the graph).
  *
  * `runImportFormat` reproduces, exactly, the stages the engine used to run on its main thread:
- *   - single-file import (`ImportService.processHTML`): load → `normalizeImportHtml` → `$.html()`;
+ *   - single-file import (`ImportService.processHTML`): load → `normalizeImportHtml` → `$.html()` (since wiki-v2
+ *     issue 1053, `applyImportAnchors` runs before the `$.html()`);
  *   - zip page (`FileImportTaskService`, after the attachment pass): `formatImportHtml` (page icon, normalize, internal
  *     links to mentions, backlinks) → `.html()`, then the same single-file stage on its output.
  * It calls the real upstream functions (import-formatter.ts); only the loader and the link map's transport differ.
@@ -22,6 +23,7 @@ import type { ChildOpName } from '../content-parse/converter-protocol';
 import { formatImportHtml, normalizeImportHtml } from '../../integrations/import/utils/import-formatter';
 import { type ImportAttachmentsRequest, runImportAttachments } from './attachment-rewrite';
 import { loadImportHtml } from './bounded-html';
+import { applyImportAnchors } from './import-anchors';
 import { exceedsTagCount, IMPORT_LIMITS, ImportBoundError, importBoundReply } from './import-bounds';
 import { type ImportMetadataRequest, runImportMetadata } from './import-metadata';
 import { type ImportRefsRequest, runImportRefs } from './import-refs';
@@ -63,10 +65,15 @@ function withinChars(html: string, maxChars: number): string {
   return html;
 }
 
-/** The single-file stage (`ImportService.processHTML`'s pre-pass), on the bounded loader. */
+/**
+ * The single-file stage (`ImportService.processHTML`'s pre-pass), on the bounded loader. wiki-v2 issue 1053: then the
+ * page's anchors (import-anchors.ts). A zip page reaches this stage once, after `formatImportHtml` rewrote its links to
+ * other pages, so the anchor pass runs once on every page (and is idempotent besides).
+ */
 function normalizeStage(html: string, maxChars: number): string {
   const $ = loadImportHtml(html);
   normalizeImportHtml($, $.root());
+  applyImportAnchors($);
   return withinChars($.html() || '', maxChars);
 }
 

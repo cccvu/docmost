@@ -26,7 +26,12 @@ describe('ImportService — #308 oversize import fails closed (413), never trunc
       upload: jest.fn().mockResolvedValue(undefined),
       delete: jest.fn().mockResolvedValue(undefined),
     };
-    const db = { insertInto: jest.fn() }; // must NOT be reached
+    // CCC #1035: importZip first counts the active imports (none here); the insert must NOT be reached.
+    const noActiveImports: any = new Proxy(
+      {},
+      { get: (_t, prop) => (prop === 'executeTakeFirst' ? async () => ({ user: 0, workspace: 0 }) : () => noActiveImports) },
+    );
+    const db = { selectFrom: () => noActiveImports, insertInto: jest.fn(), transaction: jest.fn() };
     const fileTaskQueue = { add: jest.fn() }; // must NOT be reached
     const service = new ImportService(
       {} as any, // pageRepo
@@ -48,6 +53,7 @@ describe('ImportService — #308 oversize import fails closed (413), never trunc
 
     expect(storageService.delete).toHaveBeenCalledTimes(1);
     expect(db.insertInto).not.toHaveBeenCalled();
+    expect(db.transaction).not.toHaveBeenCalled();
     expect(fileTaskQueue.add).not.toHaveBeenCalled();
   });
 });

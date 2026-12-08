@@ -162,11 +162,11 @@ describe('#642 every batch conversion names the human who started it', () => {
     batchCalls(file).map((c) => ({ ...c, file: relative(SRC_ROOT, file).split(sep).join('/') })),
   );
 
-  it('the zip import passes the file task creator', () => {
+  it('the zip import passes the file task creator (and, wiki-v2 issue 1035, its deadline)', () => {
     expect(calls).toContainEqual(
       expect.objectContaining({
         file: 'integrations/import/services/file-import-task.service.ts',
-        args: ['`file-task:${fileTask.id}`', 'fileTask.creatorId'],
+        args: ['`file-task:${fileTask.id}`', 'fileTask.creatorId', '{ signal: deadline.signal }'],
       }),
     );
   });

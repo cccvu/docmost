@@ -48,10 +48,19 @@ import { Logger } from '@nestjs/common';
  * NOT COVERED: see the notes at the bottom of this file.
  *
  * Regenerate with `UPDATE_IMPORT_GOLDENS=1` (only when the output is MEANT to change, and say so in the PR).
+ * Re-captured once since, for wiki-v2 issue 1053: the corpus had pinned four upstream bugs (a folder-claimed Notion
+ * page imported empty, nested to-dos flattened, `#fragment` links never resolved, a Confluence-style page's extra
+ * attachments appended after `</html>`). Their fixed behaviour is also asserted readably near the end of this file.
  * Run from docmost/apps/server: `pnpm exec jest --config ../../../scripts/ci/docmost-server-jest.config.cjs
  *   src/editor-compat/import/import-golden.spec.ts` (the CI invocation, TMPDIR per job, is in ci.yml).
  */
 
+// wiki-v2 issue 1035: the transaction here is a double, so the insert's bounding statement (SET LOCAL timeouts, the
+// deadline's cancel) is too; it runs for real in import-deadline.pg.spec.ts
+jest.mock('./import-deadline', () => ({
+  ...jest.requireActual('./import-deadline'),
+  boundImportInsert: async () => () => undefined,
+}));
 jest.mock('@sindresorhus/slugify', () => ({
   __esModule: true,
   default: (s: string) =>
@@ -136,6 +145,7 @@ import { ImportAttachmentService } from '../../integrations/import/services/impo
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
 import * as importFormatter from '../../integrations/import/utils/import-formatter';
 import * as importUtils from '../../integrations/import/utils/import.utils';
+import * as importPageLevelsModule from './import-page-levels';
 import { htmlToJson } from '../../collaboration/collaboration.util';
 import { untrustedMarkdownToHtml } from '../content-parse/content-parse.service';
 import { loadImportHtml } from './bounded-html';
@@ -228,7 +238,8 @@ async function stageZipFormat(opts: {
  */
 type ZipPageStages = {
   pageId: string;
-  filePath: string;
+  filePath: string; // the page's tree key (`pagesMap`'s; runZipImport sets it after the run)
+  sourcePath?: string; // wiki-v2 #1053: the archive file the page was read from (what the passes resolve from)
   inputHtml: string; // the page content the loop hands to processAttachments
   attachments: { html: string; uploads: PlannedUpload[] };
   format: { html: string; backlinks: any[]; pageIcon?: string };
@@ -599,6 +610,14 @@ async function runZipImport(fixtureDir: string, source: 'generic' | 'notion') {
   const collectSpy = jest
     .spyOn(importUtils, 'collectMarkdownAndHtmlFiles')
     .mockImplementation(async (dir: string) => (await realCollect(dir)).sort());
+  // wiki-v2 #1053: the passes get a folder-claimed Notion page's FILE path; the goldens keep labelling each page by its
+  // tree key, read from the map the loop levels (a call-through spy)
+  const treeKeys = new Map<string, string>();
+  const realLevels = importPageLevelsModule.importPageLevels as (...args: any[]) => any;
+  const levelsSpy = jest.spyOn(importPageLevelsModule, 'importPageLevels').mockImplementation(((pagesMap: Map<string, any>, ...rest: any[]) => {
+    for (const [key, page] of pagesMap) treeKeys.set(page.id, key);
+    return realLevels(pagesMap, ...rest);
+  }) as any);
   const backlinkRows: any[] = [];
   const events: any[] = [];
   const taskService = new FileImportTaskService(
@@ -629,7 +648,12 @@ async function runZipImport(fixtureDir: string, source: 'generic' | 'notion') {
     });
   } finally {
     collectSpy.mockRestore();
+    levelsSpy.mockRestore();
     recorders.restore();
+  }
+  for (const st of recorders.stages.values()) {
+    st.sourcePath = st.filePath; // recorded from the attachment pass's `pageRelativePath`
+    st.filePath = treeKeys.get(st.pageId)!;
   }
   return { extractDir, doubles, stages: recorders.stages, backlinkRows, events };
 }
@@ -674,6 +698,8 @@ async function captureZip(name: string, fixtureDir: string, source: 'generic' | 
     const json = n.value(st.json);
     stagePages.push({
       filePath: st.filePath,
+      // wiki-v2 #1053: a folder-claimed Notion page's file, which the passes resolve its links from (absent otherwise)
+      sourcePath: st.sourcePath !== st.filePath ? st.sourcePath : undefined,
       page: pageLabel(r.id),
       inputHtml: n.text(st.inputHtml),
       attachments,
@@ -684,7 +710,7 @@ async function captureZip(name: string, fixtureDir: string, source: 'generic' | 
     finalPages.push({
       page: pageLabel(r.id),
       filePath: st.filePath,
-      hasFileOnDisk: existsSync(path.join(extractDir, st.filePath)),
+      hasFileOnDisk: existsSync(path.join(extractDir, st.sourcePath!)), // wiki-v2 #1053: the file it was read from
       parent: pageLabel(r.parentPageId),
       siblingIndex: siblingIndex.get(r.id),
       title: r.title,
@@ -767,6 +793,69 @@ describe('import golden: zip imports', () => {
         'Standalone Rich Page 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a.html <- (root)',
       ].sort(),
     );
+  });
+});
+
+// ───────────────────────────── wiki-v2 issue 1053 (readable assertions, beside the goldens) ─────────────────────────────
+
+describe('import golden: the issue 1053 fixes (readable assertions, beside the goldens)', () => {
+  const nodesOf = (node: any, out: any[] = []): any[] => {
+    if (node && typeof node === 'object') {
+      if (typeof node.type === 'string') out.push(node);
+      for (const v of Object.values(node)) nodesOf(v, out);
+    }
+    return out;
+  };
+  const textOf = (node: any) => nodesOf(node).filter((n) => n.type === 'text').map((n) => n.text).join('');
+  const rowsByKey = async (fixture: string, source: 'generic' | 'notion') => {
+    const { stages, doubles } = await runZipImport(fixture, source);
+    const keyOf = new Map([...stages.values()].map((s) => [s.pageId, s.filePath]));
+    return new Map((doubles.pageRows as any[]).map((r) => [keyOf.get(r.id)!, r]));
+  };
+
+  it('a folder-claimed Notion page keeps its body and icon, and links to its file reach it', async () => {
+    const rows = await rowsByKey('zip-notion', 'notion');
+    const alpha = rows.get('Project Alpha.md')!;
+    expect(alpha.textContent).toContain('Container page.');
+    expect(alpha.icon).toBe('📁');
+    for (const key of [
+      'Notes.md',
+      'Notes 9f8e-7a6b.md',
+      'Project Alpha/Journal.md',
+      'Project Alpha/Journal e1e1-2f2f.md',
+      'Project Alpha/Task One.md',
+      'Reports.md',
+    ]) {
+      expect(rows.get(key)!.textContent.trim()).not.toBe('');
+    }
+    // Task One links to `../Project Alpha <id>.html`, the claimed page's own file
+    const mentions = nodesOf(rows.get('Project Alpha/Task One.md')!.content).filter((n) => n.type === 'mention');
+    expect(mentions.map((m) => m.attrs.entityId)).toContain(alpha.id);
+  });
+
+  it('nested Notion to-dos stay nested, each with its own checked state', async () => {
+    const json = await stageToJson(await stageSinglePrepass(await readFixture('single', 'notion.html')));
+    const open = nodesOf(json).find((n) => n.type === 'taskItem' && textOf(n.content[0]) === 'Open task')!;
+    expect(open.attrs.checked).toBe(false); // its checked child no longer marks it
+    const nested = open.content.find((n: any) => n.type === 'taskList');
+    expect(nested.content.map((i: any) => [textOf(i), i.attrs.checked])).toEqual([
+      ['Nested finished child', true],
+      ['Nested open child', false],
+    ]);
+  });
+
+  it('a cross-page #fragment points at the id the target heading gets, as a mention and as a link', async () => {
+    const rows = await rowsByKey('zip-generic', 'generic');
+    const section = nodesOf(rows.get('Guide.md')!.content).find(
+      (n) => n.type === 'heading' && textOf(n) === 'Section',
+    )!;
+    expect(section.attrs.id).toBe('anchor-section');
+    const home = nodesOf(rows.get('Home.md')!.content);
+    const mention = home.find((n) => n.type === 'mention' && n.attrs.anchorId);
+    expect(mention.attrs.anchorId).toBe(section.attrs.id);
+    const link = home.flatMap((n) => n.marks ?? []).find((m: any) => m.type === 'link' && m.attrs.href.includes('#'));
+    expect(link.attrs.href).toMatch(new RegExp(`/p/[^/#]+#${section.attrs.id}$`));
+    expect(link.attrs.internal).toBe(true);
   });
 });
 

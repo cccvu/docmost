@@ -25,6 +25,11 @@
  * error instead of being answered: a partial id that is not 4 + 4 characters (`extractNotionPartialId` only matches
  * `{4 hex}-{4 hex}`), and a `set` or a move onto a key `pagesMap` already holds (the caller handles only folders whose
  * `.md`/`.html` page is absent).
+ *
+ * wiki-v2 issue 1053: the move left the page with a key no file has (`<folder>.md`), so its body was read from nowhere
+ * and imported empty (every Notion page with sub-pages). The index records, on a page's FIRST claim, the key it held
+ * then: the archive file it came from (`sourceOf`). A placeholder page (`set`) has no file and never gets one, even
+ * if a later folder claims it. `pagesMap` and the claim order are unchanged.
  */
 import * as path from 'path';
 import type { ImportSlicer } from './import-slices';
@@ -42,6 +47,8 @@ const SEP = '\u0000';
 export class NotionFolderIndex<P extends NotionFolderPage> {
   private readonly byDir = new Map<string, Set<string>>();
   private readonly byRoot = new Map<string, Set<string>>();
+  /** wiki-v2 issue 1053: a claimed page's archive file (its key at its first claim); null for a placeholder page. */
+  private readonly sources = new Map<P, string | null>();
   /** Bucket operations performed (lookups, inserts, removals): what the linear-time spec counts. */
   ops = 0;
 
@@ -70,6 +77,15 @@ export class NotionFolderIndex<P extends NotionFolderPage> {
     assertNewKey(this.pagesMap, key);
     this.pagesMap.set(key, page);
     this.insert(key, page);
+    this.sources.set(page, null); // wiki-v2 issue 1053: no file behind it
+  }
+
+  /**
+   * wiki-v2 issue 1053: the archive file a claimed page's content is read from (its key before its first claim), or
+   * undefined for a page never claimed (its key is its file) and for a placeholder page (no file).
+   */
+  sourceOf(page: P): string | undefined {
+    return this.sources.get(page) ?? undefined;
   }
 
   /**
@@ -86,6 +102,7 @@ export class NotionFolderIndex<P extends NotionFolderPage> {
     if (key === null) return false;
     assertNewKey(this.pagesMap, folder.mdPath);
     const page = this.pagesMap.get(key)!;
+    if (!this.sources.has(page)) this.sources.set(page, key); // wiki-v2 issue 1053: the first claim's key is the file
     this.remove(key, page);
     this.pagesMap.delete(key);
     page.filePath = folder.mdPath;

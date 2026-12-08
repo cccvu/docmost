@@ -19,7 +19,8 @@
  * (the same process, no exit), and the main heap's peak stays bounded.
  *
  * RUN. Default: a representative subset (each kind of input once, ~1 min). `IMPORT_LATENCY_FULL=1` adds the heaviest
- * cases (Notion exports of 20,000 folders and of 249,999 archive entries — the extractor's entry cap —, the 1,000,001st
+ * cases (a Notion export at the 10,000-page cap, and one of 49,998 archive entries — just under the extractor's
+ * 50,000-entry cap — refused at the page cap (wiki-v2 issue 1035), the 1,000,001st
  * backlink pair, the flat 100k to-do list, a 4 MiB Markdown file, one tag with 700,000 attributes, a 16 MiB metadata
  * file; ~6 min). Inputs are built, and archives written to
  * disk, before the measurement starts.
@@ -32,6 +33,12 @@
  */
 process.env.CONTENT_PARSE_IMPORT_BREAKER_PRINCIPALS = '50';
 
+// wiki-v2 issue 1035: the transaction here is a double, so the insert's bounding statement (SET LOCAL timeouts, the
+// deadline's cancel) is too; it runs for real in import-deadline.pg.spec.ts
+jest.mock('./import-deadline', () => ({
+  ...jest.requireActual('./import-deadline'),
+  boundImportInsert: async () => () => undefined,
+}));
 jest.mock('@sindresorhus/slugify', () => ({
   __esModule: true,
   default: (s: string) =>
@@ -77,6 +84,7 @@ import { ImportService } from '../../integrations/import/services/import.service
 import { ImportAttachmentService } from '../../integrations/import/services/import-attachment.service';
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
 import { ImportBacklinkSet, MAX_IMPORT_BACKLINKS } from './import-format-engine';
+import { MAX_IMPORT_PAGES } from './import-bounds';
 
 jest.setTimeout(600_000);
 
@@ -135,12 +143,20 @@ function densePage(): string {
   return `<h1>Dense</h1>${para.repeat(48_000)}`;
 }
 
-/** A Notion export of `n` pages, each with a same-named folder holding one child page (matching only). */
+/**
+ * A Notion export of `n` pages, each with a same-named folder holding one child page (matching only): `2n` pages and
+ * `3n` archive entries. Within the 10,000-page cap (wiki-v2 issue 1035) the tree is built and the run is stopped where
+ * the pages' conversion begins; past it the import fails while the tree is built.
+ */
 function notionFolders(n: number): Case {
+  const overCap = 2 * n > MAX_IMPORT_PAGES;
   return {
-    name: `zip: Notion export, ${n.toLocaleString('en-US')} folders + ${(2 * n).toLocaleString('en-US')} pages (tree build; stopped where the pages' conversion begins)`,
+    name: `zip: Notion export, ${n.toLocaleString('en-US')} folders + ${(2 * n).toLocaleString('en-US')} pages (${
+      overCap ? 'refused at the page cap during the tree build' : "tree build; stopped where the pages' conversion begins"
+    })`,
     kind: 'zip',
-    expect: ['stopped'],
+    expect: overCap ? ['failed_task'] : ['stopped'],
+    ...(overCap ? { message: /more than 10,000 pages/ } : {}),
     full: true,
     zip: async () => {
       const files: Record<string, string> = {};
@@ -275,9 +291,10 @@ const CASES: Case[] = [
     expect: ['completed', 'failed_task'],
     zip: async () => ({ source: 'notion', files: { [`Cols ${hex32(1)}.html`]: nestedColumns(64), [`Fine ${hex32(2)}.html`]: '<p>fine</p>' } }),
   },
-  notionFolders(20_000),
-  // 83,333 × (a page, its folder, the folder's child) = 249,999 archive entries: the extractor's 250,000-entry cap
-  notionFolders(83_333),
+  // wiki-v2 issue 1035: 5,000 × (a page, its folder, the folder's child) = 10,000 pages, the page cap
+  notionFolders(5_000),
+  // 16,666 × 3 = 49,998 archive entries, just under the extractor's 50,000-entry cap: refused at the page cap
+  notionFolders(16_666),
   // what the engine used to read on its main thread (wiki-v2 issue 1032 fix pass): a page's references, the metadata
   {
     name: 'zip: <svg> + 500k nested <g> (the old reference read’s foreign-content model)',

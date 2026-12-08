@@ -43,9 +43,9 @@ export class ConversionBudgetExhaustedException extends HttpException {
 
 /**
  * #642: a batch is admitted against its human's budget once, on its first conversion; after that its conversions are
- * charged but never gated. The zip import converts every page inside one open transaction, so a budget wait on each
- * conversion would hold that connection and the inserted rows' locks for minutes. It still takes one turn at a time,
- * so it can never hold more than one conversion's share of the worker.
+ * charged but never gated: a budget wait on each conversion would stretch a large zip import past its 30-minute
+ * deadline (wiki-v2 issue 1035; since wiki-v2 #1051 it converts with no transaction open). It still takes one turn at
+ * a time, so it can never hold more than one conversion's share of the worker, and the overdraft refusal bounds it.
  */
 export interface BatchBudgetTurn {
   admitted: boolean;
