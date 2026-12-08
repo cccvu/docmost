@@ -84,12 +84,17 @@ jest.mock('tmp-promise', () => {
 
 import {
   closeContentParser,
+  CONTENT_PARSE_LIMITS,
+  ContentParsePool,
   ContentTooComplexException,
   convertImportPage,
   parseUntrustedContent,
   runImportOp,
+  spawnContentParseChild,
   untrustedMarkdownToHtml,
 } from './content-parse.service';
+import { ConversionBudgetExhaustedException } from './conversion-budget';
+import { CONVERTER_TEST_OPS_ENV } from './converter-protocol';
 import { IMPORT_LIMITS, ImportTaskFailure, MAX_IMPORT_METADATA_BYTES } from './import-limits';
 import { ImportService } from '../../integrations/import/services/import.service';
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
@@ -98,6 +103,8 @@ import { QueueJob } from '../../integrations/queue/constants';
 import { importPageLevels } from '../import/import-page-levels';
 import { ImportBudget } from '../import/import-budget';
 import { NotionFolderIndex } from '../import/notion-folder-index';
+import { importAttachmentsRunner } from '../import/attachment-engine';
+import { IMPORT_DEADLINE_MESSAGE, ImportDeadline } from '../import/import-deadline';
 
 jest.setTimeout(180_000);
 afterAll(() => closeContentParser());
@@ -346,11 +353,12 @@ describe('#643 zip import (seam #176)', () => {
     );
     (service as any).logger = logger;
     const fileTask = { id: 'task-1', source: 'generic', spaceId: 'space-1', workspaceId: 'ws-1', creatorId: 'user-1' };
-    const run = (opts: { source?: string; extractedBytes?: number } = {}) =>
+    const run = (opts: { source?: string; extractedBytes?: number; deadline?: ImportDeadline } = {}) =>
       service.processGenericImport({
         extractDir,
         fileTask: { ...fileTask, source: opts.source ?? fileTask.source } as any,
         extractedBytes: opts.extractedBytes,
+        deadline: opts.deadline, // wiki-v2 #1035
       });
     const setAudit = (audit: unknown) => ((service as any).auditService = audit);
     return {
@@ -612,43 +620,199 @@ describe('#643 zip import (seam #176)', () => {
     expect((budgets[0] as ImportBudget).maxImportBytes).toBe(400 * 1024 * 1024);
   });
 
-  it('wiki-v2 #1035: a budget refusal fails the import before its transaction and queues the deletion of every page tried', async () => {
-    write('docs/a.html', '<p>a</p>');
-    write('docs/b.html', '<p>b</p>');
-    write('docs/c.html', '<p>c</p>');
-    const t = setup();
-    t.importAttachmentService.rewriteAttachments.mockImplementation(async (opts: any) => {
-      if (opts.pageRelativePath === 'docs/b.html') {
-        opts.budget.charge(opts.pageRelativePath, [{ name: 'docs/big.mp4', bytes: opts.budget.maxAttachmentBytes + 1 }]);
-      }
-      return { html: opts.html, linkTargets: [] };
-    });
-    const err = await t.run().catch((e) => e);
-    expect(err).toBeInstanceOf(ImportTaskFailure);
-    expect(err.message).toMatch(/^Import failed: 'docs\/b\.html' attaches 'docs\/big\.mp4' \([\d.]+ MB\); each attachment in an import is limited to [\d.]+ MB$/);
-    expect(t.db.transaction).not.toHaveBeenCalled();
-    const tried = t.importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as unknown as { pageId: string }).pageId);
-    expect(tried).toHaveLength(2); // page c was never reached
-    expect(t.attachmentQueue.add.mock.calls.map((c) => (c as unknown[])[1])).toEqual(tried.map((pageId) => ({ pageId })));
-  });
+  // ── wiki-v2 #1035: every point where an import can fail before COMMIT, and the cleanup its rollback queues ───────────
+  // Three Markdown pages; the failure is at the SECOND page in processing order (or after all three). Each row asserts
+  // the EXACT pages queued for DELETE_PAGE_ATTACHMENTS (those whose attachment pass began: `attempted`, seam #176),
+  // in processing order, that nothing committed (the callback never finished: `outcome=rolled_back`, no event), and the
+  // message the task stores. (Replaces the earlier single budget-refusal and parse-failure cases, kept as rows.)
+  describe('wiki-v2 #1035 failure points: what a rolled-back import queues for deletion', () => {
+    type T = ReturnType<typeof setup>;
+    /** 'first': the first page only (the second never reached its attachment pass); 'two': the first two; 'all': every page. */
+    type Queued = 'first' | 'two' | 'all';
+    const nth = (n: number, fn: () => unknown) => {
+      let calls = 0;
+      return () => (++calls === n ? fn() : undefined);
+    };
+    let exitPool: InstanceType<typeof ContentParsePool> | undefined;
+    afterAll(() => exitPool?.close());
+    const rows: Array<{
+      name: string;
+      queued: Queued;
+      /** whether the insert transaction began */
+      tx: boolean;
+      /** the stored message, given the second page's archive path (the archive's listing order is the file system's) */
+      message: (second: string) => string | RegExp;
+      arm: (t: T, ctx: { deadline: ImportDeadline }) => void;
+    }> = [
+      {
+        name: "the Markdown conversion of the second page (it never reached its attachment pass, so it is not queued)",
+        queued: 'first',
+        tx: false,
+        message: (second) =>
+          `Import failed: ${second}: The content is too large or complex to convert in one write, so it was not applied. ` +
+          'Split it into smaller pages, or add it in parts with append.',
+        arm: () => {
+          const second = nth(2, () => {
+            throw new ContentTooComplexException();
+          });
+          toHtml.mockImplementation(async (md: string) => (second(), `<p>${md}</p>`));
+        },
+      },
+      {
+        name: 'the import-attachments op of the second page (refused in the child)',
+        queued: 'two',
+        tx: false,
+        message: (second) => new RegExp(`^Import failed: ${second.replace('.', '\\.')}: The content is too large or complex`),
+        arm: (t) => {
+          // the attachment pass's child op, through its real runner (attachment-engine.ts → runImportOp)
+          const second = nth(2, () => {
+            throw new ContentTooComplexException();
+          });
+          importOp.mockImplementation(async (op: string, payload: { html: string }) =>
+            op === 'import-attachments' ? (second(), echoImportOp(op, payload)) : echoImportOp(op, payload),
+          );
+          t.importAttachmentService.rewriteAttachments.mockImplementation((async (o: { html: string; conversions: never }) => {
+            const reply = (await importAttachmentsRunner({ html: o.html, maxChars: 1 << 20 } as never, o.conversions)) as { html: string };
+            return { html: reply.html, linkTargets: [] };
+          }) as never);
+        },
+      },
+      {
+        name: "a converter CHILD EXIT during the second page's import-format op (the real child, ended by a test-only op)",
+        queued: 'two',
+        tx: false,
+        // what the converter answers for an abnormal exit (`exited`: ContentParseBusyException, 503 engine_busy), worded by
+        // importTaskError and stored on the task
+        message: (second) => `Import failed: ${second}: the wiki engine is busy converting content; the content was not applied — retry shortly`,
+        arm: () => {
+          exitPool ??= new ContentParsePool(
+            { ...CONTENT_PARSE_LIMITS, startupMs: 90_000, spareChildren: 0 },
+            (opts) => spawnContentParseChild({ ...opts, env: { ...opts.env, [CONVERTER_TEST_OPS_ENV]: '1' } }),
+          );
+          let formats = 0;
+          importOp.mockImplementation(async (op: string, payload: { html: string }, queue: unknown) =>
+            op === 'import-format' && ++formats === 2
+              ? exitPool!.runChildOp('test-exit' as never, {}, queue as never) // the batch's own queue: an import-class op
+              : echoImportOp(op, payload),
+          );
+        },
+      },
+      {
+        name: "the second page's import-format op (the batch's converter budget overdrawn: 429)",
+        queued: 'two',
+        tx: false,
+        message: (second) => `Import failed: ${second}: this account is using the content converter heavily; retry in 60 s`,
+        arm: () => {
+          const second = nth(2, () => {
+            throw new ConversionBudgetExhaustedException(60);
+          });
+          importOp.mockImplementation(async (op: string, payload: { html: string }) =>
+            op === 'import-format' ? (second(), echoImportOp(op, payload)) : echoImportOp(op, payload),
+          );
+        },
+      },
+      {
+        name: "the second page's to-json conversion",
+        queued: 'two',
+        tx: false,
+        message: (second) => `Import failed: ${second}: it could not be imported`,
+        arm: () => {
+          const second = nth(2, () => {
+            throw new Error('boom on page 2');
+          });
+          parse.mockImplementation(async () => (second(), DOC));
+        },
+      },
+      {
+        name: "the import budget, charged before the second page's uploads (an attachment past the per-file cap)",
+        queued: 'two',
+        tx: false,
+        message: (second) =>
+          new RegExp(
+            `^Import failed: '${second.replace('.', '\\.')}' attaches 'docs/big\\.mp4' \\([\\d.]+ MB\\); each attachment in an import is limited to [\\d.]+ MB$`,
+          ),
+        arm: (t) => {
+          let pages = 0;
+          t.importAttachmentService.rewriteAttachments.mockImplementation((async (o: any) => {
+            if (++pages === 2) o.budget.charge(o.pageRelativePath, [{ name: 'docs/big.mp4', bytes: o.budget.maxAttachmentBytes + 1 }]);
+            return { html: o.html, linkTargets: [] };
+          }) as never);
+        },
+      },
+      {
+        name: "the deadline, passing during the second page's import-format op (its wait ends; nothing converts)",
+        queued: 'two',
+        tx: false,
+        message: () => IMPORT_DEADLINE_MESSAGE,
+        arm: (_t, { deadline }) => {
+          let formats = 0;
+          importOp.mockImplementation(async (op: string, payload: { html: string }, queue: unknown) => {
+            if (op !== 'import-format' || ++formats !== 2) return echoImportOp(op, payload);
+            deadline.expire();
+            return actual.runImportOp(op, payload, queue); // the real pool: the aborted queue is refused at once
+          });
+        },
+      },
+      {
+        name: 'between the phases: the re-check before the insert transaction refuses the importer',
+        queued: 'all',
+        tx: false,
+        message: () => 'Import failed: the importing user can no longer create pages in this space; nothing was imported',
+        arm: (t) => void t.decisions.push(false),
+      },
+      {
+        name: "inside executeTx: the second row's insert fails (rolled back; the callback never finished)",
+        queued: 'all',
+        tx: true,
+        message: (second) => `Import failed: ${second}: it could not be imported`, // the second row's insert names its page
+        arm: (t) => void t.failInsert(1),
+      },
+    ];
 
-  it('#716 I2: a rolled-back import queues the attachment deletion of every page it uploaded for', async () => {
-    write('docs/a.html', '<p>a</p>');
-    write('docs/b.html', '<p>b</p>');
-    write('docs/c.html', '<p>c</p>');
-    const { importAttachmentService, attachmentQueue, run } = setup();
-    parse.mockResolvedValueOnce(DOC).mockRejectedValueOnce(new Error('boom on page 2'));
-    const err = await run().catch((e) => e);
-    expect(err).toBeInstanceOf(ImportTaskFailure);
-    const attempted = importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as unknown as { pageId: string }).pageId);
-    expect(attempted).toHaveLength(2); // page 3 was never reached
-    expect(attachmentQueue.add.mock.calls).toEqual(
-      attempted.map((id: string) => [
-        QueueJob.DELETE_PAGE_ATTACHMENTS,
-        { pageId: id },
-        expect.objectContaining({ jobId: `delete-page-attachments-${id}` }),
-      ]),
-    );
+    it.each(rows)('$name', async (row) => {
+      write('docs/a.md', 'a');
+      write('docs/b.md', 'b');
+      write('docs/c.md', 'c');
+      const t = setup();
+      toHtml.mockImplementation(async (md: string) => `<p>${md}</p>`);
+      const deadline = new ImportDeadline();
+      mockBounded.length = 0;
+      (importPageLevels as jest.Mock).mockClear();
+      try {
+        row.arm(t, { deadline });
+        const err = await t.run({ deadline }).catch((e) => e);
+        expect(err).toBeInstanceOf(ImportTaskFailure);
+
+        // the pages in processing order, from the levels the import computed (parents first, then map order)
+        const levels = (await (importPageLevels as jest.Mock).mock.results[0].value) as Map<number, Array<[string, { id: string }]>>;
+        const order = [...levels.keys()].sort((a, b) => a - b).flatMap((l) => levels.get(l)!.map(([file, p]) => ({ file, id: p.id })));
+        expect(order.map((p) => p.file).sort()).toEqual(['docs/a.md', 'docs/b.md', 'docs/c.md']);
+        const message = row.message(order[1].file);
+        if (typeof message === 'string') expect(err.message).toBe(message);
+        else expect(err.message).toMatch(message);
+        const expected = order.slice(0, row.queued === 'first' ? 1 : row.queued === 'two' ? 2 : 3).map((p) => p.id);
+        expect(t.attachmentQueue.add.mock.calls).toEqual(
+          expected.map((id) => [
+            QueueJob.DELETE_PAGE_ATTACHMENTS,
+            { pageId: id },
+            expect.objectContaining({ jobId: `delete-page-attachments-${id}` }),
+          ]),
+        );
+
+        // nothing committed: the callback never finished (a certain rollback), no page event, no insert outside the tx
+        expect(t.logger.log).toHaveBeenCalledWith(
+          expect.stringContaining(`IMPORT_ROLLBACK_CLEANUP outcome=rolled_back cleanup=queued pages=${expected.length}`),
+        );
+        expect(t.logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('outcome=unknown'));
+        expect(t.emitter.emit).not.toHaveBeenCalled();
+        expect(t.backlinkRepo.insertBacklink).not.toHaveBeenCalled();
+        expect(t.db.transaction).toHaveBeenCalledTimes(row.tx ? 1 : 0);
+        // the insert's bounds were never released, which happens only right before COMMIT
+        expect(mockBounded.map((b) => b.released)).toEqual(row.tx ? [false] : []);
+      } finally {
+        deadline.dispose();
+      }
+    });
   });
 
   it('#716 I2: a committed import queues no deletion, and a refusal before any upload queues none', async () => {
