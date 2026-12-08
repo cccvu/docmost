@@ -199,7 +199,7 @@ class TableHandlePluginSpec implements PluginSpec<TableHandleState> {
     clientX: number,
     clientY: number,
   ): boolean => {
-    this._hoveringCell = TableDndKey.getState(this.editor.state)?.hoveringCell ?? this._hoveringCell; // CCC (#999): the mapped cell
+    this._hoveringCell = TableDndKey.getState(this.editor.state)?.hoveringCell ?? undefined; // CCC (#999, #1020): the mapped cell, never an earlier one
     if (!this._hoveringCell) return false;
     if (refuseIfTableUnsettledAt(this.editor, this._hoveringCell.cellPos)) return false; // CCC (#999)
     this._dragging = true;

@@ -354,6 +354,7 @@ export function padYTable(table: Y.XmlElement, plan: PlanOptions = {}, apply: Ap
     total.structs += r.structs;
     if (r.cells === 0 && r.attrs === 0) break; // nothing applicable: never spin
     if (!next.built) break; // the shape-only plan is complete in one round
+    if (next.fixes.length === 0) break; // so is a missing-only one: only a span fix can leave a problem the next build sees
   }
   return total;
 }

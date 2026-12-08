@@ -193,6 +193,8 @@ function expectRefused(s: ReturnType<typeof setup>, c: Conn, update: Uint8Array,
 }
 
 const SEED = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'victim text' }] }] };
+/** #1002: an awareness cursor end as y-tiptap sends it (RelativePosition JSON). */
+const HONEST_REL = { type: { client: 4242, clock: 0 }, tname: null, item: null, assoc: 0 };
 
 describe('#781 case 1: a non-string URL or label is refused (every viewer crashed on it)', () => {
   it('a link mark whose href is an object (a FORMAT): control crashes the renderer; treatment refuses string-attr', () => {
@@ -553,12 +555,13 @@ describe('#781 B4: a client id is bound to its user (forged clocks)', () => {
     expectRefused(s, s.conn('attacker'), forge(s, 1001, 'FORGED '), REFUSED('foreign-client'));
   });
 
-  it('#845: a state for an id this connection already announced is not parsed again; a new connection\'s is', () => {
+  it('#845, #1002: the guard parses each awareness state once per frame; binding reuses that parse', () => {
     const { s, vc } = victimSetup();
     const meta = new Map<number, { clock: number }>();
     (s.live as unknown as { awareness: unknown }).awareness = { meta };
     const move = (c: Conn, clock: number) => {
-      const out = s.deliver(c, awarenessFrame([{ clientID: 1001, clock, state: { user: { name: 'V' }, cursor: clock } }]));
+      const cursor = { anchor: HONEST_REL, head: HONEST_REL };
+      const out = s.deliver(c, awarenessFrame([{ clientID: 1001, clock, state: { user: { name: 'V' }, cursor } }]));
       meta.set(1001, { clock }); // what Hocuspocus then applies
       return out;
     };
@@ -567,10 +570,10 @@ describe('#781 B4: a client id is bound to its user (forged clocks)', () => {
     // only the guard's parses of this awareness state count (any other JSON.parse in the process is not this spec's)
     const stateParses = () => parse.mock.calls.filter(([text]) => typeof text === 'string' && text.includes('"cursor"')).length;
     try {
-      expect(move(vc, 2)).toBe('applied'); // a cursor move: nothing to learn
-      expect(stateParses()).toBe(0);
-      expect(move(s.conn('victim'), 3)).toBe('applied'); // the same user's new connection: its own evidence
+      expect(move(vc, 2)).toBe('applied'); // a cursor move: its shape is checked, nothing else to learn
       expect(stateParses()).toBe(1);
+      expect(move(s.conn('victim'), 3)).toBe('applied'); // the same user's new connection: its own evidence, same parse
+      expect(stateParses()).toBe(2);
     } finally {
       parse.mockRestore();
     }
@@ -1469,11 +1472,54 @@ describe('#790 awareness: no rate refusal in the guard (the rate is a drop at th
       const s = setup({ seed: SEED, now: () => 2_000_000 });
       const c = s.conn('a', readOnly);
       for (let clock = 1; clock <= 1000; clock++) {
-        const frame = awarenessFrame([{ clientID: 4242, clock, state: { user: { name: 'W' }, cursor: { anchor: clock, head: clock } } }]);
+        const frame = awarenessFrame([{ clientID: 4242, clock, state: { user: { name: 'W' }, cursor: { anchor: HONEST_REL, head: HONEST_REL } } }]);
         expect(s.deliver(c, frame)).toBe('applied');
       }
     },
   );
+});
+
+describe('#1002 awareness: a cursor is RelativePosition JSON y-tiptap can decode (relative-position.ts)', () => {
+  const user = { name: 'a', color: '#000000' };
+  const cursorState = (cursor: unknown) => ({ user, cursor });
+
+  it.each([['writer', false], ['reader', true]] as const)('a %s: a malformed cursor, or a state that is not JSON, is refused awareness', (_who, readOnly) => {
+    const s = setup({ seed: SEED });
+    let id = 100;
+    const send = (entry: { state: unknown; json?: string }) => s.deliver(s.conn(`c${id}`, readOnly), awarenessFrame([{ clientID: id++, ...entry }]));
+    expect(send({ state: cursorState({ anchor: 1, head: 1 }) })).toBe(REFUSED('awareness'));
+    expect(send({ state: cursorState({}) })).toBe(REFUSED('awareness'));
+    expect(send({ state: cursorState(true) })).toBe(REFUSED('awareness'));
+    expect(send({ state: cursorState({ anchor: { ...HONEST_REL, tname: 'other' }, head: HONEST_REL }) })).toBe(REFUSED('awareness'));
+    // the guard reads the parsed state, not its bytes: an escaped key is the same key
+    expect(send({ state: null, json: '{"\\u0063ursor":{}}' })).toBe(REFUSED('awareness'));
+    expect(send({ state: null, json: '{"user":' })).toBe(REFUSED('awareness'));
+  });
+
+  it.each([['writer', false], ['reader', true]] as const)('a %s: an honest cursor, a null cursor and no cursor pass', (_who, readOnly) => {
+    const s = setup({ seed: SEED });
+    const c = s.conn('a', readOnly);
+    expect(s.deliver(c, awarenessFrame([{ clientID: 7, clock: 1, state: cursorState({ anchor: HONEST_REL, head: HONEST_REL }) }]))).toBe('applied');
+    expect(s.deliver(c, awarenessFrame([{ clientID: 7, clock: 2, state: cursorState(null) }]))).toBe('applied');
+    expect(s.deliver(c, awarenessFrame([{ clientID: 7, clock: 3, state: { user } }]))).toBe('applied');
+    expect(s.deliver(c, awarenessFrame([{ clientID: 7, clock: 4, state: null }]))).toBe('applied');
+  });
+
+  it('a frame of fresh ids with one state that is not JSON is refused whole, and charges no id', () => {
+    const s = setup({ seed: SEED, now: () => 1_000_000 });
+    const c = s.conn('a');
+    const fresh = [1, 2, 3].map((i) => ({ clientID: 500 + i, state: { user } }));
+    expect(s.deliver(c, awarenessFrame([...fresh, { clientID: 504, state: null, json: 'not json' }]))).toBe(REFUSED('awareness'));
+    // the refused frame took nothing from the new-id budget: a later connection still gets all of it
+    const ids = Array.from({ length: AWARENESS_NEW_IDS_BURST }, (_, i) => ({ clientID: 600 + i, state: { user } }));
+    expect(s.deliver(s.conn('a'), awarenessFrame(ids))).toBe('applied');
+  });
+
+  it('report mode: a malformed cursor applies and the refusal is only logged', () => {
+    const s = setup({ seed: SEED, mode: 'report' });
+    expect(s.deliver(s.conn('a'), awarenessFrame([{ clientID: 9, state: cursorState({ anchor: 1, head: 1 }) }]))).toBe('applied');
+    expect(s.logs.some((l) => l.includes('"rule":"awareness"') && l.includes('"mode":"report"'))).toBe(true);
+  });
 });
 
 describe('#790 awareness: no state for another user\'s client id', () => {

@@ -493,7 +493,8 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
   async onLoadDocument(data: onLoadDocumentPayload) {
     const { documentName } = data;
     // CCC #999: claim (or renew) the lease; another node's lease refuses the load (the document is destroyed, never
-    // resident), so a proxied or stale-routed load never makes a second live copy.
+    // resident), so a proxied or stale-routed load never makes a second live copy. It runs after the row was read
+    // (RedisSync is the last extension): the refusal comes before anything is served, not before the read.
     if (!(await this.leases.acquire(documentName))) {
       throw leaseLoadRefusal(data.requestHeaders);
     }

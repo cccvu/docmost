@@ -7,7 +7,9 @@ import i18n from "@/i18n.ts";
  * Wired as the CustomTable `onRefused` option in extensions.ts.
  */
 export const TABLE_REFUSAL_NOTICE_ID = "ccc-table-refused";
-export const TABLE_REFUSAL_MESSAGE = "This table is being updated — try again in a moment";
+// #1020: no promised wait (a table stored ragged stays refused until someone edits inside it), and it says the change
+// was not applied. The en-US catalog carries the same string as its key.
+export const TABLE_REFUSAL_MESSAGE = "This table can't be changed right now, so nothing was changed. Try again later.";
 
 export function notifyTableRefused(): void {
   notifications.show({

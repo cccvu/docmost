@@ -34,7 +34,8 @@
  * (a cell the record does not hold), is another writer's pad of the same row: logged COLLAB_TABLE_PAD_DUPLICATE, the record
  * is consumed, and the other rows are still padded once (one empty column). Honest edits never match: a column add or
  * delete lands in every row an editor sees (so the padded row is never wider), and a column delete racing a padded row
- * leaves the row wider only by the server's own cell. Three on one table within PAD_DUPLICATE_WINDOW_MS pause that
+ * leaves the row wider only by the server's own cell. One residual: a client offline since before a pad can still
+ * cause one false duplicate on its reconnect (accepted; no text is at risk). Three on one table within PAD_DUPLICATE_WINDOW_MS pause that
  * table (COLLAB_TABLE_PAD_LOOP) until PAD_PAUSE_MS pass with no pad there. Monotonic clock (`performance.now()`).
  *
  * Cost: charged to the user whose frame triggered it (the guard's collab CPU budget), and a shadow rebuild the pad
@@ -356,7 +357,9 @@ export class TableSequencer {
             cells += r.cells;
             attrs += r.attrs;
             built ||= plan.built;
-            if ((r.cells === 0 && r.attrs === 0) || !plan.built) break;
+            // a missing-only plan is complete in one round (each pad cell fills the slot after its row's last cell):
+            // only a collision or overlong-rowspan fix can leave a problem the next build sees (#1020)
+            if ((r.cells === 0 && r.attrs === 0) || !plan.built || plan.fixes.length === 0) break;
             plan = planTablePad(w.table, { schema, maxBuildCells: this.maxBuildCells, onBuild: this.onBuild });
           }
           w.s.known = true;

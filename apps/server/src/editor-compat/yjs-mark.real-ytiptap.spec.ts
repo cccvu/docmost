@@ -15,8 +15,12 @@
  * cases put a leaf before, inside and at the edge of the selection, and an oracle sweep marks every `from < to` pair
  * of one mixed document and compares the commented text with ProseMirror's own `addMark` on the same document.
  *
+ * Pinned (#1002): the installed y-tiptap version, whose failure message is the re-verify checklist for a bump.
+ *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
+import { existsSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
 import { getSchema } from '@tiptap/core';
 import { Node as PMNode } from '@tiptap/pm/model';
 import { Transform } from '@tiptap/pm/transform';
@@ -172,6 +176,34 @@ const mark = (doc: Y.Doc, selection: YjsSelection) =>
 const markText = (doc: Y.Doc, start: string, end: string) =>
   mark(doc, selectionOf(doc, posOf(doc, start), posOf(doc, end) + end.length));
 
+/** What a y-tiptap bump must re-check before this pin moves (wiki-v2 #968, #1002; UPSTREAM_MODIFICATIONS §290). */
+const RE_VERIFY = [
+  '@tiptap/y-tiptap changed: re-verify against the new dist before updating this pin.',
+  "1. authz/collab-ingress/content-rules.ts mirrors y-tiptap's build path (`createNodeFromYElement`,",
+  '   `createTextNodesFromYText`). Re-check its three known differences: it deletes a text node holding an',
+  '   embed (refused first, `text-kind`), it skips `XmlHook` children (refused first, `content-kind`), and its',
+  '   keep-invalid-content mode (`onInvalidContent`) stays off. Any new delete in the build path needs a rule.',
+  "2. It writes no root other than 'default' (collab-roots.test.ts on the client goes red otherwise), and no",
+  '   server-owned root uses its `__tiptap_position_migrations:` prefix.',
+  '3. The awareness cursor it reads is still RelativePosition JSON (authz/collab-ingress/relative-position.ts).',
+  '4. Re-run this spec: the comment mark on the real y-tiptap, and the oracle sweep.',
+  'Keep y-tiptap off 3.0.7-3.0.12.',
+].join('\n');
+
+describe('the installed y-tiptap (#1002)', () => {
+  it('is the y-tiptap version content-rules.ts mirrors', () => {
+    // The package's `exports` hides ./package.json: walk up from its entry point.
+    let dir = dirname(require.resolve('@tiptap/y-tiptap'));
+    while (!existsSync(join(dir, 'package.json'))) dir = dirname(dir);
+    const { name, version } = JSON.parse(
+      readFileSync(join(dir, 'package.json'), 'utf8'),
+    ) as { name: string; version: string };
+    expect(name).toBe('@tiptap/y-tiptap');
+    if (version !== '3.3.1')
+      throw new Error(`${RE_VERIFY}\n(installed @tiptap/y-tiptap ${version})`);
+  });
+});
+
 describe('setYjsMark on the real y-tiptap (#968)', () => {
   it('marks a selection that starts on the first character (absolute position 1)', () => {
     const doc = docOf('Hello world');
@@ -240,6 +272,14 @@ describe('setYjsMark counts a ProseMirror leaf node as one position (#1000)', ()
     expect(commentedY(doc)).toEqual(['He«llo »◆« wor»ld']);
   });
 
+  it('marks the same text for a backward selection (anchor after head) across an inline atom (#1002)', () => {
+    const doc = docOf(p('Hello ', mention('ann'), ' world'));
+    const from = posOf(doc, 'llo');
+    const to = posOf(doc, ' wor') + ' wor'.length;
+    mark(doc, selectionOf(doc, to, from));
+    expect(commentedY(doc)).toEqual(['He«llo »◆« wor»ld']);
+  });
+
   it('marks across a block atom inside a selection that spans two paragraphs', () => {
     const doc = docOf('First para', image, 'Second para');
     markText(doc, 'para', 'Second');
@@ -297,6 +337,7 @@ describe('setYjsMark agrees with ProseMirror addMark on every selection of a mix
     p('End'),
   ];
 
+  // About 5.5 s for its 3,240 pairs; the explicit timeout holds if the body ever becomes async (#1002).
   it('marks the same characters as ProseMirror for every from < to', () => {
     const base = docOf(...blocks);
     const update = Y.encodeStateAsUpdate(base);
@@ -358,5 +399,5 @@ describe('setYjsMark agrees with ProseMirror addMark on every selection of a mix
       failed: 0,
       first: [],
     });
-  });
+  }, 30_000);
 });

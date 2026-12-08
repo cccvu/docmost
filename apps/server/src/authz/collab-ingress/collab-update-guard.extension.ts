@@ -307,8 +307,8 @@ export class CollabUpdateGuardExtension {
 
   /**
    * #999: may `connection` write to `document`? A read-only or `cccTables=1` connection always; otherwise only while no
-   * other writable old-bundle connection holds the document's slot (a holder that left the document, or became read-only,
-   * frees it). Synchronous, idempotent per connection; a refusal is logged rate-limited. Never throws.
+   * other writable old-bundle connection holds the document's slot (a holder that left the document frees it; a
+   * narrowed holder is closed by the revalidator, so the `readOnly` checks are defensive: `readOnly` never flips live). Synchronous, idempotent per connection; a refusal is logged rate-limited. Never throws.
    */
   private admitOldWriter(connection: unknown, document: unknown, params: { get(name: string): string | null } | undefined, context: unknown): boolean {
     try {
