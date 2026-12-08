@@ -98,12 +98,16 @@ d('zip import on real Postgres: Postgres ends the insert transaction at the dead
     },
   };
 
-  const openImportTransactions = async (): Promise<number> => {
-    // the deadline's own cancel (`pg_cancel_backend`, on the same pool) is not an import transaction
-    const r = await admin`select count(*)::int as n from pg_stat_activity where application_name = ${APP} and xact_start is not null
-      and query not like '%pg_cancel_backend%'`;
-    return r[0].n as number;
-  };
+  /**
+   * The importer pool's open transactions: one idle inside a transaction (between statements, or aborted), or one that
+   * has written (an xid). A short statement outside any import transaction is not one: the deadline's own
+   * fire-and-forget cancel (`pg_cancel_backend`) on the same pool, and the type fetch postgres.js runs first on the new
+   * connection that cancel may open, can still be running here on a loaded runner after the import rolled back.
+   */
+  const openImportTransactionRows = async () =>
+    (await admin`select pid, state, left(query, 80) as query from pg_stat_activity where application_name = ${APP}
+      and xact_start is not null and (state like 'idle in transaction%' or backend_xid is not null)`).map((r) => ({ ...r }));
+  const openImportTransactions = async (): Promise<number> => (await openImportTransactionRows()).length;
   const importedPages = async (): Promise<number> => (await admin`select count(*)::int as n from pages`)[0].n as number;
 
   const files = (...rels: string[]) => {
@@ -197,7 +201,7 @@ d('zip import on real Postgres: Postgres ends the insert transaction at the dead
   const nothingCommittedAndPoolUsable = async () => {
     expect(await importedPages()).toBe(0);
     expect(await admin`select count(*)::int as n from backlinks`).toEqual([{ n: 0 }]);
-    expect(await openImportTransactions()).toBe(0);
+    expect(await openImportTransactionRows()).toEqual([]);
     pdp.before = null;
     await makeTask().run();
     expect(await importedPages()).toBeGreaterThan(0);
@@ -234,7 +238,7 @@ d('zip import on real Postgres: Postgres ends the insert transaction at the dead
     expect(openDuringCheck).toBe(1); // the inserts had run; only COMMIT was left
     expect(ended).toBeGreaterThanOrEqual(LEFT - 50);
     expect(ended).toBeLessThan(LEFT + 3_000); // at the deadline, not when (if ever) the PDP answers
-    expect(await openImportTransactions()).toBe(0); // rolled back while the PDP is still stalled
+    expect(await openImportTransactionRows()).toEqual([]); // rolled back while the PDP is still stalled
     expect(queued).toHaveLength(2); // every page's uploads: the transaction rolled back for certain
     expect(emitted).toHaveLength(0);
     unstall(); // its late answer is discarded
