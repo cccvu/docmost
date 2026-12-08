@@ -285,7 +285,9 @@ export const CONTENT_PARSE_LIMITS: Readonly<ContentParseLimits> = Object.freeze(
 });
 
 /**
- * 422: the content is beyond what one write may convert. Deterministic for the same content: split it, never retry.
+ * 422: the content is beyond what one write may convert. Not retryable unchanged: split it. The node and character
+ * bounds always refuse the same content; content near the time bound may convert on a later, idle attempt, but a caller
+ * should never loop on it.
  * wiki-v2 issue 1032: `message` replaces the generic text for a bound whose answer names its limit (the import pre-pass's
  * per-page attachment cap, `importBoundMessage`); the code is the same.
  */
@@ -321,7 +323,7 @@ export class ConverterImportsUnavailableException extends ContentParseBusyExcept
     super(
       why === 'breaker'
         ? 'imports are paused after repeated content-converter failures; nothing was imported — retry later'
-        : 'imports are unavailable: the content converter is not running inside its memory bound; nothing was imported — retry later',
+        : 'imports are temporarily unavailable on this server; nothing was imported — retry later', // wiki-v2 issue 1055: plain words
     );
   }
 }
@@ -465,12 +467,13 @@ export class ContentParsePool {
 
   /**
    * wiki-v2 issue 1032: an imported page — `parse`, then (in the child) its title, plain text and Yjs state
-   * (editor-compat/import/import-page.ts). The reply is unchecked here: `parseImportPage` checks it.
+   * (editor-compat/import/import-page.ts). The reply is unchecked here: `parseImportPage` checks it. wiki-v2 issue
+   * 1055: always import class, as `runChildOp`'s import ops are, whatever class the caller's queue names.
    */
   async parsePage(content: string, format: ParseFormat, queue: ConversionQueue, page: ImportPageOptions): Promise<unknown> {
     const { maxNodes, maxChars } = this.limits;
     const req = { op: 'to-json', format, content, maxNodes, maxChars, page } as const;
-    return this.convert(req, queue, `format=${format} page=1`);
+    return this.convert(req, { ...queue, class: 'import' }, `format=${format} page=1`);
   }
 
   /**
@@ -756,14 +759,22 @@ export class ContentParsePool {
       this.logger.warn(
         `CONVERTER_BATCH_STOPPED principal=${principal} ${context}: an earlier conversion of this batch ended the converter; answered 429 conversion_budget_exhausted retryAfter=${retryAfter}`,
       );
-      throw new ConversionBudgetExhaustedException(retryAfter);
+      throw new ConversionBudgetExhaustedException(
+        retryAfter,
+        // wiki-v2 issue 1055: what happened, not the budget's text
+        `an earlier page of this import stopped the content converter, so the import was stopped; retry in ${retryAfter} s`,
+      );
     }
     if (cool > 0) {
       const retryAfter = retryAfterSec(cool);
       this.logger.warn(
         `CONVERTER_EXIT_COOLDOWN principal=${principal} ${context}: an earlier conversion of this principal ended the converter; answered 429 conversion_budget_exhausted retryAfter=${retryAfter}`,
       );
-      throw new ConversionBudgetExhaustedException(retryAfter);
+      throw new ConversionBudgetExhaustedException(
+        retryAfter,
+        // wiki-v2 issue 1055: what happened, not the budget's text
+        `an earlier conversion from this account stopped the content converter; retry in ${retryAfter} s`,
+      );
     }
     if (this.active?.isReady && this.fenced(this.active)) {
       this.logger.warn(`CONVERTER_IMPORTS_FENCED reason=rlimit principal=${principal} ${context}: answered 503 engine_busy`);
@@ -865,7 +876,10 @@ export class ContentParsePool {
       }
       case 'exited':
         this.logger.error(`CONTENT_PARSE_WORKER_CRASHED ${context}: answered 503 engine_busy; the next conversion gets another converter`);
-        throw new ContentParseBusyException();
+        // wiki-v2 issue 1080: this content ended the converter, so retrying it unchanged is likely to end it again
+        throw new ContentParseBusyException(
+          'the content converter stopped while converting this content, so it was not applied; if it happens again, split it into smaller pages',
+        );
       // wiki-v2 issue 1032: not the input's doing, so never attributed (no strike, no breaker): retryable as it stands.
       case 'killed':
         this.logger.error(
@@ -884,6 +898,13 @@ export class ContentParsePool {
         // no child could start (already logged as CONTENT_PARSE_WORKER_START_FAILED), or (a reply, with its id) the
         // child could not load the op's module (wiki-v2 issue 1032)
         if ('id' in failure) this.logger.error(`CONVERTER_OP_UNAVAILABLE ${context}: answered 503 engine_busy`);
+        throw new ContentParseBusyException();
+      // wiki-v2 issue 1055: a reply whose reason the engine does not know is the converter's fault, never the input's:
+      // 503, not attributed, the child kept. Its reason is not logged (sizes and ids only).
+      default:
+        this.logger.error(
+          `CONTENT_PARSE_WORKER_CRASHED reason=bad_reply ${context}: the converter answered with a reply the engine does not know; answered 503 engine_busy`,
+        );
         throw new ContentParseBusyException();
     }
   }
@@ -1171,19 +1192,20 @@ export function humanConversionKey(userId?: string | null, identityId?: string |
  * The queue for work nobody waits on a response for (the zip import's queue job), with the batch wait. It takes the
  * turn of the human who started it (`userId`), so their import and their requests are one principal, not two; work
  * no human started names its own unit (`id`, e.g. `file-task:<id>`). wiki-v2 issue 1032: import class, and its turn is
- * stopped (429) once one of its conversions ends the converter.
+ * stopped (429) once one of its conversions ends the converter. wiki-v2 issue 1055: a caller that is not an import names
+ * its class (the zip export: `edit`).
  */
 export function batchConversion(
   id: string,
   userId?: string | null,
-  options: { signal?: AbortSignal } = {}, // wiki-v2 issue 1035: the import's deadline
+  options: { signal?: AbortSignal; class?: ConversionClass } = {}, // wiki-v2 issue 1035: the import's deadline
 ): BatchConversionQueue {
   return {
     principal: userId ? userConversionKey(userId) : `batch:${id}`,
     waitMs: CONTENT_PARSE_LIMITS.batchWaitMs,
     batch: true,
     budgetTurn: { admitted: false, overdraftMs: 0 },
-    class: 'import',
+    class: options.class ?? 'import',
     ...(options.signal ? { signal: options.signal } : {}),
   };
 }

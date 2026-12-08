@@ -7,7 +7,11 @@
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import * as JSZip from 'jszip';
+import * as yauzl from 'yauzl';
+import * as nodeFs from 'node:fs';
+import { once } from 'events';
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
+import { Readable } from 'stream';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { extractZip, MAX_ENTRIES } from '../../integrations/import/utils/file.utils';
@@ -132,5 +136,78 @@ describe('wiki-v2 #1035 extractZip stops at the import deadline', () => {
   it('without an abort, the signal changes nothing', async () => {
     const src = writeZip('a.zip', await zipOf({ 'docs/a.md': '# a', 'b.md': '# b' }));
     await expect(extractZip(src, join(dir, 'out'), new AbortController().signal)).resolves.toBe(6);
+  });
+});
+
+/**
+ * wiki-v2 issue 1080: an entry's read stream that opens only after the abort (its open was already under way) is never
+ * written: the callback destroys it and returns.
+ */
+describe('wiki-v2 issue 1080: extractZip writes nothing for a stream that opens after the abort', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  /** Aborts `controller` inside each openReadStream callback, before extractZip's own callback runs. */
+  const abortWhenStreamOpens = (controller: AbortController, reason: Error) => {
+    const streams: Readable[] = [];
+    const orig = yauzl.ZipFile.prototype.openReadStream;
+    jest.spyOn(yauzl.ZipFile.prototype, 'openReadStream').mockImplementation(function (this: yauzl.ZipFile, entry: yauzl.Entry, ...rest: any[]) {
+      const cb = rest.pop() as (err: Error | null, rs?: Readable) => void;
+      return (orig as any).call(this, entry, ...rest, (err: Error | null, rs?: Readable) => {
+        if (rs) streams.push(rs);
+        controller.abort(reason);
+        cb(err, rs);
+      });
+    } as never);
+    return streams;
+  };
+  /** Every write stream opened, by path. */
+  const writesOpened = () => {
+    const paths: string[] = [];
+    const orig = nodeFs.createWriteStream;
+    jest.spyOn(nodeFs, 'createWriteStream').mockImplementation(((p: string, ...rest: any[]) => (paths.push(String(p)), (orig as any)(p, ...rest))) as never);
+    return paths;
+  };
+  const settled = async (streams: Readable[]) => {
+    for (const rs of streams) if (!rs.closed) await once(rs, 'close');
+    await new Promise((r) => setTimeout(r, 100));
+  };
+
+  it('an entry: rejected with the reason, its stream destroyed, and no file written', async () => {
+    const src = writeZip('a.zip', await zipOf({ 'docs/a.md': '# a', 'b.md': '# b' }));
+    const out = join(dir, 'out');
+    const controller = new AbortController();
+    const reason = new Error('the import took longer than 30 minutes');
+    const streams = abortWhenStreamOpens(controller, reason);
+    const writes = writesOpened();
+    await expect(extractZip(src, out, controller.signal)).rejects.toBe(reason);
+    await settled(streams);
+    expect(streams).toHaveLength(1);
+    expect(streams[0].destroyed).toBe(true);
+    expect(writes).toEqual([]);
+    expect(existsSync(join(out, 'docs', 'a.md'))).toBe(false);
+    expect(existsSync(join(out, 'b.md'))).toBe(false);
+  });
+
+  it('a nested zip: rejected with the reason, and the inner zip is never written', async () => {
+    const src = writeZip('a.zip', await zipOf({ 'inner.zip': await zipOf({ 'a.md': '# a' }) }));
+    const controller = new AbortController();
+    const streams = abortWhenStreamOpens(controller, new Error('deadline'));
+    const writes = writesOpened();
+    await expect(extractZip(src, join(dir, 'out'), controller.signal)).rejects.toThrow('deadline');
+    await settled(streams);
+    expect(writes).toEqual([]);
+    expect(existsSync(join(dir, 'a.inner.zip'))).toBe(false);
+  });
+
+  it('anti-vacuity: the same wrapper without an abort extracts the entries', async () => {
+    const src = writeZip('a.zip', await zipOf({ 'docs/a.md': '# a', 'b.md': '# b' }));
+    const out = join(dir, 'out');
+    const orig = yauzl.ZipFile.prototype.openReadStream;
+    const spy = jest.spyOn(yauzl.ZipFile.prototype, 'openReadStream').mockImplementation(function (this: yauzl.ZipFile, ...a: any[]) {
+      return (orig as any).apply(this, a);
+    } as never);
+    await expect(extractZip(src, out, new AbortController().signal)).resolves.toBe(6);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(readdirSync(out).sort()).toEqual(['b.md', 'docs']);
   });
 });

@@ -24,8 +24,10 @@ import { InjectKysely } from 'nestjs-kysely';
 import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { ConditionalUpdateOutcome } from './collab-outcomes';
 import { stableHash } from './stable-hash';
-import { isOverPageCap, PageTooLargeException, withPageGrowthLock } from './page-size';
+import { accumulates, isOverPageCap, PageTooLargeException, withPageGrowthLock } from './page-size';
 import { CollabQuiescedException } from '../collab-ingress/collab-quiesce';
+import { PageCompactingException } from './compaction';
+import { ContentTooComplexException } from '../../editor-compat/content-parse/content-parse.service';
 
 /**
  * EXTENDS `UpdatePageDto` deliberately, rather than restating its fields. The fork's global
@@ -103,6 +105,8 @@ export interface SnapshotOutcome {
  * key. That call must stay the native write minus the echo (the upstream route converts the whole stored page back to
  * the request's format on the event loop, which the platform discarded): no compare, no dedup — only the same edit
  * check, parser, content operation, store and `PageService.update` as `PageController.update`. Keep it so.
+ * wiki-v2#645: since then every `/v1` content write comes here (an unguarded json replace too), so that an engine
+ * refusal before the apply changes nothing: the content goes in first, the row write last.
  */
 @UseGuards(JwtAuthGuard)
 @Controller('pages')
@@ -173,9 +177,20 @@ export class ConditionalPageController {
     // decided by whether anyone has the page open.
     if (dto.content) {
       // Over the cap, the content is never applied: the handler only dedups / compares / refuses. Not parsed.
-      const prosemirrorJson = overCap
-        ? undefined
-        : await this.pageService.parseProsemirrorContent(dto.content, dto.format ?? 'json');
+      // wiki-v2 #649: a keyed append/prepend whose conversion ran out of bounds (its deadline can depend on load) first
+      // asks the handler whether this key already applied (a retry of a write whose response was lost), the way an
+      // over-cap keyed write does: only a duplicate replays, anything else answers the original 422. Never a replace
+      // (no double apply there, and its snapshot needs the parse), and never a 503/429 refusal (a retry dedups).
+      let parseRefusal: ContentTooComplexException | undefined;
+      let prosemirrorJson: unknown;
+      if (!overCap) {
+        try {
+          prosemirrorJson = await this.pageService.parseProsemirrorContent(dto.content, dto.format ?? 'json');
+        } catch (err) {
+          if (!(err instanceof ContentTooComplexException) || !dto.idempotencyKey || !accumulates(operation)) throw err;
+          parseRefusal = err;
+        }
+      }
       // #485: snapshot AFTER the edit check and the parse (a refused or malformed write saves nothing), BEFORE
       // the apply. A replace that then 412s leaves a version equal to the unchanged page — harmless, and the
       // next attempt reports it as `unchanged` rather than saving a duplicate.
@@ -192,21 +207,29 @@ export class ConditionalPageController {
       // replace), so concurrent appends that all passed the entry check are decided one after another against the
       // bytes each predecessor stored: the overshoot stays one write, not one per concurrent caller.
       const result = await withPageGrowthLock(page.id, operation, async () => {
-        if (!overCap) {
+        if (!overCap && !parseRefusal) {
           overCap = await isOverPageCap(this.db, page.id, operation);
           if (overCap && !dto.idempotencyKey) throw new PageTooLargeException();
         }
-        return (await this.gateway.conditionalUpdatePageContent(page.id, {
-          prosemirrorJson,
-          operation,
-          user,
-          expectedContentHash: dto.expectedContentHash,
-          idempotencyKey: dto.idempotencyKey,
-          ...(overCap ? { refuseOverCap: true } : {}),
-          // Typed from the handler's own return shape: `reason` is a literal union there, so renaming a
-          // discriminator fails to compile at BOTH ends instead of silently changing what this branches on.
-        })) as ConditionalUpdateOutcome | undefined;
+        try {
+          return (await this.gateway.conditionalUpdatePageContent(page.id, {
+            prosemirrorJson,
+            operation,
+            user,
+            expectedContentHash: dto.expectedContentHash,
+            idempotencyKey: dto.idempotencyKey,
+            // `refuseOverCap` is the handler's dedup-then-CAS-then-refuse probe: it never mutates.
+            ...(overCap || parseRefusal ? { refuseOverCap: true } : {}),
+            // Typed from the handler's own return shape: `reason` is a literal union there, so renaming a
+            // discriminator fails to compile at BOTH ends instead of silently changing what this branches on.
+          })) as ConditionalUpdateOutcome | undefined;
+        } catch (err) {
+          // wiki-v2 #649: the probe's own failure (a cross-node rejection) reads as "not a duplicate".
+          if (parseRefusal) return undefined;
+          throw err;
+        }
       });
+      if (parseRefusal && result?.reason !== 'duplicate') throw parseRefusal;
 
       if (result?.reason === 'duplicate') {
         // #429: this exact content already applied within the idempotency window → a SUCCESSFUL retry, not
@@ -228,6 +251,8 @@ export class ConditionalPageController {
           throw new PreconditionFailedException('page content changed');
         }
         if (result?.reason === 'too_large') throw new PageTooLargeException();
+        // wiki-v2 #645: the page compacts, drains or is wedged; refused before any change (the native route's 503).
+        if (result?.reason === 'busy') throw new PageCompactingException();
         if (result?.reason === 'applied_unconfirmed') {
           // #716 O2/R4: the live document holds the write but it was not confirmed as saved. NOT a 503: that would
           // say "not applied, retry" and invite a second append. A 500 with a code (so the fork's every-503-has-a-
@@ -262,7 +287,11 @@ export class ConditionalPageController {
     // Runs for an applied content write (its row bump), a metadata-only write, AND a deduped content write
     // that still carries metadata (the F1 re-apply above). Content was stripped from `metadataOnly`, so
     // PageService.update's content branch cannot run here.
-    const updatedPage = await this.pageService.update(page, metadataOnly, user);
+    // wiki-v2 #645: after a content write, start from the row as the content store left it. The store merged the
+    // page's contributors (its creator, the users whose edits it persisted); the page read before the apply would
+    // write the older list back over that merge (the native route writes the row before the content, keeping it).
+    const base = dto.content ? ((await this.pageRepo.findById(page.id)) ?? page) : page;
+    const updatedPage = await this.pageService.update(base, metadataOnly, user);
 
     return { ...updatedPage, permissions: { canEdit: true, hasRestriction }, ...(snapshot ? { snapshot } : {}) };
   }

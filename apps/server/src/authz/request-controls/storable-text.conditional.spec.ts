@@ -109,7 +109,7 @@ describe('conditional update: content then title (#781)', () => {
     booted = await boot(false);
     const res = await post(booted.app, { pageId: PAGE.id, content: CONTENT, format: 'json', operation: 'replace', title: 'bad\0title' });
     expect(res.statusCode).toBe(500);
-    expect(booted.calls).toEqual(['find', 'canEdit', 'parse', 'apply', 'update']);
+    expect(booted.calls).toEqual(['find', 'canEdit', 'parse', 'apply', 'find', 'update']); // wiki-v2 #645: re-read after the apply
   });
 
   it.each([
@@ -128,6 +128,6 @@ describe('conditional update: content then title (#781)', () => {
     booted = await boot(true);
     const res = await post(booted.app, { pageId: PAGE.id, content: CONTENT, format: 'json', operation: 'replace', title: 'Fine 😀' });
     expect(res.statusCode).toBe(200);
-    expect(booted.calls).toEqual(['find', 'canEdit', 'parse', 'apply', 'update']);
+    expect(booted.calls).toEqual(['find', 'canEdit', 'parse', 'apply', 'find', 'update']); // wiki-v2 #645: re-read after the apply
   });
 });

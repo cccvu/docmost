@@ -255,14 +255,15 @@ describe('#847 a wedged live document takes no API write, and a write that wedge
   };
   const write = { prosemirrorJson: { type: 'doc', content: paras('new') }, operation: 'replace', user: USER };
 
-  it('an API write and a conditional write on a wedged document: 503 engine_busy / error, no Yjs transaction, the generation unchanged', async () => {
+  it('an API write and a conditional write on a wedged document: 503 engine_busy / busy, no Yjs transaction, the generation unchanged', async () => {
     const { doc, handlers } = setup({ gated: true });
     wedge(doc);
     const w = watch(doc);
     const before = readFragment(doc);
     await expect(handlers.updatePageContent(DOC, write)).rejects.toBeInstanceOf(PageCompactingException);
     await expect(handlers.updatePageContent(DOC, write)).rejects.toMatchObject({ response: { code: 'engine_busy' } });
-    await expect(handlers.conditionalUpdatePageContent(DOC, write)).resolves.toEqual({ applied: false, reason: 'error' });
+    // wiki-v2 #645: `busy`, so the conditional route answers the same 503 engine_busy as the API write above.
+    await expect(handlers.conditionalUpdatePageContent(DOC, write)).resolves.toEqual({ applied: false, reason: 'busy' });
     await expect(handlers.setCommentMark(DOC, { yjsSelection: {} as never, commentId: 'c', resolved: false, user: USER } as never)).rejects.toBeInstanceOf(PageCompactingException);
     expect(w.transactions()).toBe(0);
     expect(w.generationMoved()).toBe(false);

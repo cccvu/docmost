@@ -7,9 +7,10 @@
  *   - `importPageLevels(map, slicer)` and `NotionFolderIndex.build` give the same answers as their synchronous forms;
  *   - `FileImportTaskService.processGenericImport` (seam §176), on a large Notion-style archive and a large flat one
  *     with a metadata file, never runs more than a slice's budget of units between two turns of the event loop
- *     (`maxSlice`, an operation count), and the event loop never waits long for a turn (the wall-clock gap between
- *     two turns of a concurrent ticker, with a wide margin over a slice's ~10 ms: an unsliced step of these archives
- *     holds it for several hundred ms).
+ *     (`maxSlice`, an operation count) and pauses as often as its work requires (`pauses`); the exact-total test pins
+ *     that every loop is charged. Those are the primary checks. The wall-clock gap between two turns of a concurrent
+ *     ticker (with a wide margin over a slice's ~10 ms) is a backstop only: at the 10,000-page cap an unsliced step
+ *     takes about 100 ms, under its bound, so it cannot catch a missing slice on its own (wiki-v2 issue 1080).
  * The archive's files are synthetic: the file system helpers are stubbed, so only the tree build runs.
  */
 const mockFiles: { list: string[]; metadata: unknown } = { list: [], metadata: null };
@@ -235,7 +236,8 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     expect(slicer.total).toBe(expected);
   });
 
-  // wiki-v2 issue 1035: 9,999 siblings + the `Root` placeholder = the 10,000-page cap; still far past NATIVE_SORT_MAX
+  // wiki-v2 issue 1035: 9,999 sibling pages under one `Root` wrapper folder, which is skipped (not a page): just under the
+  // 10,000-page cap; still far past NATIVE_SORT_MAX
   it('a flat Docmost export of 9,999 sibling pages with metadata positions (the sliced sort)', async () => {
     const n = 9_999;
     const pages: Record<string, { position: string }> = {};
@@ -248,6 +250,10 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     mockFiles.metadata = { source: 'docmost', pages };
     const { slicer, maxGapMs } = await treeBuild('generic');
     expect(slicer.maxSlice).toBeLessThanOrEqual(IMPORT_SLICE_UNITS + 64);
+    // wiki-v2 issue 1080: the tree build's other loops charge about 13 units per page, and the sliced sort of the one
+    // 9,999-page bucket about 4.6 more (n for its runs, ~2.6n merging its five runs, n copying back): about 86 pauses.
+    // A sort that charged nothing (a native sort of the whole bucket) would leave about 63.
+    expect(slicer.pauses).toBeGreaterThan((15 * n) / IMPORT_SLICE_UNITS);
     expect(maxGapMs).toBeLessThan(150);
   });
 });

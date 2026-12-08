@@ -478,6 +478,36 @@ export function checkTableExtent(rows: ReadonlyArray<ReadonlyArray<{ colspan: un
   return width * rows.length > COLLAB_LIMITS.tableCells ? { rule: 'table-size', node: 'table' } : null;
 }
 
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
+
+/**
+ * wiki-v2 #1016: the JSON half of the HTTP twin, for content whose structure its own parser built (an import): the
+ * value rules and the element depth (`walkJson`), then every table's extent, as `checkTree` reads it (each child of a
+ * table a row, each child of a row a cell). No `Node.fromJSON` and no structure check: iterative and O(nodes). The
+ * first violation, or null; `element-depth` is what the full twin answers 422.
+ */
+export function checkContentJson(json: unknown): Violation | null {
+  const v = walkJson(json);
+  if (v) return v;
+  const stack: unknown[] = [json]; // depth already bounded by walkJson
+  while (stack.length) {
+    const node = stack.pop();
+    if (!isObj(node) || !Array.isArray(node.content)) continue;
+    if (node.type === 'table') {
+      const rows = node.content.filter(isObj).map((row) =>
+        (Array.isArray(row.content) ? row.content : []).filter(isObj).map((cell) => {
+          const attrs = isObj(cell.attrs) ? cell.attrs : {};
+          return { colspan: attrs.colspan, rowspan: attrs.rowspan };
+        }),
+      );
+      const extent = checkTableExtent(rows);
+      if (extent) return extent;
+    }
+    for (const child of node.content) stack.push(child);
+  }
+  return null;
+}
+
 /** The extent of a Yjs `table` element (its visible rows and their cells' current span attributes). */
 export function checkYTable(table: Y.XmlElement): Violation | null {
   const rows = (table.toArray().filter((r) => r instanceof Y.XmlElement) as Y.XmlElement[]).map((row) =>

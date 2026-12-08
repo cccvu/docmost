@@ -19,9 +19,10 @@ jest.mock('../content-parse/content-parse.service', () => {
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { once } from 'events';
 import { Readable } from 'stream';
 import { ImportAttachmentService } from '../../integrations/import/services/import-attachment.service';
 import { buildAttachmentCandidates } from '../../integrations/import/utils/import.utils';
@@ -50,6 +51,8 @@ interface Harness {
   failDelete: boolean;
   /** storage keys whose upload hangs until its signal aborts (then rejects, as the drivers do) */
   hang: Set<string>;
+  /** storage keys whose upload throws (every attempt) before reading any of its stream */
+  failBeforeRead: Set<string>;
 }
 
 function service(h: Partial<Harness> = {}) {
@@ -60,6 +63,7 @@ function service(h: Partial<Harness> = {}) {
     failExistsCheck: false,
     failDelete: false,
     hang: new Set(),
+    failBeforeRead: new Set(),
     ...h,
   };
   const uploaded: string[] = [];
@@ -79,6 +83,7 @@ function service(h: Partial<Harness> = {}) {
         });
       }
       if (options?.signal?.aborted) throw new Error('Failed to upload file: This operation was aborted');
+      if ([...opts.failBeforeRead].some((f) => key.endsWith(`/${f}`))) throw new Error('storage unavailable');
       for await (const _ of stream); // eslint-disable-line @typescript-eslint/no-unused-vars
       if ([...opts.failUpload].some((f) => key.endsWith(`/${f}`))) throw new Error('storage unavailable');
       uploaded.push(key);
@@ -194,6 +199,15 @@ describe('wiki-v2 #1035 the import budget at the upload seam', () => {
     const { svc, uploaded } = service();
     await page(svc, imgs('a.png'));
     expect(uploaded).toHaveLength(1);
+    // wiki-v2 issue 1080: one byte past the limit (a sparse file) is refused, and nothing is uploaded
+    const limit = new ImportBudget().maxAttachmentBytes;
+    writeFileSync(join(dir, 'img', 'big.png'), '');
+    truncateSync(join(dir, 'img', 'big.png'), limit + 1);
+    const over = service();
+    const err = await page(over.svc, imgs('a.png', 'big.png')).catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err.message).toContain("attaches 'img/big.png'");
+    expect(over.storage.uploadStream).not.toHaveBeenCalled();
   });
 });
 
@@ -359,5 +373,67 @@ describe('wiki-v2 #1035 uploads stop at the import deadline', () => {
     const { svc, uploaded } = service();
     await expect(page(svc, imgs('a.png'), undefined, 'docs/page.html', deadline().signal)).resolves.toMatchObject({ html: expect.any(String) });
     expect(uploaded).toHaveLength(1);
+  });
+});
+
+describe('wiki-v2 issue 1080: an upload that ends early never keeps its file open', () => {
+  const streamOf = (storage: ReturnType<typeof service>['storage'], name: string) =>
+    storage.uploadStream.mock.calls.filter(([key]) => key.endsWith(`/${name}`)).map(([, stream]) => stream as Readable);
+  /** Each stream's `destroyed`, once its file is closed (a destroyed file stream closes once its open settles). */
+  const destroyedOnceClosed = (streams: Readable[]) =>
+    Promise.all(streams.map(async (s) => (s.destroyed && !s.closed && (await once(s, 'close')), s.destroyed)));
+
+  it('an upload that fails before reading its stream: every attempt\'s stream is destroyed', async () => {
+    writeFileSync(join(dir, 'img', 'a.png'), 'x');
+    const { svc, storage } = service({ failBeforeRead: new Set(['a.png']) });
+    await expect(page(svc, imgs('a.png'))).rejects.toBeInstanceOf(ImportTaskFailure);
+    const streams = streamOf(storage, 'a.png');
+    expect(streams).toHaveLength(2); // two attempts, each with its own stream
+    await expect(destroyedOnceClosed(streams)).resolves.toEqual([true, true]);
+  });
+
+  it('a hung upload aborted at the deadline: its stream is destroyed', async () => {
+    writeFileSync(join(dir, 'img', 'hung.png'), 'x');
+    const { svc, storage, hanging } = service({ hang: new Set(['hung.png']) });
+    const controller = new AbortController();
+    const run = page(svc, imgs('hung.png'), undefined, 'docs/page.html', controller.signal).catch((e) => e);
+    await hanging;
+    controller.abort(new ImportTaskFailure('Import failed: stopped'));
+    await run;
+    await expect(destroyedOnceClosed(streamOf(storage, 'hung.png'))).resolves.toEqual([true]);
+  });
+
+  it('a hung Draw.io upload aborted at the deadline: its stream is destroyed', async () => {
+    const h = service({ hang: new Set(['diagram.drawio.svg']) });
+    const controller = new AbortController();
+    const run = h.svc
+      .rewriteAttachments({
+        html: readFileSync(join(CONFLUENCE, 'Page.html'), 'utf8'),
+        pageRelativePath: 'Page.html',
+        extractDir: CONFLUENCE,
+        pageId: 'page-1',
+        fileTask: FILE_TASK,
+        attachmentCandidates: await buildAttachmentCandidates(CONFLUENCE),
+        pageAttachments: [
+          { href: 'attachments/100/diagram.drawio', fileName: 'diagram.drawio', mimeType: 'application/vnd.jgraph.mxfile' },
+          { href: 'attachments/100/diagram.drawio.png', fileName: 'diagram.drawio.png', mimeType: 'image/png' },
+        ],
+        isConfluenceImport: true,
+        signal: controller.signal,
+      })
+      .catch((e) => e);
+    await h.hanging;
+    controller.abort(new ImportTaskFailure('Import failed: stopped'));
+    await run;
+    await expect(destroyedOnceClosed(streamOf(h.storage, 'diagram.drawio.svg'))).resolves.toEqual([true]);
+  });
+
+  it('a successful upload is read to its end and stored as before', async () => {
+    writeFileSync(join(dir, 'img', 'a.png'), 'x');
+    const { svc, storage, uploaded, rows } = service();
+    await page(svc, imgs('a.png'));
+    expect(uploaded).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+    expect(streamOf(storage, 'a.png')[0].readableEnded).toBe(true);
   });
 });

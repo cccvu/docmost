@@ -10,8 +10,9 @@
  *     child's is ignored);
  *   - a backlink is from the page the engine named, to a page in the link subset it sent, in its workspace;
  *   - every string and list is within the bound the engine set.
- * A reply that fails a check is refused: `ImportReplyError` (500, "The import could not be processed."), logged as
- * `IMPORT_REPLY_INVALID op=<op> reason=<check>` (never any content). A zip import fails with it, naming the page.
+ * A reply that fails a check is refused: `ImportReplyError` (500, "The import could not be processed.", code
+ * `import_reply_invalid`), logged as `IMPORT_REPLY_INVALID op=<op> reason=<check>` (never any content). A zip import
+ * fails with it, naming the page.
  */
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 
@@ -23,7 +24,7 @@ export class ImportReplyError extends InternalServerErrorException {
     readonly op: string,
     readonly check: string,
   ) {
-    super('The import could not be processed.');
+    super({ message: 'The import could not be processed.', code: 'import_reply_invalid' }); // wiki-v2 issue 1055: coded
     this.name = 'ImportReplyError';
   }
 }
@@ -254,6 +255,8 @@ export function checkPageReply(reply: unknown, sent: { maxYdocBytes: number; max
     title: title as string | null,
     prosemirrorJson: content,
     textContent: textContent as string,
+    // A copy on purpose (wiki-v2 issue 1055): the deserialized bytes are a view into the whole IPC message (the page's
+    // JSON and text too), so a view here would keep that message alive for as long as the page's Yjs state is held.
     ydoc: Buffer.from(bytes),
   };
 }

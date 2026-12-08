@@ -1,16 +1,22 @@
 jest.mock('../content-parse/content-parse.service', () => {
   const actual = jest.requireActual('../content-parse/content-parse.service');
-  return { ...actual, runImportOp: jest.fn() };
+  return { ...actual, runImportOp: jest.fn(), convertImportPage: jest.fn() };
 });
 
-import { runImportOp } from '../content-parse/content-parse.service';
+import { TiptapTransformer } from '@hocuspocus/transformer';
+import * as Y from 'yjs';
+import { tiptapExtensions } from '../../collaboration/collaboration.util';
+import { ContentNotAllowedException } from '../../authz/collab-ingress/content-rules';
+import { ContentTooComplexException, convertImportPage, runImportOp } from '../content-parse/content-parse.service';
 import { ImportTaskFailure, importTaskError } from '../content-parse/import-limits';
 import {
   formatImportPage,
   ImportBacklinkSet,
   importBacklinksTooManyMessage,
   MAX_IMPORT_BACKLINKS,
+  isImportPageRefusal,
   pageLinkSubset,
+  parseImportPage,
   prepassImportHtml,
 } from './import-format-engine';
 
@@ -149,5 +155,69 @@ describe('ImportBacklinkSet', () => {
     }
     expect(set.size).toBe(1_000_000);
     expect(() => set.add([link(ids[1_000], ids[0])])).toThrow(ImportTaskFailure);
+  });
+});
+
+describe('wiki-v2 #1016 parseImportPage: an imported page is held to the content rules of every other write', () => {
+  const convert = convertImportPage as jest.Mock;
+  beforeEach(() => convert.mockReset());
+  const queue = { principal: 'user:u', waitMs: 1 } as any;
+  const p = (text = 'x') => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const cell = (colspan = 1, attrs: Record<string, unknown> = {}) => ({ type: 'tableCell', attrs: { colspan, rowspan: 1, ...attrs }, content: [p()] });
+  const table = (...rows: unknown[][]) => ({ type: 'doc', content: [{ type: 'table', content: rows.map((c) => ({ type: 'tableRow', content: c })) }] });
+  const nested = (depth: number) => {
+    let node: unknown = p();
+    for (let i = 0; i < depth; i++) node = { type: 'blockquote', content: [node] };
+    return { type: 'doc', content: [node] };
+  };
+  const reply = (content: unknown, ydoc: Uint8Array = new Uint8Array([1])) => ({ title: null, content, textContent: '', ydoc });
+  const refusalOf = async (content: unknown) => {
+    convert.mockResolvedValueOnce(reply(content));
+    return parseImportPage('<p>x</p>', queue).then(
+      () => null,
+      (e) => e,
+    );
+  };
+
+  it.each([
+    ['two cells of colspan 600 in one row', table([cell(600), cell(600)]), { rule: 'table-size', node: 'table' }],
+    ['2501 one-cell rows', table(...Array.from({ length: 2501 }, () => [cell()])), { rule: 'table-size', node: 'table' }],
+    ['a 10,001-entry colwidth', table([cell(1, { colwidth: new Array(10_001).fill(1) })]), { rule: 'value-size', node: 'tableCell', attribute: 'colwidth' }],
+  ])('%s: 400 content_not_allowed naming the rule', async (_name, content, body) => {
+    const err = await refusalOf(content);
+    expect(err).toBeInstanceOf(ContentNotAllowedException);
+    expect(err.getStatus()).toBe(400);
+    expect(err.getResponse()).toMatchObject({ code: 'content_not_allowed', ...body });
+    expect(isImportPageRefusal(err)).toBe(true);
+  });
+
+  it('element depth past the bound is 422 content_too_complex, as for every other write', async () => {
+    const err = await refusalOf(nested(129));
+    expect(err).toBeInstanceOf(ContentTooComplexException);
+    expect(err.getResponse()).toMatchObject({ code: 'content_too_complex' });
+    expect(isImportPageRefusal(err)).toBe(true);
+  });
+
+  it('honest content resolves, with what the child sent', async () => {
+    const content = table([cell(1000)], ...Array.from({ length: 49 }, () => [cell()]));
+    convert.mockResolvedValueOnce(reply(content));
+    await expect(parseImportPage('<p>x</p>', queue, { format: 'markdown', anyHeadingLevel: true })).resolves.toMatchObject({
+      prosemirrorJson: content,
+    });
+    expect(convert).toHaveBeenCalledWith('<p>x</p>', 'markdown', queue, { anyHeadingLevel: true });
+  });
+
+  it('scope: the Yjs bytes are held to their size only (ADR 0031 §9); the child builds them from the checked object', async () => {
+    // The rules read the JSON. import-page.spec.ts pins that the child's Yjs state is built from that same object, so
+    // the Yjs state holds to the same rules; a reply whose bytes were built from other content is not compared here.
+    const other = Y.encodeStateAsUpdate(TiptapTransformer.toYdoc(table([cell(600), cell(600)]), 'default', tiptapExtensions));
+    convert.mockResolvedValueOnce(reply({ type: 'doc', content: [p()] }, other));
+    await expect(parseImportPage('<p>x</p>', queue)).resolves.toMatchObject({ prosemirrorJson: { type: 'doc' } });
+  });
+
+  it('isImportPageRefusal: the converter refusals and the content rules pass through; anything else does not', () => {
+    expect(isImportPageRefusal(new ContentTooComplexException())).toBe(true);
+    expect(isImportPageRefusal(new ContentNotAllowedException({ rule: 'table-size', node: 'table' }))).toBe(true);
+    expect(isImportPageRefusal(new Error('x'))).toBe(false);
   });
 });

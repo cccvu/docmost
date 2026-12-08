@@ -127,9 +127,11 @@ export function importRelativePath(extractDir: string, absPath: string): string 
 
 /**
  * The zip pre-flight: before the import's transaction and before any attachment is uploaded, refuse the whole import
- * if any page file is over the per-file cap, naming up to three of them by their path in the archive.
+ * if any page file is over the per-file cap, naming up to three of them by their path in the archive. More page files
+ * than an import may create are refused first, before any file is stat-ed (wiki-v2 issue 1080).
  */
 export async function assertZipPageFilesWithinCap(extractDir: string, pageFiles: readonly string[]): Promise<void> {
+  assertImportPageCount(pageFiles.length); // wiki-v2 issue 1080: before any file is stat-ed
   const over: Array<{ rel: string; size: number }> = [];
   for (const absPath of pageFiles) {
     let size: number;

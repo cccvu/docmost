@@ -112,7 +112,7 @@ export async function withExportConversion<T>(
   // stored pages (often written by others, through the editor), never an imported input, so a page that ends the
   // converter is not the exporter's doing: no strike, no import-breaker entry, no canary fence, no batch stop.
   const queue: ConversionQueue = scope.zip
-    ? { ...batchConversion(`export:${scope.label}`, scope.userId), class: 'edit', waitMs: CONTENT_PARSE_LIMITS.waitMs, budgetKey }
+    ? { ...batchConversion(`export:${scope.label}`, scope.userId, { class: 'edit' }), waitMs: CONTENT_PARSE_LIMITS.waitMs, budgetKey }
     : { principal: turnKey, waitMs: CONTENT_PARSE_LIMITS.waitMs, budgetKey };
 
   const socket = options.socket === undefined ? requestSocket() : options.socket ?? undefined;

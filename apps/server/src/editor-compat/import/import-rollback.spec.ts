@@ -37,6 +37,19 @@ describe('queueRolledBackImportAttachmentDeletion (#716 I2)', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
+  it('wiki-v2 issue 1080: the rolled_back line never claims a transaction it may not have opened', async () => {
+    // the same line follows a failure while converting, before any transaction began (wiki-v2 #1051)
+    const { queue, logger } = setup();
+    await queueRolledBackImportAttachmentDeletion(queue as never, ids, { bodyFinished: false }, logger);
+    expect(logger.log).toHaveBeenCalledTimes(1);
+    const line = String(logger.log.mock.calls[0][0]);
+    expect(line).toMatch(/^IMPORT_ROLLBACK_CLEANUP outcome=rolled_back cleanup=queued pages=3: /);
+    expect(line).not.toContain("the import's transaction rolled back before COMMIT");
+    expect(line).toBe(
+      'IMPORT_ROLLBACK_CLEANUP outcome=rolled_back cleanup=queued pages=3: the import failed before COMMIT (any transaction it opened rolled back); the attachments it uploaded are queued for deletion',
+    );
+  });
+
   it('an unknown outcome (the failure came at or after COMMIT) queues nothing and says so', async () => {
     const { queue, logger } = setup();
     await queueRolledBackImportAttachmentDeletion(

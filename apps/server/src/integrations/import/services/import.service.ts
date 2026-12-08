@@ -25,7 +25,6 @@ import * as Y from 'yjs';
 // CCC #626 (UPSTREAM_MODIFICATIONS #147): imported Markdown/HTML is converted off the event loop, within fixed bounds.
 import {
   type ConversionQueue,
-  isContentParseRefusal,
   parseUntrustedContent,
   requestQueue,
   untrustedMarkdownToHtml,
@@ -50,8 +49,9 @@ import { Queue } from 'bullmq';
 import { QueueJob, QueueName } from '../../queue/constants';
 import { ModuleRef } from '@nestjs/core';
 // CCC #1032 (UPSTREAM_MODIFICATIONS #147): the import pre-pass, the conversion and the page's stored forms run in the
-// converter child, never here.
+// converter child, never here. CCC #1016: its refusals, the content rules' included, are answered as they are.
 import {
+  isImportPageRefusal,
   parseImportPage,
   prepassImportHtml,
 } from '../../../editor-compat/import/import-format-engine';
@@ -129,7 +129,7 @@ export class ImportService {
         );
       }
     } catch (err) {
-      if (isContentParseRefusal(err)) throw err; // CCC #626: "too complex" (422) or "busy, retry" (503), as is
+      if (isImportPageRefusal(err)) throw err; // CCC #626, #1016: "too complex" (422), "busy, retry" (503) or a content rule (400), as is
       const message = 'Error processing file content';
       this.logger.error(message, err);
       throw new BadRequestException(message);

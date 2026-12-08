@@ -10,7 +10,7 @@ import { readFileSync } from 'fs';
 import { ImportAttachmentService } from '../../integrations/import/services/import-attachment.service';
 import { buildAttachmentCandidates } from '../../integrations/import/utils/import.utils';
 import { type ImportAttachmentsRequest, runImportAttachments } from './attachment-rewrite';
-import { importAttachmentsRunner, importRefsRunner, logImportAttachmentWarnings } from './attachment-engine';
+import { importAttachmentsRunner, importRefsRunner, logImportAttachmentWarnings, planImportAttachments } from './attachment-engine';
 import { runImportRefs } from './import-refs';
 import { runImportOp } from '../content-parse/content-parse.service';
 
@@ -155,5 +155,54 @@ describe('logImportAttachmentWarnings', () => {
     expect(logger.warn).not.toHaveBeenCalled();
     logImportAttachmentWarnings(logger, { malformedPaths: 2, drawioUnreadable: 0, sizeUnreadable: 1 });
     expect(logger.warn).toHaveBeenCalledWith('Import attachments: malformedPaths=2 sizeUnreadable=1');
+  });
+});
+
+describe('wiki-v2 issue 1055 a page\'s attachment ids are minted in slices', () => {
+  it('a page with many attachments gives the event loop turns while its ids are minted', async () => {
+    let turns = 0;
+    let running = true;
+    const tick = () => {
+      if (!running) return;
+      turns++;
+      setImmediate(tick);
+    };
+    setImmediate(tick);
+    const pageAttachments = Array.from({ length: 10_000 }, (_, i) => ({ href: `a/${i}`, fileName: `f${i}.png`, mimeType: 'image/png' }));
+    const seen = { refs: -1, attachments: -1, ids: 0, unique: 0 };
+    const stop = new Error('stop after the ids are sent');
+    try {
+      await expect(
+        planImportAttachments(
+          {
+            html: '<p>x</p>',
+            pageRelativePath: 'p.html',
+            extractDir: '/nowhere',
+            pageId: 'page-1',
+            attachmentCandidates: new Map(),
+            attachmentFolder: 'folder',
+            pageAttachments,
+          },
+          {
+            runImportRefs: async () => {
+              seen.refs = turns;
+              return { keys: [] };
+            },
+            runImportAttachments: async (req) => {
+              seen.attachments = turns;
+              seen.ids = req.attachmentIds.length;
+              seen.unique = new Set(req.attachmentIds).size;
+              throw stop;
+            },
+          },
+        ),
+      ).rejects.toBe(stop);
+    } finally {
+      running = false;
+    }
+    expect(seen.ids).toBe(20_000); // maxImportUploads(0 candidates, 10,000 page attachments)
+    expect(seen.unique).toBe(20_000);
+    // Nothing else between the two ops yields (no candidates, no link map): the turns are the minting's own pauses.
+    expect(seen.attachments - seen.refs).toBeGreaterThanOrEqual(5);
   });
 });

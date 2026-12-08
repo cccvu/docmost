@@ -13,6 +13,8 @@
  *   - both files are base64-encoded in chunks that are multiples of 3 bytes, which concatenate to the whole-file
  *     encoding;
  *   - a PNG preview that cannot be opened leaves the `<image>` out, as upstream's caught read did.
+ *   - a read error after a file opened fails that diagram's upload, and so the import, naming the file (wiki-v2 issue
+ *     1055); upstream's caught read of the preview dropped only the `<image>` in that case.
  * `bytes()` is the stream's length once it has ended: the attachment row's `fileSize` (upstream `svgBuffer.length`).
  */
 import { promises as fs } from 'fs';

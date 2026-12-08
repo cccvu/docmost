@@ -167,6 +167,26 @@ describe('ImportService.importZip — queue limits, enqueue failure and the Conf
     expect(logError).toHaveBeenCalledWith(expect.stringMatching(/^IMPORT_ENQUEUE_FAILED task=\S+: Connection is closed\.$/));
   });
 
+  it('wiki-v2 issue 1080: marking the task failed fails too: still the coded 503, the archive still deleted, a warning logged', async () => {
+    const t = setup();
+    lockedInsert.mockImplementation(async (_db, _scope, insert) => insert(t.trx as any));
+    t.fileTaskQueue.add.mockRejectedValue(new Error('Connection is closed.'));
+    markFailed.mockRejectedValue(new Error('database unavailable'));
+    const logWarn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { part } = upload();
+
+    const err = await run(t.service, part).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(err.getResponse()).toEqual({
+      message: 'The import could not be queued, so nothing was imported. Try again shortly.',
+      code: 'import_not_queued',
+    });
+    const row = t.insertedRows[0];
+    expect(t.storageService.delete).toHaveBeenCalledWith(row.filePath);
+    expect(logWarn).toHaveBeenCalledWith(`Failed to mark unqueued import task ${row.id} failed: database unavailable`);
+  });
+
   it('source=confluence is refused 400 before the queue check or any body byte (the Confluence importer is not part of this build)', async () => {
     const t = setup();
     const { part, state } = upload();

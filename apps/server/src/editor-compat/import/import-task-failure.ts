@@ -12,18 +12,20 @@
  *     service words every failure it throws: import-limits.ts `importTaskError`), passed through as is.
  *
  * A stall is not proof the import stopped. The worker holds a lock on the job (`IMPORT_JOB_LOCK_MS`, renewed every
- * half of it from this process's event loop); a lock that lapses (a renewal that could not reach Redis in time) makes
- * BullMQ treat the job as stalled and, with `maxStalledCount: 0`, fail it with `BULLMQ_STALLED_REASON` when a worker
- * next fetches it, while the original run may still be going. So this process keeps the set of imports it is running
- * (`beginImportRun` / `endImportRun`, around `processZIpImport`), and a stall failure for one of them is ignored
- * (`importFailureAction` → `ignore-stall`): the task is not marked failed and its archive is not deleted under the
- * run; the run's own outcome stands.
+ * half of it from this process's event loop); a lock that lapses (a renewal that could not reach Redis in time) does
+ * not fail the job at once: BullMQ records a deferred failure (`BULLMQ_STALLED_REASON`, with `maxStalledCount: 0`)
+ * and requeues the job, and a worker fails it when it next fetches it. With the worker's concurrency of 1, this
+ * process fetches it only after its run has ended, when the compare-and-set alone decides.
  *
- * Residual. The live set is per process. Another engine process that fetches the stalled job (for example after a
- * Redis interruption longer than the lock, during a rolling deploy) cannot see it, so it still marks the task failed
- * and deletes the archive while the run continues here. The compare-and-set keeps a success the run has already
- * committed; a run that commits after that failure still stores its success. With the worker's concurrency of 1, this
- * process itself fetches the stalled job only after its run has ended, when the compare-and-set alone decides.
+ * wiki-v2 issue 1055: a run that throws after losing its lock cannot move its own job to failed (the lock is gone), so
+ * no `failed` event carries its reason. So the run records its own failure (`recordImportRunFailure`, the same
+ * compare-and-set and message) before it rethrows; the later stall failure then changes nothing and only deletes the
+ * archive.
+ *
+ * Residual. Another engine process may fetch the stalled job while this run continues (for example after a Redis
+ * interruption longer than the lock, during a rolling deploy): it marks the task failed with
+ * `IMPORT_INTERRUPTED_MESSAGE` and deletes the archive. The compare-and-set keeps a success the run has already
+ * committed; a run that commits after that failure still stores its success (the success write is not compared).
  */
 import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { FileTaskStatus } from '../../integrations/import/utils/file.utils';
@@ -32,7 +34,8 @@ import { FileTaskStatus } from '../../integrations/import/utils/file.utils';
 export const BULLMQ_STALLED_REASON = 'job stalled more than allowable limit';
 
 /** What a stalled import job stores. */
-export const IMPORT_INTERRUPTED_MESSAGE = 'Import failed: the import was interrupted; try again';
+export const IMPORT_INTERRUPTED_MESSAGE =
+  'Import failed: the import was interrupted; check the space for imported pages before trying again';
 
 /** The message a failed import job stores, from BullMQ's `failedReason`. */
 export function importJobFailureMessage(failedReason: string | undefined | null): string {
@@ -62,34 +65,20 @@ export async function markImportTaskFailed(db: KyselyDB, fileTaskId: string, mes
  */
 export const IMPORT_JOB_LOCK_MS = 120_000;
 
-/** The file-task ids this process is importing right now (`processZIpImport` in flight). */
-const liveImportRuns = new Set<string>();
-
-/** Record that this process has started importing `fileTaskId`. Pair with `endImportRun` in a `finally`. */
-export function beginImportRun(fileTaskId: string): void {
-  liveImportRuns.add(fileTaskId);
-}
-
-/** Record that this process's import of `fileTaskId` has ended (committed, failed or thrown). */
-export function endImportRun(fileTaskId: string): void {
-  liveImportRuns.delete(fileTaskId);
-}
-
-/** Whether this process is importing `fileTaskId` right now. */
-export function isImportRunLive(fileTaskId: string): boolean {
-  return liveImportRuns.has(fileTaskId);
-}
-
 /**
- * What to do with a failed import job: `ignore-stall` when BullMQ failed it as stalled while this process is still
- * running it (leave the task and its archive to the run), else `mark-failed` (the compare-and-set, then the archive
- * is deleted, as before).
+ * Record a failed import run's own reason on its task (the compare-and-set), from the run itself: a run that lost its
+ * job lock cannot move its job to failed, so no `failed` event would carry the reason. `err?.message` is what BullMQ
+ * stores as `failedReason`. A write that fails is logged and never replaces the run's own error.
  */
-export function importFailureAction(
-  failedReason: string | undefined | null,
+export async function recordImportRunFailure(
+  db: KyselyDB,
   fileTaskId: string,
-  isLive: (id: string) => boolean = isImportRunLive,
-): 'ignore-stall' | 'mark-failed' {
-  const stalled = (failedReason ?? '').trim().toLowerCase() === BULLMQ_STALLED_REASON;
-  return stalled && isLive(fileTaskId) ? 'ignore-stall' : 'mark-failed';
+  err: unknown,
+  logger: { error(message: unknown, ...rest: unknown[]): void },
+): Promise<void> {
+  try {
+    await markImportTaskFailed(db, fileTaskId, importJobFailureMessage((err as { message?: string } | null)?.message));
+  } catch (e) {
+    logger.error(`IMPORT_FAILURE_RECORD_FAILED fileTaskId=${fileTaskId}: the import's failure could not be stored`, e);
+  }
 }

@@ -51,7 +51,7 @@ export async function formatImportHtml(opts: {
   const headerIconSpan = $root.find('header .page-header-icon .icon');
 
   if (headerIconSpan.length > 0) {
-    const iconText = headerIconSpan.text().trim();
+    const iconText = (headerIconSpan.attr('data-emoji') || headerIconSpan.text()).trim(); // CCC #1080: newer Notion exports (docmost#2865)
     if (iconText && isUnicodeCharacter(iconText)) {
       pageIcon = iconText;
     }
@@ -212,12 +212,13 @@ export function notionFormatter($: CheerioAPI, $root: Cheerio<any>) {
 
   // callouts
   $root
-    .find('figure.callout')
+    .find('figure.callout, aside.callout') // CCC #1080: newer Notion exports (docmost#2865)
     .get()
     .reverse()
     .forEach((fig) => {
       const $fig = $(fig);
-      const $content = $fig.find('div').eq(1);
+      // CCC #1080: an aside converts only in Notion's [icon div, content div] shape, so no other aside loses content
+      const $content = $fig.is('aside') ? notionAsideContent($, $fig) : $fig.find('div').eq(1);
       if (!$content.length) return;
       const $wrapper = $('<div>')
         .attr('data-type', 'callout')
@@ -277,6 +278,16 @@ export function notionFormatter($: CheerioAPI, $root: Cheerio<any>) {
 
   // remove toc
   $root.find('nav.table_of_contents').remove();
+}
+
+// CCC #1080: the second div of an aside that holds two divs and nothing else but whitespace; otherwise an empty selection.
+function notionAsideContent($: CheerioAPI, $aside: Cheerio<any>): Cheerio<any> {
+  const rest = $aside
+    .contents()
+    .toArray()
+    .filter((n: any) => !(n.type === 'text' && !$(n).text().trim()));
+  const divs = $aside.children('div');
+  return rest.length === 2 && divs.length === 2 ? divs.eq(1) : $aside.children().slice(0, 0);
 }
 
 export function unwrapFromParagraph($: CheerioAPI, $node: Cheerio<any>) {

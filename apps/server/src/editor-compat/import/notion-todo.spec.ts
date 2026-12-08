@@ -91,11 +91,9 @@ describe('convertNotionTodoLists (wiki-v2 issue 1053)', () => {
     const html = convert(
       LIST(ITEM(false, 'Parent', '<p>Detail paragraph</p><figure class="image"><img src="a.png"/></figure>')),
     );
-    const flat = JSON.stringify(htmlToJson(html));
-    expect(flat).toContain('Detail paragraph');
-    expect(flat).toContain('"type":"image"');
-    // the item's content comes from its first <div>, which must hold the text paragraph first
-    expect(docOf(html)[0].c[0].c[0]).toEqual(para('Parent'));
+    // wiki-v2 issue 1080: the whole structure, in order (the item's content comes from its first <div>, which must hold
+    // the text paragraph first)
+    expect(docOf(html)).toEqual([{ t: 'taskList', c: [item(false, para('Parent'), para('Detail paragraph'), { t: 'image' })] }]);
   });
 
   it('inline marks in the to-do text survive', () => {

@@ -15,6 +15,7 @@ import {
   assertCollabSafeContent,
   checkFormat,
   checkAttribute,
+  checkContentJson,
   checkValue,
   checkYTable,
   COLLAB_LIMITS,
@@ -338,5 +339,67 @@ describe('#781 checkValue / checkFormat (shared by the collab guard)', () => {
     expect(checkFormat('bold', {})).toBeNull();
     expect(checkFormat('bold', true)).toBeNull(); // a non-object mark value is harmless (computeAttrs reads defaults)
     expect(checkFormat('link', { href: { x: 1 } })).toMatchObject({ rule: 'string-attr', mark: 'link', key: 'href' });
+  });
+});
+
+describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what an import is held to)', () => {
+  const cell = (colspan: unknown, rowspan: unknown = 1, attrs: Record<string, unknown> = {}) => ({
+    type: 'tableCell',
+    attrs: { colspan, rowspan, ...attrs },
+    content: [p(t('x'))],
+  });
+  const table = (...rows: unknown[][]) => doc({ type: 'table', content: rows.map((cells) => ({ type: 'tableRow', content: cells })) });
+  const nested = (depth: number): unknown => {
+    let node: unknown = p(t('deep'));
+    for (let i = 0; i < depth; i++) node = { type: 'blockquote', content: [node] };
+    return doc(node);
+  };
+  /** What the full twin answers: the violation it refuses with, `element-depth` for its 422, or null. */
+  const twin = (json: unknown): Record<string, unknown> | null => {
+    try {
+      assertCollabSafeContent(json);
+      return null;
+    } catch (err) {
+      if ((err as HttpException).getStatus() === 422) return { rule: 'element-depth' };
+      const body = (err as HttpException).getResponse() as Record<string, unknown>;
+      return { rule: body.rule, ...(body.node ? { node: body.node } : {}), ...(body.attribute ? { key: body.attribute } : {}) };
+    }
+  };
+
+  const refused: Array<[string, unknown, Record<string, unknown>]> = [
+    ['two cells of colspan 600 in one row', table([cell(600), cell(600)]), { rule: 'table-size', node: 'table' }],
+    ['2501 one-cell rows', table(...Array.from({ length: 2501 }, () => [cell(1)])), { rule: 'table-size', node: 'table' }],
+    ['a rowspan carrying 600 columns into a row with another 600', table([cell(600, 2)], [cell(600)]), { rule: 'table-size', node: 'table' }],
+    ['51 rows under a 1000-column cell', table([cell(1000)], ...Array.from({ length: 50 }, () => [cell(1)])), { rule: 'table-size', node: 'table' }],
+    ['a table below the top level, past the bound', doc({ type: 'blockquote', content: [table([cell(600), cell(600)]).content[0]] }), { rule: 'table-size', node: 'table' }],
+    ['a 10,001-entry colwidth', table([cell(1, 1, { colwidth: new Array(10_001).fill(1) })]), { rule: 'value-size', node: 'tableCell', key: 'colwidth' }],
+    ['element depth 129', nested(129), { rule: 'element-depth' }],
+  ];
+
+  it.each(refused)('%s: refused with the rule the full twin refuses it with', (_name, json, expected) => {
+    expect(checkContentJson(json)).toEqual(expected);
+    expect(twin(json)).toEqual(expected);
+  });
+
+  it('honest content is accepted: the largest accepted tables, every node and mark, the honest depth maximum', () => {
+    const accepted: unknown[] = [
+      table([cell(1000)], ...Array.from({ length: 49 }, () => [cell(1)])), // exactly 50,000
+      table(...Array.from({ length: 50 }, () => Array.from({ length: 1000 }, () => cell(1)))), // 1000 × 50
+      table(...Array.from({ length: 1000 }, () => Array.from({ length: 50 }, () => cell(1)))), // 50 × 1000
+      table([cell(600, 2)], [cell(400)], [cell(1000)]), // a rowspan stops counting once its rows end
+      table([cell(null, null)]),
+      ALL_NODES_DOC,
+      nested(COLLAB_LIMITS.elementDepth - 3),
+    ];
+    for (const json of accepted) {
+      expect(checkContentJson(json)).toBeNull();
+      expect(twin(json)).toBeNull();
+    }
+  });
+
+  it('checks values and extents only: structure is left to the parser that built the JSON', () => {
+    // a paragraph in a paragraph breaks the schema (the full twin's structure rule), but no value or extent rule
+    expect(twin(doc(p(p(t('x')))))).toEqual({ rule: 'schema', node: 'paragraph' });
+    expect(checkContentJson(doc(p(p(t('x')))))).toBeNull();
   });
 });
