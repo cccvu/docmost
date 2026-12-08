@@ -255,10 +255,12 @@ d('#840 T3 + T9: a reload-unstable page through the guard and the store, on real
     jest.restoreAllMocks();
   });
 
+  // The hook's own limit must exceed pg.end's 5 s grace: at jest's default 5 s the two raced, a lost race left the
+  // connection open, and the in-band pg lane never exited (cancelled at its 30 min limit on a loaded runner)
   afterAll(async () => {
     await db?.destroy();
     await pg?.end({ timeout: 5 });
-  });
+  }, 20_000);
 
   /** The attack through the guard: F1-F3 from the attacker's socket, an honest edit from the editor's. Returns live. */
   async function attack(n: ReturnType<typeof node>) {
