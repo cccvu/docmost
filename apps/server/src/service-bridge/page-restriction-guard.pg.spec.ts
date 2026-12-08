@@ -458,6 +458,104 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
     });
   });
 
+  // wiki-v2 #1083: a move-to-space re-parents the pages the mover cannot see (the orphan pass, a parent-only write that
+  // g2 judges) and moves the rest (space writes that g1 judges). The orphan pass runs after EVERY space write, so a
+  // refused move always answers g1's code — never g2's "restrict the page itself first", which points at a page the
+  // mover cannot see. Allowed moves end the same in either order (the equivalence cases below).
+  describe('#1083: g1 decides a move-to-space before the orphan pass, so one move has one refusal code', () => {
+    /** Every row (incl. position and trash stamp), every restriction, and the outbox: a refusal changes none of it. */
+    const snapshot = async () =>
+      JSON.stringify({
+        pages: await pg`select id, space_id, parent_page_id, position, deleted_at, deleted_by_id from pages order by id`,
+        access: await accessRows(),
+        outbox: await outboxCount(),
+      });
+    const refusedWithNothingChanged = async () => {
+      const before = await snapshot();
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe(RESTRICTED_SPACE_MOVE);
+      expect(await snapshot()).toBe(before);
+    };
+    /** The live roots left in the source space, in the order the tree shows them. */
+    const liveSourceRoots = async () =>
+      (
+        await pg<{ id: string; position: string }[]>`
+          select id, position from pages where space_id = ${S1} and parent_page_id is null and deleted_at is null
+          order by position collate "C", id`
+      ).map((r) => ({ ...r }));
+
+    it('a RESTRICTED root with a HIDDEN unrestricted TRASHED child (the content smoke’s 10e shape) → g1, nothing changes', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1), { trashed: STAMP });
+      await restrict(uuid(1));
+      hidden.add(uuid(2));
+      await refusedWithNothingChanged();
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: uuid(1), deletedAt: STAMP });
+      expect(await accessRows()).toEqual([{ pageId: uuid(1), spaceId: S1 }]);
+    });
+
+    it('a RESTRICTED root with a HIDDEN unrestricted LIVE child → g1, nothing changes', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await restrict(uuid(1));
+      hidden.add(uuid(2));
+      await refusedWithNothingChanged();
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: uuid(1), deletedAt: null });
+    });
+
+    it('a VISIBLE restricted sub-page whose HIDDEN unrestricted trashed child would be orphaned → g1 (the orphan pass follows the CHILDREN’s space write too)', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      await restrict(uuid(2));
+      hidden.add(uuid(3));
+      await refusedWithNothingChanged();
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S1, parentPageId: uuid(2), deletedAt: STAMP });
+      expect(await accessRows()).toEqual([{ pageId: uuid(2), spaceId: S1 }]);
+    });
+
+    // Equivalence (order-independent by design): an allowed move with an orphan ends the same as before #1083.
+    const seedOrphanTree = async () => {
+      // 1 → 2 (live, HIDDEN, unrestricted) → 3 (trashed); 1 → 4 (live, visible). 3 is pruned with its parent.
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2), { trashed: STAMP });
+      await page(uuid(4), uuid(1));
+      hidden.add(uuid(2));
+    };
+    const expectOrphanEndState = async () => {
+      expect(await row(uuid(1))).toMatchObject({ spaceId: S2, parentPageId: null, deletedAt: null });
+      expect(await row(uuid(4))).toMatchObject({ spaceId: S2, parentPageId: uuid(1), deletedAt: null });
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: null, deletedAt: null });
+      expect(await row(uuid(3))).toMatchObject({ spaceId: S1, parentPageId: uuid(2), deletedAt: STAMP });
+      const [{ position }] = await pg<{ position: string | null }[]>`select position from pages where id = ${uuid(2)}`;
+      expect(position).toEqual(expect.any(String));
+      expect(await accessRows()).toEqual([]);
+    };
+
+    it('equivalence: an unrestricted root with a hidden unrestricted child (and a trashed grandchild) → resolved; the child is a source root, its subtree and trash stamp kept', async () => {
+      await seedOrphanTree();
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe('resolved');
+      await expectOrphanEndState();
+    });
+
+    it('equivalence, through a CALLER transaction (the conditional-op path): same end state; the orphan sorts after every remaining live source root', async () => {
+      await seedOrphanTree();
+      // Other live roots in the source space, one sorting after the moved root (COLLATE "C": 'Z' < 'a').
+      await page(uuid(5), null);
+      await page(uuid(6), null);
+      await pg`update pages set position = 'Zz' where id = ${uuid(5)}`;
+      await pg`update pages set position = 'a5' where id = ${uuid(6)}`;
+      const root = await fresh(uuid(1));
+      expect(
+        await outcome(db.transaction().execute((trx) => pages.movePageToSpace(root, S2, USER, trx as never))),
+      ).toBe('resolved');
+      await expectOrphanEndState();
+      const roots = await liveSourceRoots();
+      expect(roots.map((r) => r.id).sort()).toEqual([uuid(2), uuid(5), uuid(6)].sort());
+      expect(roots[roots.length - 1].id).toBe(uuid(2));
+    });
+  });
+
   describe('g1 (#589): no page leaves an ARCHIVED space (an archived space is frozen against irreversible removal)', () => {
     const archive = (space: string) => pg`update spaces set deleted_at = now() where id = ${space}`;
     afterEach(async () => {

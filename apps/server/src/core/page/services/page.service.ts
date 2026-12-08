@@ -463,20 +463,6 @@ export class PageService {
       // CCC seam #121 (#1072): before any write (and so before the g1 guard's workspace lock).
       await this.lockMoveToSpaceTree(rootPage, allPages, trx);
 
-      // Orphan inaccessible child pages (make them root pages in original space)
-      for (const page of pagesToOrphan) {
-        const orphanPosition = await this.nextPagePosition(
-          rootPage.spaceId,
-          null,
-          callerTrx,
-        );
-        await this.pageRepo.updatePage(
-          { parentPageId: null, position: orphanPosition },
-          page.id,
-          trx,
-        );
-      }
-
       // trashed pages below the moved ones go along, keeping their parents (CCC #1072: in the plan, filtered above)
       const trashedPageIds = accessiblePages
         .filter((p) => p.deletedAt)
@@ -508,6 +494,24 @@ export class PageService {
           .set({ spaceId })
           .where('id', 'in', trashedPageIds)
           .execute();
+      }
+
+      // CCC seam #121 (wiki-v2 #1083): the orphan pass runs after EVERY space write above, so the g1 guard judges the
+      // root and each moved page before g2 judges an orphan's parent-only write. A refused move then answers g1's code
+      // (one refusal code per move-to-space), never g2's, whose message points at a page the mover cannot see; g2 stays
+      // the backstop. Allowed moves end the same (same transaction, same rows).
+      // Orphan inaccessible child pages (make them root pages in original space)
+      for (const page of pagesToOrphan) {
+        const orphanPosition = await this.nextPagePosition(
+          rootPage.spaceId,
+          null,
+          callerTrx,
+        );
+        await this.pageRepo.updatePage(
+          { parentPageId: null, position: orphanPosition },
+          page.id,
+          trx,
+        );
       }
 
       if (pageIdsToMove.length > 0) {
