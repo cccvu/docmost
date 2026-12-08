@@ -33,6 +33,7 @@ import type { IncomingMessage } from 'node:http';
 import { InternalServerErrorException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { CLS_REQ, ClsServiceManager } from 'nestjs-cls';
 import { getPageTitle } from '../../common/helpers';
+import { htmlEscape } from '../../common/helpers/html-escaper';
 import {
   batchConversion,
   CONTENT_PARSE_LIMITS,
@@ -179,10 +180,11 @@ export async function renderExportPage(json: unknown, format: string, title: str
     throw err; // 503 engine_busy, 429 conversion_budget_exhausted, 500: as they are
   }
   if (format === 'html') {
+    // The title is text, not markup: escape it as share-seo.controller does for its <title>.
     return `<!DOCTYPE html>
       <html>
         <head>
-         <title>${getPageTitle(title)}</title>
+         <title>${htmlEscape(getPageTitle(title))}</title>
         </head>
         <body>${out}</body>
       </html>`;
