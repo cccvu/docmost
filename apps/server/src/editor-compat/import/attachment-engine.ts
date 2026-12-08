@@ -55,7 +55,7 @@ export const importRefsRunner: ImportRefsRunner = async (req, queue) =>
   (await runImportOp('import-refs', req, queue ?? requestQueue({ class: 'import' }))) as ImportRefsResult;
 
 /**
- * A key filter of `map`'s keys, built once per map (in slices, so a 250,000-entry archive never holds the event loop).
+ * A key filter of `map`'s keys, built once per map (in slices, so a 50,000-entry archive never holds the event loop).
  * Its size is recorded: the aliases `planImportAttachments` applies are added to it, and a map that grew any other way
  * gets a new filter (a filter that missed a key would drop that entry from a page's subset).
  */

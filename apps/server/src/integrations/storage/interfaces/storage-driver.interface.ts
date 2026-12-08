@@ -3,7 +3,8 @@ import { Readable } from 'stream';
 export interface StorageDriver {
   upload(filePath: string, file: Buffer | Readable): Promise<void>;
 
-  uploadStream(filePath: string, file: Readable, options?: { recreateClient?: boolean }): Promise<void>;
+  // CCC #1035 (UPSTREAM_MODIFICATIONS §337): `signal` stops the upload (an import's deadline); Azure ignores it
+  uploadStream(filePath: string, file: Readable, options?: { recreateClient?: boolean; signal?: AbortSignal }): Promise<void>;
 
   copy(fromFilePath: string, toFilePath: string): Promise<void>;
 

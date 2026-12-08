@@ -28,7 +28,14 @@ import { HttpException, type Logger, PayloadTooLargeException } from '@nestjs/co
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { ContentTooComplexException } from './content-parse.service';
-import { exceedsTagCount, IMPORT_LIMITS, IMPORT_METADATA_FILE, MAX_IMPORT_METADATA_BYTES } from '../import/import-bounds';
+import {
+  exceedsTagCount,
+  IMPORT_LIMITS,
+  IMPORT_METADATA_FILE,
+  MAX_IMPORT_METADATA_BYTES,
+  MAX_IMPORT_METADATA_ENTRIES,
+  MAX_IMPORT_PAGES,
+} from '../import/import-bounds';
 import { ImportSlicer } from '../import/import-slices';
 
 // wiki-v2 issue 1032: the numbers live in a module with no Nest import, which the converter child loads too.
@@ -41,17 +48,18 @@ export function isImportPageFile(fileNameOrExt: string): boolean {
 }
 
 /**
- * A size as people read it: "30 MB", "12.3 MB", "512 KB" (1024-based, as the engine's size settings are). `up` rounds
- * up, so a file just over a limit never reads as the limit itself ("4.1 MB", not "4 MB").
+ * A size as people read it: "2 GB", "30 MB", "12.3 MB", "512 KB" (1024-based, as the engine's size settings are). `up`
+ * rounds up, so a file just over a limit never reads as the limit itself ("4.1 MB", not "4 MB").
  */
 export function formatImportSize(bytes: number, up = false): string {
-  const [unit, size] = bytes >= 1024 * 1024 ? ['MB', 1024 * 1024] : bytes >= 1024 ? ['KB', 1024] : ['bytes', 1];
+  const [unit, size] =
+    bytes >= 1024 ** 3 ? ['GB', 1024 ** 3] : bytes >= 1024 ** 2 ? ['MB', 1024 ** 2] : bytes >= 1024 ? ['KB', 1024] : ['bytes', 1];
   const tenths = (up ? Math.ceil : Math.round)((bytes / size) * 10) / 10;
   return `${tenths.toFixed(1).replace(/\.0$/, '')} ${unit}`;
 }
 
 /** A user-supplied name (a file name, a path inside an archive) made safe to echo in a message. */
-function shown(name: string): string {
+export function shown(name: string): string {
   // eslint-disable-next-line no-control-regex
   const clean = String(name).replace(/[\u0000-\u001f\u007f]/g, '');
   return clean.length > 120 ? `…${clean.slice(-119)}` : clean;
@@ -145,17 +153,34 @@ export const MAX_IMPORT_PATH_SEGMENTS = 64;
 export { IMPORT_METADATA_FILE, MAX_IMPORT_METADATA_BYTES } from '../import/import-bounds';
 
 /**
+ * wiki-v2 issue 1035: refuse the import once it would create more than `MAX_IMPORT_PAGES` pages (page files and the
+ * placeholder pages of folders that have none). The tree build calls it as it goes: on the page files, on the distinct
+ * folders while it collects them (each folder but a skipped root container becomes a page of its own), and on the
+ * built tree, so an archive of many deep, distinct folders is refused before its placeholder pages are allocated.
+ */
+export function assertImportPageCount(pages: number): void {
+  if (pages > MAX_IMPORT_PAGES) {
+    const max = MAX_IMPORT_PAGES.toLocaleString('en-US');
+    throw new ImportTaskFailure(
+      `Import failed: the archive holds more than ${max} pages (page files and folders); an import is limited to ` +
+        `${max} pages. Split the export into smaller exports and import them one at a time.`,
+    );
+  }
+}
+
+/**
  * wiki-v2 issue 1032 — the rest of the zip pre-flight, before the import's transaction and any upload: refuse the
- * whole import if a page file is nested more than `MAX_IMPORT_PATH_SEGMENTS` deep (the page tree's ancestor walks
+ * whole import if it holds more page files than an import may create (wiki-v2 issue 1035), if a page file is nested more than `MAX_IMPORT_PATH_SEGMENTS` deep (the page tree's ancestor walks
  * repeat once per level), or if the export's metadata file is larger than `MAX_IMPORT_METADATA_BYTES` (the converter
  * child parses it whole). Each refusal names its limit and only archive-relative paths. The path walk pauses once a
- * slice's budget is spent (`slicer`, import-slices.ts): an archive may hold 250,000 page files.
+ * slice's budget is spent (`slicer`, import-slices.ts): an archive may hold 10,000 page files.
  */
 export async function assertZipArchiveWithinBounds(
   extractDir: string,
   pageFiles: readonly string[],
   slicer: ImportSlicer = new ImportSlicer(),
 ): Promise<void> {
+  assertImportPageCount(pageFiles.length); // wiki-v2 issue 1035: before any per-file work
   for (const absPath of pageFiles) {
     if (slicer.due()) await slicer.pause();
     const rel = importRelativePath(extractDir, absPath);
@@ -195,10 +220,12 @@ export class ImportFileError extends Error {
   }
 }
 
+const ENTRIES = MAX_IMPORT_METADATA_ENTRIES.toLocaleString('en-US'); // the extractor's own literal (import-bounds.ts)
 /** Upstream `extractZip`'s own refusals: worded for the user, and path-free. */
 const AUTHORED_ARCHIVE_ERRORS = new Set([
   'Import archive exceeds the allowed extracted size limit',
-  'Import archive has too many entries',
+  // wiki-v2 issue 1035: the entry cap (UPSTREAM_MODIFICATIONS §336), which names its limit
+  `Import archive has more than ${ENTRIES} files and folders; an import is limited to ${ENTRIES}`,
 ]);
 
 const TRANSIENT_CODES = new Set(['EACCES', 'EPERM', 'EMFILE', 'ENFILE', 'ENOSPC', 'EIO', 'EBUSY']);

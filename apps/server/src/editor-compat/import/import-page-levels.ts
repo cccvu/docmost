@@ -1,8 +1,8 @@
 /**
  * #716 I1 — the zip import's page levels, in linear time. Fork-owned.
  *
- * `FileImportTaskService.processGenericImport` (seam §176) inserts an archive's pages level by level, parents first,
- * inside one transaction. Upstream computed the levels with a BFS that, for every page it dequeued, scanned EVERY page
+ * `FileImportTaskService.processGenericImport` (seam §176) converts and then inserts an archive's pages level by level,
+ * parents first (the inserts in one transaction, wiki-v2 #1051). Upstream computed the levels with a BFS that, for every page it dequeued, scanned EVERY page
  * for its children, and dequeued with `Array.shift()`: O(N²) twice over, on the main thread, before the import's first
  * insert (20k pages ≈ 4·10⁸ steps). This is the same BFS over a children map built once, with a read index: O(N).
  *

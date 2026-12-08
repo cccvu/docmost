@@ -124,7 +124,7 @@ describe('readImportMetadata (the import-metadata op) reads what upstream read, 
     await fs.writeFile(path.join(dir, 'docmost-metadata.json'), JSON.stringify({ source: 'docmost', pages: big }));
     const err = await readImportMetadata(dir, many.map((f) => path.join(dir, f)), QUEUE).catch((e) => e);
     expect(err.getStatus()).toBe(422);
-    expect(err.getResponse().message).toContain("The export's metadata file describes more than 250,000 pages of this archive");
+    expect(err.getResponse().message).toContain("The export's metadata file describes more than 50,000 pages of this archive");
   });
 
   it('encodeImportPath is upstream’s encodeFilePath', () => {

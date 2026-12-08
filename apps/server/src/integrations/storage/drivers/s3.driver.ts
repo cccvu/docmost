@@ -48,9 +48,10 @@ export class S3Driver implements StorageDriver {
   async uploadStream(
     filePath: string,
     file: Readable,
-    options?: { recreateClient?: boolean },
+    options?: { recreateClient?: boolean; signal?: AbortSignal }, // CCC #1035 (§337)
   ): Promise<void> {
     let clientToUse = this.s3Client;
+    let abort: (() => void) | undefined; // CCC #1035 (§337)
     let shouldDestroyClient = false;
 
     // optionally recreate client to avoid socket hang errors
@@ -73,11 +74,16 @@ export class S3Driver implements StorageDriver {
         },
       });
 
+      // CCC #1035 (§337): the signal aborts the upload (no further part is sent; the multipart upload is aborted)
+      abort = () => void upload.abort();
+      if (options?.signal?.aborted) abort();
+      options?.signal?.addEventListener('abort', abort, { once: true });
       await upload.done();
     } catch (err) {
       Logger.error(err);
       throw new Error(`Failed to upload file: ${(err as Error).message}`);
     } finally {
+      if (abort) options?.signal?.removeEventListener('abort', abort); // CCC #1035 (§337)
       if (shouldDestroyClient && clientToUse) {
         clientToUse.destroy();
       }

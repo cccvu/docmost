@@ -10,7 +10,7 @@
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import { NotFoundException, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Readable } from 'stream';
@@ -58,22 +58,53 @@ jest.mock('../import/import-page-levels', () => {
   const actual = jest.requireActual('../import/import-page-levels');
   return { importPageLevels: jest.fn((...a: unknown[]) => actual.importPageLevels(...a)) };
 });
+// wiki-v2 issue 1035: the transaction here is a double, so the insert's bounding statement (SET LOCAL timeouts, the
+// deadline's cancel) is recorded, not run (it runs for real in import-deadline.pg.spec.ts)
+const mockBounded: Array<{ trx: unknown; pool: unknown; released: boolean }> = [];
+jest.mock('../import/import-deadline', () => ({
+  ...jest.requireActual('../import/import-deadline'),
+  boundImportInsert: async (trx: unknown, _deadline: unknown, pool: unknown) => {
+    const call = { trx, pool, released: false };
+    mockBounded.push(call);
+    return () => void (call.released = true);
+  },
+}));
 jest.mock('../../integrations/import/services/import-attachment.service', () => ({ ImportAttachmentService: class {} }));
+// wiki-v2 #1035: every temp file and dir a zip task creates, so a test can check that none is left behind
+const mockTmpPaths: string[] = [];
+jest.mock('tmp-promise', () => {
+  const actual = jest.requireActual('tmp-promise');
+  const recorded = (make: (o: unknown) => Promise<{ path: string }>) => async (o: unknown) => {
+    const made = await make(o);
+    mockTmpPaths.push(made.path);
+    return made;
+  };
+  return { ...actual, file: recorded(actual.file), dir: recorded(actual.dir) };
+});
 
 import {
   closeContentParser,
+  CONTENT_PARSE_LIMITS,
+  ContentParsePool,
   ContentTooComplexException,
   convertImportPage,
   parseUntrustedContent,
   runImportOp,
+  spawnContentParseChild,
   untrustedMarkdownToHtml,
 } from './content-parse.service';
+import { ConversionBudgetExhaustedException } from './conversion-budget';
+import { CONVERTER_TEST_OPS_ENV } from './converter-protocol';
 import { IMPORT_LIMITS, ImportTaskFailure, MAX_IMPORT_METADATA_BYTES } from './import-limits';
 import { ImportService } from '../../integrations/import/services/import.service';
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
 import { FileTaskProcessor } from '../../integrations/import/processors/file-task.processor';
 import { QueueJob } from '../../integrations/queue/constants';
 import { importPageLevels } from '../import/import-page-levels';
+import { ImportBudget } from '../import/import-budget';
+import { NotionFolderIndex } from '../import/notion-folder-index';
+import { importAttachmentsRunner } from '../import/attachment-engine';
+import { IMPORT_DEADLINE_MESSAGE, ImportDeadline } from '../import/import-deadline';
 
 jest.setTimeout(180_000);
 afterAll(() => closeContentParser());
@@ -322,7 +353,13 @@ describe('#643 zip import (seam #176)', () => {
     );
     (service as any).logger = logger;
     const fileTask = { id: 'task-1', source: 'generic', spaceId: 'space-1', workspaceId: 'ws-1', creatorId: 'user-1' };
-    const run = () => service.processGenericImport({ extractDir, fileTask: fileTask as any });
+    const run = (opts: { source?: string; extractedBytes?: number; deadline?: ImportDeadline } = {}) =>
+      service.processGenericImport({
+        extractDir,
+        fileTask: { ...fileTask, source: opts.source ?? fileTask.source } as any,
+        extractedBytes: opts.extractedBytes,
+        deadline: opts.deadline, // wiki-v2 #1035
+      });
     const setAudit = (audit: unknown) => ((service as any).auditService = audit);
     return {
       db, importAttachmentService, importService, logger, run, attachmentQueue, inserted, setAudit, failCommit, backlinkRepo,
@@ -349,9 +386,14 @@ describe('#643 zip import (seam #176)', () => {
   it('imports a page file at exactly the cap, converting its Markdown with the 2× HTML cap', async () => {
     write('docs/a.md', Buffer.alloc(CAP, 97));
     toHtml.mockResolvedValueOnce('<p>a</p>');
-    const { db, importAttachmentService, run } = setup();
+    const { db, importAttachmentService, run, inserted } = setup();
+    mockBounded.length = 0;
     await run();
     expect(db.transaction).toHaveBeenCalledTimes(1);
+    // wiki-v2 issue 1035: the transaction is bounded (its first statement, on the trx; the cancel through the pool) and
+    // released before COMMIT
+    expect(mockBounded).toEqual([{ trx: expect.objectContaining({ insertInto: expect.any(Function) }), pool: db, released: true }]);
+    expect(inserted.length).toBeGreaterThan(0);
     expect(toHtml).toHaveBeenCalledWith(expect.any(String), expect.anything(), { maxChars: 2 * CAP });
     expect(importAttachmentService.rewriteAttachments).toHaveBeenCalledTimes(1);
   });
@@ -515,23 +557,262 @@ describe('#643 zip import (seam #176)', () => {
     expect(importPageLevels).toHaveBeenCalled(); // through the linear helper, not upstream's O(N²) BFS
   });
 
-  it('#716 I2: a rolled-back import queues the attachment deletion of every page it uploaded for', async () => {
+  // wiki-v2 #1035: the page cap (10,000, placeholders included) is enforced WHILE the tree is built
+  const PAGE_REFUSAL =
+    'Import failed: the archive holds more than 10,000 pages (page files and folders); an import is limited to ' +
+    '10,000 pages. Split the export into smaller exports and import them one at a time.';
+
+  it('wiki-v2 #1035: an archive of deep, distinct folders is refused while its folders are collected, before any placeholder', async () => {
+    // 200 files, each 61 folders deep under its own top folder: 12,200 distinct folders from 200 page files
+    const chain = Array.from({ length: 60 }, () => 'd').join('/');
+    for (let i = 0; i < 200; i++) {
+      mkdirSync(join(extractDir, `f${i}`, chain), { recursive: true });
+      write(`f${i}/${chain}/p.html`, '<p>p</p>');
+    }
+    const build = jest.spyOn(NotionFolderIndex, 'build');
+    try {
+      for (const source of ['generic', 'notion']) {
+        const t = setup();
+        const err = await t.run({ source }).catch((e) => e);
+        expect(err).toBeInstanceOf(ImportTaskFailure);
+        expect(err.message).toBe(PAGE_REFUSAL);
+        expect(t.pageService.nextPagePosition).not.toHaveBeenCalled();
+        expect(t.importAttachmentService.rewriteAttachments).not.toHaveBeenCalled();
+        expect(t.db.transaction).not.toHaveBeenCalled();
+      }
+      expect(build).not.toHaveBeenCalled(); // the Notion folder index comes after the folders are collected
+    } finally {
+      build.mockRestore();
+    }
+  });
+
+  it('wiki-v2 #1035: 10,000 pages with their folder placeholders pass the tree build; 10,002 are refused', async () => {
+    rmSync(join(extractDir, 'docs'), { recursive: true });
+    const pages = (from: number, to: number) => {
+      for (let i = from; i < to; i++) {
+        mkdirSync(join(extractDir, `d${i}`));
+        write(`d${i}/p.html`, '<p>p</p>'); // one page file and one placeholder ('d<i>.md') per folder
+      }
+    };
+    pages(0, 5_000);
+    const atCap = setup();
+    // the tree was built and checked: the first step after it reads the space's first root position
+    atCap.pageService.nextPagePosition.mockRejectedValueOnce(new Error('stop: the tree was built'));
+    await expect(atCap.run()).rejects.toThrow('stop: the tree was built');
+
+    pages(5_000, 5_001); // 5,001 files + 5,001 placeholders
+    const over = setup();
+    const err = await over.run().catch((e) => e);
+    expect(err).toBeInstanceOf(ImportTaskFailure);
+    expect(err.message).toBe(PAGE_REFUSAL);
+    expect(over.pageService.nextPagePosition).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 #1035: one upload budget for the whole import, its byte cap from what the archive unpacked to', async () => {
     write('docs/a.html', '<p>a</p>');
     write('docs/b.html', '<p>b</p>');
-    write('docs/c.html', '<p>c</p>');
-    const { importAttachmentService, attachmentQueue, run } = setup();
-    parse.mockResolvedValueOnce(DOC).mockRejectedValueOnce(new Error('boom on page 2'));
-    const err = await run().catch((e) => e);
-    expect(err).toBeInstanceOf(ImportTaskFailure);
-    const attempted = importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as unknown as { pageId: string }).pageId);
-    expect(attempted).toHaveLength(2); // page 3 was never reached
-    expect(attachmentQueue.add.mock.calls).toEqual(
-      attempted.map((id: string) => [
-        QueueJob.DELETE_PAGE_ATTACHMENTS,
-        { pageId: id },
-        expect.objectContaining({ jobId: `delete-page-attachments-${id}` }),
-      ]),
-    );
+    const t = setup();
+    await t.run({ extractedBytes: 100 * 1024 * 1024 });
+    const budgets = t.importAttachmentService.rewriteAttachments.mock.calls.map((c) => (c[0] as { budget?: unknown }).budget);
+    expect(budgets).toHaveLength(2);
+    expect(budgets[0]).toBeInstanceOf(ImportBudget);
+    expect(budgets[1]).toBe(budgets[0]);
+    expect((budgets[0] as ImportBudget).maxImportBytes).toBe(400 * 1024 * 1024);
+  });
+
+  // ── wiki-v2 #1035: every point where an import can fail before COMMIT, and the cleanup its rollback queues ───────────
+  // Three Markdown pages; the failure is at the SECOND page in processing order (or after all three). Each row asserts
+  // the EXACT pages queued for DELETE_PAGE_ATTACHMENTS (those whose attachment pass began: `attempted`, seam #176),
+  // in processing order, that nothing committed (the callback never finished: `outcome=rolled_back`, no event), and the
+  // message the task stores. (Replaces the earlier single budget-refusal and parse-failure cases, kept as rows.)
+  describe('wiki-v2 #1035 failure points: what a rolled-back import queues for deletion', () => {
+    type T = ReturnType<typeof setup>;
+    /** 'first': the first page only (the second never reached its attachment pass); 'two': the first two; 'all': every page. */
+    type Queued = 'first' | 'two' | 'all';
+    const nth = (n: number, fn: () => unknown) => {
+      let calls = 0;
+      return () => (++calls === n ? fn() : undefined);
+    };
+    let exitPool: InstanceType<typeof ContentParsePool> | undefined;
+    afterAll(() => exitPool?.close());
+    const rows: Array<{
+      name: string;
+      queued: Queued;
+      /** whether the insert transaction began */
+      tx: boolean;
+      /** the stored message, given the second page's archive path (the archive's listing order is the file system's) */
+      message: (second: string) => string | RegExp;
+      arm: (t: T, ctx: { deadline: ImportDeadline }) => void;
+    }> = [
+      {
+        name: "the Markdown conversion of the second page (it never reached its attachment pass, so it is not queued)",
+        queued: 'first',
+        tx: false,
+        message: (second) =>
+          `Import failed: ${second}: The content is too large or complex to convert in one write, so it was not applied. ` +
+          'Split it into smaller pages, or add it in parts with append.',
+        arm: () => {
+          const second = nth(2, () => {
+            throw new ContentTooComplexException();
+          });
+          toHtml.mockImplementation(async (md: string) => (second(), `<p>${md}</p>`));
+        },
+      },
+      {
+        name: 'the import-attachments op of the second page (refused in the child)',
+        queued: 'two',
+        tx: false,
+        message: (second) => new RegExp(`^Import failed: ${second.replace('.', '\\.')}: The content is too large or complex`),
+        arm: (t) => {
+          // the attachment pass's child op, through its real runner (attachment-engine.ts → runImportOp)
+          const second = nth(2, () => {
+            throw new ContentTooComplexException();
+          });
+          importOp.mockImplementation(async (op: string, payload: { html: string }) =>
+            op === 'import-attachments' ? (second(), echoImportOp(op, payload)) : echoImportOp(op, payload),
+          );
+          t.importAttachmentService.rewriteAttachments.mockImplementation((async (o: { html: string; conversions: never }) => {
+            const reply = (await importAttachmentsRunner({ html: o.html, maxChars: 1 << 20 } as never, o.conversions)) as { html: string };
+            return { html: reply.html, linkTargets: [] };
+          }) as never);
+        },
+      },
+      {
+        name: "a converter CHILD EXIT during the second page's import-format op (the real child, ended by a test-only op)",
+        queued: 'two',
+        tx: false,
+        // what the converter answers for an abnormal exit (`exited`: ContentParseBusyException, 503 engine_busy), worded by
+        // importTaskError and stored on the task
+        message: (second) => `Import failed: ${second}: the wiki engine is busy converting content; the content was not applied — retry shortly`,
+        arm: () => {
+          exitPool ??= new ContentParsePool(
+            { ...CONTENT_PARSE_LIMITS, startupMs: 90_000, spareChildren: 0 },
+            (opts) => spawnContentParseChild({ ...opts, env: { ...opts.env, [CONVERTER_TEST_OPS_ENV]: '1' } }),
+          );
+          let formats = 0;
+          importOp.mockImplementation(async (op: string, payload: { html: string }, queue: unknown) =>
+            op === 'import-format' && ++formats === 2
+              ? exitPool!.runChildOp('test-exit' as never, {}, queue as never) // the batch's own queue: an import-class op
+              : echoImportOp(op, payload),
+          );
+        },
+      },
+      {
+        name: "the second page's import-format op (the batch's converter budget overdrawn: 429)",
+        queued: 'two',
+        tx: false,
+        message: (second) => `Import failed: ${second}: this account is using the content converter heavily; retry in 60 s`,
+        arm: () => {
+          const second = nth(2, () => {
+            throw new ConversionBudgetExhaustedException(60);
+          });
+          importOp.mockImplementation(async (op: string, payload: { html: string }) =>
+            op === 'import-format' ? (second(), echoImportOp(op, payload)) : echoImportOp(op, payload),
+          );
+        },
+      },
+      {
+        name: "the second page's to-json conversion",
+        queued: 'two',
+        tx: false,
+        message: (second) => `Import failed: ${second}: it could not be imported`,
+        arm: () => {
+          const second = nth(2, () => {
+            throw new Error('boom on page 2');
+          });
+          parse.mockImplementation(async () => (second(), DOC));
+        },
+      },
+      {
+        name: "the import budget, charged before the second page's uploads (an attachment past the per-file cap)",
+        queued: 'two',
+        tx: false,
+        message: (second) =>
+          new RegExp(
+            `^Import failed: '${second.replace('.', '\\.')}' attaches 'docs/big\\.mp4' \\([\\d.]+ MB\\); each attachment in an import is limited to [\\d.]+ MB$`,
+          ),
+        arm: (t) => {
+          let pages = 0;
+          t.importAttachmentService.rewriteAttachments.mockImplementation((async (o: any) => {
+            if (++pages === 2) o.budget.charge(o.pageRelativePath, [{ name: 'docs/big.mp4', bytes: o.budget.maxAttachmentBytes + 1 }]);
+            return { html: o.html, linkTargets: [] };
+          }) as never);
+        },
+      },
+      {
+        name: "the deadline, passing during the second page's import-format op (its wait ends; nothing converts)",
+        queued: 'two',
+        tx: false,
+        message: () => IMPORT_DEADLINE_MESSAGE,
+        arm: (_t, { deadline }) => {
+          let formats = 0;
+          importOp.mockImplementation(async (op: string, payload: { html: string }, queue: unknown) => {
+            if (op !== 'import-format' || ++formats !== 2) return echoImportOp(op, payload);
+            deadline.expire();
+            return actual.runImportOp(op, payload, queue); // the real pool: the aborted queue is refused at once
+          });
+        },
+      },
+      {
+        name: 'between the phases: the re-check before the insert transaction refuses the importer',
+        queued: 'all',
+        tx: false,
+        message: () => 'Import failed: the importing user can no longer create pages in this space; nothing was imported',
+        arm: (t) => void t.decisions.push(false),
+      },
+      {
+        name: "inside executeTx: the second row's insert fails (rolled back; the callback never finished)",
+        queued: 'all',
+        tx: true,
+        message: (second) => `Import failed: ${second}: it could not be imported`, // the second row's insert names its page
+        arm: (t) => void t.failInsert(1),
+      },
+    ];
+
+    it.each(rows)('$name', async (row) => {
+      write('docs/a.md', 'a');
+      write('docs/b.md', 'b');
+      write('docs/c.md', 'c');
+      const t = setup();
+      toHtml.mockImplementation(async (md: string) => `<p>${md}</p>`);
+      const deadline = new ImportDeadline();
+      mockBounded.length = 0;
+      (importPageLevels as jest.Mock).mockClear();
+      try {
+        row.arm(t, { deadline });
+        const err = await t.run({ deadline }).catch((e) => e);
+        expect(err).toBeInstanceOf(ImportTaskFailure);
+
+        // the pages in processing order, from the levels the import computed (parents first, then map order)
+        const levels = (await (importPageLevels as jest.Mock).mock.results[0].value) as Map<number, Array<[string, { id: string }]>>;
+        const order = [...levels.keys()].sort((a, b) => a - b).flatMap((l) => levels.get(l)!.map(([file, p]) => ({ file, id: p.id })));
+        expect(order.map((p) => p.file).sort()).toEqual(['docs/a.md', 'docs/b.md', 'docs/c.md']);
+        const message = row.message(order[1].file);
+        if (typeof message === 'string') expect(err.message).toBe(message);
+        else expect(err.message).toMatch(message);
+        const expected = order.slice(0, row.queued === 'first' ? 1 : row.queued === 'two' ? 2 : 3).map((p) => p.id);
+        expect(t.attachmentQueue.add.mock.calls).toEqual(
+          expected.map((id) => [
+            QueueJob.DELETE_PAGE_ATTACHMENTS,
+            { pageId: id },
+            expect.objectContaining({ jobId: `delete-page-attachments-${id}` }),
+          ]),
+        );
+
+        // nothing committed: the callback never finished (a certain rollback), no page event, no insert outside the tx
+        expect(t.logger.log).toHaveBeenCalledWith(
+          expect.stringContaining(`IMPORT_ROLLBACK_CLEANUP outcome=rolled_back cleanup=queued pages=${expected.length}`),
+        );
+        expect(t.logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('outcome=unknown'));
+        expect(t.emitter.emit).not.toHaveBeenCalled();
+        expect(t.backlinkRepo.insertBacklink).not.toHaveBeenCalled();
+        expect(t.db.transaction).toHaveBeenCalledTimes(row.tx ? 1 : 0);
+        // the insert's bounds were never released, which happens only right before COMMIT
+        expect(mockBounded.map((b) => b.released)).toEqual(row.tx ? [false] : []);
+      } finally {
+        deadline.dispose();
+      }
+    });
   });
 
   it('#716 I2: a committed import queues no deletion, and a refusal before any upload queues none', async () => {
@@ -804,10 +1085,10 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
     for (const [name, content] of Object.entries(files)) zip.file(name, content);
     return zip.generateAsync({ type: 'nodebuffer' });
   };
-  const setup = (readStream: () => Promise<Readable>) => {
+  const setup = (readStream: () => Promise<Readable>, task: typeof TASK = TASK) => {
     const db = {
       selectFrom: () => {
-        const q: any = { selectAll: () => q, select: () => q, where: () => q, executeTakeFirst: async () => TASK };
+        const q: any = { selectAll: () => q, select: () => q, where: () => q, executeTakeFirst: async () => task };
         return q;
       },
       transaction: jest.fn(),
@@ -896,6 +1177,40 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
     expect(seen).toContain('docmost-extract');
     expect(message).toBe('Import failed: the archive could not be read; try again later');
     expect(message).not.toContain(seen);
+  });
+
+  it('wiki-v2 #1035: an archive past the entry cap is refused before extraction, with a stored message naming the limit', async () => {
+    const zip = new JSZip();
+    for (let i = 0; i <= 50_000; i++) zip.folder(`d${i}`); // 50,001 entries (folders count)
+    const buf = await zip.generateAsync({ type: 'nodebuffer' });
+    const { service, stored } = setup(async () => Readable.from([buf]));
+    const generic = jest.spyOn(service, 'processGenericImport');
+    expect(await stored()).toBe(
+      'Import failed: Import archive has more than 50,000 files and folders; an import is limited to 50,000',
+    );
+    expect(generic).not.toHaveBeenCalled();
+  });
+
+  it('wiki-v2 #1035: the import is handed the bytes the archive unpacked to', async () => {
+    const zip = await zipOf({ 'docs/a.md': '# a', 'img/x.bin': Buffer.alloc(1000) });
+    const { service } = setup(async () => Readable.from([zip]));
+    const generic = jest.spyOn(service, 'processGenericImport').mockResolvedValueOnce(undefined);
+    jest.spyOn(service, 'updateTaskStatus').mockResolvedValueOnce(undefined);
+    await service.processZIpImport(TASK.id);
+    expect(generic).toHaveBeenCalledWith(expect.objectContaining({ extractedBytes: 3 + 1000 }));
+  });
+
+  it('wiki-v2 #1035: a Confluence task fails with a worded message, and leaves no temp file behind', async () => {
+    const zip = await zipOf({ 'Page.html': '<p>x</p>' });
+    const { service, stored } = setup(async () => Readable.from([zip]), { ...TASK, source: 'confluence' });
+    const generic = jest.spyOn(service, 'processGenericImport');
+    mockTmpPaths.length = 0;
+    expect(await stored()).toBe(
+      'Import failed: Confluence imports are not supported. Export the space as HTML or Markdown and import that instead.',
+    );
+    expect(generic).not.toHaveBeenCalled();
+    expect(mockTmpPaths).toHaveLength(2); // the downloaded zip and the extract dir
+    for (const p of mockTmpPaths) expect(existsSync(p)).toBe(false);
   });
 
   it('a download/extract failure is stored as an authored archive message', async () => {

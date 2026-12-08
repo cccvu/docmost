@@ -55,6 +55,12 @@ import { Logger } from '@nestjs/common';
  *   src/editor-compat/import/import-golden.spec.ts` (the CI invocation, TMPDIR per job, is in ci.yml).
  */
 
+// wiki-v2 issue 1035: the transaction here is a double, so the insert's bounding statement (SET LOCAL timeouts, the
+// deadline's cancel) is too; it runs for real in import-deadline.pg.spec.ts
+jest.mock('./import-deadline', () => ({
+  ...jest.requireActual('./import-deadline'),
+  boundImportInsert: async () => () => undefined,
+}));
 jest.mock('@sindresorhus/slugify', () => ({
   __esModule: true,
   default: (s: string) =>
