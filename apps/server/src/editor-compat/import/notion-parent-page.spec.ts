@@ -15,6 +15,12 @@ import { Logger } from '@nestjs/common';
  * with the same in-process converter and recording doubles as import-golden.spec.ts (see its header).
  */
 
+// wiki-v2 issue 1035: the transaction here is a double, so the insert's bounding statement (SET LOCAL timeouts, the
+// deadline's cancel) is too; it runs for real in import-deadline.pg.spec.ts (as in import-golden.spec.ts)
+jest.mock('./import-deadline', () => ({
+  ...jest.requireActual('./import-deadline'),
+  boundImportInsert: async () => () => undefined,
+}));
 jest.mock('@sindresorhus/slugify', () => ({
   __esModule: true,
   default: (s: string) =>
