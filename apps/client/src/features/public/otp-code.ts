@@ -57,8 +57,11 @@ export function isBulkEntry(
   return next.length - previous.length > 1;
 }
 
-// The narrow slice of i18next's `t` used here.
-type Translate = (key: string, options?: Record<string, unknown>) => string;
+// The narrow slice of i18next's `t` used here (two call signatures: i18next 27's `TFunction` fits only this shape).
+type Translate = {
+  (key: string): string;
+  (key: string, options: Record<string, unknown>): string;
+};
 
 /** The 429 text. Honest about the wait: it names the server's Retry-After when the response carries one. */
 export function tooManyRequestsMessage(error: unknown, t: Translate): string {

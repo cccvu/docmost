@@ -1,0 +1,157 @@
+diff --git a/lib/esm/helpers.js b/lib/esm/helpers.js
+index f3a90d99bb125a689c723d61d082beec22c4a444..4f58c4955f8795f35044c86e8e5a8b562e56849e 100644
+--- a/lib/esm/helpers.js
++++ b/lib/esm/helpers.js
+@@ -8,29 +8,36 @@ import { hasChildren } from "domhandler";
+  * @returns Remaining nodes that aren't contained by other nodes.
+  */
+ export function removeSubsets(nodes) {
+-    let idx = nodes.length;
+-    /*
+-     * Check if each node (or one of its ancestors) is already contained in the
+-     * array.
+-     */
+-    while (--idx >= 0) {
+-        const node = nodes[idx];
+-        /*
+-         * Remove the node if it is not unique.
+-         * We are going through the array from the end, so we only
+-         * have to check nodes that preceed the node under consideration in the array.
+-         */
+-        if (idx > 0 && nodes.lastIndexOf(node, idx - 1) >= 0) {
+-            nodes.splice(idx, 1);
+-            continue;
++    // [ccc #1026] Backport of fb55/domutils#2313 (4.1.0, GHSA-42h4-gpjh-8xhf):
++    // look nodes up in a set and walk each shared ancestor once, instead of the
++    // quadratic lastIndexOf/includes/splice scans. Same output, same order.
++    // A single node cannot be inside another member.
++    if (nodes.length < 2)
++        return nodes;
++    // Iterating the set also drops repeats, keeping the first occurrence.
++    const members = new Set(nodes);
++    // Ancestors already walked, and whether they are inside a member.
++    const known = new Map();
++    let kept = 0;
++    for (const node of members) {
++        let ancestor = node.parent;
++        while (ancestor && !members.has(ancestor) && !known.has(ancestor)) {
++            ancestor = ancestor.parent;
+         }
+-        for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+-            if (nodes.includes(ancestor)) {
+-                nodes.splice(idx, 1);
+-                break;
+-            }
++        const contained = ancestor !== null &&
++            (members.has(ancestor) || known.get(ancestor) === true);
++        for (let walked = node.parent; walked && walked !== ancestor; walked = walked.parent) {
++            known.set(walked, contained);
++        }
++        if (!contained) {
++            // Only write when the slot changes, so an unchanged input is never written to.
++            if (nodes[kept] !== node)
++                nodes[kept] = node;
++            kept++;
+         }
+     }
++    if (kept !== nodes.length)
++        nodes.length = kept;
+     return nodes;
+ }
+ /**
+@@ -120,7 +127,15 @@ export function compareDocumentPosition(nodeA, nodeB) {
+  * @returns Collection of unique nodes, sorted in document order.
+  */
+ export function uniqueSort(nodes) {
+-    nodes = nodes.filter((node, i, arr) => !arr.includes(node, i + 1));
++    // [ccc #1026] Backport of fb55/domutils#2313: keep the last occurrence
++    // of each node, as `includes(node, i + 1)` did, without the quadratic scan;
++    // `filter` skips holes.
++    const lastIndex = new Map();
++    for (let index = 0; index < nodes.length; index++) {
++        if (index in nodes)
++            lastIndex.set(nodes[index], index);
++    }
++    nodes = nodes.filter((node, index) => lastIndex.get(node) === index);
+     nodes.sort((a, b) => {
+         const relative = compareDocumentPosition(a, b);
+         if (relative & DocumentPosition.PRECEDING) {
+diff --git a/lib/helpers.js b/lib/helpers.js
+index 4aec318580cbb8a141763c91697ff79c2beb65fa..2249a083628a1ee8b9bc22e01e425e2daf19351d 100644
+--- a/lib/helpers.js
++++ b/lib/helpers.js
+@@ -14,29 +14,36 @@ var domhandler_1 = require("domhandler");
+  * @returns Remaining nodes that aren't contained by other nodes.
+  */
+ function removeSubsets(nodes) {
+-    var idx = nodes.length;
+-    /*
+-     * Check if each node (or one of its ancestors) is already contained in the
+-     * array.
+-     */
+-    while (--idx >= 0) {
+-        var node = nodes[idx];
+-        /*
+-         * Remove the node if it is not unique.
+-         * We are going through the array from the end, so we only
+-         * have to check nodes that preceed the node under consideration in the array.
+-         */
+-        if (idx > 0 && nodes.lastIndexOf(node, idx - 1) >= 0) {
+-            nodes.splice(idx, 1);
+-            continue;
++    // [ccc #1026] Backport of fb55/domutils#2313 (4.1.0, GHSA-42h4-gpjh-8xhf):
++    // look nodes up in a set and walk each shared ancestor once, instead of the
++    // quadratic lastIndexOf/includes/splice scans. Same output, same order.
++    // A single node cannot be inside another member.
++    if (nodes.length < 2)
++        return nodes;
++    // Iterating the set also drops repeats, keeping the first occurrence.
++    var members = new Set(nodes);
++    // Ancestors already walked, and whether they are inside a member.
++    var known = new Map();
++    var kept = 0;
++    members.forEach(function (node) {
++        var ancestor = node.parent;
++        while (ancestor && !members.has(ancestor) && !known.has(ancestor)) {
++            ancestor = ancestor.parent;
+         }
+-        for (var ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+-            if (nodes.includes(ancestor)) {
+-                nodes.splice(idx, 1);
+-                break;
+-            }
++        var contained = ancestor !== null &&
++            (members.has(ancestor) || known.get(ancestor) === true);
++        for (var walked = node.parent; walked && walked !== ancestor; walked = walked.parent) {
++            known.set(walked, contained);
+         }
+-    }
++        if (!contained) {
++            // Only write when the slot changes, so an unchanged input is never written to.
++            if (nodes[kept] !== node)
++                nodes[kept] = node;
++            kept++;
++        }
++    });
++    if (kept !== nodes.length)
++        nodes.length = kept;
+     return nodes;
+ }
+ /**
+@@ -126,7 +133,15 @@ function compareDocumentPosition(nodeA, nodeB) {
+  * @returns Collection of unique nodes, sorted in document order.
+  */
+ function uniqueSort(nodes) {
+-    nodes = nodes.filter(function (node, i, arr) { return !arr.includes(node, i + 1); });
++    // [ccc #1026] Backport of fb55/domutils#2313: keep the last occurrence
++    // of each node, as `includes(node, i + 1)` did, without the quadratic scan;
++    // `filter` skips holes.
++    var lastIndex = new Map();
++    for (var index = 0; index < nodes.length; index++) {
++        if (index in nodes)
++            lastIndex.set(nodes[index], index);
++    }
++    nodes = nodes.filter(function (node, index) { return lastIndex.get(node) === index; });
+     nodes.sort(function (a, b) {
+         var relative = compareDocumentPosition(a, b);
+         if (relative & DocumentPosition.PRECEDING) {
