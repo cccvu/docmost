@@ -25,7 +25,14 @@ jest.mock('../../integrations/import/utils/import.utils', () => {
 });
 jest.mock('../content-parse/import-limits', () => {
   const actual = jest.requireActual('../content-parse/import-limits');
-  return { ...actual, assertZipPageFilesWithinCap: async () => undefined, assertZipArchiveWithinBounds: async () => undefined };
+  // wiki-v2 issue 1035: these trees are larger than the 10,000-page cap on purpose (the slices are what is measured);
+  // the cap itself is pinned by import-limits.spec.ts and the seams specs
+  return {
+    ...actual,
+    assertZipPageFilesWithinCap: async () => undefined,
+    assertZipArchiveWithinBounds: async () => undefined,
+    assertImportPageCount: () => undefined,
+  };
 });
 jest.mock('../../integrations/import/services/import-attachment.service', () => ({ ImportAttachmentService: class {} }));
 

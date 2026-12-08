@@ -58,6 +58,17 @@ jest.mock('../import/import-page-levels', () => {
   const actual = jest.requireActual('../import/import-page-levels');
   return { importPageLevels: jest.fn((...a: unknown[]) => actual.importPageLevels(...a)) };
 });
+// wiki-v2 issue 1035: the transaction here is a double, so the insert's bounding statement (SET LOCAL timeouts, the
+// deadline's cancel) is recorded, not run (it runs for real in import-deadline.pg.spec.ts)
+const mockBounded: Array<{ trx: unknown; pool: unknown; released: boolean }> = [];
+jest.mock('../import/import-deadline', () => ({
+  ...jest.requireActual('../import/import-deadline'),
+  boundImportInsert: async (trx: unknown, _deadline: unknown, pool: unknown) => {
+    const call = { trx, pool, released: false };
+    mockBounded.push(call);
+    return () => void (call.released = true);
+  },
+}));
 jest.mock('../../integrations/import/services/import-attachment.service', () => ({ ImportAttachmentService: class {} }));
 // wiki-v2 #1035: every temp file and dir a zip task creates, so a test can check that none is left behind
 const mockTmpPaths: string[] = [];
@@ -367,9 +378,14 @@ describe('#643 zip import (seam #176)', () => {
   it('imports a page file at exactly the cap, converting its Markdown with the 2× HTML cap', async () => {
     write('docs/a.md', Buffer.alloc(CAP, 97));
     toHtml.mockResolvedValueOnce('<p>a</p>');
-    const { db, importAttachmentService, run } = setup();
+    const { db, importAttachmentService, run, inserted } = setup();
+    mockBounded.length = 0;
     await run();
     expect(db.transaction).toHaveBeenCalledTimes(1);
+    // wiki-v2 issue 1035: the transaction is bounded (its first statement, on the trx; the cancel through the pool) and
+    // released before COMMIT
+    expect(mockBounded).toEqual([{ trx: expect.objectContaining({ insertInto: expect.any(Function) }), pool: db, released: true }]);
+    expect(inserted.length).toBeGreaterThan(0);
     expect(toHtml).toHaveBeenCalledWith(expect.any(String), expect.anything(), { maxChars: 2 * CAP });
     expect(importAttachmentService.rewriteAttachments).toHaveBeenCalledTimes(1);
   });

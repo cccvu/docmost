@@ -39,11 +39,11 @@ export class LocalDriver implements StorageDriver {
     }
   }
 
-  async uploadStream(filePath: string, file: Readable, options?: { recreateClient?: boolean }): Promise<void> {
+  async uploadStream(filePath: string, file: Readable, options?: { recreateClient?: boolean; signal?: AbortSignal }): Promise<void> {
     try {
       const fullPath = this._fullPath(filePath);
       await fs.mkdir(dirname(fullPath), { recursive: true });
-      await pipeline(file, createWriteStream(fullPath));
+      await pipeline(file, createWriteStream(fullPath), { signal: options?.signal }); // CCC #1035 (§337)
     } catch (err) {
       throw new Error(`Failed to upload file: ${(err as Error).message}`);
     }

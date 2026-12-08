@@ -966,3 +966,56 @@ describe('#716 small interactive conversions', () => {
     expect(spawned.length).toBe(2);
   });
 });
+
+/**
+ * wiki-v2 issue 1035: a zip import's conversions carry its deadline (`batchConversion(…, { signal })`). The deadline ends
+ * a conversion's WAIT for its turn at once, with the deadline's own reason, and the abandoned conversion never runs
+ * later; one already running is left to finish within the converter's own deadline (its result is discarded).
+ */
+describe('wiki-v2 #1035 a batch queue stops waiting at its signal', () => {
+  it('the queue carries the signal; aborting it rejects a waiting conversion at once, and that conversion never runs', async () => {
+    const controller = new AbortController();
+    const zip = batchConversion('file-task:1', 'U', { signal: controller.signal });
+    expect(zip.signal).toBe(controller.signal);
+    expect(batchConversion('file-task:1', 'U').signal).toBeUndefined();
+
+    const { pool } = track(makePool({ deadlineMs: 5_000, waitMs: 5_000 }));
+    const ran: string[] = [];
+    const run = (pool as any).run.bind(pool);
+    jest.spyOn(pool as any, 'run').mockImplementation((req: any, ...rest: unknown[]) => {
+      ran.push(req.content);
+      return run(req, ...rest);
+    });
+    const busy = pool.parse('sleep:600:a', 'html', q('user:A'));
+    await new Promise((r) => setTimeout(r, 30));
+    const waiting = pool.parse('sleep:50:z', 'html', zip);
+    await new Promise((r) => setTimeout(r, 50));
+    const reason = new Error('deadline');
+    const at = performance.now();
+    controller.abort(reason);
+    await expect(waiting).rejects.toBe(reason);
+    expect(performance.now() - at).toBeLessThan(100); // at once, not when the converter frees up
+    await busy;
+    await pool.parse('after', 'html', q('user:B'));
+    expect(ran).toEqual(['sleep:600:a', 'after']); // the abandoned conversion was never handed to the converter
+    // the importer's own turn was released: their next conversion is served
+    await expect(pool.parse('next', 'html', q(userConversionKey('U')))).resolves.toEqual({ type: 'doc', label: 'next' });
+  });
+
+  it('a signal that already aborted refuses the conversion before it queues; one running when it aborts is not waited for', async () => {
+    const { pool } = track(makePool({ deadlineMs: 5_000, waitMs: 5_000 }));
+    const aborted = new AbortController();
+    aborted.abort(new Error('spent'));
+    await expect(pool.parse('x', 'html', batchConversion('t', 'U', { signal: aborted.signal }))).rejects.toThrow('spent');
+
+    const controller = new AbortController();
+    const running = pool.parse('sleep:400:r', 'html', batchConversion('t2', 'V', { signal: controller.signal }));
+    await new Promise((r) => setTimeout(r, 100));
+    const at = performance.now();
+    controller.abort(new Error('deadline'));
+    await expect(running).rejects.toThrow('deadline');
+    expect(performance.now() - at).toBeLessThan(100);
+    // the converter finishes it on its own (within its deadline) and serves the next conversion
+    await expect(pool.parse('b', 'html', q('user:B'))).resolves.toEqual({ type: 'doc', label: 'b' });
+  });
+});

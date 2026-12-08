@@ -7,7 +7,7 @@
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import * as JSZip from 'jszip';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { extractZip, MAX_ENTRIES } from '../../integrations/import/utils/file.utils';
@@ -72,5 +72,65 @@ describe('wiki-v2 #1035 extractZip', () => {
     const logger = { error: jest.fn() };
     expect(importTaskError(err, { logger }).message).toBe(`Import failed: ${err.message}`);
     expect(logger.error).not.toHaveBeenCalled(); // an authored message, never the generic one
+  });
+});
+
+/**
+ * wiki-v2 issue 1035: the import's deadline (import-deadline.ts) reaches the extraction as a plain `AbortSignal`
+ * (file.utils.ts takes no fork import): an abort closes the archive, destroys the entry being written, reads no further
+ * entry, and rejects with the signal's reason (the worded deadline failure).
+ */
+describe('wiki-v2 #1035 extractZip stops at the import deadline', () => {
+  const BIG = 96 * 1024 * 1024; // zeros: a small archive that takes a while to write out
+  /** Resolves once `file` exists under `out` (polled on every turn, so the abort lands while it is being written). */
+  const deflated = async (files: Record<string, string | Buffer>): Promise<Buffer> => {
+    const zip = new JSZip();
+    for (const [name, content] of Object.entries(files)) zip.file(name, content);
+    return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  };
+  const whenWriting = async (file: string): Promise<void> => {
+    while (!existsSync(file)) await new Promise((r) => setImmediate(r));
+  };
+
+  it('an abort mid-entry: rejected with the reason, the entry left unfinished, no later entry extracted', async () => {
+    const src = writeZip('a.zip', await deflated({ 'a-big.bin': Buffer.alloc(BIG), 'z-after.md': '# after' }));
+    const out = join(dir, 'out');
+    const controller = new AbortController();
+    const reason = new Error('the import took longer than 30 minutes');
+    const extracting = extractZip(src, out, controller.signal);
+    await whenWriting(join(out, 'a-big.bin'));
+    controller.abort(reason);
+    await expect(extracting).rejects.toBe(reason);
+    const at = statSync(join(out, 'a-big.bin')).size;
+    expect(at).toBeLessThan(BIG);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(statSync(join(out, 'a-big.bin')).size).toBe(at); // its streams were destroyed: nothing more is written
+    expect(existsSync(join(out, 'z-after.md'))).toBe(false);
+  });
+
+  it('a signal that already aborted extracts nothing', async () => {
+    const src = writeZip('a.zip', await zipOf({ 'a.md': '# a' }));
+    const controller = new AbortController();
+    controller.abort(new Error('spent'));
+    await expect(extractZip(src, join(dir, 'out'), controller.signal)).rejects.toThrow('spent');
+    expect(existsSync(join(dir, 'out'))).toBe(false);
+  });
+
+  it('an abort inside a nested zip: rejected with the reason, and the inner zip is removed', async () => {
+    const inner = await deflated({ 'a-big.bin': Buffer.alloc(BIG), 'z-after.md': '# after' });
+    const src = writeZip('a.zip', await zipOf({ 'inner.zip': inner }));
+    const out = join(dir, 'out');
+    const controller = new AbortController();
+    const extracting = extractZip(src, out, controller.signal);
+    await whenWriting(join(out, 'a-big.bin'));
+    controller.abort(new Error('deadline'));
+    await expect(extracting).rejects.toThrow('deadline');
+    expect(existsSync(join(dir, 'a.inner.zip'))).toBe(false);
+    expect(existsSync(join(out, 'z-after.md'))).toBe(false);
+  });
+
+  it('without an abort, the signal changes nothing', async () => {
+    const src = writeZip('a.zip', await zipOf({ 'docs/a.md': '# a', 'b.md': '# b' }));
+    await expect(extractZip(src, join(dir, 'out'), new AbortController().signal)).resolves.toBe(6);
   });
 });

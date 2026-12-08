@@ -81,6 +81,7 @@ export class ImportAttachmentService {
     conversions?: ConversionQueue;
     linkTargetMap?: ReadonlyMap<string, unknown>;
     budget?: ImportBudget; // CCC #1035: the import's (one per import); a caller without one is held to a fresh one
+    signal?: AbortSignal; // CCC #1035: the import's deadline (editor-compat/import/import-deadline.ts), passed to each upload
   }): Promise<{ html: string; linkTargets: string[] }> {
     const {
       html,
@@ -128,7 +129,7 @@ export class ImportAttachmentService {
     for (const upload of plan.uploads) {
       if (upload.kind === 'drawio-svg') {
         attachmentTasks.push(() =>
-          this.uploadDrawioSvg(upload, pageId, fileTask, uploadStats),
+          this.uploadDrawioSvg(upload, pageId, fileTask, uploadStats, opts.signal),
         );
       } else {
         attachmentTasks.push(() =>
@@ -141,6 +142,7 @@ export class ImportAttachmentService {
             pageId,
             fileTask,
             uploadStats,
+            signal: opts.signal, // CCC #1035
           }),
         );
       }
@@ -155,6 +157,7 @@ export class ImportAttachmentService {
       } catch (err) {
         this.logger.error('Import attachment upload error', err);
       }
+      opts.signal?.throwIfAborted(); // CCC #1035: past the deadline the import fails with its own failure
 
       this.logger.debug(
         `Upload completed: ${uploadStats.completed}/${uploadStats.total} successful, ${uploadStats.failed} failed`,
@@ -179,14 +182,17 @@ export class ImportAttachmentService {
     pageId: string,
     fileTask: FileTask,
     uploadStats: { completed: number; failed: number; failedFiles: string[] },
+    signal?: AbortSignal, // CCC #1035
   ): Promise<void> {
     const { storageFilePath, attachmentId, fileName } = upload;
+    if (signal?.aborted) return; // CCC #1035: never started past the deadline (the import fails)
     try {
       const svg = drawioSvgStream(upload.drawioAbs, upload.pngAbs);
 
       // Upload to storage
       await this.storageService.uploadStream(storageFilePath, svg.stream, {
         recreateClient: true,
+        signal, // CCC #1035
       });
       if (svg.previewMissing()) {
         this.logger.warn('Could not read PNG file for Draw.io diagram');
@@ -237,6 +243,7 @@ export class ImportAttachmentService {
       failed: number;
       failedFiles: string[];
     };
+    signal?: AbortSignal; // CCC #1035
   }): Promise<void> {
     const {
       abs,
@@ -250,12 +257,14 @@ export class ImportAttachmentService {
     } = opts;
 
     let lastError: Error;
+    if (opts.signal?.aborted) return; // CCC #1035: never started past the deadline (the import fails)
 
     for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
       try {
         const fileStream = createReadStream(abs);
         await this.storageService.uploadStream(storageFilePath, fileStream, {
           recreateClient: true,
+          signal: opts.signal, // CCC #1035
         });
 
         const stat = await fs.stat(abs);
@@ -318,6 +327,7 @@ export class ImportAttachmentService {
         return;
       } catch (error) {
         lastError = error as Error;
+        if (opts.signal?.aborted) break; // CCC #1035: aborted at the deadline: never retried (settled below)
         this.logger.warn(
           `Upload attempt ${attempt}/${this.MAX_RETRIES} failed for ${fileNameWithExt}: ${error instanceof Error ? error.message : String(error)}`,
         );

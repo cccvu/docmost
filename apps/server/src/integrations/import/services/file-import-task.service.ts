@@ -31,6 +31,8 @@ import {
 } from '../../../editor-compat/content-parse/import-limits';
 // CCC #1035: what one import may upload, charged per page before its uploads (editor-compat/import/import-budget.ts)
 import { ImportBudget } from '../../../editor-compat/import/import-budget';
+// CCC #1035: the import's 30 minutes, enforced in every phase (editor-compat/import/import-deadline.ts)
+import { boundImportInsert, ImportDeadline, untilDeadline } from '../../../editor-compat/import/import-deadline';
 // CCC #1032 (UPSTREAM_MODIFICATIONS §176): each page's formatting runs in the converter child, the
 // backlinks are a bounded set of id pairs, and the Notion folder matching is indexed.
 import {
@@ -95,12 +97,25 @@ export class FileImportTaskService {
     @InjectQueue(QueueName.ATTACHMENT_QUEUE) private readonly attachmentQueue: Queue,
   ) {}
 
-  // CCC #1032: the tree build's slices (editor-compat/import/import-slices.ts); replaced in specs
-  importSlicer: () => ImportSlicer = () => new ImportSlicer();
+  // CCC #1032: the tree build's slices (editor-compat/import/import-slices.ts); replaced in specs. CCC #1035: a pause
+  // past the import's deadline throws its failure (`signal`)
+  importSlicer: (signal?: AbortSignal) => ImportSlicer = (signal) => new ImportSlicer(undefined, undefined, signal);
+  // CCC #1035: one import run's deadline (editor-compat/import/import-deadline.ts); replaced in specs
+  importDeadline = (): ImportDeadline => new ImportDeadline();
   // CCC #1051: the import's page spill (editor-compat/import/import-page-spill.ts); replaced in specs
   importPageSpill = (): Promise<ImportPageSpill> => createImportPageSpill(this.logger);
 
+  // CCC #1035: the run's deadline starts here and its timer is stopped when the run ends
   async processZIpImport(fileTaskId: string): Promise<void> {
+    const deadline = this.importDeadline();
+    try {
+      await this.processZipImportWithin(fileTaskId, deadline);
+    } finally {
+      deadline.dispose();
+    }
+  }
+
+  private async processZipImportWithin(fileTaskId: string, deadline: ImportDeadline): Promise<void> {
     const fileTask = await this.db
       .selectFrom('fileTasks')
       .selectAll()
@@ -137,13 +152,15 @@ export class FileImportTaskService {
       const fileStream = await this.storageService.readStream(
         fileTask.filePath,
       );
-      await pipeline(fileStream, createWriteStream(tmpZipPath));
-      extractedBytes = await extractZip(tmpZipPath, tmpExtractDir);
+      // CCC #1035: both stop at the deadline
+      await pipeline(fileStream, createWriteStream(tmpZipPath), { signal: deadline.signal });
+      extractedBytes = await extractZip(tmpZipPath, tmpExtractDir, deadline.signal);
     } catch (err) {
       await cleanupTmpFile();
       await cleanupTmpDir();
 
-      throw importTaskError(err, { logger: this.logger }); // CCC #643: never the server's path
+      // CCC #643: never the server's path; CCC #1035: the deadline's failure once it has passed
+      throw importTaskError(deadline.failure(err), { logger: this.logger });
     }
 
     try {
@@ -155,6 +172,7 @@ export class FileImportTaskService {
           extractDir: tmpExtractDir,
           fileTask,
           extractedBytes, // CCC #1035
+          deadline, // CCC #1035
         });
       }
 
@@ -206,18 +224,20 @@ export class FileImportTaskService {
     extractDir: string;
     fileTask: FileTask;
     extractedBytes?: number; // CCC #1035: what the archive unpacked to (extractZip)
+    deadline?: ImportDeadline; // CCC #1035: the run's (`processZIpImport`); a caller without one gets a fresh one
   }): Promise<void> {
     const { extractDir, fileTask } = opts;
     const budget = new ImportBudget({ extractedBytes: opts.extractedBytes }); // CCC #1035: one per import
+    const deadline = opts.deadline ?? this.importDeadline(); // CCC #1035
     const isNotion = fileTask.source === FileImportSource.Notion;
-    const slicer = this.importSlicer(); // CCC #1032: every long loop below pauses once a slice's budget is spent
+    const slicer = this.importSlicer(deadline.signal); // CCC #1032: every long loop below pauses once a slice's budget is spent
     const allFiles = await collectMarkdownAndHtmlFiles(extractDir, slicer);
     await assertZipPageFilesWithinCap(extractDir, allFiles); // CCC #643: before the transaction and any upload
     await assertZipArchiveWithinBounds(extractDir, allFiles, slicer); // CCC #1032: path depth, metadata size
     const attachmentCandidates = await buildAttachmentCandidates(extractDir, slicer);
     // CCC #626/#642: the importing user's conversion turn (one key per human), with the batch wait: one busy answer
     // would fail the whole import.
-    const conversions = batchConversion(`file-task:${fileTask.id}`, fileTask.creatorId);
+    const conversions = batchConversion(`file-task:${fileTask.id}`, fileTask.creatorId, { signal: deadline.signal }); // CCC #1035: a wait stops at the deadline
     // CCC #1032: the metadata file is parsed in the converter child (editor-compat/import/metadata-engine.ts)
     const docmostMetadata = await readImportMetadata(extractDir, allFiles, conversions, slicer);
 
@@ -509,6 +529,7 @@ export class FileImportTaskService {
           const levelPages = pagesByLevel.get(level)!;
 
           for (const [filePath, page] of levelPages) {
+            deadline.check(); // CCC #1035
             currentFile = filePath;
             const absPath = path.join(extractDir, filePath);
             let content = '';
@@ -547,6 +568,7 @@ export class FileImportTaskService {
                 conversions,
                 linkTargetMap: filePathToPageMetaMap,
                 budget, // CCC #1035
+                signal: deadline.signal, // CCC #1035: each upload stops at the deadline
               });
 
             const { html, backlinks, pageIcon } = await formatImportPage({
@@ -597,13 +619,17 @@ export class FileImportTaskService {
         }
         currentFile = null; // CCC #1051
       }
-      await assertImporterMayStillImport(this.moduleRef, this.db, fileTask); // CCC #1051: re-checked before the inserts
+      // CCC #1051: re-checked before the inserts; CCC #1035: its PDP wait ends at the deadline
+      await untilDeadline(assertImporterMayStillImport(this.moduleRef, this.db, fileTask), deadline.signal);
+      deadline.assertInsertMayStart(); // CCC #1035: never with less than a minute left
       await executeTx(this.db, async (trx) => {
+        // CCC #1035: statement and lock timeouts; at the deadline the running statement is cancelled (until released)
+        const releaseInsert = await boundImportInsert(trx, deadline, this.db);
         // CCC #1051: phase 2, the import's only transaction: the spilled rows (root positions rebuilt here) and backlinks
         await insertSpilledImportPages(trx, spill!, {
           rootPages: siblingsMap.get(null) ?? [],
           firstRootPosition: () => this.pageService.nextPagePosition(fileTask.spaceId, undefined, trx),
-          onFile: (file) => (currentFile = file),
+          onFile: (file) => ((currentFile = file), deadline.check()), // CCC #1035: before each page's insert
         });
         currentFile = null;
 
@@ -620,7 +646,10 @@ export class FileImportTaskService {
           insertedBacklinks += backlinkChunk.length;
         }
 
-        await assertImporterMayStillImport(this.moduleRef, trx, fileTask); // CCC #1051: re-checked right before COMMIT
+        // CCC #1051: re-checked right before COMMIT; CCC #1035: its PDP wait ends at the deadline (the tx rolls back)
+        await untilDeadline(assertImporterMayStillImport(this.moduleRef, trx, fileTask), deadline.signal);
+        deadline.check(); // CCC #1035: never committed past the deadline
+        releaseInsert(); // CCC #1035: same synchronous step as the check: COMMIT is never cancelled
         this.logger.log(
           `Successfully imported ${totalPagesProcessed} pages with ${insertedBacklinks} backlinks`,
         );
@@ -661,9 +690,11 @@ export class FileImportTaskService {
       if (!committed) {
         await queueRolledBackImportAttachmentDeletion(this.attachmentQueue, [...attempted], { bodyFinished: txBodyFinished }, this.logger);
       }
-      throw importTaskError(error, { file: currentFile, logger: this.logger }); // CCC #643
+      // CCC #643; CCC #1035: before COMMIT, the deadline's failure once it has passed (and the insert's timeouts worded)
+      throw importTaskError(committed || txBodyFinished ? error : deadline.failure(error), { file: currentFile, logger: this.logger });
     } finally {
       await disposeImportPageSpill(spill, this.logger); // CCC #1051: never throws
+      if (!opts.deadline) deadline.dispose(); // CCC #1035
     }
   }
 

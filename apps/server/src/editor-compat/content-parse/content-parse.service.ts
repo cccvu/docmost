@@ -586,8 +586,24 @@ export class ContentParsePool {
   /**
    * One conversion under `queue`: admission against the budget (keyed `queue.budgetKey ?? queue.principal`), the
    * principal's own turn, then the converter. `what` is for logs only. A new child op calls this with its request.
+   * wiki-v2 issue 1035: a queue's `signal` (a zip import's deadline) ends the wait at once with its reason; the
+   * abandoned conversion never reaches the converter (`convertInTurn`), and one already running finishes within the
+   * converter's deadline, its result discarded.
    */
-  protected async convert(req: DistributiveOmit<ParseRequest, 'id'>, queue: ConversionQueue, what: string): Promise<unknown> {
+  protected convert(req: DistributiveOmit<ParseRequest, 'id'>, queue: ConversionQueue, what: string): Promise<unknown> {
+    const { signal } = queue;
+    if (!signal) return this.convertInTurn(req, queue, what);
+    if (signal.aborted) return Promise.reject(signal.reason);
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.convertInTurn(req, queue, what)
+        .then(resolve, reject)
+        .finally(() => signal.removeEventListener('abort', onAbort));
+    });
+  }
+
+  private async convertInTurn(req: DistributiveOmit<ParseRequest, 'id'>, queue: ConversionQueue, what: string): Promise<unknown> {
     const { principal } = queue;
     const budgetKey = queue.budgetKey ?? principal;
     const batch = queue.batch === true;
@@ -651,6 +667,7 @@ export class ContentParsePool {
         try {
           // wiki-v2 issue 1032: the import breaker may have opened while this waited for the converter.
           gate();
+          queue.signal?.throwIfAborted(); // wiki-v2 issue 1035: a conversion abandoned at its deadline never runs
           const inflight: ChildInflight = { op: req.op, principal, cls };
           const run = await this.run({ ...req, id: this.nextId++ } as ParseRequest, deadlineMs, inflight);
           reload = run.reload;
@@ -1104,6 +1121,11 @@ interface ConversionQueueBase {
    * zip import's `batchConversion` queue is import class; a single-file import passes `requestQueue({ class: 'import' })`.
    */
   class?: ConversionClass;
+  /**
+   * wiki-v2 issue 1035: ends the wait (the zip import's deadline, import-deadline.ts): a conversion still waiting for its
+   * turn is rejected at once with the signal's reason, and never runs.
+   */
+  signal?: AbortSignal;
 }
 
 /** An interactive conversion: an empty budget is refused at once (429). */
@@ -1149,13 +1171,18 @@ export function humanConversionKey(userId?: string | null, identityId?: string |
  * no human started names its own unit (`id`, e.g. `file-task:<id>`). wiki-v2 issue 1032: import class, and its turn is
  * stopped (429) once one of its conversions ends the converter.
  */
-export function batchConversion(id: string, userId?: string | null): BatchConversionQueue {
+export function batchConversion(
+  id: string,
+  userId?: string | null,
+  options: { signal?: AbortSignal } = {}, // wiki-v2 issue 1035: the import's deadline
+): BatchConversionQueue {
   return {
     principal: userId ? userConversionKey(userId) : `batch:${id}`,
     waitMs: CONTENT_PARSE_LIMITS.batchWaitMs,
     batch: true,
     budgetTurn: { admitted: false, overdraftMs: 0 },
     class: 'import',
+    ...(options.signal ? { signal: options.signal } : {}),
   };
 }
 

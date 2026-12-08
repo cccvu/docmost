@@ -36,6 +36,8 @@ export class ImportSlicer {
   constructor(
     readonly unitsPerSlice: number = IMPORT_SLICE_UNITS,
     private readonly pauseFn: () => Promise<void> = nextTurn,
+    /** wiki-v2 issue 1035: the import's deadline (import-deadline.ts); a pause after it aborted throws its reason. */
+    private readonly signal?: AbortSignal,
   ) {}
 
   /** Counts `units` of work just done; true when the caller must `await slicer.pause()` before doing more. */
@@ -51,11 +53,12 @@ export class ImportSlicer {
     return this.sinceYield > 0 && this.sinceYield + units > this.unitsPerSlice;
   }
 
-  /** Ends the slice: one turn of the event loop. */
+  /** Ends the slice: one turn of the event loop. Throws the deadline's failure once it has passed (wiki-v2 issue 1035). */
   async pause(): Promise<void> {
     this.sinceYield = 0;
     this.pauses++;
     await this.pauseFn();
+    this.signal?.throwIfAborted();
   }
 }
 

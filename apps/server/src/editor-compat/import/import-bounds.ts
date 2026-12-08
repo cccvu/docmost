@@ -89,6 +89,12 @@ export const MIN_IMPORT_UPLOAD_BYTES = 256 * 1024 * 1024;
 export const IMPORT_UPLOAD_BYTES_RATIO = 4;
 
 /**
+ * wiki-v2 issue 1035 — the most wall time one zip import may take, from the start of its run (`processZIpImport`) to
+ * the COMMIT of its pages. Past it the import stops wherever it is and nothing is imported (import-deadline.ts).
+ */
+export const IMPORT_DEADLINE_MS = 30 * 60 * 1000;
+
+/**
  * The answer's message for a bound that names its limit, or undefined for the generic `content_too_complex` text.
  * Only the engine's own wording, from the detail and the number: nothing the child sends is shown as text.
  */

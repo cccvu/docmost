@@ -32,6 +32,12 @@
  */
 process.env.CONTENT_PARSE_IMPORT_BREAKER_PRINCIPALS = '50';
 
+// wiki-v2 issue 1035: the transaction here is a double, so the insert's bounding statement (SET LOCAL timeouts, the
+// deadline's cancel) is too; it runs for real in import-deadline.pg.spec.ts
+jest.mock('./import-deadline', () => ({
+  ...jest.requireActual('./import-deadline'),
+  boundImportInsert: async () => () => undefined,
+}));
 jest.mock('@sindresorhus/slugify', () => ({
   __esModule: true,
   default: (s: string) =>

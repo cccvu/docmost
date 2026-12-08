@@ -39,10 +39,12 @@ export const MAX_ENTRIES = 50_000;
 
 type SizeBudget = { used: number; max: number };
 
-// CCC #1035 (§336): resolves to the bytes extracted, which bound what the import may upload (import-budget.ts)
+// CCC #1035 (§336): resolves to the bytes extracted, which bound what the import may upload (import-budget.ts); `signal`
+// (the import's deadline) stops the extraction: rejected with its reason, the archive closed, the entry's streams destroyed
 export async function extractZip(
   source: string,
   target: string,
+  signal?: AbortSignal,
 ): Promise<number> {
   const { size: compressedSize } = await fs.promises.stat(source);
   const max = Math.max(
@@ -50,7 +52,7 @@ export async function extractZip(
     MIN_EXTRACTED_BYTES,
   );
   const budget = { used: 0, max };
-  await extractZipInternal(source, target, true, budget);
+  await extractZipInternal(source, target, true, budget, signal);
   return budget.used;
 }
 
@@ -59,8 +61,10 @@ function extractZipInternal(
   target: string,
   allowNested: boolean,
   budget: SizeBudget,
+  signal?: AbortSignal, // CCC #1035 (§336)
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason); // CCC #1035 (§336)
     yauzl.open(
       source,
       {
@@ -71,6 +75,13 @@ function extractZipInternal(
       },
       (err, zipfile) => {
         if (err) return reject(err);
+        // CCC #1035 (§336): at the deadline the open entry's streams are destroyed with the reason (their error
+        // handlers reject, and remove an inner zip), the archive is closed and no further entry is read
+        const open = new Set<{ destroy(e?: Error): unknown }>();
+        const onAbort = () => (zipfile.close(), open.forEach((s) => s.destroy(signal!.reason)), reject(signal!.reason));
+        if (signal?.aborted) return onAbort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        zipfile.once('close', () => signal?.removeEventListener('abort', onAbort));
 
         // Handle one level of nested ZIP if allowed
         if (allowNested && zipfile.entryCount === 1) {
@@ -101,11 +112,12 @@ function extractZipInternal(
                 // CCC #1035 (§336): the inner zip is removed whether or not it is written and extracted
                 const removeInner = () => fs.rmSync(nestedPath, { force: true });
                 const fail = (e: unknown) => (removeInner(), reject(e));
+                open.add(rs).add(ws); // CCC #1035 (§336)
                 rs.on('error', fail);
                 ws.on('error', fail);
                 ws.on('finish', () => {
                   zipfile.close();
-                  extractZipInternal(nestedPath, target, false, budget)
+                  extractZipInternal(nestedPath, target, false, budget, signal)
                     .finally(removeInner)
                     .then(resolve, reject);
                 });
@@ -113,7 +125,7 @@ function extractZipInternal(
               });
             } else {
               zipfile.close();
-              extractZipInternal(source, target, false, budget).then(
+              extractZipInternal(source, target, false, budget, signal).then(
                 resolve,
                 reject,
               );
@@ -136,6 +148,7 @@ function extractZipInternal(
         // Normal extraction
         zipfile.readEntry();
         zipfile.on('entry', (entry) => {
+          if (signal?.aborted) return; // CCC #1035 (§336)
           const name = entry.fileName.toString('utf8');
           const safe = name.replace(/^\/+/, '');
 
@@ -218,6 +231,8 @@ function extractZipInternal(
               return reject(openWsErr);
             }
 
+            open.clear(); // CCC #1035 (§336): the entry being written
+            open.add(rs).add(ws);
             rs.on('error', (err) => reject(err));
             ws.on('error', (err) => {
               if ((err as any).code === 'ENAMETOOLONG') {

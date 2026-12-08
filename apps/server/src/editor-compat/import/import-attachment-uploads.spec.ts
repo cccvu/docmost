@@ -48,6 +48,8 @@ interface Harness {
   /** the existence check after a failed last attempt throws */
   failExistsCheck: boolean;
   failDelete: boolean;
+  /** storage keys whose upload hangs until its signal aborts (then rejects, as the drivers do) */
+  hang: Set<string>;
 }
 
 function service(h: Partial<Harness> = {}) {
@@ -57,13 +59,26 @@ function service(h: Partial<Harness> = {}) {
     committed: new Set(),
     failExistsCheck: false,
     failDelete: false,
+    hang: new Set(),
     ...h,
   };
   const uploaded: string[] = [];
   const deleted: string[] = [];
   const rows: Array<{ id: string; fileName: string; filePath: string }> = [];
+  let hungStarted!: () => void;
+  /** resolves once a hung upload has started (the deadline is then expired mid-upload, whatever the machine's load) */
+  const hanging = new Promise<void>((resolve) => (hungStarted = resolve));
   const storage = {
-    uploadStream: jest.fn(async (key: string, stream: Readable) => {
+    uploadStream: jest.fn(async (key: string, stream: Readable, options?: { signal?: AbortSignal }) => {
+      if ([...opts.hang].some((f) => key.endsWith(`/${f}`))) {
+        hungStarted();
+        await new Promise((_resolve, reject) => {
+          const aborted = () => reject(new Error('Failed to upload file: Upload aborted.'));
+          if (options?.signal?.aborted) aborted();
+          options?.signal?.addEventListener('abort', aborted, { once: true });
+        });
+      }
+      if (options?.signal?.aborted) throw new Error('Failed to upload file: This operation was aborted');
       for await (const _ of stream); // eslint-disable-line @typescript-eslint/no-unused-vars
       if ([...opts.failUpload].some((f) => key.endsWith(`/${f}`))) throw new Error('storage unavailable');
       uploaded.push(key);
@@ -106,10 +121,16 @@ function service(h: Partial<Harness> = {}) {
   (svc as any).RETRY_DELAY = 0;
   svc.runImportRefs = async (req) => runImportRefs(req);
   svc.runImportAttachments = async (req) => runImportAttachments(req);
-  return { svc, storage, uploaded, deleted, rows, logger };
+  return { svc, storage, uploaded, deleted, rows, logger, hanging };
 }
 
-const page = async (svc: ImportAttachmentService, html: string, budget?: ImportBudget, pageRelativePath = 'docs/page.html') =>
+const page = async (
+  svc: ImportAttachmentService,
+  html: string,
+  budget?: ImportBudget,
+  pageRelativePath = 'docs/page.html',
+  signal?: AbortSignal,
+) =>
   svc.rewriteAttachments({
     html,
     pageRelativePath,
@@ -118,6 +139,7 @@ const page = async (svc: ImportAttachmentService, html: string, budget?: ImportB
     fileTask: FILE_TASK,
     attachmentCandidates: await buildAttachmentCandidates(dir),
     budget,
+    signal,
   });
 
 // The Draw.io SVG is built only on the Confluence path (attachment-engine.spec.ts runs the same fixture).
@@ -244,5 +266,78 @@ describe('wiki-v2 #1035 an object is never left without its row', () => {
     const err = await page(svc, imgs('a.png')).catch((e) => e);
     expect(err).toBeInstanceOf(ImportTaskFailure);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('could not be deleted'), expect.any(Error));
+  });
+});
+
+/**
+ * wiki-v2 issue 1035: the import's deadline (import-deadline.ts) reaches every upload as the storage driver's `signal`
+ * (UPSTREAM_MODIFICATIONS §337). An upload it aborted is never retried and never swallowed: the page fails with the
+ * deadline's own failure (not "could not be uploaded"), and the aborted upload's object is deleted when it has no row.
+ */
+describe('wiki-v2 #1035 uploads stop at the import deadline', () => {
+  const deadline = () => {
+    const controller = new AbortController();
+    const reason = new ImportTaskFailure('Import failed: the import took longer than 30 minutes and was stopped');
+    return { signal: controller.signal, expire: () => controller.abort(reason), reason };
+  };
+
+  it('a hung upload is aborted at the deadline: the page fails with the deadline failure, the upload is not retried', async () => {
+    for (const n of ['hung.png', 'ok.png']) writeFileSync(join(dir, 'img', n), 'x');
+    const { svc, storage, deleted, hanging } = service({ hang: new Set(['hung.png']) });
+    const d = deadline();
+    const run = page(svc, imgs('ok.png', 'hung.png'), undefined, 'docs/page.html', d.signal).catch((e) => e);
+    await hanging;
+    d.expire();
+    expect(await run).toBe(d.reason);
+    const calls = storage.uploadStream.mock.calls.map(([key, , options]) => [key.split('/').pop(), (options as { signal?: AbortSignal }).signal]);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        ['ok.png', d.signal],
+        ['hung.png', d.signal],
+      ]),
+    );
+    expect(calls).toHaveLength(2); // once each: the aborted upload was not retried
+    expect(deleted).toEqual([expect.stringMatching(/\/hung\.png$/)]); // no row: its object (if any part was written) is deleted
+  });
+
+  it('a deadline that passed before the uploads began: none starts, and the page fails with the deadline failure', async () => {
+    writeFileSync(join(dir, 'img', 'a.png'), 'x');
+    const { svc, storage } = service();
+    const d = deadline();
+    d.expire();
+    expect(await page(svc, imgs('a.png'), undefined, 'docs/page.html', d.signal).catch((e) => e)).toBe(d.reason);
+    expect(storage.uploadStream).not.toHaveBeenCalled();
+  });
+
+  it('a Draw.io upload gets the signal too, and fails the page at the deadline', async () => {
+    const h = service({ hang: new Set(['diagram.drawio.svg']) });
+    const d = deadline();
+    const run = h.svc
+      .rewriteAttachments({
+        html: readFileSync(join(CONFLUENCE, 'Page.html'), 'utf8'),
+        pageRelativePath: 'Page.html',
+        extractDir: CONFLUENCE,
+        pageId: 'page-1',
+        fileTask: FILE_TASK,
+        attachmentCandidates: await buildAttachmentCandidates(CONFLUENCE),
+        pageAttachments: [
+          { href: 'attachments/100/diagram.drawio', fileName: 'diagram.drawio', mimeType: 'application/vnd.jgraph.mxfile' },
+          { href: 'attachments/100/diagram.drawio.png', fileName: 'diagram.drawio.png', mimeType: 'image/png' },
+        ],
+        isConfluenceImport: true,
+        signal: d.signal,
+      })
+      .catch((e) => e);
+    await h.hanging;
+    d.expire();
+    expect(await run).toBe(d.reason);
+    expect(h.deleted).toEqual([expect.stringMatching(/\/diagram\.drawio\.svg$/)]);
+  });
+
+  it('with the signal and no deadline, uploads run as before', async () => {
+    writeFileSync(join(dir, 'img', 'a.png'), 'x');
+    const { svc, uploaded } = service();
+    await expect(page(svc, imgs('a.png'), undefined, 'docs/page.html', deadline().signal)).resolves.toMatchObject({ html: expect.any(String) });
+    expect(uploaded).toHaveLength(1);
   });
 });
