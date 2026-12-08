@@ -37,7 +37,7 @@ function slowRedis(bus: FakeRedisBus) {
   const redis: LeaseRedis = {
     eval: (...args) => new Promise((resolve, reject) => pending.push(() => real.eval(...args).then(resolve, reject))),
   };
-  return { redis, answerAll: () => pending.splice(0).forEach((f) => f()) };
+  return { redis, answerAll: () => pending.splice(0).forEach((f) => f()), pending: () => pending.length };
 }
 
 describe('#999 CollabLeases', () => {
@@ -93,6 +93,9 @@ describe('#999 CollabLeases', () => {
     expect(bus.read('collabLock:' + DOC)).toBe('v2:me');
   });
 
+  // The re-claim at the end is deliberate (#1020): it is how a copy that stays resident here (its store failing, or no
+  // other node left to take the page) serves the page again once the other owner lets the key go. Holding it while lost
+  // is never possible: holds() is false from the losing answer until a later claim confirms the key is ours again.
   it('a renewal that finds another owner is a loss: logged once, onLost on every such tick, and it holds again once the key is free', async () => {
     const { book, lost, lines } = leases(bus.client());
     await book.acquire(DOC);
@@ -108,6 +111,45 @@ describe('#999 CollabLeases', () => {
     await jest.advanceTimersByTimeAsync(TTL / 2);
     expect(book.lost(DOC)).toBe(false);
     expect(book.holds(DOC)).toBe(true);
+  });
+
+  it('one renewal at a time: while Redis does not answer, the ticks queue no further claims (#1020)', async () => {
+    const { redis, answerAll, pending } = slowRedis(bus);
+    const { book } = leases(redis);
+    const acquired = book.acquire(DOC);
+    answerAll();
+    await expect(acquired).resolves.toBe(true);
+    await jest.advanceTimersByTimeAsync(6 * (TTL / 2)); // six ticks, none answered
+    expect(pending()).toBe(1);
+    expect(book.holds(DOC)).toBe(false); // the unanswered renewal never stretches the deadline
+    answerAll(); // Redis answers: the next tick renews again
+    await jest.advanceTimersByTimeAsync(TTL / 2);
+    expect(pending()).toBe(1);
+    answerAll();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(book.holds(DOC)).toBe(true);
+  });
+
+  it('a refused claim is logged COLLAB_LEASE_REFUSED with its reason, at most once a minute per document (#1020)', async () => {
+    bus.write('collabLock:' + DOC, 'v2:other', 10 * 60_000);
+    const { book, lines } = leases(bus.client());
+    await expect(book.acquire(DOC)).resolves.toBe(false);
+    await expect(book.acquire(DOC)).resolves.toBe(false); // the same minute: counted, not written
+    const refused = (l: string) => l.startsWith('COLLAB_LEASE_REFUSED ');
+    expect(lines.filter(refused)).toEqual([`COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'other_owner' })}`]);
+    await jest.advanceTimersByTimeAsync(60_000); // the window ends: one summary line for the one held back
+    expect(lines.filter(refused)).toEqual([
+      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'other_owner' })}`,
+      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, suppressed: 1 })}`,
+    ]);
+
+    const down = leases({ eval: () => Promise.reject(new Error('ECONNRESET')) });
+    await expect(down.book.acquire(DOC)).resolves.toBe(false);
+    expect(down.lines).toEqual([`COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'redis_unavailable' })}`]);
+
+    const held = leases(new FakeRedisBus().client());
+    await expect(held.book.acquire(DOC)).resolves.toBe(true);
+    expect(held.lines).toEqual([]); // a granted claim writes nothing
   });
 
   it('a lease whose document is neither loaded nor loading is released at its next tick (a load that failed after its claim)', async () => {

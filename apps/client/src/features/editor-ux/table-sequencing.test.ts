@@ -11,7 +11,7 @@ import { NodeSelection, Plugin, type Transaction } from "@tiptap/pm/state";
 import { CellSelection, fixTables, tableEditing, tableEditingKey, TableMap } from "@tiptap/pm/tables";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
-import { CustomTable, TableDndKey, withTableSequencing } from "@docmost/editor-ext";
+import { CustomTable, getTableHandlePluginSpec, TableDndKey, withTableSequencing } from "@docmost/editor-ext";
 import {
   REMOTE_META,
   RAGGED,
@@ -326,6 +326,35 @@ describe("the DnD handle snapshot follows document changes", () => {
     const st = TableDndKey.getState(a.state)!;
     expect(st.tableNode).toBe(live.node);
     expect(st.tablePos).toBe(live.pos);
+  });
+
+  it("#1020: clears the snapshot when a remote change drops the hovered column (the cell is out of the new table)", () => {
+    const editor = makeEditor();
+    hover(editor, 1, 2); // a3, the last column
+    const t = firstTable(editor.state.doc);
+    const json = t.node.toJSON();
+    for (const row of json.content) row.content.pop();
+    const replacement = editor.schema.nodeFromJSON(json);
+    editor.view.dispatch(editor.state.tr.replaceWith(t.pos, t.pos + t.node.nodeSize, replacement).setMeta(REMOTE_META, true));
+    expect(shape(editor.state.doc)).toEqual([["th:H1", "th:H2"], ["a1", "a2"], ["b1", "b2"]]); // anti-vacuity
+    const st = TableDndKey.getState(editor.state)!;
+    expect(st.hoveringCell).toBeNull();
+    expect(st.tableNode).toBeNull();
+    expect(st.tablePos).toBeNull();
+  });
+
+  it("#1020: a drag never starts from a cell the snapshot no longer holds (no fall back to an earlier hover)", () => {
+    const editor = makeEditor();
+    editor.commands.setTextSelection(cellTextPos(editor.state.doc, 1, 1)); // the selection's cell becomes the hovered one
+    expect(TableDndKey.getState(editor.state)!.hoveringCell).not.toBeNull();
+    editor.commands.setTextSelection(1); // out of the table: the handles keep that cell
+    const t = firstTable(editor.state.doc);
+    const json = t.node.toJSON();
+    json.content.pop(); // a remote change drops the last row: the snapshot clears
+    const replacement = editor.schema.nodeFromJSON(json);
+    editor.view.dispatch(editor.state.tr.replaceWith(t.pos, t.pos + t.node.nodeSize, replacement).setMeta(REMOTE_META, true));
+    expect(TableDndKey.getState(editor.state)!.hoveringCell).toBeNull();
+    expect(getTableHandlePluginSpec(editor)!.startDragFromHandle("row", 0, 0)).toBe(false);
   });
 
   it("clears the snapshot when the hovered table is deleted", () => {

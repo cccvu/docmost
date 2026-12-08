@@ -153,6 +153,25 @@ describe('#999 y-table-pad: the size rule', () => {
     expect(plan).toEqual({ adds: [{ row: 7, n: 30, header: false }], fixes: [], built: false });
   });
 
+  it('#1020: a missing-only pad of a spanning table is one plan and one build (a second build would find nothing)', () => {
+    const table = tableOf([[{ t: 'a', cs: 2 }, 'b'], ['c', 'd', 'e'], ['f', 'g']]);
+    const onBuild = jest.fn();
+    const planOpts = { schema, onBuild };
+    const r = pad(table, planOpts);
+    expect(problemsOf(table)).toBeNull();
+    expect(r.plans).toBe(1);
+    expect(onBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('#1020: a collision fix is followed by another build (the next problem only a build sees)', () => {
+    const table = tableOf([['x', { t: 'y', rs: 2 }], [{ t: 'z', cs: 2 }]]);
+    const onBuild = jest.fn();
+    const planOpts = { schema, onBuild };
+    pad(table, planOpts);
+    expect(problemsOf(table)).toBeNull();
+    expect(onBuild.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
   it('at or under the bound a ragged table is built once (TableMap is the source of truth)', () => {
     const onBuild = jest.fn();
     planTablePad(tableOf([['a', 'b'], ['c']]), { schema, onBuild });

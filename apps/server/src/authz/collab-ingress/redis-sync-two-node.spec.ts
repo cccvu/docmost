@@ -570,10 +570,12 @@ describe('#999 RedisSync single-writer lease', () => {
     expect(bus.read(LOCK)).toBe(v2(b));
     expect(holders(a, b)).toEqual(['B']); // A's deadline (send time + TTL - 2 s) already passed: no two holders
 
-    a.sync.pub.resume(); // the stalled renewals finally reach Redis, in order
+    const claimsBefore = a.sync.pub.evals.filter((e) => e.script === 'claimOrRenew').length;
+    a.sync.pub.resume(); // the stalled renewal finally reaches Redis
     await advance();
-    expect(bus.read(LOCK)).toBe(v2(b)); // the CAS refused every one (pre-#999: an unconditional SET took the key back)
-    expect(a.sync.pub.evals.filter((e) => e.script === 'claimOrRenew').slice(-2).map((e) => e.answer)).toEqual([0, 0]);
+    expect(bus.read(LOCK)).toBe(v2(b)); // the CAS refused it (pre-#999: an unconditional SET took the key back)
+    // #1020: one renewal in flight at a time, so the stall queued exactly one, and it found B's key
+    expect(a.sync.pub.evals.filter((e) => e.script === 'claimOrRenew').slice(claimsBefore).map((e) => e.answer)).toEqual([0]);
     expect(holders(a, b)).toEqual(['B']);
     expect(editorA.closed).toEqual({ code: 1013, reason: 'ccc:collab-try-later' });
     expect(warned('COLLAB_LEASE_LOST')).toHaveLength(1); // logged once per loss, not per tick

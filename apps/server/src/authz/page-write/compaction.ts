@@ -127,7 +127,8 @@ export function countStructs(doc: Y.Doc): PageCounts {
 
 /**
  * 503: the page is being compacted (or drains to be, or this copy was superseded by a compaction, or its load was
- * refused as too costly). Nothing was changed; retry shortly (the fork's RetryAfterFilter adds `Retry-After`). The
+ * refused as too costly, or another node holds the page's lease: collab-lease.ts `leaseLoadRefusal`, logged
+ * COLLAB_LEASE_REFUSED). Nothing was changed; retry shortly (the fork's RetryAfterFilter adds `Retry-After`). The
  * `engine_busy` code is the platform's retryable "refused, nothing changed".
  */
 export class PageCompactingException extends ServiceUnavailableException {

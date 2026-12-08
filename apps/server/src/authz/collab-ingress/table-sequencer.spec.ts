@@ -529,9 +529,136 @@ describe('#999 table sequencer: the duplicate detector', () => {
     expect(tokens(s.logs, 'COLLAB_TABLE_PAD_DUPLICATE')).toHaveLength(6);
     expect(s.seq.isPaused(table)).toBe(false);
   });
+
+  /** A copy of `live` as it is now (a client that has seen exactly this much). */
+  const snapshot = (live: Y.Doc) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(live));
+    return doc;
+  };
+  /** What `doc` changed since `base`, as the frame its client would send. */
+  const since = (doc: Y.Doc, base: Y.Doc) => Y.encodeStateAsUpdate(doc, Y.encodeStateVector(base));
+
+  it('#1020: an older remembered pad is still checked (a second padder of a row the server padded two pads ago)', () => {
+    const s = setup([square(3)]);
+    const table = tablesOf(s.live)[0];
+    const rowX = addRow(s.live, 0, 2, 'X');
+    const base = snapshot(s.live);
+    Y.applyUpdate(base, rowX);
+    applyFrame(s.live, rowX, s.a); // the server pads row X (record 1)
+    applyFrame(s.live, addRow(s.live, 0, 2, 'Y'), s.a); // then row Y (record 2)
+    expect(s.seq.recordFootprint(table).records).toBe(2);
+    // another writer pads row X in its own copy, from before the server's pad
+    base.transact(() => {
+      const x = tablesOf(base)[0].get(3) as Y.XmlElement;
+      x.insert(x.length, [yCell('')]);
+    });
+    applyFrame(s.live, since(base, snapshot(s.live)), s.b);
+    expect(s.seq.stats.duplicates).toBe(1);
+    expect(tokens(s.logs, 'COLLAB_TABLE_PAD_DUPLICATE')).toEqual([expect.objectContaining({ rows: 1, surplus: 1 })]);
+    expect(rectangular(s.live)).toBe(true);
+  });
+
+  it('#1020: a pad drops the remembered pads that expired, even when no structural change checked them', () => {
+    const s = setup([square(3)]);
+    const table = tablesOf(s.live)[0];
+    applyFrame(s.live, addRow(s.live, 0, 2), s.a); // a pad: one record
+    expect(s.seq.recordFootprint(table).records).toBe(1);
+    s.clock.t += PAD_DUPLICATE_WINDOW_MS;
+    // ragged again by a writer that is no trigger (an API reconcile): the detector never looks at it
+    Y.applyUpdate(s.live, addRow(s.live, 0, 1), { source: 'local', context: {} });
+    applyFrame(s.live, typeInto(s.live, 0), s.a); // typing inside pads it (no duplicate check: not structural)
+    expect(s.seq.stats.pads).toBe(2);
+    expect(rectangular(s.live)).toBe(true);
+    expect(s.seq.recordFootprint(table).records).toBe(1); // only the new pad's
+  });
+
+  it('#1020: the server\'s own later pad cell in a row is never another writer\'s (a column delete after two pads of one row)', () => {
+    const s = setup([square(3)]);
+    const table = tablesOf(s.live)[0];
+    const initial = snapshot(s.live);
+    applyFrame(s.live, addRow(s.live, 0, 2, 'X'), s.a); // the server pads row X (record 1 holds its cells)
+    // B, from before row X, adds an empty column to the rows it sees: row X is short again
+    const b = snapshot(initial);
+    b.transact(() => tablesOf(b)[0].toArray().forEach((r) => (r as Y.XmlElement).insert((r as Y.XmlElement).length, [yCell('')])));
+    applyFrame(s.live, since(b, initial), s.b); // the server pads row X again (record 2): a cell record 1 never saw
+    expect(s.seq.recordFootprint(table).records).toBe(2);
+    // C, with B's column but not row X, deletes the last column: row X is now wider only by the server's own cell
+    const c = snapshot(b);
+    c.transact(() => tablesOf(c)[0].toArray().forEach((r) => (r as Y.XmlElement).delete((r as Y.XmlElement).length - 1, 1)));
+    applyFrame(s.live, since(c, b), s.a);
+    expect(s.seq.stats.duplicates).toBe(0);
+    expect(tokens(s.logs, 'COLLAB_TABLE_PAD_DUPLICATE')).toEqual([]);
+    expect(rectangular(s.live)).toBe(true);
+  });
+
+  it('#1020: a matched pad is consumed: a later structural change never counts it again, even when the pad after it was skipped', () => {
+    const guard = new CollabUpdateGuard({ logger: { warn: () => undefined }, limitLog: new SocketLimitLog({ warn: () => undefined }) });
+    const s = setup([square(3)], { guard });
+    const admits = jest.spyOn(guard, 'padAdmits').mockReturnValueOnce(true).mockReturnValue(false);
+    secondPadderEpisode(s, 1); // the server pads the short row; the other padder's pad is a duplicate; no pad after it
+    expect(s.seq.stats).toMatchObject({ pads: 1, duplicates: 1 });
+    expect(s.seq.lastSkip).toBe('cap');
+    applyFrame(s.live, addRow(s.live, 0, yWidth(tablesOf(s.live)[0]), 'L'), s.a); // a later structural frame
+    expect(s.seq.stats.duplicates).toBe(1);
+    expect(admits).toHaveBeenCalledTimes(3); // anti-vacuity: the later frame reached the plan
+  });
 });
 
 const yWidth = (t: Y.XmlElement) => Math.max(...rowLengths(t));
+
+describe('#1020 table sequencer: one build per spanning table, a failed pad, a deleted table', () => {
+  it('a missing-only pad of a spanning table builds the table once: a second build would find nothing', () => {
+    const s = setup([[[{ t: 'a', cs: 2 }, 'b'], ['c', 'd', 'e']]]);
+    applyFrame(s.live, addRow(s.live, 0, 2), s.a);
+    expect(s.seq.stats).toMatchObject({ shapes: 1, builds: 1, pads: 1, cells: 1 });
+    expect(rectangular(s.live)).toBe(true);
+  });
+
+  it('a collision fix still re-plans (the next problem only a build sees)', () => {
+    // row 1's colspan-2 cell runs into the cell row 0 carries down at column 1
+    const s = setup([[['x', { t: 'y', rs: 2 }], ['w', 'v']]]);
+    applyFrame(s.live, clientEdit(s.live, (ts) => {
+      const r1 = ts[0].get(1) as Y.XmlElement;
+      r1.delete(1, 1);
+      (r1.get(0) as Y.XmlElement).setAttribute('colspan', 2 as never);
+    }), s.a);
+    expect(s.seq.stats.builds).toBeGreaterThanOrEqual(2);
+    expect(rectangular(s.live)).toBe(true);
+  });
+
+  it('a pad that throws stays inside the Yjs listener, and the next ragged frame is padded (the padding flag is reset)', () => {
+    const guard = new CollabUpdateGuard({ logger: { warn: () => undefined }, limitLog: new SocketLimitLog({ warn: () => undefined }) });
+    const s = setup([square(3)], { guard });
+    jest.spyOn(guard, 'blameServerWrite').mockImplementationOnce(() => {
+      throw new Error('pad failed');
+    });
+    expect(() => applyFrame(s.live, addRow(s.live, 0, 2, 'F'), s.a)).not.toThrow();
+    expect(textsOf(tablesOf(s.live)[0])).toEqual(expect.arrayContaining(['F0', 'F1'])); // the frame applied
+    expect(s.seq.stats.pads).toBe(0);
+    applyFrame(s.live, addRow(s.live, 0, 2, 'G'), s.a);
+    expect(s.seq.stats.pads).toBe(1);
+    expect(rectangular(s.live)).toBe(true);
+  });
+
+  it('a table a later transaction of the same batch deleted is skipped: no shape pass, no pad', () => {
+    const s = setup([[['a', 'b', 'c'], ['d']]]); // stored ragged
+    // a frame adds a row to the table; a write it set off before the batch ends (a nested transaction) deletes the table
+    let once = true;
+    s.live.on('afterTransaction', (tr: Y.Transaction) => {
+      if (!once || !isTransactionOrigin(tr.origin) || tr.origin.source !== 'connection') return;
+      once = false;
+      s.live.transact(() => s.live.getXmlFragment('default').delete(0, 1), { source: 'local', context: {} });
+    });
+    let batched = 0;
+    s.live.on('afterAllTransactions', (_d: Y.Doc, trs: Y.Transaction[]) => (batched = trs.length));
+    applyFrame(s.live, addRow(s.live, 0, 1, 'z'), s.a);
+    expect(batched).toBe(2); // anti-vacuity: one batch, the frame's transaction then the delete
+    expect(tablesOf(s.live)).toHaveLength(0);
+    expect(s.seq.stats).toMatchObject({ shapes: 0, pads: 0 });
+    expect(tokens(s.logs, 'COLLAB_TABLE_PAD')).toEqual([]);
+  });
+});
 
 describe('#999 table sequencer: API writes', () => {
   it('a direct write is padded in the same task; the same local transaction outside it is not', () => {

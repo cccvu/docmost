@@ -1,5 +1,5 @@
 import { join } from 'path';
-import { ExecutionContext } from '@nestjs/common';
+import { BadRequestException, ExecutionContext } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { MODULE_METADATA } from '@nestjs/common/constants';
 import { lastValueFrom, of } from 'rxjs';
@@ -18,7 +18,8 @@ import { INLINE_COMMENT_CREATE_ROUTE, InlineCommentQuiesceInterceptor } from './
 
 /**
  * wiki-v2 #919: while collab is quiesced, an inline comment create (it carries `yjsSelection`) is refused 503 before
- * the handler, so no comment row is written; a page comment, and every comment outside a quiesce, goes through.
+ * the handler, so no comment row is written; a page comment, and every well-formed comment outside a quiesce, goes
+ * through. #1002: a `yjsSelection` that is not RelativePosition JSON is refused 400 before the handler, quiesced or not.
  */
 const ctx = (controller: string, handler: string, body: unknown): ExecutionContext =>
   ({
@@ -60,10 +61,47 @@ describe('#919 InlineCommentQuiesceInterceptor', () => {
     await expect(t.call('CommentController', 'create', { pageId: 'p', content: '{}', yjsSelection: SELECTION })).resolves.toBe('row written');
   });
 
+  // #1002: a selection whose anchor or head is not RelativePosition JSON y-tiptap can decode is refused 400 before the
+  // handler, in every state (relative-position.ts): the mark resolves it on the live document.
+  const OTHER_ROOT = { type: { client: 1, clock: 2 }, tname: 'other', item: null, assoc: 0 };
+
+  it.each([
+    ['an anchor naming another root', { anchor: OTHER_ROOT, head: SELECTION.head }],
+    ['a head naming another root', { anchor: SELECTION.anchor, head: OTHER_ROOT }],
+    ['an empty anchor', { anchor: {}, head: SELECTION.head }],
+    ['no head', { anchor: SELECTION.anchor }],
+    ['a selection that is not an object', 'x'],
+    ['an array', [SELECTION.anchor, SELECTION.head]],
+  ])('outside a quiesce: %s is a 400 and the handler never runs', async (_name, yjsSelection) => {
+    const t = build(false);
+    await expect(t.call('CommentController', 'create', { pageId: 'p', content: '{}', yjsSelection })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(t.handler).not.toHaveBeenCalled();
+  });
+
+  it('while quiesced: a malformed selection is a 400, not a 503 (a permanent answer outranks a retryable one)', async () => {
+    const t = build(true);
+    const yjsSelection = { anchor: OTHER_ROOT, head: SELECTION.head };
+    await expect(t.call('CommentController', 'create', { pageId: 'p', content: '{}', yjsSelection })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(t.handler).not.toHaveBeenCalled();
+  });
+
+  it('a selection at the root (type null, tname default), as the editor sends at a document edge, goes through', async () => {
+    const t = build(false);
+    const root = { type: null, tname: 'default', item: null, assoc: -1 };
+    await expect(t.call('CommentController', 'create', { pageId: 'p', content: '{}', yjsSelection: { anchor: root, head: SELECTION.head } })).resolves.toBe(
+      'row written',
+    );
+  });
+
   it('any other route is untouched, quiesced or not (it never asks the gateway)', async () => {
     const t = build(true);
     await expect(t.call('CommentController', 'update', { yjsSelection: SELECTION })).resolves.toBe('row written');
     await expect(t.call('PageController', 'create', { yjsSelection: SELECTION })).resolves.toBe('row written');
+    await expect(t.call('CommentController', 'update', { yjsSelection: { anchor: OTHER_ROOT, head: OTHER_ROOT } })).resolves.toBe('row written');
     expect(t.gateway.isQuiesced).not.toHaveBeenCalled();
   });
 

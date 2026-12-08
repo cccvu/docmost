@@ -20,9 +20,9 @@ import { strictOrderDiff } from './order-parity';
 const PINNED_YJS_VERSION = '13.6.30';
 const MARKER = '[ccc #840]';
 /** sha256 of `redoItem` in dist/yjs.cjs and dist/yjs.mjs, patched (the two are byte-identical) and upstream. */
-const PINNED_REDO_SHA256 = '21c6c856f3109488e868d319640df765a1e50152caff1d4e4c963af663f80be6';
+const PINNED_REDO_SHA256 = '8d24bba6e4cbf10e915ef8c7fcd3512602e87d0f7985d21f83ca8cae5c597bd9';
 const UPSTREAM_REDO_SHA256 = 'a97a69c271b02ffad94e600145305ed51989fce30f801cd7b05249ed4edb6382';
-const RE_VALIDATE = 'yjs redoItem changed: re-validate #840 patch B against upstream (yjs #794/#823 and #757, PR #795/#810) before updating this pin';
+const RE_VALIDATE = 'yjs redoItem changed: re-validate #840 patch B against upstream (yjs #794/#823 and #757, PR #795/#810) and #849 patch D (yjs #809, PR #818) before updating this pin';
 
 const SERVER_DIR = resolve(__dirname, '../../..');
 const CLIENT_DIR = resolve(SERVER_DIR, '../client');
@@ -83,8 +83,8 @@ function cut(src: string, hunk: keyof typeof HUNKS): string {
   return src.slice(0, at) + src.slice(end + '\n    }\n'.length);
 }
 
-/** The dist without patch B. */
-const unpatched = (src: string) => cut(cut(src, 'list'), 'keyed');
+/** The dist without patch B and patch D (both change `redoItem` only). */
+const unpatched = (src: string) => cut(cut(cutD(src), 'list'), 'keyed');
 
 /** A scratch yjs compiled from `src` in a vm, reading `clock.now` as its time (never written to disk). */
 function loadYjs(src: string, clock: { now: number }): typeof Y {
@@ -455,5 +455,253 @@ describe('#847 yjs patch C: the tail of a partly known struct over a GC integrat
     expect(patched).toEqual(run(loadYjs(cutC(dist('yjs.cjs')), { now: 0 })));
     expect(patched.arr).toEqual(['Pabcdef', 'Q']); // the tail followed clock 2 into P (merged with it)
     expect(patched.structs7).toEqual([['Item', 0, 6, true]]);
+  });
+});
+
+/**
+ * #849 (ADR 0036): an undo can restore a block as a redone copy; when another client then deletes that copy and this
+ * replica garbage-collects it, yjs 13.6.30's `redoItem` follows the parent's `redone` chain onto that copy, whose content
+ * is now `ContentDeleted` (no type; its children are GC structs), and throws walking it (upstream yjs #809). The undo
+ * step is popped before `redoItem` runs, so it is lost, and whatever the step changed before the throw stays. Patch D
+ * (`[ccc #849]`) carries upstream PR #818: such a step can no longer be reverted, so `redoItem` returns null, as it does
+ * for other changes that can no longer be reverted, and the UndoManager moves on. PR #818's first check (the chain
+ * ending on a GC struct itself) is upstream's defensive half: no repro here reaches it, so only the hunk's exact text
+ * (`cutD`) pins it.
+ */
+const MARKER_D = '[ccc #849]';
+/** Upstream's loop, which patch D replaces. */
+const STOCK_D = '    while (parentItem.redone !== null) {\n      parentItem = getItemCleanStart(transaction, parentItem.redone);\n    }\n';
+/** Patch D's code (PR #818), comment lines aside. */
+const CODE_D = [
+  '    while (parentItem.redone !== null) {',
+  '      parentItem = getItemCleanStart(transaction, parentItem.redone);',
+  '      if (!(parentItem instanceof Item)) {',
+  '        return null',
+  '      }',
+  '    }',
+  '    if (!(parentItem.content instanceof ContentType)) {',
+  '      return null',
+  '    }',
+];
+
+/** The dist with patch D reverted: its hunk (marker through the ContentType check) back to upstream's loop. */
+function cutD(src: string): string {
+  const at = src.indexOf(`    // ${MARKER_D}`);
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(src.indexOf(`    // ${MARKER_D}`, at + 1)).toBe(-1);
+  const tail = `${CODE_D.slice(-3).join('\n')}\n`;
+  const end = src.indexOf(tail, at);
+  expect(end).toBeGreaterThan(at);
+  const hunk = src.slice(at, end + tail.length);
+  // The hunk is exactly PR #818's code under the marker's comment.
+  expect(hunk.split('\n').filter((line) => line && !line.trimStart().startsWith('//'))).toEqual(CODE_D);
+  return src.slice(0, at) + STOCK_D + src.slice(end + tail.length);
+}
+
+type UndoStep = 'ok' | 'null';
+const step = (r: unknown): UndoStep => (r === null ? 'null' : 'ok');
+
+/** Brings `to` up to date with `from`, applying the missing part with `origin`. */
+function sync(YY: typeof Y, from: Y.Doc, to: Y.Doc, origin: unknown = null) {
+  YY.applyUpdate(to, YY.encodeStateAsUpdate(from, YY.encodeStateVector(to)), origin);
+}
+
+/** Runs `undo` after the setup, catching what it throws. */
+function undoesAfter(YY: typeof Y, setup: () => { doc: Y.Doc; peer: Y.Doc; um: Y.UndoManager; view: () => unknown }) {
+  const { doc, peer, um, view } = setup();
+  const steps: UndoStep[] = [];
+  let thrown: unknown = null;
+  try {
+    for (let i = 0; i < 3; i++) steps.push(step(um.undo()));
+  } catch (e) {
+    thrown = e;
+  }
+  const afterUndo = { stack: um.undoStack.length, view: view() };
+  sync(YY, doc, peer);
+  sync(YY, peer, doc, 'remote');
+  return { doc, peer, steps, thrown, afterUndo };
+}
+
+/** PR #818's test: a Y.Map node restored by undo, changed and undone again, then deleted by a peer and garbage-collected. */
+function reproMap(YY: typeof Y) {
+  return undoesAfter(YY, () => {
+    const doc = new YY.Doc();
+    doc.clientID = 1;
+    const nodes = doc.getMap<Y.Map<string>>('nodes');
+    doc.transact(() => {
+      for (const id of ['n1', 'n2']) {
+        const node = new YY.Map<string>();
+        node.set('name', 'a');
+        nodes.set(id, node);
+      }
+    });
+    const um = new YY.UndoManager([nodes], { trackedOrigins: new Set(['local']), captureTimeout: 0 });
+    doc.transact(() => nodes.get('n1')!.set('name', 'b'), 'local');
+    doc.transact(() => nodes.delete('n1'), 'local');
+    um.undo(); // restores n1 as a redone copy
+    doc.transact(() => nodes.get('n1')!.set('name', 'c'), 'local');
+    um.undo();
+    doc.transact(() => nodes.get('n2')!.set('name', 'x'), 'local'); // clears the redo stack
+    // Another client deletes the restored copy; this replica garbage-collects it.
+    const peer = new YY.Doc();
+    peer.clientID = 2;
+    sync(YY, doc, peer);
+    peer.getMap('nodes').delete('n1');
+    sync(YY, peer, doc, 'remote');
+    return { doc, peer, um, view: () => nodes.toJSON() };
+  });
+}
+
+/** The same in a page: a paragraph's alignment changed, the paragraph deleted and restored by undo, then deleted by a peer. */
+function reproXml(YY: typeof Y) {
+  return undoesAfter(YY, () => {
+    const doc = new YY.Doc();
+    doc.clientID = 1;
+    const f = doc.getXmlFragment('default');
+    const [p0, p1] = [paragraph(YY, 'one'), paragraph(YY, 'two')];
+    f.insert(0, [p0, p1]);
+    p0.setAttribute('textAlign', 'left');
+    p1.setAttribute('textAlign', 'left');
+    const um = new YY.UndoManager(f, { captureTimeout: 0 });
+    p0.setAttribute('textAlign', 'center'); // S1
+    um.stopCapturing();
+    f.delete(0, 1); // S2
+    um.stopCapturing();
+    um.undo(); // restores the paragraph as a redone copy
+    (f.get(0) as Y.XmlElement).setAttribute('textAlign', 'right'); // S3, on the copy
+    um.stopCapturing();
+    um.undo();
+    ((f.get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(3, '!'); // S4, clears the redo stack
+    um.stopCapturing();
+    const peer = new YY.Doc();
+    peer.clientID = 2;
+    sync(YY, doc, peer);
+    peer.getXmlFragment('default').delete(0, 1);
+    sync(YY, peer, doc, 'remote');
+    return { doc, peer, um, view: () => f.toString() };
+  });
+}
+
+const GC_SESSIONS = 4000;
+const GC_OPS = 60;
+
+/**
+ * Client 1 edits paragraphs (text, `textAlign`, insert, delete) under an UndoManager and undoes and redoes, while client 2
+ * deletes paragraphs or edits text and syncs (origin 'remote'); default gc. Per session: what undo/redo returned, the
+ * TypeError's message if one was thrown (the session stops there), the final page, and whether live, the peer and a
+ * reload agree.
+ */
+function gcUndoFuzz(YY: typeof Y) {
+  const sessions: { steps: string; thrown: string | null; page: string; converged: boolean }[] = [];
+  for (let seed = 1; seed <= GC_SESSIONS; seed++) {
+    const r = rng(seed);
+    const pick = (n: number) => Math.floor(r() * n);
+    const doc = new YY.Doc();
+    doc.clientID = 1;
+    const peer = new YY.Doc();
+    peer.clientID = 2;
+    const f = doc.getXmlFragment('default');
+    f.insert(0, [paragraph(YY, 'aword'), paragraph(YY, 'hello'), paragraph(YY, 'x')]);
+    f.toArray().forEach((p) => (p as Y.XmlElement).setAttribute('textAlign', 'left'));
+    sync(YY, doc, peer);
+    const um = new YY.UndoManager(f, { captureTimeout: 0 });
+    const text = (frag: Y.XmlFragment) => (frag.length ? ((frag.get(pick(frag.length)) as Y.XmlElement).get(0) as Y.XmlText | null) : null);
+    let steps = '';
+    let thrown: string | null = null;
+    try {
+      for (let i = 0; i < GC_OPS; i++) {
+        const op = r();
+        if (op < 0.3) {
+          if (f.length) (f.get(pick(f.length)) as Y.XmlElement).setAttribute('textAlign', ALIGN[pick(ALIGN.length)]);
+        } else if (op < 0.35) {
+          const t = text(f);
+          if (t) t.insert(pick(t.length + 1), WORDS[pick(WORDS.length)]);
+        } else if (op < 0.4) {
+          f.insert(pick(f.length + 1), [paragraph(YY, WORDS[pick(WORDS.length)])]);
+        } else if (op < 0.55) {
+          if (f.length > 1) f.delete(pick(f.length), 1);
+        } else if (op < 0.7) {
+          sync(YY, doc, peer);
+          const pf = peer.getXmlFragment('default');
+          if (r() < 0.6) {
+            if (pf.length > 1) pf.delete(pick(pf.length), 1);
+          } else {
+            const t = text(pf);
+            if (t?.length) t.delete(pick(t.length), 1);
+            else if (t) t.insert(0, 'p');
+          }
+          sync(YY, peer, doc, 'remote');
+        } else if (op < 0.95) {
+          steps += step(um.undo()) === 'ok' ? 'u' : '-';
+        } else {
+          steps += step(um.redo()) === 'ok' ? 'r' : '-';
+        }
+        um.stopCapturing();
+      }
+    } catch (e) {
+      thrown = `${(e as Error).constructor.name}: ${(e as Error).message}`;
+    }
+    sync(YY, doc, peer);
+    sync(YY, peer, doc, 'remote');
+    const reload = new YY.Doc();
+    YY.applyUpdate(reload, YY.encodeStateAsUpdate(doc));
+    const page = f.toString();
+    const converged = page === peer.getXmlFragment('default').toString() && page === reload.getXmlFragment('default').toString();
+    sessions.push({ steps, thrown, page, converged });
+  }
+  return sessions;
+}
+
+describe('#849 yjs patch D: undo when the redone parent copy was garbage-collected', () => {
+  it('the marker appears once in each dist file, and reverting the hunk removes it', () => {
+    for (const name of ['yjs.cjs', 'yjs.mjs'] as const) {
+      expect({ [name]: dist(name).split(MARKER_D).length - 1 }).toEqual({ [name]: 1 });
+      expect(cutD(dist(name)).split(MARKER_D)).toHaveLength(1);
+    }
+  });
+
+  for (const [label, repro, want] of [
+    ['Y.Map (PR #818)', reproMap, { n2: { name: 'a' } }],
+    ['XmlElement attribute', reproXml, '<paragraph textAlign="left">two</paragraph>'],
+  ] as const) {
+    it(`${label}: the undo after the GC returns null without throwing, and live, the peer and a reload agree`, () => {
+      const run = repro(Y);
+      expect(run.thrown).toBeNull();
+      expect(run.steps).toEqual(['ok', 'null', 'null']); // S4 undone; the step on the collected copy cannot be reverted
+      expect(run.afterUndo).toEqual({ stack: 0, view: want });
+      // Live keeps the undo stack's deleted items un-collected (the UndoManager holds them), so it is compared by its
+      // visible state; the reload and the peer, which hold no UndoManager, must match struct for struct.
+      const reload = new Y.Doc();
+      Y.applyUpdate(reload, Y.encodeStateAsUpdate(run.doc));
+      const view = (d: Y.Doc) => (label === 'Y.Map (PR #818)' ? d.getMap('nodes').toJSON() : d.getXmlFragment('default').toString());
+      expect([view(reload), view(run.peer)]).toEqual([view(run.doc), view(run.doc)]);
+      expect(strictOrderDiff(reload, run.peer)).toBeNull();
+    });
+
+    it(`${label} without the hunk: the undo throws reading 'redone'`, () => {
+      const run = repro(loadYjs(cutD(dist('yjs.cjs')), { now: 0 }));
+      // (the vm-compiled yjs throws its realm's TypeError, so the name, not instanceof)
+      expect((run.thrown as Error | null)?.constructor.name).toBe('TypeError');
+      expect(String((run.thrown as Error).message)).toMatch(/reading 'redone'/);
+      expect(run.steps).toEqual(['ok']);
+    });
+  }
+
+  it(`seeded GC undo fuzz (${GC_SESSIONS} sessions x ${GC_OPS} ops): the hunk changes only sessions that throw without it`, () => {
+    const patched = gcUndoFuzz(Y);
+    const stock = gcUndoFuzz(loadYjs(cutD(dist('yjs.cjs')), { now: 0 }));
+    const tally = {
+      patchedThrows: patched.filter((s) => s.thrown).length,
+      patchedDiverged: patched.filter((s) => !s.converged).length,
+      stockThrows: stock.filter((s) => s.thrown).length,
+      stockOtherThrows: stock.filter((s) => s.thrown && !/TypeError: .*reading 'redone'/.test(s.thrown)).length,
+      differs: stock.filter((s, i) => !s.thrown && (s.steps !== patched[i].steps || s.page !== patched[i].page)).length,
+      undos: patched.reduce((n, s) => n + s.steps.split('u').length - 1, 0),
+    };
+    if (process.env.CONFLICT_SCAN_TALLY) console.log(JSON.stringify(tally));
+    expect(tally).toMatchObject({ patchedThrows: 0, patchedDiverged: 0, stockOtherThrows: 0, differs: 0 });
+    // Anti-vacuity: the corpus reaches the collected-copy path, and undoes.
+    expect(tally.stockThrows).toBeGreaterThan(10);
+    expect(tally.undos).toBeGreaterThan(GC_SESSIONS * 5);
   });
 });

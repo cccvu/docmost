@@ -8,14 +8,20 @@
  * verifiably holds the lease, so the lease must be one:
  *   1. `CLAIM_OR_RENEW_LUA` sets an absent key (a Redis restart recreates it, as before) or extends our own, and
  *      answers 0 for another owner's. It runs at every load (0 refuses the load: the client retries and is routed to
- *      the owner) and on every renewal tick (0 is a lost lease).
+ *      the owner) and on every renewal tick (0 is a lost lease). At load the claim runs last (RedisSync is the last
+ *      extension), after the row was read: a refusal comes before anything is served, not before the read.
  *   2. `RELEASE_IF_OWNER_LUA` deletes the key only while it is ours.
  *   3. A local deadline on the monotonic clock: `holds()` is true only until the last confirmed claim's SEND time plus
  *      the TTL minus LEASE_MARGIN_MS, so a stalled event loop or a slow reply never stretches it.
  *   4. A lost lease is logged (COLLAB_LEASE_LOST) and closes every connection of the document 1013 (each tick while it
- *      stays lost), so its editors reconnect through the real owner and the split ends.
+ *      stays lost), so its editors reconnect through the real owner and the split ends. The ticks keep claiming: once
+ *      the other owner lets the key go, the copy still resident here (its store failing, or no other node left to take
+ *      the page) holds it again and serves the page. That re-claim is the recovery path, kept on purpose (#1020).
+ *      One renewal is in flight at a time, so a Redis that does not answer queues no burst of claims.
  *   5. The value carries the protocol (`v2:<serverId>`). A plain value is a pre-#999 owner (COLLAB_LEASE_FOREIGN_V1):
  *      still the owner to route to (it subscribes to `<prefix>Msg:<value>`), never a lease we hold.
+ *   6. A refused claim (another owner, or Redis did not answer) is logged COLLAB_LEASE_REFUSED with its reason
+ *      (`other_owner` | `redis_unavailable`), at most once a minute per document (#1020).
  * The RedisSync routing (`redis-sync.extension.ts`, UPSTREAM_MODIFICATIONS.md) calls into this class; the rule lives here.
  */
 import { Logger } from '@nestjs/common';
@@ -25,6 +31,7 @@ import { COLLAB_TRY_LATER_CODE, TRY_LATER_REASON } from './update-guard';
 
 export const COLLAB_LEASE_LOST_TOKEN = 'COLLAB_LEASE_LOST';
 export const COLLAB_LEASE_FOREIGN_V1_TOKEN = 'COLLAB_LEASE_FOREIGN_V1';
+export const COLLAB_LEASE_REFUSED_TOKEN = 'COLLAB_LEASE_REFUSED';
 
 /** The lease value's protocol prefix. A value without it was written by a pre-#999 node. */
 export const LEASE_VALUE_PREFIX = 'v2:';
@@ -100,7 +107,7 @@ export interface LeaseRedis {
   eval(script: string, numKeys: number, ...args: Array<string | number>): Promise<unknown>;
 }
 
-type Lease = { until: number; lost: boolean; pinned: boolean; timer: ReturnType<typeof setInterval> | null };
+type Lease = { until: number; lost: boolean; pinned: boolean; inFlight: boolean; timer: ReturnType<typeof setInterval> | null };
 
 export interface CollabLeasesOptions {
   redis: LeaseRedis;
@@ -121,6 +128,7 @@ export class CollabLeases {
   private readonly now: () => number;
   private readonly logger: SocketLimitLogger;
   private readonly foreignLog: RateLimitedWarn<string>;
+  private readonly refusedLog: RateLimitedWarn<string>;
 
   constructor(private readonly opts: CollabLeasesOptions) {
     this.value = leaseValue(opts.serverId);
@@ -130,6 +138,11 @@ export class CollabLeases {
       logger: this.logger,
       perKey: 1,
       summary: (of, count) => `${COLLAB_LEASE_FOREIGN_V1_TOKEN} ${JSON.stringify({ documentName: of, suppressed: count })}`,
+    });
+    this.refusedLog = new RateLimitedWarn({
+      logger: this.logger,
+      perKey: 1,
+      summary: (of, count) => `${COLLAB_LEASE_REFUSED_TOKEN} ${JSON.stringify({ documentName: of, suppressed: count })}`,
     });
   }
 
@@ -160,12 +173,21 @@ export class CollabLeases {
   async acquire(documentName: string, pinned = false): Promise<boolean> {
     const previous = this.leases.get(documentName);
     if (previous?.timer) clearInterval(previous.timer);
-    const lease: Lease = { until: Number.NEGATIVE_INFINITY, lost: false, pinned: pinned || !!previous?.pinned, timer: null };
+    const lease: Lease = {
+      until: Number.NEGATIVE_INFINITY,
+      lost: false,
+      pinned: pinned || !!previous?.pinned,
+      inFlight: false,
+      timer: null,
+    };
     this.leases.set(documentName, lease);
-    const held = (await this.claimOrRenew(documentName, lease)) === 1;
+    const answer = await this.claimOrRenew(documentName, lease);
+    const held = answer === 1;
     if (this.leases.get(documentName) !== lease) return held; // a newer lifetime took over meanwhile
     if (!held) {
       this.leases.delete(documentName);
+      const reason = answer === 0 ? 'other_owner' : 'redis_unavailable';
+      this.refusedLog.warn(documentName, () => `${COLLAB_LEASE_REFUSED_TOKEN} ${JSON.stringify({ documentName, reason })}`);
       return false;
     }
     lease.timer = setInterval(() => void this.renew(documentName, lease), this.opts.ttlMs / 2);
@@ -196,7 +218,14 @@ export class CollabLeases {
       await this.release(documentName); // a load that failed after its claim: nothing to keep
       return;
     }
-    const answer = await this.claimOrRenew(documentName, lease);
+    if (lease.inFlight) return; // the last renewal has not been answered: send no second one behind it
+    lease.inFlight = true;
+    let answer: 0 | 1 | null;
+    try {
+      answer = await this.claimOrRenew(documentName, lease);
+    } finally {
+      lease.inFlight = false;
+    }
     if (answer !== 0 || this.leases.get(documentName) !== lease) return; // held, or unknown (Redis down: it lapses)
     if (!lease.lost) {
       this.logger.warn(`${COLLAB_LEASE_LOST_TOKEN} ${JSON.stringify({ documentName, serverId: this.opts.serverId })}`);
@@ -217,7 +246,7 @@ export class CollabLeases {
     }
     if (Number(answer) === 1) {
       if (this.leases.get(documentName) === lease) {
-        lease.lost = false;
+        lease.lost = false; // a lost lifetime holds again once the key was free (the recovery path, header item 4)
         lease.until = Math.max(lease.until, sentAt + this.opts.ttlMs - LEASE_MARGIN_MS);
       }
       return 1;

@@ -149,6 +149,7 @@ import {
 } from '../page-write/compaction-registry';
 import { COLLAB_CONNECTIONS_PER_USER } from './limits';
 import { ClaimLedger, RelayClaims, verifyAttested, type Attested, type AttestResult, type ClaimOutcome, type DecodedFrame, type RecordOutcome } from './relay-claims';
+import { isCursorJSON } from './relative-position';
 import {
   CONFLICT_SCAN_NEAR_CAP_STEPS,
   CONFLICT_SCAN_STEPS_PER_FRAME,
@@ -430,8 +431,8 @@ export interface CollabGuardOptions {
   claimLedger?: ClaimLedger;
 }
 type Header = { type: number; subtype?: number; payload?: Uint8Array | null };
-/** One awareness entry, its state still the undecoded UTF-8 JSON. */
-type AwarenessEntry = { clientID: number; clock: number; state: Uint8Array };
+/** One awareness entry, its state already parsed once by checkAwareness (#1002): `isNull`, a removal. */
+type AwarenessEntry = { clientID: number; clock: number; isNull: boolean };
 /**
  * #816: what a refusal line may add: numbers and fixed words only, never a value from the frame. `unproven-owner`: a
  * `foreign-client` at an id whose owner has only announced it, answered `unresolved` (inspectTransaction). #842 `claim`,
@@ -1118,8 +1119,11 @@ export class CollabUpdateGuard {
 
   /**
    * The awareness bounds, for every connection. Each state's size is read from its length prefix and checked before
-   * anything decodes or parses it (Hocuspocus then JSON.parses every state, twice). Entries per frame are not capped (a
-   * provider's timeout removal can carry the whole room), but a client id twice in one frame is never honest. The ids
+   * anything decodes or parses it (Hocuspocus then JSON.parses every state, twice). Within the bound the guard parses
+   * each state once (#1002) and refuses the frame for a state that is not JSON (y-protocols would apply the entries
+   * before it, with their new ids uncharged) or a `cursor` that is not RelativePosition JSON y-tiptap can decode
+   * (relative-position.ts; every peer's cursor plugin resolves it). Entries per frame are not capped (a provider's
+   * timeout removal can carry the whole room), but a client id twice in one frame is never honest. The ids
    * the document's awareness has never held (`fresh`, not counting ids this connection already paid for) are charged to
    * the sender's (user, document) budget by the caller.
    *
@@ -1154,13 +1158,22 @@ export class CollabUpdateGuard {
         d.pos += length;
         if (seen.has(clientID)) return refused;
         seen.add(clientID);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(decodeUtf8(state)); // at most AWARENESS_STATE_MAX_BYTES; the guard's only parse (#845)
+        } catch {
+          return refused; // never sent by an honest provider
+        }
+        if (typeof parsed === 'object' && parsed !== null && !isCursorJSON((parsed as { cursor?: unknown }).cursor)) {
+          return refused;
+        }
         const owner = bindings?.get(clientID);
         if (owner !== undefined && owner !== userId && !isNullState(state)) {
           const held = meta?.get(clientID)?.clock;
           if (held === undefined || clock > held) return { violation: { rule: 'foreign-client' }, entries: null, fresh };
         }
         if (!meta?.has(clientID) && !introduced.has(clientID)) fresh.add(clientID);
-        entries.push({ clientID, clock, state });
+        entries.push({ clientID, clock, isNull: parsed === null });
       }
     } catch {
       return { violation: null, entries: null, fresh: new Set() }; // malformed: Hocuspocus refuses it itself
@@ -2407,37 +2420,33 @@ export class CollabUpdateGuard {
    */
   private bindFromAwareness(doc: DocGuard, frame: GuardFrame, entries: AwarenessEntry[]): void {
     const userId = String(frame.context?.user?.id ?? '');
-    try {
-      for (const { clientID, clock, state } of entries) {
-        const owner = doc.bindings.get(clientID);
-        if (owner !== undefined && owner !== userId) continue; // another user's (an echo or a removal: checkAwareness)
-        // #845: an id this connection already announced, bound to this user (every cursor move): nothing below would
-        // change, so its state is not parsed again.
-        if (owner === userId && doc.announced.get(frame.connection)?.has(clientID)) continue;
-        // An echo (a provider's `timeout` removal of a peer, or a 3.x provider resending what it was relayed): the server
-        // already holds this client's state at this clock (it relayed it), so the echo says nothing about who owns the
-        // id: a writer's echo of a READER's state would otherwise bind the reader's id to the writer, refusing the reader
-        // once promoted. An echo of an id already bound to this user (a reconnect resending its own state) still
-        // announces it.
-        const held = frame.document.awareness?.meta.get(clientID)?.clock;
-        if (owner === undefined && held !== undefined && held >= clock) continue;
-        if (JSON.parse(decodeUtf8(state)) === null) continue; // at most AWARENESS_STATE_MAX_BYTES
-        // Ownership evidence for this connection's struct binds, recorded whether or not the id binds below (past a
-        // bind budget the sender's own id is still its own).
-        const announced = doc.announced.get(frame.connection) ?? new Set<number>();
-        if (announced.size < ANNOUNCED_PER_CONNECTION) announced.add(clientID);
-        doc.announced.set(frame.connection, announced);
-        if (owner !== undefined) continue;
-        const used = doc.awarenessBinds.get(frame.connection) ?? 0;
-        const byUser = doc.awarenessBindsByUser.get(userId) ?? 0;
-        if (used >= AWARENESS_BINDS_PER_CONNECTION || byUser >= AWARENESS_BINDS_PER_USER) continue;
-        doc.bindings.set(clientID, userId);
-        doc.awarenessOnly.add(clientID);
-        doc.awarenessBinds.set(frame.connection, used + 1);
-        doc.awarenessBindsByUser.set(userId, byUser + 1);
-      }
-    } catch {
-      // a state that is not JSON: Hocuspocus refuses the frame itself
+    for (const { clientID, clock, isNull } of entries) {
+      const owner = doc.bindings.get(clientID);
+      if (owner !== undefined && owner !== userId) continue; // another user's (an echo or a removal: checkAwareness)
+      // #845: an id this connection already announced, bound to this user (every cursor move): nothing below would
+      // change. (checkAwareness parsed its state once; #1002.)
+      if (owner === userId && doc.announced.get(frame.connection)?.has(clientID)) continue;
+      // An echo (a provider's `timeout` removal of a peer, or a 3.x provider resending what it was relayed): the server
+      // already holds this client's state at this clock (it relayed it), so the echo says nothing about who owns the
+      // id: a writer's echo of a READER's state would otherwise bind the reader's id to the writer, refusing the reader
+      // once promoted. An echo of an id already bound to this user (a reconnect resending its own state) still
+      // announces it.
+      const held = frame.document.awareness?.meta.get(clientID)?.clock;
+      if (owner === undefined && held !== undefined && held >= clock) continue;
+      if (isNull) continue;
+      // Ownership evidence for this connection's struct binds, recorded whether or not the id binds below (past a
+      // bind budget the sender's own id is still its own).
+      const announced = doc.announced.get(frame.connection) ?? new Set<number>();
+      if (announced.size < ANNOUNCED_PER_CONNECTION) announced.add(clientID);
+      doc.announced.set(frame.connection, announced);
+      if (owner !== undefined) continue;
+      const used = doc.awarenessBinds.get(frame.connection) ?? 0;
+      const byUser = doc.awarenessBindsByUser.get(userId) ?? 0;
+      if (used >= AWARENESS_BINDS_PER_CONNECTION || byUser >= AWARENESS_BINDS_PER_USER) continue;
+      doc.bindings.set(clientID, userId);
+      doc.awarenessOnly.add(clientID);
+      doc.awarenessBinds.set(frame.connection, used + 1);
+      doc.awarenessBindsByUser.set(userId, byUser + 1);
     }
   }
 

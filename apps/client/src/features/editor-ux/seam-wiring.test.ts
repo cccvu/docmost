@@ -12,6 +12,8 @@ vi.mock("@/main.tsx", () => ({ queryClient: {} }));
 
 import { mainExtensions } from "@/features/editor/extensions/extensions";
 import { lowlight } from "@/features/editor-ux/code-highlight/lowlight";
+import { getSchema } from "@tiptap/core";
+import i18n from "@/i18n.ts";
 
 const SRC = join(__dirname, "../..");
 const read = (fromSrc: string): string =>
@@ -109,5 +111,28 @@ describe("#145 seam call sites (#756)", () => {
     expect(
       read("features/editor/components/bubble-menu/bubble-menu.tsx"),
     ).toMatch(/aria-pressed=\{\s*!!item\.isActive\(\s*\)\s*\}/);
+  });
+});
+
+// Seam §292: the paragraph placeholder resolves `pos` only inside the document. A position past the end (or before
+// the start) must fall back to the default label, never throw from `doc.resolve` (#1002).
+describe("Placeholder bounds guard (seam §292, #1002)", () => {
+  it("a paragraph position outside the document gets the default label, and nothing throws", () => {
+    const placeholder = mainExtensions.find((e) => e.name === "placeholder");
+    expect(placeholder).toBeDefined();
+    const label = (
+      placeholder!.options as {
+        placeholder: (props: unknown) => string | undefined;
+      }
+    ).placeholder;
+    const schema = getSchema(mainExtensions);
+    const paragraph = schema.nodes.paragraph.create();
+    const doc = schema.nodes.doc.create(null, [paragraph]);
+    const at = (pos: number) =>
+      label({ editor: { state: { doc } }, node: paragraph, pos });
+    const fallback = i18n.t('Write anything. Enter "/" for commands');
+    expect(at(0)).toBe(fallback); // inside: the parent is the doc
+    expect(at(doc.content.size + 4)).toBe(fallback);
+    expect(at(-1)).toBe(fallback);
   });
 });
