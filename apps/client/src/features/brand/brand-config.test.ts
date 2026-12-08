@@ -238,6 +238,19 @@ describe("loadBrandConfig", () => {
     expect(mod.sanitizeBrandAssetUrl("https://evil.example/x.png")).toBeUndefined();
     expect(mod.sanitizeBrandAssetUrl("/other/x.png")).toBeUndefined();
     expect(mod.sanitizeBrandAssetUrl("/brand/../secrets.png")).toBeUndefined();
+    // #286: percent-encoded dot segments resolve to /api/x through `new URL`, so any `%` is refused.
+    expect(mod.sanitizeBrandAssetUrl("/brand/%2e%2e/x")).toBeUndefined();
+    expect(mod.sanitizeBrandAssetUrl("/brand/%2E./x")).toBeUndefined();
+    expect(mod.sanitizeBrandAssetUrl("/brand/.%2e/x")).toBeUndefined();
+    expect(mod.sanitizeBrandAssetUrl("/brand/%2e%2e/api/x")).toBeUndefined();
+    // An encoded slash keeps the dot segment out of the URL parser's reach (the resolved path stays under /brand/), so
+    // only the `%` refusal stops a server that decodes it from climbing out.
+    expect(mod.sanitizeBrandAssetUrl("/brand/%2e%2e%2fapi%2fx")).toBeUndefined();
+    // The URL parser strips tab, CR and LF, so these pass every string check (no `..`, no `%`) yet resolve to /x and
+    // /api/x: only the resolved-path re-check refuses them.
+    expect(mod.sanitizeBrandAssetUrl("/brand/.\t./x")).toBeUndefined();
+    expect(mod.sanitizeBrandAssetUrl("/brand/.\r./x")).toBeUndefined();
+    expect(mod.sanitizeBrandAssetUrl("/brand/.\n./api/x")).toBeUndefined();
   });
 });
 
