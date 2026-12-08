@@ -25,14 +25,8 @@ jest.mock('../../integrations/import/utils/import.utils', () => {
 });
 jest.mock('../content-parse/import-limits', () => {
   const actual = jest.requireActual('../content-parse/import-limits');
-  // wiki-v2 issue 1035: these trees are larger than the 10,000-page cap on purpose (the slices are what is measured);
-  // the cap itself is pinned by import-limits.spec.ts and the seams specs
-  return {
-    ...actual,
-    assertZipPageFilesWithinCap: async () => undefined,
-    assertZipArchiveWithinBounds: async () => undefined,
-    assertImportPageCount: () => undefined,
-  };
+  // wiki-v2 issue 1035: the page cap (`assertImportPageCount`) runs for real, so every tree here stays within it
+  return { ...actual, assertZipPageFilesWithinCap: async () => undefined, assertZipArchiveWithinBounds: async () => undefined };
 });
 jest.mock('../../integrations/import/services/import-attachment.service', () => ({ ImportAttachmentService: class {} }));
 
@@ -191,17 +185,20 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     return { slicer, maxGapMs };
   }
 
-  it('a Notion export of 30,000 pages, each with a same-named folder (matching, placeholders, levels)', async () => {
+  // wiki-v2 issue 1035: sized to the 10,000-page cap (8,400 page files + 800 placeholders = 9,200 pages); a larger tree
+  // is refused before its build (the page-file count) or during it (the folder count), so it can no longer be built
+  it('a Notion export at the page cap, each page with a same-named folder (matching, placeholders, levels)', async () => {
+    const n = 4_000;
     mockFiles.metadata = null;
     mockFiles.list = [];
-    for (let i = 0; i < 30_000; i++) {
+    for (let i = 0; i < n; i++) {
       mockFiles.list.push(path.join(EXTRACT, `P${i} ${hex32(i)}.html`));
       mockFiles.list.push(path.join(EXTRACT, `P${i}`, `C ${hex32(i + 10_000_000)}.html`));
       if (i % 10 === 0) mockFiles.list.push(path.join(EXTRACT, `Only${i}`, `Deep`, `D ${hex32(i + 20_000_000)}.html`));
     }
     const { slicer, maxGapMs } = await treeBuild('notion');
     expect(slicer.maxSlice).toBeLessThanOrEqual(IMPORT_SLICE_UNITS + 64); // a slice, plus at most one page's path walk
-    expect(slicer.pauses).toBeGreaterThan((10 * 30_000) / IMPORT_SLICE_UNITS); // every step's loops paused
+    expect(slicer.pauses).toBeGreaterThan((10 * n) / IMPORT_SLICE_UNITS); // every step's loops paused
     expect(maxGapMs).toBeLessThan(150);
   });
 
@@ -238,13 +235,15 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     expect(slicer.total).toBe(expected);
   });
 
-  it('a flat Docmost export of 40,000 sibling pages with metadata positions (the sliced sort)', async () => {
+  // wiki-v2 issue 1035: 9,999 siblings + the `Root` placeholder = the 10,000-page cap; still far past NATIVE_SORT_MAX
+  it('a flat Docmost export of 9,999 sibling pages with metadata positions (the sliced sort)', async () => {
+    const n = 9_999;
     const pages: Record<string, { position: string }> = {};
     mockFiles.list = [];
-    for (let i = 0; i < 40_000; i++) {
+    for (let i = 0; i < n; i++) {
       const rel = `Root/Page ${i} title.md`;
       mockFiles.list.push(path.join(EXTRACT, rel));
-      pages[encodeFilePath(rel)] = { position: `a${(i * 7919) % 40_000}` };
+      pages[encodeFilePath(rel)] = { position: `a${(i * 7919) % n}` };
     }
     mockFiles.metadata = { source: 'docmost', pages };
     const { slicer, maxGapMs } = await treeBuild('generic');
