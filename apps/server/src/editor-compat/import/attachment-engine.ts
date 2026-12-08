@@ -87,6 +87,16 @@ export async function candidateSubset(
   return out;
 }
 
+/** wiki-v2 issue 1055: `count` attachment ids (uuid v7), minted in slices like the loops above (one unit each). */
+export async function mintAttachmentIds(count: number, slicer = new ImportSlicer()): Promise<string[]> {
+  const ids: string[] = [];
+  for (let i = 0; i < count; i++) {
+    ids.push(v7());
+    if (slicer.due()) await slicer.pause();
+  }
+  return ids;
+}
+
 /** What `planImportAttachments` needs from the caller besides the page. */
 export interface ImportAttachmentRunners {
   runImportRefs: ImportRefsRunner;
@@ -115,17 +125,19 @@ export async function planImportAttachments(
   runners: ImportAttachmentRunners,
 ): Promise<CheckedImportAttachments> {
   const { html, pageRelativePath, attachmentCandidates, pageAttachments = [], conversions } = opts;
-  const filter = await keyFilterOf(attachmentCandidates);
+  // wiki-v2 issue 1055: one slicer for the page's main-thread loops, so back-to-back loops share one slice's budget.
+  const slicer = new ImportSlicer();
+  const filter = await keyFilterOf(attachmentCandidates, slicer);
   // At most every key of the map (a filter passes each), plus its false positives (under 1% of what the page holds).
   const maxKeys = attachmentCandidates.size + 4 * IMPORT_LIMITS.maxHtmlTags + 4 * pageAttachments.length + 1;
   const keys = checkRefsReply(
     await runners.runImportRefs({ html, pageRelativePath, pageAttachments, filter }, conversions),
     maxKeys,
   );
-  const candidates = await candidateSubset(keys, attachmentCandidates);
-  const linkFilter = opts.linkTargetMap ? await keyFilterOf(opts.linkTargetMap) : undefined;
+  const candidates = await candidateSubset(keys, attachmentCandidates, slicer);
+  const linkFilter = opts.linkTargetMap ? await keyFilterOf(opts.linkTargetMap, slicer) : undefined;
   // The page's attachment ids, minted here: the child takes them in order and the reply may name no other.
-  const attachmentIds = Array.from({ length: maxImportUploads(candidates.length, pageAttachments.length) }, () => v7());
+  const attachmentIds = await mintAttachmentIds(maxImportUploads(candidates.length, pageAttachments.length), slicer);
   const plan = checkAttachmentsReply(
     await runners.runImportAttachments(
       {

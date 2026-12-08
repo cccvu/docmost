@@ -5,6 +5,7 @@
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
+import { Logger } from '@nestjs/common';
 import { markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson } from '../../collaboration/collaboration.util';
 import {
@@ -144,7 +145,14 @@ describe('#626 the real worker enforces the bounds', () => {
     ],
     ['Markdown → HTML (the importers): the same reference definition', () => untrustedMarkdownToHtml(MD_REFS)],
   ] as const)('%s → 422, never returned to the main thread', async (_name, convert) => {
-    await expect(convert()).rejects.toBeInstanceOf(ContentTooComplexException);
+    // wiki-v2 issue 649: refused by the character cap itself, not by a deadline or memory ending on a slow runner
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(convert()).rejects.toBeInstanceOf(ContentTooComplexException);
+      expect(warn.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringMatching(/^CONTENT_PARSE_TOO_COMPLEX reason=chars /));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('counts every string, including one shared by many nodes, and stops counting past the limit', () => {

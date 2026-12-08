@@ -37,6 +37,7 @@ import { queryClient } from "@/main.tsx";
 import { useQueryEmit } from "@/features/websocket/use-query-emit.ts";
 import bytes from "bytes";
 import { importFileSizeLimit } from "@docmost/editor-ext"; // CCC #716 I7
+import { importErrorReason } from "@/features/editor-ux/import-error-message"; // CCC #649/#1080/#1055
 
 interface PageImportModalProps {
   spaceId: string;
@@ -155,7 +156,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
         id: "import",
         color: "red",
         title: t("Failed to upload import file"),
-        message: err?.response.data.message,
+        message: importErrorReason(err), // CCC #649: the engine's reason, or a fallback when it sent none
         icon: <IconX size={18} />,
         loading: false,
         withCloseButton: true,
@@ -210,7 +211,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
             message: t(
               "Something went wrong while importing pages: {{reason}}.",
               {
-                reason: fileTask.errorMessage,
+                reason: importErrorReason(fileTask.errorMessage), // CCC #1080: without its own trailing period
               },
             ),
             icon: <IconX size={18} />,
@@ -230,7 +231,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
           message: t(
             "Something went wrong while importing pages: {{reason}}.",
             {
-              reason: err.response?.data.message,
+              reason: importErrorReason(err), // CCC #1080
             },
           ),
           icon: <IconX size={18} />,
@@ -277,6 +278,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
 
     const pages: IPage[] = [];
     let pageCount = 0;
+    let lastError: unknown; // CCC #649: named in the toast when nothing imported
 
     for (const file of selectedFiles) {
       try {
@@ -285,6 +287,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
         pageCount += 1;
       } catch (err) {
         console.log("Failed to import page", err);
+        lastError = err;
       }
     }
 
@@ -319,7 +322,11 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
         id: alert,
         color: "red",
         title: t("Failed to import pages"),
-        message: t("Unable to import pages. Please try again."),
+        message: lastError
+          ? t("Unable to import pages: {{reason}}.", {
+              reason: importErrorReason(lastError), // CCC #649
+            })
+          : t("Unable to import pages. Please try again."),
         icon: <IconX size={18} />,
         loading: false,
         autoClose: 5000,

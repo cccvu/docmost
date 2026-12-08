@@ -649,6 +649,7 @@ export class FileImportTaskService {
           validPageIds,
           BACKLINK_BATCH_SIZE,
         )) {
+          deadline.check(); // CCC #1080: before each backlink batch, as before each page
           await this.backlinkRepo.insertBacklink(backlinkChunk, trx);
           insertedBacklinks += backlinkChunk.length;
         }

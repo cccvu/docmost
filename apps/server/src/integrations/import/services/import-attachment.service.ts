@@ -192,10 +192,14 @@ export class ImportAttachmentService {
       const svg = drawioSvgStream(upload.drawioAbs, upload.pngAbs);
 
       // Upload to storage
-      await this.storageService.uploadStream(storageFilePath, svg.stream, {
-        recreateClient: true,
-        signal, // CCC #1035
-      });
+      try {
+        await this.storageService.uploadStream(storageFilePath, svg.stream, {
+          recreateClient: true,
+          signal, // CCC #1035
+        });
+      } finally {
+        svg.stream.destroy(); // CCC #1080: an upload that ends early (aborted or failed) never keeps its files open
+      }
       if (svg.previewMissing()) {
         this.logger.warn('Could not read PNG file for Draw.io diagram');
       }
@@ -264,10 +268,14 @@ export class ImportAttachmentService {
     for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
       try {
         const fileStream = createReadStream(abs);
-        await this.storageService.uploadStream(storageFilePath, fileStream, {
-          recreateClient: true,
-          signal: opts.signal, // CCC #1035
-        });
+        try {
+          await this.storageService.uploadStream(storageFilePath, fileStream, {
+            recreateClient: true,
+            signal: opts.signal, // CCC #1035
+          });
+        } finally {
+          fileStream.destroy(); // CCC #1080: an upload that ends early (aborted or failed) never keeps its file open
+        }
 
         const stat = await fs.stat(abs);
 

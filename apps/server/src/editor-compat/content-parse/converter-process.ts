@@ -254,9 +254,13 @@ export class ConverterChild {
     }
   }
 
+  /** wiki-v2 issue 1055: only an object reaches `listener`; a message that is not an object is ignored. */
   onMessage(listener: (m: ChildMessage) => void): () => void {
-    this.proc.on('message', listener);
-    return () => this.proc.off('message', listener);
+    const onlyObjects = (m: unknown) => {
+      if (m !== null && typeof m === 'object') listener(m as ChildMessage);
+    };
+    this.proc.on('message', onlyObjects);
+    return () => this.proc.off('message', onlyObjects);
   }
 
   /** SIGKILL it (once), recording why. A deadline kill keeps the request it was killed for, for the exit's blame. */

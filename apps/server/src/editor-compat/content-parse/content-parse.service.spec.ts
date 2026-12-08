@@ -378,6 +378,11 @@ describe('#642 one principal never causes another principal\'s 503', () => {
     expect(requestQueue().principal).toBe('background');
     expect((await convertOnBehalfOf(undefined, async () => requestQueue())).principal).toBe('background');
   });
+
+  it('wiki-v2 issue 1055: a batch is import class unless its caller names another class', () => {
+    expect(batchConversion('file-task:1', 'U').class).toBe('import');
+    expect(batchConversion('export:x', 'U', { class: 'edit' }).class).toBe('edit');
+  });
 });
 
 /**

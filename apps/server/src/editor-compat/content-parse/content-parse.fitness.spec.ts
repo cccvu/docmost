@@ -65,6 +65,19 @@ const ALLOWED: Record<string, string[]> = {
   rewriteImportAttachments: ['editor-compat/import/attachment-rewrite.ts'],
 };
 
+/**
+ * wiki-v2 issue 649: the parser packages themselves (and their subpaths), loaded any way, and where they may be: no
+ * server code loads them directly (Markdown goes through @docmost/editor-ext's markdownToHtml, HTML through the fork's
+ * generateJSON). Matched on the module specifier, never an identifier (a variable may be called `marked`).
+ */
+const MODULES: Record<string, string[]> = {
+  marked: [],
+  '@tiptap/html': [],
+};
+const moduleName = (specifier: string): string | undefined =>
+  Object.keys(MODULES).find((m) => specifier === m || specifier.startsWith(`${m}/`));
+const allowedFor = (name: string): string[] => ALLOWED[name] ?? MODULES[name];
+
 const walk = (dir: string, out: string[]): string[] => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
@@ -91,6 +104,21 @@ const usesIn = (file: string, text = readFileSync(file, 'utf8')): Array<{ name: 
       const declaration = ts.isFunctionDeclaration(p) && p.name === node;
       if (!declaration) found.push({ name: node.text, line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
     }
+    // wiki-v2 issue 649: a module specifier: import/export … from, import x = require(…), require(…), import(…).
+    const specifier =
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+        ? node.moduleSpecifier
+        : ts.isExternalModuleReference(node) && ts.isStringLiteral(node.expression)
+          ? node.expression
+          : ts.isCallExpression(node) &&
+              (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+                (ts.isIdentifier(node.expression) && node.expression.text === 'require')) &&
+              node.arguments.length > 0 &&
+              ts.isStringLiteralLike(node.arguments[0])
+            ? node.arguments[0]
+            : undefined;
+    const module = specifier && moduleName(specifier.text);
+    if (module) found.push({ name: module, line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
     ts.forEachChild(node, visit);
   };
   visit(sf);
@@ -128,8 +156,23 @@ describe('#626/#716 untrusted content is converted, and pages serialized, only i
     expect(usesIn('probe.ts', `import { jsonToText as t } from '../../collaboration/collaboration.util';`)).toEqual([]);
   });
 
-  it('no other server code calls a conversion or a serialization (htmlToJson … jsonToMarkdown, generateHTML)', () => {
-    const offenders = uses.filter((u) => !ALLOWED[u.name].includes(u.file)).map((u) => `${u.file}:${u.line} ${u.name}`);
+  it('wiki-v2 issue 649: catches the parser packages themselves (marked, @tiptap/html), however they are loaded', () => {
+    const cases = [
+      `import { marked } from 'marked'; marked.parse(x);`,
+      `import { lexer as l } from 'marked';`,
+      `export * from '@tiptap/html';`,
+      `import * as h from '@tiptap/html/server';`,
+      `const m = require('marked');`,
+      `const h = await import('@tiptap/html');`,
+      `import m = require('marked');`,
+    ];
+    for (const source of cases) expect(usesIn('probe.ts', source)).not.toEqual([]);
+    // Anti-vacuity: other packages whose names start the same are not uses.
+    expect(usesIn('probe.ts', `import { x } from 'marked-terminal'; import { y } from '@tiptap/htmlx';`)).toEqual([]);
+  });
+
+  it('no other server code calls a conversion or a serialization (htmlToJson … jsonToMarkdown, generateHTML) or loads marked or @tiptap/html', () => {
+    const offenders = uses.filter((u) => !allowedFor(u.name).includes(u.file)).map((u) => `${u.file}:${u.line} ${u.name}`);
     // Convert through parseUntrustedContent / untrustedMarkdownToHtml, serialize through serializePageContent
     // (editor-compat/content-parse) instead.
     expect(offenders).toEqual([]);

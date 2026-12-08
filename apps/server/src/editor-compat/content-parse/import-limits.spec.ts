@@ -197,6 +197,18 @@ describe('wiki-v2 #1035 the page cap: 10,000 pages per import, placeholders incl
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('wiki-v2 issue 1080: the per-file size check refuses more page files than the cap before it stats any of them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'docmost-extract-'));
+    try {
+      const files = Array.from({ length: 10_001 }, (_, i) => join(dir, `p${i}.md`)); // none exists: a stat would fail
+      const err = await assertZipPageFilesWithinCap(dir, files).catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toBe(REFUSAL);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('#643 importTaskError: a zip task fails only with messages we wrote', () => {

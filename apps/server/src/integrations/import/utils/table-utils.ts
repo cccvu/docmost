@@ -39,6 +39,19 @@ function firstRowColumnCount($: CheerioAPI, firstRow: Cheerio<any>): number {
   return count;
 }
 
+// CCC #1055: the first row `find('> tbody > tr, > thead > tr, > tr').first()`
+// would match, read from the table's children only (like the `<colgroup>`
+// lookups), never a subtree scan.
+function firstRowOf(table: Cheerio<any>): Cheerio<any> {
+  const parts = table.children('tr, thead, tbody');
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts.eq(i);
+    const row = part.is('tr') ? part : part.children('tr').first();
+    if (row.length) return row;
+  }
+  return parts.slice(0, 0);
+}
+
 /**
  * Extracts a pixel-integer width from either the `width` attribute or
  * `style="width: Npx"` on a <col>/<td>/<th>. Returns null when absent,
@@ -82,7 +95,7 @@ export function deriveColumnWidths(
   }
 
   // Fallback: first row's cells.
-  const firstRow = table.find('> tbody > tr, > thead > tr, > tr').first();
+  const firstRow = firstRowOf(table);
   if (!firstRow.length) return null;
 
   const widths: (number | null)[] = [];
@@ -118,7 +131,7 @@ export function normalizeTableColumnWidths(
   let budget = MAX_IMPORT_COLWIDTH_ENTRIES;
   $root.find('table').each(function () {
     const table = $(this);
-    const firstRow = table.find('> tbody > tr, > thead > tr, > tr').first();
+    const firstRow = firstRowOf(table);
     if (!firstRow.length) return;
 
     // Checked before any width array is built: a table wider than HTML

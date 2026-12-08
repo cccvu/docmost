@@ -539,3 +539,81 @@ describe('wiki-v2 issue 1032 small writes interleaved with repeated import exits
     expect(spawned.length).toBe(2 + 4);
   }, 30_000);
 });
+
+describe('wiki-v2 issue 1055 child messages the engine does not expect', () => {
+  it('a message that is not an object is ignored: the conversion gets its own reply', async () => {
+    const { pool } = makePool();
+    await expect(pool.parse('primitive', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'primitive' });
+    await expect(pool.parse('after', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'after' });
+  });
+
+  it('a message that is not an object before the ready message is ignored: the child still loads', async () => {
+    const { pool } = makePool({}, 'primitive-ready');
+    await expect(pool.parse('x', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'x' });
+  });
+
+  it('a reply with a reason the engine does not know is 503 engine_busy, logged without the reason, and the child keeps serving', async () => {
+    const { pool, spawned } = makePool();
+    await expect(pool.parse('unknown-reason', 'html', iq('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    const line = logs.error.find((l) => l.startsWith('CONTENT_PARSE_WORKER_CRASHED reason=bad_reply'));
+    expect(line).toBeDefined();
+    expect(line).not.toContain('not-a-reason');
+    expect(pool.strikesOf('user:A')).toBe(0); // not attributed
+    await expect(pool.parse('after', 'html', iq('user:A'))).resolves.toEqual({ type: 'doc', label: 'after' });
+    expect(spawned).toHaveLength(1); // the same child answered
+  });
+});
+
+describe('wiki-v2 issue 1055 an imported page is import class whatever queue it is given', () => {
+  it('on Linux with a failed data-cap canary, parsePage on an edit-class queue is refused like any import', async () => {
+    const { pool } = makePool({ spareChildren: 0 }, 'canary-fail', 'linux');
+    await expect(pool.parsePage('x', 'html', q('user:A'), {})).rejects.toBeInstanceOf(ConverterImportsUnavailableException);
+    // the same queue's plain parse is an edit and goes through
+    await expect(pool.parse('x', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'x' });
+  });
+});
+
+describe('wiki-v2 issue 1055 the converter refusals say what happened, in plain words', () => {
+  const messageOf = (err: unknown) => ((err as ConversionBudgetExhaustedException).getResponse() as { message: string }).message;
+
+  it('an attributed exit: 503 engine_busy that says the converter stopped and suggests splitting the content', async () => {
+    const { pool } = makePool({ exitCooldownMs: 0 });
+    const err = await pool.parse('exit', 'html', q('user:E')).catch((e) => e);
+    expect(err).toBeInstanceOf(ContentParseBusyException);
+    expect(err.getResponse()).toEqual({
+      message:
+        'the content converter stopped while converting this content, so it was not applied; if it happens again, split it into smaller pages',
+      code: 'engine_busy',
+    });
+  });
+
+  it("the person's exit cooldown: 429 conversion_budget_exhausted naming an earlier conversion from this account", async () => {
+    const { pool } = makePool({ exitCooldownMs: 60_000, exitStrikes: 1 });
+    await expect(pool.parse('exit', 'html', iq('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    const err = await pool.parse('again', 'html', iq('user:A')).catch((e) => e);
+    expect(err).toBeInstanceOf(ConversionBudgetExhaustedException);
+    expect(err.getResponse()).toMatchObject({ code: 'conversion_budget_exhausted' });
+    expect(messageOf(err)).toMatch(/^an earlier conversion from this account stopped the content converter; retry in \d+ s$/);
+    expect(messageOf(err)).toContain(`retry in ${err.retryAfterSeconds} s`);
+  });
+
+  it('a batch stopped by its own exit: 429 conversion_budget_exhausted naming an earlier page of this import', async () => {
+    const { pool } = makePool({ exitCooldownMs: 0 });
+    const zip = batchConversion('file-task:1', null);
+    await expect(pool.toHtml('exit', zip)).rejects.toBeInstanceOf(ContentParseBusyException);
+    const err = await pool.toHtml('next', zip).catch((e) => e);
+    expect(err).toBeInstanceOf(ConversionBudgetExhaustedException);
+    expect(err.getResponse()).toMatchObject({ code: 'conversion_budget_exhausted' });
+    expect(messageOf(err)).toMatch(/^an earlier page of this import stopped the content converter, so the import was stopped; retry in \d+ s$/);
+  });
+
+  it('the budget refusal keeps its text', () => {
+    expect(messageOf(new ConversionBudgetExhaustedException(40))).toBe('this account is using the content converter heavily; retry in 40 s');
+  });
+
+  it('imports refused for a missing data cap say only that imports are unavailable for now', () => {
+    expect((new ConverterImportsUnavailableException(60, 'rlimit').getResponse() as { message: string }).message).toBe(
+      'imports are temporarily unavailable on this server; nothing was imported — retry later',
+    );
+  });
+});

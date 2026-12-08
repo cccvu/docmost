@@ -1,5 +1,17 @@
-import { load } from 'cheerio';
+// The import formatter's slug helper is ESM-only; jest does not transform it (as bounded-html.spec.ts does).
+jest.mock('@sindresorhus/slugify', () => ({
+  __esModule: true,
+  default: (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, ''),
+}));
+
+import { load, type CheerioAPI } from 'cheerio';
 import { deriveColumnWidths, normalizeTableColumnWidths } from '../../integrations/import/utils/table-utils';
+import { loadImportHtml, importHtmlBudget } from './bounded-html';
+import { runImportFormat } from './import-prepass';
 import { COLLAB_LIMITS } from '../../authz/collab-ingress/content-rules';
 import { CELL_SPAN_LIMITS, parseCellSpan } from '../../../../../packages/editor-ext/src/lib/ccc/table/safe-spans';
 
@@ -150,5 +162,91 @@ describe('#1024 import table column widths', () => {
     const colgroup = (n: number) => `<table><colgroup>${'<col width="40">'.repeat(n)}</colgroup><tr><td>a</td></tr></table>`;
     expect(derive(colgroup(COLUMN_LIMIT + 1))).toBeNull();
     expect(derive(colgroup(COLUMN_LIMIT))).toHaveLength(COLUMN_LIMIT);
+  });
+});
+
+describe('wiki-v2 issue 1055: table widths through the import entry point, and the first-row lookup', () => {
+  /** Every colwidth entry in the output HTML. */
+  const allEntries = (html: string): number => {
+    const $ = load(html);
+    let n = 0;
+    $('[colwidth]').each((_, el) => {
+      n += entries($(el).attr('colwidth'));
+    });
+    return n;
+  };
+  const zip = { currentFilePath: 'a.html', links: [], creatorId: 'u1', sourcePageId: 'p1', workspaceId: 'w1' };
+  const wideTables = row('<td colspan="1000">a</td>').repeat(DOCUMENT_BUDGET / COLUMN_LIMIT + 1);
+
+  it('T11: the import-format op (the formatter on the bounded loader) keeps the column and document bounds', async () => {
+    const single = await runImportFormat({ html: row('<td colspan="1000000">a</td>'), maxChars: 16 << 20 });
+    expect(allEntries(single.html)).toBe(COLUMN_LIMIT);
+    const many = await runImportFormat({ html: wideTables, maxChars: 16 << 20 });
+    expect(allEntries(many.html)).toBe(DOCUMENT_BUDGET);
+    // A zip page runs the formatter and then the single-file stage: the second pass writes nothing new.
+    const zipped = await runImportFormat({ html: wideTables, maxChars: 16 << 20, zip });
+    expect(allEntries(zipped.html)).toBe(DOCUMENT_BUDGET);
+  });
+
+  /** The first row the selector `> tbody > tr, > thead > tr, > tr` matches first, per table (document order). */
+  const selectorFirstRow = ($: CheerioAPI, table: any) => table.find('> tbody > tr, > thead > tr, > tr').first();
+
+  /** For each table: the one row whose own cells got a colwidth is the row the selector picks (or none, with none). */
+  const expectSelectorRow = ($: CheerioAPI) => {
+    $('table').each((_, el) => {
+      const table = $(el);
+      const expected = selectorFirstRow($, table).get(0);
+      const written = table
+        .children('tbody, thead, tfoot')
+        .children('tr')
+        .add(table.children('tr'))
+        .filter((_, tr) => $(tr).children('[colwidth]').length > 0)
+        .toArray();
+      expect(written).toEqual(expected ? [expected] : []);
+    });
+  };
+
+  it.each([
+    ['tfoot first', '<table><tfoot><tr><td>f</td></tr></tfoot><tbody><tr><td>b</td></tr></tbody></table>'],
+    ['empty thead, then tbody', '<table><thead></thead><tbody><tr><td>b</td></tr></tbody></table>'],
+    ['empty tbody, then thead', '<table><tbody></tbody><thead><tr><th>h</th></tr></thead></table>'],
+    ['tbody, then thead', '<table><tbody><tr><td>b</td></tr></tbody><thead><tr><th>h</th></tr></thead></table>'],
+    ['caption and colgroup first', '<table><caption>c</caption><colgroup><col width="50"></colgroup><tr><td>a</td></tr></table>'],
+    ['a comment before the row', '<table><!-- c --><tr><td>a</td></tr></table>'],
+    ['a nested table in the first cell', '<table><tr><td><table><tr><td>in</td><td>2</td></tr></table></td></tr><tr><td>x</td></tr></table>'],
+    ['no rows', '<table><caption>x</caption></table>'],
+  ])('T12: the first-row lookup matches the selector: %s', (_name, html) => {
+    const $ = load(html);
+    normalizeTableColumnWidths($, $.root());
+    expectSelectorRow($);
+  });
+
+  it('T12: a row that is the table’s own child, before its tbody, is the first row (as the selector reads it)', () => {
+    for (const [html, mode] of [
+      ['<table><tbody><tr><td>b</td></tr></tbody></table>', 'dom'],
+      ['<table><thead/><tr><td>a</td></tr><tbody><tr><td>b</td></tr></tbody></table>', 'xml'],
+    ] as const) {
+      const $ = mode === 'xml' ? load(html, { xml: true }) : load(html);
+      if (mode === 'dom') $('table').prepend('<tr><td>d</td></tr>');
+      normalizeTableColumnWidths($, $.root());
+      expectSelectorRow($);
+    }
+  });
+
+  it('T12: 127 nested tables (the deepest the bounded loader admits) over 199,000 leaves are normalized quickly', () => {
+    const LEVELS = 127; // html + body + 4 open elements per level, 510 of 512
+    const html = '<table><tbody><tr><td>'.repeat(LEVELS) + '<b></b>'.repeat(199_000) + '</td></tr></tbody></table>'.repeat(LEVELS);
+    const $ = loadImportHtml(html); // reachable: within the element and depth caps
+    expect(importHtmlBudget($)!.elements).toBeLessThanOrEqual(200_000);
+    const started = performance.now();
+    normalizeTableColumnWidths($, $.root());
+    const ms = performance.now() - started;
+    expect(ms).toBeLessThan(500);
+    let cell = $('body').children('table');
+    const firstCell = (table: typeof cell) => table.children('tbody').children('tr').first().children('td').first();
+    expect(firstCell(cell).attr('colwidth')).toBe('150');
+    for (let i = 1; i < LEVELS; i++) cell = firstCell(cell).children('table');
+    expect(cell.length).toBe(1);
+    expect(firstCell(cell).attr('colwidth')).toBe('150');
   });
 });

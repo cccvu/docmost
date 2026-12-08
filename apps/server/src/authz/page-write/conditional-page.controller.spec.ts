@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   InternalServerErrorException,
@@ -20,6 +21,11 @@ import {
   ConditionalPageController,
   ConditionalUpdatePageDto,
 } from './conditional-page.controller';
+import { PageCompactingException } from './compaction';
+import {
+  ContentParseBusyException,
+  ContentTooComplexException,
+} from '../../editor-compat/content-parse/content-parse.service';
 
 /**
  * Compare-and-swap page write (#282, ADR 0019) — the request-level contract.
@@ -169,6 +175,7 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       'validateCanEdit',
       'parse',
       'conditionalApply',
+      'findById', // wiki-v2 #645: the row as the content store left it
       'update',
     ]);
     expect(gateway.conditionalUpdatePageContent).toHaveBeenCalledWith(
@@ -246,6 +253,18 @@ describe('ConditionalPageController.conditionalUpdate', () => {
     gateway.isQuiesced.mockReturnValue(true);
     const err = await controller.conditionalUpdate(dto({ title: 'New title' }), USER).catch((e) => e);
     expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect((err as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
+    expect(pageService.update).not.toHaveBeenCalled();
+  });
+
+  // wiki-v2 #645: a page that compacts, drains, is wedged or was superseded refuses the write before any Yjs transaction
+  // (`reason: 'busy'`). That is the engine's retryable `503 engine_busy` (nothing changed), as on the native route —
+  // never a bare 503, and never the 500 an unknown reason gets.
+  it('503 engine_busy when the page refused the write as busy (compacting, draining, wedged); nothing written', async () => {
+    const { controller, pageService } = build({ apply: { applied: false, reason: 'busy' } });
+    const err = await controller.conditionalUpdate(dto({ title: 'New title' }), USER).catch((e) => e);
+    expect(err).toBeInstanceOf(PageCompactingException);
+    expect((err as HttpException).getStatus()).toBe(503);
     expect((err as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
     expect(pageService.update).not.toHaveBeenCalled();
   });
@@ -348,6 +367,7 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       'validateCanEdit',
       'parse',
       'conditionalApply',
+      'findById', // wiki-v2 #645: the row as the content store left it
       'update',
     ]);
   });
@@ -381,6 +401,36 @@ describe('ConditionalPageController.conditionalUpdate', () => {
   );
 
   // A metadata-only conditional write skips the collab round-trip entirely — there is no content to guard.
+  // wiki-v2 #645: the content store merges the page's contributors (creator, the users whose edits it persisted) into
+  // the row. The metadata write runs AFTER it, so it must start from the row as the store left it, or it writes back
+  // the list read before the apply and drops those names (the native route writes the row first, so it keeps them).
+  it('after a content apply, the metadata write starts from the re-read row (the store’s contributor merge is kept)', async () => {
+    const t = build({});
+    let row = { ...PAGE, contributorIds: ['user-1'] };
+    t.pageRepo.findById.mockImplementation(async () => {
+      t.calls.push('findById');
+      return { ...row };
+    });
+    t.gateway.conditionalUpdatePageContent.mockImplementation(async () => {
+      t.calls.push('conditionalApply');
+      row = { ...row, contributorIds: ['user-1', 'creator-1', 'editor-2'] }; // what the store wrote
+      return { applied: true };
+    });
+    await t.controller.conditionalUpdate(dto({ title: 'New title' }), USER);
+    expect(t.calls).toEqual(['findById', 'validateCanEdit', 'parse', 'conditionalApply', 'findById', 'update']);
+    const base = t.pageService.update.mock.calls[0][0] as { id: string; contributorIds: string[] };
+    expect(base.id).toBe('page-uuid-1');
+    expect(base.contributorIds).toEqual(['user-1', 'creator-1', 'editor-2']);
+  });
+
+  it('a page that vanished after the apply falls back to the page read before it (never an undefined row)', async () => {
+    const t = build({});
+    let reads = 0;
+    t.pageRepo.findById.mockImplementation(async () => (++reads === 1 ? { ...PAGE } : undefined));
+    await t.controller.conditionalUpdate(dto(), USER);
+    expect(t.pageService.update.mock.calls[0][0]).toMatchObject({ id: 'page-uuid-1' });
+  });
+
   it('skips the conditional apply when the request carries no content', async () => {
     const { controller, calls, gateway } = build({});
     await controller.conditionalUpdate(
@@ -641,7 +691,7 @@ describe('ConditionalPageController.conditionalUpdate', () => {
         USER,
       );
       // #716: the entry size check, the parse, then the re-check under the page's growth lock, then the apply.
-      expect(t.calls).toEqual(['findById', 'validateCanEdit', 'size', 'parse', 'size', 'conditionalApply', 'update']);
+      expect(t.calls).toEqual(['findById', 'validateCanEdit', 'size', 'parse', 'size', 'conditionalApply', 'findById', 'update']);
       expect(t.pageService.parseProsemirrorContent).toHaveBeenCalledWith(content, format);
       expect(t.gateway.conditionalUpdatePageContent).toHaveBeenCalledWith('page-uuid-1', {
         prosemirrorJson: content,
@@ -784,6 +834,80 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       const msg = (new PageTooLargeException(5 * 1024 * 1024).getResponse() as { message: string }).message;
       expect(msg).toContain('5 MiB');
       expect(msg).toMatch(/new page and link to it|replace this page/);
+    });
+  });
+
+  // wiki-v2 #649: a conversion that ran out of bounds can depend on load (its deadline), so the retry of a keyed
+  // append/prepend that already applied (its response was lost) can be refused 422 content_too_complex, which tells
+  // the caller to split the content and add it again: applied twice. Before that answer, the ledger is checked once.
+  describe('a keyed append/prepend refused 422 by its conversion checks the idempotency ledger first', () => {
+    const refuse = (t: ReturnType<typeof build>, err: Error = new ContentTooComplexException()) =>
+      t.pageService.parseProsemirrorContent.mockImplementationOnce(async () => {
+        t.calls.push('parse');
+        throw err;
+      });
+
+    it.each(['append', 'prepend'])('a duplicate %s replays as the duplicate 200', async (operation) => {
+      const t = build({ apply: { applied: false, reason: 'duplicate' } });
+      refuse(t);
+      const res = await t.controller.conditionalUpdate(
+        dto({ operation: operation as 'append', idempotencyKey: 'K', expectedContentHash: undefined }),
+        USER,
+      );
+      expect(res).toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: false } });
+      expect(t.gateway.conditionalUpdatePageContent).toHaveBeenCalledWith(
+        'page-uuid-1',
+        expect.objectContaining({ prosemirrorJson: undefined, refuseOverCap: true, idempotencyKey: 'K', operation }),
+      );
+      // no second size query (the probe never applies), no metadata write
+      expect(t.calls).toEqual(['findById', 'validateCanEdit', 'size', 'parse', 'conditionalApply', 'findById']);
+      expect(t.pageService.update).not.toHaveBeenCalled();
+    });
+
+    it('a duplicate that carried metadata still re-applies it (F1)', async () => {
+      const t = build({ apply: { applied: false, reason: 'duplicate' } });
+      refuse(t);
+      await t.controller.conditionalUpdate(dto({ operation: 'append', idempotencyKey: 'K', title: 'T2' }), USER);
+      expect(t.pageService.update).toHaveBeenCalledTimes(1);
+      expect((t.pageService.update.mock.calls[0][1] as { title: string }).title).toBe('T2');
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['too_large', async () => ({ applied: false, reason: 'too_large' })],
+      ['precondition', async () => ({ applied: false, reason: 'precondition' })],
+      ['error', async () => ({ applied: false, reason: 'error' })],
+      ['busy', async () => ({ applied: false, reason: 'busy' })],
+      ['undefined (RedisSync off)', async () => undefined],
+      ['a rejected gateway call', async () => Promise.reject(new Error('relay'))],
+    ])('anything but a duplicate (%s) answers the original 422 content_too_complex', async (_name, answer) => {
+      const t = build({});
+      refuse(t);
+      t.gateway.conditionalUpdatePageContent.mockImplementationOnce(answer as never);
+      const err = await t.controller
+        .conditionalUpdate(dto({ operation: 'append', idempotencyKey: 'K', title: 'T2' }), USER)
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(UnprocessableEntityException);
+      expect((err as HttpException).getResponse()).toMatchObject({ code: 'content_too_complex' });
+      expect(t.pageService.update).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, Partial<ConditionalUpdatePageDto>, () => Error]>([
+      ['an unkeyed append', { operation: 'append' }, () => new ContentTooComplexException()],
+      ['a keyed replace', { operation: 'replace', idempotencyKey: 'K' }, () => new ContentTooComplexException()],
+      [
+        'a keyed replace with snapshotBefore',
+        { operation: 'replace', idempotencyKey: 'K', snapshotBefore: true },
+        () => new ContentTooComplexException(),
+      ],
+      ['a keyed append refused 503 busy', { operation: 'append', idempotencyKey: 'K' }, () => new ContentParseBusyException()],
+      ['a keyed append refused 400', { operation: 'append', idempotencyKey: 'K' }, () => new BadRequestException('Invalid content format')],
+    ])('no ledger check for %s: the original refusal, unchanged', async (_name, over, makeErr) => {
+      const t = build({ apply: { applied: false, reason: 'duplicate' } });
+      const original = makeErr();
+      refuse(t, original);
+      const err = await t.controller.conditionalUpdate(dto(over), USER).catch((e) => e);
+      expect(err).toBe(original);
+      expect(t.gateway.conditionalUpdatePageContent).not.toHaveBeenCalled();
     });
   });
 

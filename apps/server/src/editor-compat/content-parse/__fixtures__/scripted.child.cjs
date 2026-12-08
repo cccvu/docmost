@@ -3,8 +3,9 @@
 // without loading the real parsers. Started through the real launcher (bash + ulimit + exec, an IPC channel), with
 // `FIXTURE_MODE` in its env:
 //   'never-ready' never posts ready; 'throw-on-load' throws while loading; 'slow-ready:<ms>' posts ready after <ms>
-//   (a replacement that takes a while to load); 'canary-fail' posts ready with a failed data-cap canary; anything
-//   else posts ready at once with a passing canary.
+//   (a replacement that takes a while to load); 'canary-fail' posts ready with a failed data-cap canary;
+//   'primitive-ready' posts two messages that are not objects before its ready (wiki-v2 issue 1055); anything else
+//   posts ready at once with a passing canary.
 'use strict';
 const mode = process.env.FIXTURE_MODE || 'normal';
 
@@ -55,6 +56,14 @@ process.on('message', (req) => {
   // wiki-v2 issue 1032: the op's module could not be loaded in the child
   if (content === 'unavailable') return reply({ ok: false, reason: 'unavailable' });
   if (content === 'too-complex') return reply({ ok: false, reason: 'too_complex', detail: 'nodes' });
+  // wiki-v2 issue 1055: messages that are not objects, then the normal reply; and a reply with a reason the engine
+  // does not know.
+  if (content === 'primitive') {
+    process.send(42);
+    process.send(null);
+    return reply({ ok: true, result: { type: 'doc', label: content }, nodes: 1 });
+  }
+  if (content === 'unknown-reason') return reply({ ok: false, reason: 'not-a-reason' });
   const sleep = /^sleep:(\d+)(?::(.*))?$/.exec(content);
   if (sleep) {
     const label = sleep[2] ?? '';
@@ -73,5 +82,9 @@ process.on('message', (req) => {
 
 const canary = mode === 'canary-fail' ? { checked: true, ok: false, reason: 'fixture' } : { checked: true, ok: true };
 const slow = /^slow-ready:(\d+)$/.exec(mode);
+if (mode === 'primitive-ready') {
+  process.send(7);
+  process.send(null);
+}
 if (slow) setTimeout(() => process.send({ ready: true, canary }), Number(slow[1]));
 else if (mode !== 'never-ready') process.send({ ready: true, canary });

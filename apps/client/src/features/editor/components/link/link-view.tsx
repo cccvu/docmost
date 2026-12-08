@@ -28,6 +28,7 @@ import { usePageQuery } from "@/features/page/queries/page-query.ts";
 import { useSharePageQuery } from "@/features/share/queries/share-query.ts";
 import { buildSharedPageUrl } from "@/features/page/page.utils.ts";
 import { extractPageSlugId } from "@/lib";
+import { copyLinkUrl } from "@/features/editor-ux/copy-link-url"; // CCC #1080
 import { sanitizeUrl, copyToClipboard, isEditorReady } from "@docmost/editor-ext";
 import { normalizeUrl } from "@/lib/utils";
 
@@ -300,8 +301,9 @@ export default function LinkView(props: MarkViewProps) {
       e.preventDefault();
       e.stopPropagation();
 
+      // CCC #1080: a same-page #anchor copies this page's URL, not the site root's.
       const fullUrl = sanitizeUrl(
-        isInternal ? `${window.location.origin}${href}` : href,
+        copyLinkUrl(href, isInternal, window.location),
       );
       copyToClipboard(fullUrl);
       notifications.show({

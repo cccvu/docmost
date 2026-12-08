@@ -65,6 +65,7 @@ const SYNTHETIC: Array<[string, string]> = [
   ['plaintext', '<p>before</p><plaintext><b>not a tag</b>'],
   ['frameset-ish', '<frameset><frame src="x"></frameset>'],
   ['links and embeds', '<p><a href="https://www.youtube.com/watch?v=abc">yt</a> <a href="docs/A%20B.md">doc</a></p><iframe src="https://example.com/x?a=1&amp;b=2"></iframe>'],
+  ['literal documentmock', '<documentmock a="1">x<p>y</p></documentmock><template><documentmock>t</documentmock></template><table><documentmock>f</documentmock><tr><td>c</td></tr></table><svg><documentmock/></svg>'],
   ['notion-like', '<header><div class="page-header-icon"><span class="icon">🚀</span></div></header><div class="column-list"><div class="column"><p>a</p></div><div class="column"><p>b</p></div></div><ul class="to-do-list"><li><div class="checkbox checkbox-on"></div><span class="to-do-children-checked">done</span></li></ul><figure class="equation"><annotation encoding="application/x-tex">x^2</annotation></figure>'],
 ];
 
@@ -243,5 +244,48 @@ describe('loadImportHtml: fragment parses share the budget (wiki-v2 issue 1032)'
     const b = loadImportHtml('<p>x</p>');
     expect(importHtmlBudget(b)!.elements).toBe(4);
     expect(importHtmlBudget(load('<p>x</p>'))).toBeUndefined();
+  });
+});
+
+describe('loadImportHtml: a literal <documentmock> is an element like any other (wiki-v2 issue 1055)', () => {
+  // parse5 names its fragment parse's root `documentmock` and never attaches it; one from the input is attached
+  // right after it is created, so it is charged, and the depth carries on.
+  it('depth carries on through it', () => {
+    const html = '<div>'.repeat(400) + '<documentmock>' + '<div>'.repeat(400);
+    expect(importHtmlBoundDetail(catchErr(() => loadImportHtml(html)))).toBe('depth');
+  });
+
+  it('it is charged as an element, with its attributes', () => {
+    expect(importHtmlBoundDetail(catchErr(() => loadImportHtml('<documentmock></documentmock>'.repeat(50), { maxElements: 10 })))).toBe(
+      'nodes',
+    );
+    const $ = loadImportHtml('<documentmock a="12345"></documentmock>');
+    expect(importHtmlBudget($)!.elements).toBe(3 + 1);
+    expect(importHtmlBudget($)!.chars).toBe(1 + 5);
+    expect(importHtmlBudget($)!.fragmentParses).toBe(0);
+  });
+
+  it('a foster-parented one is charged too (inserted before the table)', () => {
+    const $ = loadImportHtml('<table><documentmock></documentmock></table>');
+    expect(importHtmlBudget($)!.elements).toBe(3 + 2);
+    expect(importHtmlBoundDetail(catchErr(() => loadImportHtml('<table><documentmock></documentmock></table>', { maxElements: 4 })))).toBe(
+      'nodes',
+    );
+  });
+
+  it('a bare <template> before one is charged as well', () => {
+    const $ = loadImportHtml('<template><documentmock></documentmock></template>');
+    expect(importHtmlBudget($)!.elements).toBe(3 + 2);
+  });
+
+  it('inside a fragment parse: charged, depth carries on, and it is one fragment parse', () => {
+    const $ = loadImportHtml('<p id="a">x</p>', { maxDepth: 20 });
+    const before = importHtmlBudget($)!;
+    const [elements, parses] = [before.elements, before.fragmentParses];
+    $('#a').append('<documentmock></documentmock><i>1</i>');
+    expect(importHtmlBudget($)!.elements - elements).toBe(2);
+    expect(importHtmlBudget($)!.fragmentParses - parses).toBe(1);
+    expect(importHtmlBoundDetail(catchErr(() => $('#a').append('<documentmock>' + '<div>'.repeat(30))))).toBe('depth');
+    expect(importHtmlBudget($)!.fragmentParses - parses).toBe(2);
   });
 });
