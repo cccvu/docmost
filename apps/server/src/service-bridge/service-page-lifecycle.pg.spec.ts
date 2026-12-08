@@ -130,6 +130,14 @@ d('ServicePageLifecycleService + PageCycleGuardInstaller on real Postgres', () =
       expect(leaf.descendants).toEqual({ restricted: false, trashed: false, crossSpace: false, complete: true });
     });
 
+    // #1072 (#1074): a trashed child left alone in another space by an older move still reads as cross-space.
+    it('reports a TRASHED descendant alone in another space as cross-space (a legacy strand)', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1), { space: SPACE_B, deleted: '2026-01-01T00:00:00Z' });
+      const s = await svc.lifecycleState({ pageId: uuid(1) });
+      expect(s.descendants).toEqual({ restricted: false, trashed: true, crossSpace: true, complete: true });
+    });
+
     it('target: lineage includes the target itself; a descendant target is flagged as a cycle', async () => {
       await page(uuid(1), null);
       await page(uuid(2), uuid(1));

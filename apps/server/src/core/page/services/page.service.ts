@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException, // CCC seam #121 (wiki-v2 #1072)
   Injectable,
   Logger,
   NotFoundException,
@@ -422,6 +423,10 @@ export class PageService {
 
   // CCC seam #121 (#616): optional caller transaction (`callerTrx`, so the callback's own `trx` keeps its name). The
   // walk, the position reads and the writes join it; omitted = unchanged (positions are still read outside the tx).
+  // CCC seam #121 (wiki-v2 #1072, upstream 60047d64d): the root's same-space TRASHED descendants move too, keeping
+  // their parent and trash stamp, through the SAME access filter and orphan pass as the live pages; a trashed root, or
+  // one the mover cannot see, is a 404. The transaction first locks the planned rows and walks again under the locks:
+  // a tree that changed since the plan is a 409 with nothing written, and every write goes by the locked ids.
   async movePageToSpace(
     rootPage: Page,
     spaceId: string,
@@ -430,10 +435,8 @@ export class PageService {
   ) {
     let childPageIds: string[] = [];
 
-    const allPages = await this.pageRepo.getPageAndDescendants(rootPage.id, {
-      includeContent: false,
-      trx: callerTrx,
-    });
+    // CCC seam #121 (#1072): the live walk and the trashed walk below it, as one plan.
+    const allPages = await this.moveToSpaceTree(rootPage, callerTrx);
 
     // Filter to only accessible pages while maintaining tree integrity
     const accessiblePages = await this.filterAccessibleTreePages(
@@ -443,6 +446,10 @@ export class PageService {
       rootPage.spaceId,
     );
     const accessibleIds = new Set(accessiblePages.map((p) => p.id));
+    // CCC seam #121 (#1072): a trashed root has no live walk; never move it alone, away from its trash.
+    if (!accessibleIds.has(rootPage.id)) {
+      throw new NotFoundException('Page to move not found');
+    }
 
     // Find inaccessible pages whose parent is being moved - these need to be orphaned
     const pagesToOrphan = allPages.filter(
@@ -453,6 +460,9 @@ export class PageService {
     );
 
     await executeTx(this.db, async (trx) => {
+      // CCC seam #121 (#1072): before any write (and so before the g1 guard's workspace lock).
+      await this.lockMoveToSpaceTree(rootPage, allPages, trx);
+
       // Orphan inaccessible child pages (make them root pages in original space)
       for (const page of pagesToOrphan) {
         const orphanPosition = await this.nextPagePosition(
@@ -467,6 +477,11 @@ export class PageService {
         );
       }
 
+      // trashed pages below the moved ones go along, keeping their parents (CCC #1072: in the plan, filtered above)
+      const trashedPageIds = accessiblePages
+        .filter((p) => p.deletedAt)
+        .map((p) => p.id);
+
       // Update root page
       const nextPosition = await this.nextPagePosition(spaceId, undefined, callerTrx);
       await this.pageRepo.updatePage(
@@ -475,7 +490,10 @@ export class PageService {
         trx,
       );
 
-      const pageIdsToMove = accessiblePages.map((p) => p.id);
+      const pageIdsToMove = accessiblePages
+        .filter((p) => !p.deletedAt)
+        .map((p) => p.id);
+      const allPageIdsToMove = [...pageIdsToMove, ...trashedPageIds];
 
       childPageIds = pageIdsToMove.filter((id) => id !== rootPage.id);
 
@@ -484,58 +502,74 @@ export class PageService {
         await this.pageRepo.updatePages({ spaceId }, childPageIds, trx);
       }
 
+      if (trashedPageIds.length > 0) {
+        await trx
+          .updateTable('pages')
+          .set({ spaceId })
+          .where('id', 'in', trashedPageIds)
+          .execute();
+      }
+
       if (pageIdsToMove.length > 0) {
         // Clear page-level permissions - moved pages inherit destination space permissions
         // (page_permissions cascade deletes via foreign key)
         await trx
           .deleteFrom('pageAccess')
-          .where('pageId', 'in', pageIdsToMove)
+          .where('pageId', 'in', allPageIdsToMove)
           .execute();
 
         // update spaceId in shares
         await trx
           .updateTable('shares')
           .set({ spaceId: spaceId })
-          .where('pageId', 'in', pageIdsToMove)
+          .where('pageId', 'in', allPageIdsToMove)
           .execute();
 
         // Update comments
         await trx
           .updateTable('comments')
           .set({ spaceId: spaceId })
-          .where('pageId', 'in', pageIdsToMove)
+          .where('pageId', 'in', allPageIdsToMove)
           .execute();
 
         // Update page verifications
         await trx
           .updateTable('pageVerifications')
           .set({ spaceId: spaceId })
-          .where('pageId', 'in', pageIdsToMove)
+          .where('pageId', 'in', allPageIdsToMove)
+          .execute();
+
+        // Update page history
+        await trx
+          .updateTable('pageHistory')
+          .set({ spaceId: spaceId })
+          .where('pageId', 'in', allPageIdsToMove)
           .execute();
 
         // Update notifications — access follows the page after a move
         await trx
           .updateTable('notifications')
           .set({ spaceId: spaceId })
-          .where('pageId', 'in', pageIdsToMove)
+          .where('pageId', 'in', allPageIdsToMove)
           .execute();
 
         // Update attachments
         await this.attachmentRepo.updateAttachmentsByPageId(
           { spaceId },
-          pageIdsToMove,
+          allPageIdsToMove,
           trx,
         );
 
         // Update watchers and remove those without access to new space
         await this.watcherService.movePageWatchersToSpace(
-          pageIdsToMove,
+          allPageIdsToMove,
           spaceId,
           {
             trx,
           },
         );
 
+        // trashed pages are embedded again when restored
         await this.aiQueue.add(QueueJob.PAGE_MOVED_TO_SPACE, {
           pageIds: pageIdsToMove,
           workspaceId: rootPage.workspaceId,
@@ -544,6 +578,74 @@ export class PageService {
     }, callerTrx);
 
     return { childPageIds };
+  }
+
+  // CCC seam #121 (wiki-v2 #1072): what a move-to-space plans on — the live walk (`getPageAndDescendants`) and,
+  // below it, upstream 60047d64d's trashed walk (same source space, reached through trashed pages only). Trashed rows
+  // carry `deletedAt`; live rows have none.
+  private async moveToSpaceTree(rootPage: Page, trx?: KyselyTransaction) {
+    const livePages = await this.pageRepo.getPageAndDescendants(rootPage.id, {
+      includeContent: false,
+      trx,
+    });
+    const liveIds = livePages.map((p) => p.id);
+    const trashedPages =
+      liveIds.length > 0
+        ? await dbOrTx(this.db, trx)
+            .withRecursive('trashed_pages', (db) =>
+              db
+                .selectFrom('pages')
+                .select(['id', 'parentPageId', 'spaceId', 'deletedAt'])
+                .where('spaceId', '=', rootPage.spaceId)
+                .where('deletedAt', 'is not', null)
+                .where('parentPageId', 'in', liveIds)
+                .unionAll((exp) =>
+                  exp
+                    .selectFrom('pages as p')
+                    .select(['p.id', 'p.parentPageId', 'p.spaceId', 'p.deletedAt'])
+                    .innerJoin('trashed_pages as tp', 'tp.id', 'p.parentPageId')
+                    .where('p.spaceId', '=', rootPage.spaceId)
+                    .where('p.deletedAt', 'is not', null),
+                ),
+            )
+            .selectFrom('trashed_pages')
+            .selectAll()
+            .execute()
+        : [];
+    return [
+      ...livePages.map((p) => ({ ...p, deletedAt: null as Date | null })),
+      ...trashedPages,
+    ];
+  }
+
+  // CCC seam #121 (wiki-v2 #1072): lock every planned row FOR NO KEY UPDATE, in id order (the lock the trash, restore,
+  // purge and conditional writes take, so they wait for the move or it for them), then walk again under the locks.
+  // Any page added, removed, trashed, restored or re-parented since the plan → 409, nothing written (retry).
+  private async lockMoveToSpaceTree(
+    rootPage: Page,
+    planned: Array<{ id: string; parentPageId: string | null; spaceId: string; deletedAt: Date | null }>,
+    trx: KyselyTransaction,
+  ) {
+    const shape = (rows: typeof planned) =>
+      rows
+        .map((p) => `${p.id}|${p.parentPageId}|${p.spaceId}|${p.deletedAt ? 'trashed' : 'live'}`)
+        .sort()
+        .join(',');
+    await trx
+      .selectFrom('pages')
+      .select('id')
+      .where('id', 'in', [...new Set(planned.map((p) => p.id))])
+      .where('workspaceId', '=', rootPage.workspaceId)
+      .orderBy('id')
+      .forNoKeyUpdate()
+      .execute();
+    if (shape(await this.moveToSpaceTree(rootPage, trx)) !== shape(planned)) {
+      throw new ConflictException({
+        message:
+          'The page tree changed during the move, so nothing was moved. Try again.',
+        code: 'move_subtree_changed',
+      });
+    }
   }
 
   async duplicatePage(
