@@ -406,13 +406,16 @@ describe('the acting-service header only narrows, and never reaches a log or an 
     .flatMap((f) => scanActingService(f.file, f.src).map((s) => `${f.file}:${s}`))
     .sort();
 
-  it('is read only by the two entry points, parsed only there, and handed only to decideAll as a service subject (#556: the restore too)', () => {
+  it('is read only by the two removal entry points and the export mention filter, parsed only there, and handed only to decideAll as a service subject (#556: the restore too)', () => {
     expect(sites).toEqual([
       'authz/page-delete/remote-purge.interceptor.ts:header@RemotePurgeInterceptor.intercept',
       'authz/page-delete/remote-purge.interceptor.ts:parse@RemotePurgeInterceptor.intercept',
       'authz/page-delete/remote-purge.service.ts:serviceSubject->requirePurgeRights@RemotePurgeService.purge',
       'authz/page-delete/remote-restore.service.ts:serviceSubject->decideAll@RemoteRestoreService.decideAndRestore',
       'authz/page-delete/remote-trash.service.ts:serviceSubject->decideAll@RemoteTrashService.decideAndTrash',
+      // Export page mentions: the header narrows the mention targets to the service account's view as well.
+      'authz/page-export/mention-targets.ts:header@filterMentionTargets',
+      'authz/page-export/mention-targets.ts:parse@filterMentionTargets',
       'authz/page-write/conditional-page-ops.controller.ts:header@ConditionalPageOpsController.conditionalDelete',
       'authz/page-write/conditional-page-ops.controller.ts:parse@ConditionalPageOpsController.conditionalDelete',
     ]);

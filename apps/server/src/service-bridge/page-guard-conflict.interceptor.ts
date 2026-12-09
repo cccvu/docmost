@@ -10,7 +10,8 @@ export const PAGE_GUARD_CONFLICTS: Readonly<Record<string, string>> = {
     'A restricted page, a page in a restricted section, or a page with a restricted sub-page (including one in the trash) cannot be moved to another space. Remove the restriction first.',
   [RESTRICTION_STRIP]:
     'This move would take the page out of its restricted section. Restrict the page itself first, or move it within the section.',
-  [ARCHIVED_SPACE_MOVE]: 'A page in an archived space cannot be moved to another space. Restore the space first.',
+  [ARCHIVED_SPACE_MOVE]:
+    'A page in an archived space cannot be moved to another space. A workspace admin must restore the space first.',
 };
 
 /**

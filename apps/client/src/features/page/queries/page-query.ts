@@ -139,7 +139,12 @@ export function useRemovePageMutation() {
       });
     },
     onError: (error) => {
-      notifications.show({ message: t("Failed to delete page"), color: "red" });
+      // CCC: a refused trash says why (the server's coded sentence: "nothing was moved to the trash"), not just that
+      // it failed. The permanent delete below keeps upstream's handling (its space-admin refusal is uncoded).
+      notifications.show({
+        message: refusalMessage(error, t, t("Failed to delete page")),
+        color: "red",
+      });
     },
   });
 }

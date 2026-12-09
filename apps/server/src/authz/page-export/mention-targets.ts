@@ -55,16 +55,16 @@ export async function filterMentionTargets(
   opts: { pageIds: string[]; userId: string },
 ): Promise<string[]> {
   const req = hasServiceLeg(repo) ? requestInScope() : undefined;
-  const serviceId = req ? parseActingService(req.headers?.[ACTING_SERVICE_HEADER]) : undefined;
+  const actingServiceId = req ? parseActingService(req.headers?.[ACTING_SERVICE_HEADER]) : undefined;
   if (opts.pageIds.length === 0) {
-    if (req && serviceId !== undefined) req[ACTING_SERVICE_APPLIED] = serviceId;
+    if (req && actingServiceId !== undefined) req[ACTING_SERVICE_APPLIED] = actingServiceId;
     return [];
   }
   const userIds = await repo.filterAccessiblePageIds(opts);
-  if (!req || serviceId === undefined) return userIds;
-  const both = await (repo as PagePermissionRepo & ServiceLeg).filterAccessiblePageIdsForService(userIds, serviceId);
+  if (!req || actingServiceId === undefined) return userIds;
+  const both = await (repo as PagePermissionRepo & ServiceLeg).filterAccessiblePageIdsForService(userIds, actingServiceId);
   if (!Array.isArray(both)) throw new ServiceUnavailableException('the service account check gave no answer');
   const allowed = new Set(both);
-  req[ACTING_SERVICE_APPLIED] = serviceId;
+  req[ACTING_SERVICE_APPLIED] = actingServiceId;
   return userIds.filter((id) => allowed.has(id));
 }

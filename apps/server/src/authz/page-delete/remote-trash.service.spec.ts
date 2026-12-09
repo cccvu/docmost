@@ -270,7 +270,8 @@ describe('RemoteTrashService — a deny is fenced once, outside the transaction'
     expect(await refusal(t.service.trash(USER, 'page-a', WS))).toEqual({
       status: 403,
       body: {
-        message: 'moving a page to the trash needs edit access to it and to every sub-page it moves',
+        message:
+          'You need edit access to this page and to every sub-page under it, so nothing was moved to the trash. Ask someone who can edit all of them to move it.',
         code: 'trash_needs_edit',
       },
     });

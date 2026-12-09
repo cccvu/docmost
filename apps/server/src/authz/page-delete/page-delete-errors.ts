@@ -43,7 +43,8 @@ export function purgeSubtreeChanged(): ConflictException {
 /** 403: a trash needs edit access to every page it trashes (the human's, and any delegated service account's). */
 export function trashNeedsEdit(): ForbiddenException {
   return new ForbiddenException({
-    message: 'moving a page to the trash needs edit access to it and to every sub-page it moves',
+    message:
+      'You need edit access to this page and to every sub-page under it, so nothing was moved to the trash. Ask someone who can edit all of them to move it.',
     code: 'trash_needs_edit',
   });
 }
@@ -59,7 +60,7 @@ export function trashUnconfirmed(): ServiceUnavailableException {
 /** 409, retryable: the subtree changed under the trash. */
 export function trashSubtreeChanged(): ConflictException {
   return new ConflictException({
-    message: 'the page tree changed while it was being moved to the trash; nothing was moved — retry',
+    message: 'The page tree changed while it was being moved to the trash, so nothing was moved. Try again.',
     code: 'trash_subtree_changed',
   });
 }
@@ -67,7 +68,8 @@ export function trashSubtreeChanged(): ConflictException {
 /** 409: an archived space is frozen against irreversible removal (#589). Trash and restore stay allowed. */
 export function spaceArchived(): ConflictException {
   return new ConflictException({
-    message: 'pages in an archived space cannot be permanently deleted; restore the space first',
+    message:
+      'Pages in an archived space cannot be permanently deleted, so nothing was deleted. A workspace admin must restore the space first.',
     code: 'space_archived',
   });
 }
