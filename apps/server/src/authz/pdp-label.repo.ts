@@ -107,9 +107,12 @@ export interface AuthorizedKeysetPageOpts<R extends { id: string }> {
  *
  * Two deliberate differences from upstream, both about denied rows:
  *  - an EMPTY page is always the canonical empty result (`hasPrevPage: false`), even when a cursor was sent.
- *    The label controller answers an unknown label name with that canonical result, so a label whose pages are
+ *    The label controller answers an unknown label NAME with that canonical result, so a label whose pages are
  *    all hidden must be byte-identical to a label that does not exist (otherwise `hasPrevPage` would tell them
- *    apart).
+ *    apart). This holds for lookup by name only: by `labelId`, upstream answers an unknown id 404 while a label
+ *    whose pages are all hidden gets the canonical empty page, so a caller who already holds a label id learns only
+ *    that the label still exists. Label ids are uuidv7 (time-ordered, with ~74 random bits, so not guessable), and
+ *    the authorized label list, where a caller learns ids, never names a label whose pages are all hidden.
  *  - when the budget is spent before `perPage + 1` rows are found, `hasNextPage` is false. The walk is not
  *    resumable past rows the caller cannot see (the cursor would have to encode one), and a "maybe more" answer
  *    would disclose that many hidden rows follow. The truncation is logged instead, as in PdpSearchService.
