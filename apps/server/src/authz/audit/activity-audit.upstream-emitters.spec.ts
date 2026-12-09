@@ -19,7 +19,7 @@ jest.mock('../../collaboration/collaboration.util', () => ({ jsonToHtml: () => '
 
 import { PageController } from '../../core/page/page.controller';
 import { CommentController } from '../../core/comment/comment.controller';
-import { AuditLogPayload } from '../../integrations/audit/audit.service';
+import { AuditLogPayload } from '../../common/events/audit-events';
 import { toActivityAuditRow } from './activity-audit.writer';
 
 /**

@@ -144,12 +144,13 @@ d('PageService.create under a parent that another transaction holds', () => {
   });
 
   it.each([
-    ['moved to another space', (tx: postgres.TransactionSql) => tx`update pages set space_id = ${S2} where id = ${PARENT}`],
-    ['moved to the trash', (tx: postgres.TransactionSql) => tx`update pages set deleted_at = now() where id = ${PARENT}`],
+    ['moved to another space', (tx: postgres.Sql) => tx`update pages set space_id = ${S2} where id = ${PARENT}`],
+    ['moved to the trash', (tx: postgres.Sql) => tx`update pages set deleted_at = now() where id = ${PARENT}`],
   ])('the parent is being %s first: the create waits, then answers 404 and inserts nothing', async (_name, write) => {
     const locked = gate();
     const commit = gate();
-    const writer = pg.begin(async (tx) => {
+    const writer = pg.begin(async (t) => {
+      const tx = t as unknown as postgres.Sql; // postgres.js types TransactionSql without its call signature
       await tx`select id from pages where id = ${PARENT} for no key update`;
       await write(tx);
       locked.open();
@@ -181,7 +182,8 @@ d('PageService.create under a parent that another transaction holds', () => {
     await inserted.wait;
 
     let seenUnderLock: string[] | null = null;
-    const writer = pg.begin(async (tx) => {
+    const writer = pg.begin(async (t) => {
+      const tx = t as unknown as postgres.Sql; // postgres.js types TransactionSql without its call signature
       await tx`select id from pages where id = ${PARENT} for no key update`;
       seenUnderLock = (await tx<{ id: string }[]>`select id from pages where parent_page_id = ${PARENT}`).map((r) => r.id);
     });
@@ -201,7 +203,8 @@ d('PageService.create under a parent that another transaction holds', () => {
   it('with a caller transaction the lock is taken inside it: the writer first means 404 for the caller', async () => {
     const locked = gate();
     const commit = gate();
-    const writer = pg.begin(async (tx) => {
+    const writer = pg.begin(async (t) => {
+      const tx = t as unknown as postgres.Sql; // postgres.js types TransactionSql without its call signature
       await tx`select id from pages where id = ${PARENT} for no key update`;
       await tx`update pages set space_id = ${S2} where id = ${PARENT}`;
       locked.open();
@@ -223,7 +226,8 @@ d('PageService.create under a parent that another transaction holds', () => {
   it('a parent held past the lock bound: 503 engine_busy, nothing inserted', async () => {
     const locked = gate();
     const commit = gate();
-    const writer = pg.begin(async (tx) => {
+    const writer = pg.begin(async (t) => {
+      const tx = t as unknown as postgres.Sql; // postgres.js types TransactionSql without its call signature
       await tx`select id from pages where id = ${PARENT} for update`;
       locked.open();
       await commit.wait;

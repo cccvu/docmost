@@ -106,8 +106,8 @@ describe('in-flight request tracking', () => {
       for (let i = 0; i < 50 && check.tracker.size === 0; i++) await new Promise((r) => setImmediate(r));
       check.run();
       expect(warn).not.toHaveBeenCalled();
-      const timer = setSpy.mock.results.at(-1)!.value as NodeJS.Timeout;
-      expect(setSpy.mock.calls.at(-1)![1]).toBe(HTTP_INFLIGHT_CHECK_MS);
+      const timer = setSpy.mock.results[setSpy.mock.results.length - 1].value as NodeJS.Timeout;
+      expect(setSpy.mock.calls[setSpy.mock.calls.length - 1][1]).toBe(HTTP_INFLIGHT_CHECK_MS);
       expect(timer.hasRef()).toBe(false);
       release();
       await hanging;
