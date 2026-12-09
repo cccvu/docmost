@@ -1068,8 +1068,10 @@ describe("tiptap PR #8823's duplicate-text tests, ported (two editors, one share
 //                differences on a token whose own items are intact that a concurrent write of THAT mark explains, each
 //                clause one traced Yjs format-marker mechanism: (1) a format op of that mark the token's typing or its
 //                latest format op had not seen, on the token writing the value found, or on a neighbour (live next to
-//                it, next to it in some editor's view, or reached through tokens the op had not seen), which writes both
-//                values; (2) a token typed concurrently with the token, with the value found, next to it or next to the
+//                it, next to it in some editor's view, or reached in the token's container's Yjs list, where the op put
+//                its markers, through deleted items, markers and tokens the op had not seen, up to the neighbour's
+//                original items), which writes both values (the "Yjs alone" anti-vacuity test reproduces it without
+//                y-tiptap); (2) a token typed concurrently with the token, with the value found, next to it or next to the
 //                same token; (3) a neighbour typed concurrently with its latest format op, carrying the value found or
 //                restoring at its edge the value its editor still showed on the token; (4) a neighbour whose span
 //                carried the value found, that it was typed into, deleted by an op that had not seen it (Yjs drops the
@@ -1366,6 +1368,31 @@ class Rec {
     return out;
   }
 
+  /**
+   * From `t`'s items, in its own container's Yjs list (deleted items included), the first item of `g`'s token is reached
+   * in one direction passing only deleted items, format markers and live text of tokens `g`'s editor had not shown.
+   */
+  reachesInY(t: Tok, g: FormatOp): boolean {
+    const u = this.toks.get(g.tok);
+    if (!t.id || !u?.id) return false;
+    const store = this.net.sdoc.store;
+    const target = Y.getItem(store, Y.createID(u.id.client, u.id.clock)) as Y.Item;
+    const owners = (it: Y.Item) =>
+      [...this.toks.values()].filter((w) => w.id && w.id.client === it.id.client && w.id.clock < it.id.clock + it.length && it.id.clock < w.id.clock + w.text.length);
+    const walk = (from: Y.Item | null, step: (it: Y.Item) => Y.Item | null) => {
+      for (let it = from; it; it = step(it)) {
+        if (it === target) return true;
+        if (it.deleted || !it.countable) continue;
+        const own = owners(it);
+        if (own.length === 0 || own.some((w) => w === t || g.visible.has(w.name))) return false;
+      }
+      return false;
+    };
+    const first = Y.getItem(store, Y.createID(t.id.client, t.id.clock)) as Y.Item;
+    const last = Y.getItem(store, Y.createID(t.id.client, t.id.clock + t.text.length - 1)) as Y.Item;
+    return walk(first.left, (it) => it.left) || walk(last.right, (it) => it.right);
+  }
+
   /** Judge the converged run. `details` collects one line per finding. */
   judge(details: string[] = []): Verdict {
     const v = { ...ZERO, diverged: this.converged() ? 0 : 1, viewY: this.viewY };
@@ -1430,14 +1457,10 @@ class Rec {
         const near = [occ[k - 1], occ[k + 1]].filter((q) => q && (q.to === o.from || q.from === o.to)).map((q) => q.name);
         const concurrentTok = (u: Tok) => u.visible !== null && t.visible !== null && !u.visible.has(t.name) && !t.visible.has(u.name);
         const unseen = (g: FormatOp, f: FormatOp) => !g.seen.has(f.i) && !f.seen.has(g.i);
-        // Only tokens the format op had not seen lie between it and the token (no break): its markers may land among them.
-        const reaches = (g: FormatOp) => {
-          const x = occ.findIndex((q) => q.name === g.tok);
-          if (x < 0) return false;
-          const [a, b] = x < k ? [occ[x], o] : [o, occ[x]];
-          const between = occ.filter((q) => q.from >= a.to && q.to <= b.from);
-          return !flat(para).slice(a.to, b.from).includes("\n") && between.every((q) => !g.visible.has(q.name));
-        };
+        // Only tokens the format op had not seen lie between the token and the op's token in the token's own container,
+        // measured on the relay's Yjs list where Yjs placed the op's markers: next to the op's token's ORIGINAL items
+        // (a mid-text break may since have moved its text elsewhere).
+        const reaches = (g: FormatOp) => this.reachesInY(t, g);
         // Each clause is about THIS mark and gives the value it found: a race can only leave a value someone wrote.
         const gap = this.gapNeighbors(t);
         const carriedValue = (u: string, val: boolean) => this.toks.get(u)!.marks.includes(m) === val || this.formats.some((f) => f.tok === u && f.mark === m && f.on === val);
@@ -1719,6 +1742,31 @@ describe("#1017 anti-vacuity", () => {
       const v = rec.judge();
       expect([v.loss, v.dup, v.order, v.mark]).toEqual([0, 0, 0, 1]);
     }
+  });
+
+  // Evidence for the oracle's race clause (1) on a neighbour, with Yjs alone (no y-tiptap, no editor): A formats a word
+  // while B, concurrently, types plain text at its left edge. With A's lower client id A's start marker integrates first,
+  // so B's text takes the format (fuzz seed 142 of 400 is this shape).
+  it("Yjs alone: a concurrent insert at a formatted word's edge takes the format from the lower client id's marker", () => {
+    const run = (aId: number, bId: number) => {
+      const base = new Y.Doc();
+      base.clientID = 100;
+      base.getText("t").insert(0, "pre" + "word");
+      const [a, b] = [aId, bId].map((id) => {
+        const d = new Y.Doc();
+        d.clientID = id;
+        Y.applyUpdate(d, Y.encodeStateAsUpdate(base));
+        return d;
+      });
+      a.getText("t").format(3, 4, { bold: true });
+      b.getText("t").insert(3, "new");
+      Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+      Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+      expect(b.getText("t").toDelta()).toEqual(a.getText("t").toDelta());
+      return a.getText("t").toDelta();
+    };
+    expect(run(1, 2)).toEqual([{ insert: "pre" }, { insert: "newword", attributes: { bold: true } }]);
+    expect(run(2, 1)).toEqual([{ insert: "prenew" }, { insert: "word", attributes: { bold: true } }]);
   });
 
   /** The #1017 trace with tokens (A: a1, x; B: b1, c), every frame on its own or A's batched to B. */
