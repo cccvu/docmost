@@ -18,7 +18,8 @@ import { ConversionBudgetExhaustedException } from '../../editor-compat/content-
  *
  * Rules: a `Retry-After` already on the reply is kept (export admission sets its own 30 s); otherwise an exception
  * that knows when it may pass carries its own whole `retryAfterSeconds` (wiki-v2 issue 1032: the content converter's import
- * fence, `ConverterImportsUnavailableException`, whose import exit breaker clears at a known time), and that is
+ * fence, `ConverterImportsUnavailableException`, which since wiki-v2 issue 1094 covers only a missing data cap: the
+ * import breaker fences principals with the 429 exit cooldown instead), and that is
  * used; otherwise the jittered PDP brown-out window, 2–5 s, so retrying clients do not return in step.
  *
  * Also the one 429 the engine raises itself (#642): `ConversionBudgetExhaustedException` carries the seconds until the

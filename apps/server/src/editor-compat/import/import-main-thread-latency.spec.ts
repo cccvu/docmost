@@ -27,8 +27,9 @@
  * `IMPORT_LATENCY_REPORT=1` prints the per-case table; `IMPORT_LATENCY_ONLY=<regex>` runs only the cases it names. From docmost/apps/server:
  *   pnpm exec jest --config ../../../scripts/ci/docmost-server-jest.config.cjs src/editor-compat/import/import-main-thread-latency.spec.ts
  *
- * The import breaker (import-class child exits from 3 distinct principals per 10 min, then imports 503) is raised for
- * this run, before the converter module loads, so every case reaches the converter: several cases here, each its own
+ * The import breaker (import-class child exits from 3 distinct principals per 10 min, then those principals are fenced:
+ * imports 429 for the exit cooldown, wiki-v2 issue 1094) is raised for this run, before the converter module loads, so
+ * every case reaches the converter: several cases here, each its own
  * principal, end the child on purpose (deadline, heap). The breaker itself is pinned in content-parse.child-process.spec.ts.
  */
 process.env.CONTENT_PARSE_IMPORT_BREAKER_PRINCIPALS = '50';
