@@ -1,6 +1,6 @@
 import { Logger, OnModuleDestroy } from '@nestjs/common';
-import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Job } from 'bullmq';
+import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
+import { Job, Queue } from 'bullmq';
 import { QueueJob, QueueName } from 'src/integrations/queue/constants';
 import { FileImportTaskService } from '../services/file-import-task.service';
 import { FileTaskStatus } from '../utils/file.utils';
@@ -15,9 +15,11 @@ import {
   deleteImportArchive,
   endImportRun,
   IMPORT_JOB_LOCK_MS,
+  IMPORT_STALL_RECONCILE_JOB,
   IMPORT_WORKER_CONCURRENCY,
   importJobFailureMessage,
   markImportTaskFailed,
+  reconcileDeferredImportStall,
   recordImportRunFailure,
 } from '../../../editor-compat/import/import-task-failure';
 
@@ -36,6 +38,7 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
     private readonly storageService: StorageService,
     private readonly moduleRef: ModuleRef,
     @InjectKysely() private readonly db: KyselyDB,
+    @InjectQueue(QueueName.FILE_TASK_QUEUE) private readonly fileTaskQueue?: Queue, // CCC #1094: the stall reconcile
   ) {
     super();
   }
@@ -54,6 +57,15 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
           break;
         case QueueJob.PDF_EXPORT_CLEANUP:
           await this.processExportCleanup();
+          break;
+        case IMPORT_STALL_RECONCILE_JOB: // CCC #1094: a deferred stall whose run's process may have died
+          await reconcileDeferredImportStall(
+            this.db,
+            this.fileTaskService,
+            this.storageService,
+            job.data?.fileTaskId,
+            this.logger,
+          );
           break;
       }
     } catch (err) {
@@ -136,7 +148,7 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   private async handleFailedImportJob(job: Job) {
     try {
       const fileTaskId = job.data.fileTaskId;
-      if (deferStallOfRunningImport(fileTaskId, job.failedReason, this.logger)) return; // CCC #1094
+      if (await deferStallOfRunningImport(fileTaskId, job.failedReason, this.fileTaskQueue, this.logger)) return; // CCC #1094
       const reason = importJobFailureMessage(job.failedReason); // CCC #1032
 
       await markImportTaskFailed(this.db, fileTaskId, reason); // CCC #1032: compare-and-set
@@ -171,7 +183,10 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     if (this.worker) {
-      await this.worker.close();
+      // CCC #1094: start the close, never wait for it here: it waits for running imports (up to 30 min), and this hook
+      // runs before CollaborationModule's collab drain. The worker stops fetching; running imports keep their locks;
+      // @nestjs/bullmq's onApplicationShutdown awaits the same close.
+      this.worker.close().catch((err) => this.logger.error('FILE_TASK_WORKER_CLOSE_FAILED', err));
     }
   }
 }

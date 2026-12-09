@@ -31,13 +31,27 @@
  * compare-and-set and message) before it rethrows; the later stall failure then changes nothing and only deletes the
  * archive.
  *
+ * A deferral is made durable: the deferred `failed` event was the job's last trace (the file-task queue removes a failed
+ * job, `removeOnFail`), so a process that dies before the run ends (a deploy's SIGKILL, an out-of-memory kill) would
+ * otherwise leave the task `processing` for good (its user locked out of imports until the admission backstop) and its
+ * archive stored. So the deferral also queues a delayed reconcile job on the same queue (`IMPORT_STALL_RECONCILE_JOB`,
+ * after `IMPORT_STALL_RECONCILE_DELAY_MS`), which any engine process runs (`reconcileDeferredImportStall`): the same
+ * compare-and-set with `IMPORT_INTERRUPTED_MESSAGE`, and the archive delete only when it changed the row (logged
+ * `IMPORT_STALL_RECONCILED`). The delay is past the end of any run of the task: the run started before the deferral
+ * (it is in the bracket) and stops itself at `IMPORT_DEADLINE_MS` from its start (import-deadline.ts). A run that
+ * ended on its own has stored its success or failure, so the reconcile then changes nothing. A reconcile that could
+ * not be queued is logged (`IMPORT_STALL_RECONCILE_UNQUEUED`) and the deferral stands.
+ *
  * Residual. Another engine process may fetch the stalled job while this run continues (for example after a Redis
  * interruption longer than the lock, during a rolling deploy): it marks the task failed with
  * `IMPORT_INTERRUPTED_MESSAGE` and deletes the archive. The compare-and-set keeps a success the run has already
- * committed; a run that commits after that failure still stores its success (the success write is not compared).
+ * committed; a run that commits after that failure still stores its success (the success write is not compared). A
+ * deferral whose reconcile could not be queued, followed by the death of this process before the run ends, still
+ * leaves the task `processing` (the admission backstop then frees the user's slot).
  */
 import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { FileTaskStatus } from '../../integrations/import/utils/file.utils';
+import { IMPORT_DEADLINE_MS } from './import-bounds';
 
 /** BullMQ's failure reason for a job that stalled more often than `maxStalledCount` allows (moveStalledJobsToWait). */
 export const BULLMQ_STALLED_REASON = 'job stalled more than allowable limit';
@@ -125,13 +139,16 @@ export function endImportRun(fileTaskId: string): boolean {
 /**
  * wiki-v2 issue 1094: whether the failed job's handling is deferred: true only for BullMQ's stall reason on a task
  * this process is still running. Its failure handler then neither marks the task failed nor deletes the archive; the
- * run's end does that (`endImportRun`). Any other reason, or a run that has ended, is handled as before.
+ * run's end does that (`endImportRun`). Any other reason, or a run that has ended, is handled as before. A deferral
+ * also queues the delayed reconcile (`IMPORT_STALL_RECONCILE_JOB`) on `queue`; a reconcile that cannot be queued is
+ * logged and never undoes the deferral.
  */
-export function deferStallOfRunningImport(
+export async function deferStallOfRunningImport(
   fileTaskId: string,
   failedReason: string | undefined | null,
-  logger: { warn(message: unknown, ...rest: unknown[]): void },
-): boolean {
+  queue: ImportStallReconcileQueue | undefined,
+  logger: { warn(message: unknown, ...rest: unknown[]): void; error(message: unknown, ...rest: unknown[]): void },
+): Promise<boolean> {
   if (!isStallReason(failedReason)) return false;
   const run = runningImports.get(fileTaskId);
   if (!run) return false;
@@ -139,7 +156,66 @@ export function deferStallOfRunningImport(
   logger.warn(
     `IMPORT_STALL_DEFERRED fileTaskId=${fileTaskId}: the job's lock lapsed while this process still runs it; its outcome is the run's own`,
   );
+  // the deferral is durable: if this process dies before the run ends, the reconcile job settles the task
+  try {
+    if (!queue) throw new Error('no file-task queue');
+    await queue.add(
+      IMPORT_STALL_RECONCILE_JOB,
+      { fileTaskId },
+      { delay: IMPORT_STALL_RECONCILE_DELAY_MS, attempts: 3, backoff: { type: 'exponential', delay: 60_000 } },
+    );
+  } catch (e) {
+    logger.error(
+      `IMPORT_STALL_RECONCILE_UNQUEUED fileTaskId=${fileTaskId}: the deferred stall's reconcile could not be queued`,
+      e,
+    );
+  }
   return true;
+}
+
+/**
+ * wiki-v2 issue 1094: the delayed job that settles a deferred stall if the run's process died (the file-task queue's
+ * own job name, fork-owned: an engine without this case completes it as a no-op).
+ */
+export const IMPORT_STALL_RECONCILE_JOB = 'ccc-import-stall-reconcile';
+
+/**
+ * wiki-v2 issue 1094: how long after a deferral the reconcile runs (42 min). The run was already going at the deferral
+ * and stops itself `IMPORT_DEADLINE_MS` after it started; one job lock (`IMPORT_JOB_LOCK_MS`) and ten minutes more
+ * cover the run's last steps after the deadline (its rollback, its own failure record, its end's archive delete).
+ */
+export const IMPORT_STALL_RECONCILE_DELAY_MS = IMPORT_DEADLINE_MS + IMPORT_JOB_LOCK_MS + 10 * 60 * 1000;
+
+/** The file-task queue, as the deferral uses it (BullMQ `Queue.add`). */
+export interface ImportStallReconcileQueue {
+  add(name: string, data: { fileTaskId: string }, opts: Record<string, unknown>): Promise<unknown>;
+}
+
+/**
+ * wiki-v2 issue 1094: the reconcile job (`IMPORT_STALL_RECONCILE_JOB`), run by any engine process. A task this process
+ * still runs is left to the run (its end deletes the archive). Otherwise the compare-and-set: a task the run already
+ * settled (success or failure) is left as it is and nothing is deleted; a task still `processing` (its run's process
+ * died) is marked interrupted and its archive deleted.
+ */
+export async function reconcileDeferredImportStall(
+  db: KyselyDB,
+  fileTasks: { getFileTask(id: string): Promise<{ filePath: string } | undefined> },
+  storage: { delete(filePath: string): Promise<void> },
+  fileTaskId: string | undefined,
+  logger: { warn(message: unknown, ...rest: unknown[]): void; error(message: unknown, ...rest: unknown[]): void },
+): Promise<void> {
+  if (!fileTaskId) return;
+  if (runningImports.has(fileTaskId)) {
+    logger.warn(
+      `IMPORT_STALL_RECONCILE_STILL_RUNNING fileTaskId=${fileTaskId}: this process still runs the import past its deadline; its end settles it`,
+    );
+    return;
+  }
+  if (!(await markImportTaskFailed(db, fileTaskId, IMPORT_INTERRUPTED_MESSAGE))) return;
+  logger.warn(
+    `IMPORT_STALL_RECONCILED fileTaskId=${fileTaskId}: a deferred stall's run never ended (its process stopped); the task is marked interrupted`,
+  );
+  await deleteImportArchive(fileTasks, storage, fileTaskId, logger);
 }
 
 /**

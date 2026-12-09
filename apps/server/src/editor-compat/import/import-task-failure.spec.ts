@@ -2,6 +2,8 @@
 jest.mock('../../integrations/import/services/file-import-task.service', () => ({ FileImportTaskService: class {} }));
 
 import 'reflect-metadata';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { WORKER_METADATA } from '@nestjs/bullmq/dist/bull.constants';
 import { FileTaskProcessor } from '../../integrations/import/processors/file-task.processor';
 import { QueueJob } from '../../integrations/queue/constants';
@@ -9,11 +11,14 @@ import {
   BULLMQ_STALLED_REASON,
   IMPORT_INTERRUPTED_MESSAGE,
   IMPORT_JOB_LOCK_MS,
+  IMPORT_STALL_RECONCILE_DELAY_MS,
+  IMPORT_STALL_RECONCILE_JOB,
   IMPORT_WORKER_CONCURRENCY,
   importJobFailureMessage,
   markImportTaskFailed,
   recordImportRunFailure,
 } from './import-task-failure';
+import { IMPORT_DEADLINE_MS } from './import-bounds';
 
 /**
  * wiki-v2 issue 1032: how a failed zip import job is recorded (UPSTREAM_MODIFICATIONS §331).
@@ -115,15 +120,17 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
   ) => {
     const t = fakeDb(row, beforeWrite);
     const storage = { delete: jest.fn(async () => undefined) };
+    const queue = { add: jest.fn(async () => undefined) };
     const p = new FileTaskProcessor(
       { getFileTask: async () => ({ id: row.id, filePath: 'ws/imports/t1/a.zip' }), processZIpImport } as any,
       storage as any,
       {} as any,
       t.db as any,
+      queue as any,
     );
     const logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn(), warn: jest.fn() };
     (p as any).logger = logger;
-    return { p, t, storage, logger };
+    return { p, t, storage, logger, queue };
   };
 
   const stalled = { name: QueueJob.IMPORT_TASK, data: { fileTaskId: 't1' }, failedReason: BULLMQ_STALLED_REASON } as any;
@@ -341,5 +348,166 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       held.end();
       await running;
     });
+
+    // a deferral is the job's last trace (the queue removes a failed job): if this process dies before the run ends,
+    // the delayed reconcile job settles the task
+    describe('the deferral queues a delayed reconcile, which settles the task if the run’s process died', () => {
+      const reconcileJob = { name: IMPORT_STALL_RECONCILE_JOB, data: { fileTaskId: 't1' } } as any;
+
+      it('the deferral queues the reconcile job on the file-task queue, after the run’s deadline', async () => {
+        const held = heldRun();
+        const { p, queue, t } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+        const running = p.process(importJob);
+        await flush();
+        expect(queue.add).not.toHaveBeenCalled();
+        await p.onFailed(stalled);
+        expect(queue.add).toHaveBeenCalledTimes(1);
+        expect(queue.add).toHaveBeenCalledWith(
+          'ccc-import-stall-reconcile',
+          { fileTaskId: 't1' },
+          expect.objectContaining({ delay: IMPORT_STALL_RECONCILE_DELAY_MS }),
+        );
+        expect(IMPORT_STALL_RECONCILE_JOB).toBe('ccc-import-stall-reconcile');
+        // 42 min: past the run's 30 min deadline (from the run's start, before the deferral), one lock and 10 min more
+        expect(IMPORT_STALL_RECONCILE_DELAY_MS).toBe(42 * 60 * 1000);
+        expect(IMPORT_STALL_RECONCILE_DELAY_MS).toBeGreaterThan(IMPORT_DEADLINE_MS + IMPORT_JOB_LOCK_MS);
+        expect(t.statements).toHaveLength(0);
+        held.end();
+        await running;
+      });
+
+      it('a stall that is not deferred queues no reconcile', async () => {
+        const { p, queue } = processor({ id: 't1', status: 'processing', errorMessage: null });
+        await p.onFailed(stalled);
+        expect(queue.add).not.toHaveBeenCalled();
+      });
+
+      it('a reconcile that cannot be queued is logged and the deferral stands', async () => {
+        const held = heldRun();
+        const { p, t, storage, logger, queue } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+        queue.add.mockRejectedValue(new Error('redis down'));
+        const running = p.process(importJob);
+        await flush();
+        await p.onFailed(stalled);
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.stringContaining('IMPORT_STALL_RECONCILE_UNQUEUED fileTaskId=t1'),
+          expect.anything(),
+        );
+        expect(t.statements).toHaveLength(0);
+        expect(t.row).toMatchObject({ status: 'processing' });
+        expect(storage.delete).not.toHaveBeenCalled();
+        held.end();
+        await running;
+        expect(storage.delete).toHaveBeenCalledTimes(1); // the run's end still deletes the archive
+      });
+
+      it('on a task still processing that no run here holds: marks it interrupted, deletes the archive, logs', async () => {
+        const { p, t, storage, logger } = processor({ id: 't1', status: 'processing', errorMessage: null });
+        await p.process(reconcileJob);
+        expect(t.row).toMatchObject({ status: 'failed', errorMessage: IMPORT_INTERRUPTED_MESSAGE });
+        expect(t.statements[0].where).toEqual([
+          ['id', '=', 't1'],
+          ['status', '=', 'processing'],
+        ]);
+        expect(storage.delete).toHaveBeenCalledTimes(1);
+        expect(storage.delete).toHaveBeenCalledWith('ws/imports/t1/a.zip');
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('IMPORT_STALL_RECONCILED fileTaskId=t1'));
+      });
+
+      it('on a task this process still runs: writes nothing and deletes nothing (the run’s end does)', async () => {
+        const held = heldRun();
+        const { p, t, storage, logger } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+        const running = p.process(importJob);
+        await flush();
+        await p.process(reconcileJob);
+        expect(t.statements).toHaveLength(0);
+        expect(storage.delete).not.toHaveBeenCalled();
+        expect(logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('IMPORT_STALL_RECONCILE_STILL_RUNNING fileTaskId=t1'),
+        );
+        held.end();
+        await running;
+        expect(storage.delete).not.toHaveBeenCalled(); // no stall was deferred for this run
+      });
+
+      it.each(['success', 'failed'])('on a task already %s: changes nothing and deletes nothing', async (status) => {
+        const { p, t, storage, logger } = processor({ id: 't1', status, errorMessage: 'kept' });
+        await p.process(reconcileJob);
+        expect(t.row).toEqual({ id: 't1', status, errorMessage: 'kept' });
+        expect(storage.delete).not.toHaveBeenCalled();
+        expect(logger.warn).not.toHaveBeenCalled();
+      });
+
+      it('never enters the import-run bracket: a stall reported during a reconcile is not deferred', async () => {
+        let p!: FileTaskProcessor;
+        let delivered = false;
+        const r = processor({ id: 't1', status: 'success', errorMessage: null }, undefined, async () => {
+          if (delivered) return;
+          delivered = true;
+          await p.onFailed(stalled); // while the reconcile's compare-and-set is in flight
+        });
+        p = r.p;
+        await p.process(reconcileJob);
+        expect(delivered).toBe(true);
+        expect(r.queue.add).not.toHaveBeenCalled();
+        expect(r.logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('IMPORT_STALL_DEFERRED'));
+      });
+
+      it('a reconcile whose write fails rethrows (the queue retries it)', async () => {
+        const { p } = processor({ id: 't1', status: 'processing', errorMessage: null });
+        (p as any).db = {
+          updateTable: () => {
+            throw new Error('db down');
+          },
+        };
+        await expect(p.process(reconcileJob)).rejects.toThrow('db down');
+      });
+    });
+  });
+});
+
+// wiki-v2 issue 1094: Nest runs ImportModule's destroy hook before CollaborationModule's (the collab drain); BullMQ's
+// close waits for running jobs (an import runs up to 30 min), so the hook starts the close and never waits for it.
+// @nestjs/bullmq's onApplicationShutdown awaits the same close (bullmq Worker.close returns `this.closing`).
+describe('wiki-v2 issue 1094: FileTaskProcessor.onModuleDestroy never holds the shutdown behind a running import', () => {
+  const make = (close: () => Promise<void>) => {
+    const p = new FileTaskProcessor({} as any, {} as any, {} as any, {} as any, {} as any);
+    const worker = { close: jest.fn(close) };
+    Object.defineProperty(p, 'worker', { get: () => worker });
+    const logger = { error: jest.fn() };
+    (p as any).logger = logger;
+    return { p, worker, logger };
+  };
+
+  it('starts the close and resolves without waiting for it', async () => {
+    const { p, worker } = make(() => new Promise<void>(() => undefined)); // a running import: never resolves here
+    const outcome = await Promise.race([
+      p.onModuleDestroy().then(() => 'resolved'),
+      new Promise((r) => setTimeout(() => r('held'), 50)),
+    ]);
+    expect(outcome).toBe('resolved');
+    expect(worker.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('a close that fails is logged, never an unhandled rejection', async () => {
+    const { p, logger } = make(async () => {
+      throw new Error('redis down');
+    });
+    await p.onModuleDestroy();
+    await new Promise((r) => setImmediate(r));
+    expect(logger.error).toHaveBeenCalledWith('FILE_TASK_WORKER_CLOSE_FAILED', expect.any(Error));
+  });
+});
+
+// wiki-v2 issue 1094: BULLMQ_STALLED_REASON is BullMQ's own string, copied; the specs above build their stalled job
+// from the same constant, so they cannot see it drift. Pin it against the installed BullMQ's stalled-job script.
+describe('wiki-v2 issue 1094: BULLMQ_STALLED_REASON is the installed BullMQ’s stall reason', () => {
+  it('moveStalledJobsToWait sets exactly this failedReason', () => {
+    const commands = join(dirname(require.resolve('bullmq/package.json')), 'dist', 'cjs', 'commands');
+    const scripts = readdirSync(commands).filter((f) => /^moveStalledJobsToWait-\d+\.lua$/.test(f));
+    if (scripts.length === 0) throw new Error(`no moveStalledJobsToWait-*.lua in ${commands}: BullMQ moved its stall script`);
+    for (const f of scripts) {
+      expect(readFileSync(join(commands, f), 'utf8')).toContain(`local failedReason = "${BULLMQ_STALLED_REASON}"`);
+    }
   });
 });
