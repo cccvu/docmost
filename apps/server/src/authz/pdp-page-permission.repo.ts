@@ -140,6 +140,19 @@ export class PdpPagePermissionRepo extends PagePermissionRepo implements CopyRes
   }
 
   /**
+   * The subset of `pageIds` a delegated SERVICE ACCOUNT may view (`authz/page-export/mention-targets.ts`): the second
+   * leg of an on-behalf-of request, intersected with the user's answer by the caller. The platform resolves
+   * `subjectType: 'service'` to its `service_account` subject, so an unknown id has no relations and sees nothing. A PDP
+   * that could not answer is a 503 (`authzUnavailable`), never an empty or partial list.
+   */
+  async filterAccessiblePageIdsForService(pageIds: string[], principalId: string): Promise<string[]> {
+    if (pageIds.length === 0) return [];
+    const ids = await this.authz.tryFilterResources({ principalId, subjectType: 'service' }, 'view', 'page', pageIds);
+    if (ids === null) throw authzUnavailable();
+    return ids;
+  }
+
+  /**
    * Sidebar / tree listing: the viewable subset of `pageIds` WITH their edit capability — from the
    * PDP, not the local mirror (closes the sidebar leakage vector). Two checks per page (view, edit),
    * chunked under the platform's 256-check bulk cap; a page is included only if view passes. #716: any chunk the

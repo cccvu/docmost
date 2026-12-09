@@ -1,0 +1,750 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..e9d24cb724268c2bcb43b9e2daef007546fde9f3 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -760,19 +760,9 @@ const createTextNodesFromYText = (text, schema, meta, snapshot, prevSnapshot, co
+ //#endregion
+ //#region src/lib/utils/conversion/mergeNextYText.ts
+ /** Moves the content of a following text type into this one to avoid duplicated characters. */
+-const mergeNextYText = (text) => {
+-	var _text$_item;
+-	const content = (_text$_item = text._item) === null || _text$_item === void 0 || (_text$_item = _text$_item.right) === null || _text$_item === void 0 ? void 0 : _text$_item.content;
+-	const nextText = content instanceof yjs.ContentType ? content.type : null;
+-	if (!(nextText instanceof yjs.Text)) return;
+-	const nextItem = nextText._item;
+-	const nextDoc = nextText.doc;
+-	if (!nextItem || !nextDoc || nextItem.deleted || nextItem.id.client !== nextDoc.clientID) return;
+-	text.applyDelta([{ retain: text.length }, ...nextText.toDelta()]);
+-	nextDoc.transact((transaction) => {
+-		nextItem.delete(transaction);
+-	});
+-};
++// [ccc #1017] P1 (tiptap PR #8823): sibling text types stay as they are. Copying the next sibling into this one and
++// deleting it races with concurrent typing: a peer's unseen insert dies with the deleted item, two copiers save it twice.
++const mergeNextYText = (_text) => {};
+ //#endregion
+ //#region src/lib/utils/conversion/createNodeFromYElement.ts
+ const isAbsentFromSnapshots = (type, snapshot, prevSnapshot) => snapshot !== void 0 && prevSnapshot !== void 0 && type._item !== null && !isVisible(type._item, snapshot) && !isVisible(type._item, prevSnapshot);
+@@ -901,7 +891,11 @@ const createTypeFromElementNode = (node, meta) => {
+ 		const val = node.attrs[key];
+ 		if (val !== null && key !== "ychange") type.setAttribute(key, val);
+ 	}
+-	type.insert(0, normalizePNodeContent(node).map((n) => createTypeFromTextOrElementNode(n, meta)));
++	const children = normalizePNodeContent(node).map((n) => createTypeFromTextOrElementNode(n, meta));
++	// [ccc #1017] P5: a new empty textblock holds one empty text container, so editors that type its first text
++	// concurrently insert into the same container instead of each creating a sibling.
++	if (children.length === 0 && node.type.inlineContent) children.push(new yjs.XmlText());
++	type.insert(0, children);
+ 	meta.mapping.set(type, node);
+ 	return type;
+ };
+@@ -945,6 +939,11 @@ const matchNodeName = (yElement, pNode) => !(pNode instanceof Array) && yElement
+ //#region src/lib/utils/reconciliation/equalYTypePNode.ts
+ const equalYTypePNode = (ytype, pnode, mapping) => {
+ 	if (ytype instanceof yjs.XmlElement && !(pnode instanceof Array) && matchNodeName(ytype, pnode)) {
++		// [ccc #1017] P6: a textblock is equal by its flat content, however many text containers hold it.
++		if (pnode.type.inlineContent) {
++			const eq = cccEqualTextblock(ytype, pnode, mapping);
++			if (eq !== void 0) return eq;
++		}
+ 		const normalizedContent = normalizePNodeContent(pnode);
+ 		return ytype._length === normalizedContent.length && equalAttrs(ytype.getAttributes(), pnode.attrs) && ytype.toArray().every((ychild, index) => mappedIdentity(mapping === null || mapping === void 0 ? void 0 : mapping.get(ychild), normalizedContent[index]) || equalYTypePNode(ychild, normalizedContent[index], mapping));
+ 	}
+@@ -1058,6 +1057,15 @@ const insertPChildren = (yDomFragment, index, pChildren, start, end, meta) => {
+ //#endregion
+ //#region src/lib/utils/reconciliation/reconcileUnanchoredChildren.ts
+ const reconcileUnanchoredChildren = (y, yDomFragment, pChildren, yChildren, yStart, yEnd, pStart, pEnd, meta, updateFragment) => {
++	// [ccc #1017] P6: children equal by content at either end of the gap keep their pairing before the rest pair by
++	// position (a textblock in several containers equals its node), so an Enter at a paragraph's start inserts the new
++	// paragraph before it instead of updating it into the new one and copying its text into another.
++	while (yStart < yEnd && pStart < pEnd && equalYTypePNode(yChildren[yStart], pChildren[pStart], meta.mapping)) {
++		meta.mapping.set(yChildren[yStart++], pChildren[pStart++]);
++	}
++	while (yStart < yEnd && pStart < pEnd && equalYTypePNode(yChildren[yEnd - 1], pChildren[pEnd - 1], meta.mapping)) {
++		meta.mapping.set(yChildren[--yEnd], pChildren[--pEnd]);
++	}
+ 	const matchingChildren = lib0_math.min(yEnd - yStart, pEnd - pStart);
+ 	for (let index = 0; index < matchingChildren; index++) {
+ 		const yChild = yChildren[yStart + index];
+@@ -1093,6 +1101,11 @@ const reconcileMappedChildren = (y, yDomFragment, pChildren, yChildren, meta, up
+ //#endregion
+ //#region src/lib/utils/reconciliation/computeChildEqualityFactor.ts
+ const computeChildEqualityFactor = (ytype, pnode, meta) => {
++	// [ccc #1017] P6: a textblock equal to the node by its flat content is that node's match, whatever its containers.
++	if (pnode.type.inlineContent && cccEqualTextblock(ytype, pnode, meta.mapping) === true) return {
++		equalityFactor: Number.MAX_SAFE_INTEGER,
++		foundMappedChild: true
++	};
+ 	const yChildren = ytype.toArray();
+ 	const pChildren = normalizePNodeContent(pnode);
+ 	const pChildCnt = pChildren.length;
+@@ -1119,6 +1132,285 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+ 	};
+ };
+ //#endregion
++//#region [ccc #1017] textblock reconciliation (wiki-v2 #1017; base: tiptap PR #8823, head 7ad1fb38)
++// Rule: reconciling a textblock never deletes a text container and never copies text between containers. Only the
++// characters and inline elements this client has integrated are deleted; a concurrent insert by a peer (a new item)
++// survives by Yjs semantics; nothing is copied, so nothing is saved twice.
++/** The textblock's children with their offsets in the flat content (a container counts its characters, an element 1). */
++const cccSpans = (yEl) => {
++	let pos = 0;
++	return yEl.toArray().map((child, index) => {
++		const isText = child instanceof yjs.XmlText;
++		const trans = isText ? ytextTrans(child) : null;
++		const str = isText ? trans.str : null;
++		const span = { child, index, isText, start: pos, len: isText ? str.length : 1, str, nAttrs: isText ? trans.nAttrs : null };
++		pos += span.len;
++		return span;
++	});
++};
++const cccFlatY = (spans) => {
++	const slots = [];
++	for (const s of spans) if (s.isText) for (let k = 0; k < s.len; k++) slots.push({ ch: s.str[k] });
++	else slots.push({ el: s.child });
++	return slots;
++};
++const cccFlatP = (pNode) => {
++	const slots = [];
++	pNode.content.forEach((n) => {
++		if (n.isText) for (let k = 0; k < n.text.length; k++) slots.push({ ch: n.text[k] });
++		else slots.push({ node: n });
++	});
++	return slots;
++};
++/** UTF-16 surrogate halves: a diff boundary must never fall between the two halves of one character. */
++const cccHigh = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\ud800" && slot.ch <= "\udbff";
++const cccLow = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\udc00" && slot.ch <= "\udfff";
++/** Delete the flat range [from, to): characters inside their own containers, elements whole; never a container. */
++const cccDeleteRange = (yEl, from, to, meta, spans = cccSpans(yEl)) => {
++	if (to <= from) return;
++	for (let i = spans.length - 1; i >= 0; i--) {
++		const s = spans[i];
++		const a = Math.max(from, s.start);
++		const b = Math.min(to, s.start + s.len);
++		if (b <= a) continue;
++		if (s.isText) s.child.delete(a - s.start, b - a);
++		else {
++			deleteMapping(meta.mapping, s.child);
++			yEl.delete(s.index, 1);
++		}
++	}
++};
++/**
++ * Insert text at flat offset k into the container that holds k (the left one at a boundary, as tiptap PR #8823 does).
++ * A new container is created only where no container touches k (between elements, or a textblock without one), before
++ * the first child at or after k, else at `end` (`spans` may be a run of the children, `end` the index after it).
++ */
++const cccInsertText = (yEl, k, str, spans = cccSpans(yEl), end = spans.length) => {
++	if (str.length === 0) return;
++	const target = spans.find((s) => s.isText && s.start <= k && k <= s.start + s.len);
++	if (target) {
++		target.child.insert(k - target.start, str);
++		return;
++	}
++	const at = spans.find((s) => s.start >= k);
++	const text = new yjs.XmlText();
++	yEl.insert(at ? at.index : end, [text]);
++	text.insert(0, str);
++};
++const cccNewText = (str) => {
++	const text = new yjs.XmlText();
++	text.insert(0, str);
++	return text;
++};
++/**
++ * [ccc #1017] P4: insert ProseMirror flat slots (characters and inline nodes) at flat offset k, in one pass. The text
++ * before the first node joins the container that ends at k (or an empty one there); the text after the last node joins
++ * the container that starts where the insertion ends; every node goes between them, never replacing a container, and
++ * text between two nodes gets a new container. Inside a container (out of #1017 scope: a text container cannot hold an
++ * element) its tail moves after the last node once, as upstream does.
++ */
++const cccInsertSlots = (yEl, k, slots, meta) => {
++	const texts = [""];
++	const nodes = [];
++	for (const slot of slots) if (slot.node) {
++		nodes.push(slot.node);
++		texts.push("");
++	} else texts[texts.length - 1] += slot.ch;
++	if (nodes.length === 0) {
++		cccInsertText(yEl, k, texts[0]);
++		return;
++	}
++	const m = nodes.length;
++	const spans = cccSpans(yEl);
++	const out = [];
++	const inside = spans.find((s) => s.isText && s.start < k && k < s.start + s.len);
++	if (inside) {
++		const off = k - inside.start;
++		const rem = inside.str.slice(off);
++		inside.child.delete(off, rem.length);
++		if (texts[0].length > 0) inside.child.insert(off, texts[0]);
++		for (let i = 0; i < m; i++) {
++			out.push(createTypeFromTextOrElementNode(nodes[i], meta));
++			const t = i === m - 1 ? texts[m] + rem : texts[i + 1];
++			if (t.length > 0) out.push(cccNewText(t));
++		}
++		yEl.insert(inside.index + 1, out);
++		return;
++	}
++	let idx = spans.findIndex((s) => s.start >= k);
++	if (idx < 0) idx = spans.length;
++	let left = idx > 0 && spans[idx - 1].isText ? spans[idx - 1] : null;
++	if (left === null && texts[0].length > 0 && idx < spans.length && spans[idx].isText && spans[idx].len === 0) left = spans[idx++];
++	const right = idx < spans.length && spans[idx].isText ? spans[idx] : null;
++	if (texts[0].length > 0) {
++		if (left !== null) left.child.insert(left.len, texts[0]);
++		else out.push(cccNewText(texts[0]));
++	}
++	for (let i = 0; i < m; i++) {
++		out.push(createTypeFromTextOrElementNode(nodes[i], meta));
++		const t = texts[i + 1];
++		if (t.length === 0) continue;
++		if (i === m - 1 && right !== null) right.child.insert(0, t);
++		else out.push(cccNewText(t));
++	}
++	yEl.insert(idx, out);
++};
++/** tiptap PR #8823's applyRunMarks over the whole textblock: each container gets the marks of the text it holds. */
++const cccApplyMarks = (yEl, pNode, meta) => {
++	const spans = cccSpans(yEl);
++	const nodes = [];
++	let pos = 0;
++	pNode.content.forEach((n) => {
++		if (n.isText) nodes.push({ start: pos, end: pos + n.text.length, attrs: marksToAttributes(n.marks, meta) });
++		pos += n.isText ? n.text.length : 1;
++	});
++	const total = spans.reduce((sum, s) => sum + s.len, 0);
++	if (total !== pos) return;
++	// Both lists are in offset order: one forward pass.
++	let j = 0;
++	for (const s of spans) {
++		if (!s.isText || s.len === 0) continue;
++		const end = s.start + s.len;
++		while (j < nodes.length && nodes[j].end <= s.start) j++;
++		const delta = [];
++		for (let q = j; q < nodes.length && nodes[q].start < end; q++) {
++			const a = Math.max(s.start, nodes[q].start);
++			const b = Math.min(end, nodes[q].end);
++			if (b > a) delta.push({ retain: b - a, attributes: Object.assign({}, s.nAttrs, nodes[q].attrs) });
++		}
++		if (delta.length > 0) s.child.applyDelta(delta);
++	}
++};
++const cccSameSlot = (ys, ps, meta) => ys.el ? ps.node !== void 0 && (mappedIdentity(meta.mapping.get(ys.el), ps.node) || equalYTypePNode(ys.el, ps.node, meta.mapping)) : ps.node === void 0 && ys.ch === ps.ch;
++/** A container's formatting equals a text node's marks (equalYTextPText's rule). */
++const cccEqualMarks = (attributes, marks) => {
++	const entries = Object.entries(attributes);
++	return entries.length === marks.length && entries.every(([yattrname, attr]) => {
++		const pmark = marks.find((mark) => mark.type.name === yattr2markname(yattrname));
++		return pmark !== void 0 && equalAttrs(attr, pmark.attrs);
++	});
++};
++/**
++ * [ccc #1017] P6: a textblock equals a ProseMirror node when its flat content does (characters, their marks and inline
++ * elements, in order), however many text containers hold it: the patch leaves sibling and empty containers, and the
++ * parent's matching must still pair the textblock with its node (or it would update another node into it and copy its
++ * text into a new one). Undefined when a child is neither a text container nor an element (upstream decides).
++ */
++const cccEqualTextblock = (yEl, pNode, mapping) => {
++	const children = yEl.toArray();
++	if (!children.every((c) => c instanceof yjs.XmlText || c instanceof yjs.XmlElement)) return void 0;
++	if (!equalAttrs(yEl.getAttributes(), pNode.attrs)) return false;
++	const ys = [];
++	for (const c of children) if (c instanceof yjs.XmlText) {
++		for (const d of c.toDelta()) {
++			if (typeof d.insert !== "string") return false;
++			if (d.insert.length > 0) ys.push({ text: d.insert, attributes: d.attributes || {} });
++		}
++	} else ys.push({ el: c });
++	const ps = pNode.content.content;
++	let i = 0;
++	let j = 0;
++	let oi = 0;
++	let oj = 0;
++	while (i < ys.length && j < ps.length) {
++		const y = ys[i];
++		const p = ps[j];
++		if (y.el !== void 0) {
++			if (p.isText || !(mappedIdentity(mapping === null || mapping === void 0 ? void 0 : mapping.get(y.el), p) || equalYTypePNode(y.el, p, mapping))) return false;
++			i++;
++			j++;
++			continue;
++		}
++		if (!p.isText) return false;
++		const n = Math.min(y.text.length - oi, p.text.length - oj);
++		if (y.text.slice(oi, oi + n) !== p.text.slice(oj, oj + n) || !cccEqualMarks(y.attributes, p.marks)) return false;
++		oi += n;
++		oj += n;
++		if (oi === y.text.length) {
++			i++;
++			oi = 0;
++		}
++		if (oj === p.text.length) {
++			j++;
++			oj = 0;
++		}
++	}
++	return i === ys.length && j === ps.length;
++};
++/**
++ * [ccc #1017] P2–P4: update a textblock in place. One diff over the flat content (containers' characters and inline
++ * elements): the common prefix and suffix are kept (never ending between a surrogate pair's halves); in between, when
++ * the inline elements line up by name, each run segment gets a character diff and each element is updated in place;
++ * otherwise the changed range is deleted (characters and elements only) and the new content inserted. P3: emptying
++ * keeps every container; a textblock left with none gets one empty container.
++ */
++const cccUpdateTextblock = (y, yEl, pNode, meta) => {
++	if (!(yEl instanceof yjs.XmlElement) || yEl.doc === null || !pNode.type.inlineContent) return false;
++	if (!yEl.toArray().every((c) => c instanceof yjs.XmlText || c instanceof yjs.XmlElement)) return false;
++	y.transact(() => {
++		const spans = cccSpans(yEl);
++		const yFlat = cccFlatY(spans);
++		const pFlat = cccFlatP(pNode);
++		const min = Math.min(yFlat.length, pFlat.length);
++		let pre = 0;
++		while (pre < min && cccSameSlot(yFlat[pre], pFlat[pre], meta)) pre++;
++		if (cccHigh(yFlat[pre - 1])) pre--;
++		let suf = 0;
++		while (suf < min - pre && cccSameSlot(yFlat[yFlat.length - 1 - suf], pFlat[pFlat.length - 1 - suf], meta)) suf++;
++		if (suf > 0 && cccLow(yFlat[yFlat.length - suf])) suf--;
++		const match = (ys, ps) => {
++			if (ys.el) meta.mapping.set(ys.el, ps.node);
++		};
++		for (let i = 0; i < pre; i++) match(yFlat[i], pFlat[i]);
++		for (let i = 0; i < suf; i++) match(yFlat[yFlat.length - 1 - i], pFlat[pFlat.length - 1 - i]);
++		const yMid = yFlat.slice(pre, yFlat.length - suf);
++		const pMid = pFlat.slice(pre, pFlat.length - suf);
++		const yEls = yMid.flatMap((s, i) => s.el ? [i] : []);
++		const pEls = pMid.flatMap((s, i) => s.node ? [i] : []);
++		const lineUp = yEls.length === pEls.length && yEls.every((yi, n) => yMid[yi].el.nodeName === pMid[pEls[n]].node.type.name);
++		if (lineUp) {
++			// From the last segment back, so earlier offsets stay valid: a segment's edits change only what lies at or after
++			// its own offset, so the spans read once above still describe every segment not yet edited (one pass over the
++			// paragraph in all). Within a segment the insert lands at the delete's start k and reads only spans that start
++			// at or before k, which the delete left as they were.
++			const indexOf = new Map(spans.map((s) => [s.child, s.index]));
++			for (let seg = yEls.length; seg >= 0; seg--) {
++				const ya = seg === 0 ? 0 : yEls[seg - 1] + 1;
++				const yb = seg === yEls.length ? yMid.length : yEls[seg];
++				const pa = seg === 0 ? 0 : pEls[seg - 1] + 1;
++				const pb = seg === pEls.length ? pMid.length : pEls[seg];
++				const yStr = yMid.slice(ya, yb).map((s) => s.ch).join("");
++				const pStr = pMid.slice(pa, pb).map((s) => s.ch).join("");
++				if (yStr !== pStr) {
++					const { insert, remove, index } = (0, lib0_diff.simpleDiff)(yStr, pStr);
++					const lo = seg === 0 ? 0 : indexOf.get(yMid[yEls[seg - 1]].el) + 1;
++					const hi = seg === yEls.length ? spans.length : indexOf.get(yMid[yEls[seg]].el);
++					const run = spans.slice(lo, hi);
++					cccDeleteRange(yEl, pre + ya + index, pre + ya + index + remove, meta, run);
++					cccInsertText(yEl, pre + ya + index, insert, run, hi);
++				}
++				if (seg > 0) {
++					const ys = yMid[yEls[seg - 1]];
++					const ps = pMid[pEls[seg - 1]];
++					if (mappedIdentity(meta.mapping.get(ys.el), ps.node) || equalYTypePNode(ys.el, ps.node, meta.mapping)) meta.mapping.set(ys.el, ps.node);
++					else updateYFragment(y, ys.el, ps.node, meta);
++				}
++			}
++		} else {
++			cccDeleteRange(yEl, pre, yFlat.length - suf, meta);
++			cccInsertSlots(yEl, pre, pMid, meta);
++		}
++		cccApplyMarks(yEl, pNode, meta);
++		const children = yEl.toArray();
++		// A text container stands for a run only together with its siblings: no container maps to the run alone.
++		children.forEach((c) => {
++			if (c instanceof yjs.XmlText) deleteMapping(meta.mapping, c);
++		});
++		if (!children.some((c) => c instanceof yjs.XmlText) && (yMid.length > 0 || pMid.length > 0)) yEl.insert(children.length, [new yjs.XmlText()]);
++	}, ySyncPluginKey);
++	return true;
++};
++//#endregion
+ //#region src/lib/utils/reconciliation/updateYFragment.ts
+ /** Updates a Yjs XML fragment to match a ProseMirror node while preserving mapped children. */
+ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1136,6 +1428,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+ 		}
+ 		for (const key in yDomAttrs) if (pAttrs[key] === void 0) yDomFragment.removeAttribute(key);
+ 	}
++	// [ccc #1017] P2–P4: a textblock is reconciled in place (cccUpdateTextblock), never by moving text between containers.
++	if (cccUpdateTextblock(y, yDomFragment, pNode, meta)) return;
+ 	const pChildren = normalizePNodeContent(pNode);
+ 	const pChildCnt = pChildren.length;
+ 	const yChildren = yDomFragment.toArray();
+diff --git a/dist/index.js b/dist/index.js
+index 186b363b7d87eb2e935882ca3b72919378df1041..f8e925f0460a6207daab856434844bca6f68de02 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -727,19 +727,9 @@ const createTextNodesFromYText = (text, schema, meta, snapshot, prevSnapshot, co
+ //#endregion
+ //#region src/lib/utils/conversion/mergeNextYText.ts
+ /** Moves the content of a following text type into this one to avoid duplicated characters. */
+-const mergeNextYText = (text) => {
+-	var _text$_item;
+-	const content = (_text$_item = text._item) === null || _text$_item === void 0 || (_text$_item = _text$_item.right) === null || _text$_item === void 0 ? void 0 : _text$_item.content;
+-	const nextText = content instanceof Y.ContentType ? content.type : null;
+-	if (!(nextText instanceof Y.Text)) return;
+-	const nextItem = nextText._item;
+-	const nextDoc = nextText.doc;
+-	if (!nextItem || !nextDoc || nextItem.deleted || nextItem.id.client !== nextDoc.clientID) return;
+-	text.applyDelta([{ retain: text.length }, ...nextText.toDelta()]);
+-	nextDoc.transact((transaction) => {
+-		nextItem.delete(transaction);
+-	});
+-};
++// [ccc #1017] P1 (tiptap PR #8823): sibling text types stay as they are. Copying the next sibling into this one and
++// deleting it races with concurrent typing: a peer's unseen insert dies with the deleted item, two copiers save it twice.
++const mergeNextYText = (_text) => {};
+ //#endregion
+ //#region src/lib/utils/conversion/createNodeFromYElement.ts
+ const isAbsentFromSnapshots = (type, snapshot, prevSnapshot) => snapshot !== void 0 && prevSnapshot !== void 0 && type._item !== null && !isVisible(type._item, snapshot) && !isVisible(type._item, prevSnapshot);
+@@ -868,7 +858,11 @@ const createTypeFromElementNode = (node, meta) => {
+ 		const val = node.attrs[key];
+ 		if (val !== null && key !== "ychange") type.setAttribute(key, val);
+ 	}
+-	type.insert(0, normalizePNodeContent(node).map((n) => createTypeFromTextOrElementNode(n, meta)));
++	const children = normalizePNodeContent(node).map((n) => createTypeFromTextOrElementNode(n, meta));
++	// [ccc #1017] P5: a new empty textblock holds one empty text container, so editors that type its first text
++	// concurrently insert into the same container instead of each creating a sibling.
++	if (children.length === 0 && node.type.inlineContent) children.push(new Y.XmlText());
++	type.insert(0, children);
+ 	meta.mapping.set(type, node);
+ 	return type;
+ };
+@@ -912,6 +906,11 @@ const matchNodeName = (yElement, pNode) => !(pNode instanceof Array) && yElement
+ //#region src/lib/utils/reconciliation/equalYTypePNode.ts
+ const equalYTypePNode = (ytype, pnode, mapping) => {
+ 	if (ytype instanceof Y.XmlElement && !(pnode instanceof Array) && matchNodeName(ytype, pnode)) {
++		// [ccc #1017] P6: a textblock is equal by its flat content, however many text containers hold it.
++		if (pnode.type.inlineContent) {
++			const eq = cccEqualTextblock(ytype, pnode, mapping);
++			if (eq !== void 0) return eq;
++		}
+ 		const normalizedContent = normalizePNodeContent(pnode);
+ 		return ytype._length === normalizedContent.length && equalAttrs(ytype.getAttributes(), pnode.attrs) && ytype.toArray().every((ychild, index) => mappedIdentity(mapping === null || mapping === void 0 ? void 0 : mapping.get(ychild), normalizedContent[index]) || equalYTypePNode(ychild, normalizedContent[index], mapping));
+ 	}
+@@ -1025,6 +1024,15 @@ const insertPChildren = (yDomFragment, index, pChildren, start, end, meta) => {
+ //#endregion
+ //#region src/lib/utils/reconciliation/reconcileUnanchoredChildren.ts
+ const reconcileUnanchoredChildren = (y, yDomFragment, pChildren, yChildren, yStart, yEnd, pStart, pEnd, meta, updateFragment) => {
++	// [ccc #1017] P6: children equal by content at either end of the gap keep their pairing before the rest pair by
++	// position (a textblock in several containers equals its node), so an Enter at a paragraph's start inserts the new
++	// paragraph before it instead of updating it into the new one and copying its text into another.
++	while (yStart < yEnd && pStart < pEnd && equalYTypePNode(yChildren[yStart], pChildren[pStart], meta.mapping)) {
++		meta.mapping.set(yChildren[yStart++], pChildren[pStart++]);
++	}
++	while (yStart < yEnd && pStart < pEnd && equalYTypePNode(yChildren[yEnd - 1], pChildren[pEnd - 1], meta.mapping)) {
++		meta.mapping.set(yChildren[--yEnd], pChildren[--pEnd]);
++	}
+ 	const matchingChildren = math.min(yEnd - yStart, pEnd - pStart);
+ 	for (let index = 0; index < matchingChildren; index++) {
+ 		const yChild = yChildren[yStart + index];
+@@ -1060,6 +1068,11 @@ const reconcileMappedChildren = (y, yDomFragment, pChildren, yChildren, meta, up
+ //#endregion
+ //#region src/lib/utils/reconciliation/computeChildEqualityFactor.ts
+ const computeChildEqualityFactor = (ytype, pnode, meta) => {
++	// [ccc #1017] P6: a textblock equal to the node by its flat content is that node's match, whatever its containers.
++	if (pnode.type.inlineContent && cccEqualTextblock(ytype, pnode, meta.mapping) === true) return {
++		equalityFactor: Number.MAX_SAFE_INTEGER,
++		foundMappedChild: true
++	};
+ 	const yChildren = ytype.toArray();
+ 	const pChildren = normalizePNodeContent(pnode);
+ 	const pChildCnt = pChildren.length;
+@@ -1086,6 +1099,285 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+ 	};
+ };
+ //#endregion
++//#region [ccc #1017] textblock reconciliation (wiki-v2 #1017; base: tiptap PR #8823, head 7ad1fb38)
++// Rule: reconciling a textblock never deletes a text container and never copies text between containers. Only the
++// characters and inline elements this client has integrated are deleted; a concurrent insert by a peer (a new item)
++// survives by Yjs semantics; nothing is copied, so nothing is saved twice.
++/** The textblock's children with their offsets in the flat content (a container counts its characters, an element 1). */
++const cccSpans = (yEl) => {
++	let pos = 0;
++	return yEl.toArray().map((child, index) => {
++		const isText = child instanceof Y.XmlText;
++		const trans = isText ? ytextTrans(child) : null;
++		const str = isText ? trans.str : null;
++		const span = { child, index, isText, start: pos, len: isText ? str.length : 1, str, nAttrs: isText ? trans.nAttrs : null };
++		pos += span.len;
++		return span;
++	});
++};
++const cccFlatY = (spans) => {
++	const slots = [];
++	for (const s of spans) if (s.isText) for (let k = 0; k < s.len; k++) slots.push({ ch: s.str[k] });
++	else slots.push({ el: s.child });
++	return slots;
++};
++const cccFlatP = (pNode) => {
++	const slots = [];
++	pNode.content.forEach((n) => {
++		if (n.isText) for (let k = 0; k < n.text.length; k++) slots.push({ ch: n.text[k] });
++		else slots.push({ node: n });
++	});
++	return slots;
++};
++/** UTF-16 surrogate halves: a diff boundary must never fall between the two halves of one character. */
++const cccHigh = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\ud800" && slot.ch <= "\udbff";
++const cccLow = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\udc00" && slot.ch <= "\udfff";
++/** Delete the flat range [from, to): characters inside their own containers, elements whole; never a container. */
++const cccDeleteRange = (yEl, from, to, meta, spans = cccSpans(yEl)) => {
++	if (to <= from) return;
++	for (let i = spans.length - 1; i >= 0; i--) {
++		const s = spans[i];
++		const a = Math.max(from, s.start);
++		const b = Math.min(to, s.start + s.len);
++		if (b <= a) continue;
++		if (s.isText) s.child.delete(a - s.start, b - a);
++		else {
++			deleteMapping(meta.mapping, s.child);
++			yEl.delete(s.index, 1);
++		}
++	}
++};
++/**
++ * Insert text at flat offset k into the container that holds k (the left one at a boundary, as tiptap PR #8823 does).
++ * A new container is created only where no container touches k (between elements, or a textblock without one), before
++ * the first child at or after k, else at `end` (`spans` may be a run of the children, `end` the index after it).
++ */
++const cccInsertText = (yEl, k, str, spans = cccSpans(yEl), end = spans.length) => {
++	if (str.length === 0) return;
++	const target = spans.find((s) => s.isText && s.start <= k && k <= s.start + s.len);
++	if (target) {
++		target.child.insert(k - target.start, str);
++		return;
++	}
++	const at = spans.find((s) => s.start >= k);
++	const text = new Y.XmlText();
++	yEl.insert(at ? at.index : end, [text]);
++	text.insert(0, str);
++};
++const cccNewText = (str) => {
++	const text = new Y.XmlText();
++	text.insert(0, str);
++	return text;
++};
++/**
++ * [ccc #1017] P4: insert ProseMirror flat slots (characters and inline nodes) at flat offset k, in one pass. The text
++ * before the first node joins the container that ends at k (or an empty one there); the text after the last node joins
++ * the container that starts where the insertion ends; every node goes between them, never replacing a container, and
++ * text between two nodes gets a new container. Inside a container (out of #1017 scope: a text container cannot hold an
++ * element) its tail moves after the last node once, as upstream does.
++ */
++const cccInsertSlots = (yEl, k, slots, meta) => {
++	const texts = [""];
++	const nodes = [];
++	for (const slot of slots) if (slot.node) {
++		nodes.push(slot.node);
++		texts.push("");
++	} else texts[texts.length - 1] += slot.ch;
++	if (nodes.length === 0) {
++		cccInsertText(yEl, k, texts[0]);
++		return;
++	}
++	const m = nodes.length;
++	const spans = cccSpans(yEl);
++	const out = [];
++	const inside = spans.find((s) => s.isText && s.start < k && k < s.start + s.len);
++	if (inside) {
++		const off = k - inside.start;
++		const rem = inside.str.slice(off);
++		inside.child.delete(off, rem.length);
++		if (texts[0].length > 0) inside.child.insert(off, texts[0]);
++		for (let i = 0; i < m; i++) {
++			out.push(createTypeFromTextOrElementNode(nodes[i], meta));
++			const t = i === m - 1 ? texts[m] + rem : texts[i + 1];
++			if (t.length > 0) out.push(cccNewText(t));
++		}
++		yEl.insert(inside.index + 1, out);
++		return;
++	}
++	let idx = spans.findIndex((s) => s.start >= k);
++	if (idx < 0) idx = spans.length;
++	let left = idx > 0 && spans[idx - 1].isText ? spans[idx - 1] : null;
++	if (left === null && texts[0].length > 0 && idx < spans.length && spans[idx].isText && spans[idx].len === 0) left = spans[idx++];
++	const right = idx < spans.length && spans[idx].isText ? spans[idx] : null;
++	if (texts[0].length > 0) {
++		if (left !== null) left.child.insert(left.len, texts[0]);
++		else out.push(cccNewText(texts[0]));
++	}
++	for (let i = 0; i < m; i++) {
++		out.push(createTypeFromTextOrElementNode(nodes[i], meta));
++		const t = texts[i + 1];
++		if (t.length === 0) continue;
++		if (i === m - 1 && right !== null) right.child.insert(0, t);
++		else out.push(cccNewText(t));
++	}
++	yEl.insert(idx, out);
++};
++/** tiptap PR #8823's applyRunMarks over the whole textblock: each container gets the marks of the text it holds. */
++const cccApplyMarks = (yEl, pNode, meta) => {
++	const spans = cccSpans(yEl);
++	const nodes = [];
++	let pos = 0;
++	pNode.content.forEach((n) => {
++		if (n.isText) nodes.push({ start: pos, end: pos + n.text.length, attrs: marksToAttributes(n.marks, meta) });
++		pos += n.isText ? n.text.length : 1;
++	});
++	const total = spans.reduce((sum, s) => sum + s.len, 0);
++	if (total !== pos) return;
++	// Both lists are in offset order: one forward pass.
++	let j = 0;
++	for (const s of spans) {
++		if (!s.isText || s.len === 0) continue;
++		const end = s.start + s.len;
++		while (j < nodes.length && nodes[j].end <= s.start) j++;
++		const delta = [];
++		for (let q = j; q < nodes.length && nodes[q].start < end; q++) {
++			const a = Math.max(s.start, nodes[q].start);
++			const b = Math.min(end, nodes[q].end);
++			if (b > a) delta.push({ retain: b - a, attributes: Object.assign({}, s.nAttrs, nodes[q].attrs) });
++		}
++		if (delta.length > 0) s.child.applyDelta(delta);
++	}
++};
++const cccSameSlot = (ys, ps, meta) => ys.el ? ps.node !== void 0 && (mappedIdentity(meta.mapping.get(ys.el), ps.node) || equalYTypePNode(ys.el, ps.node, meta.mapping)) : ps.node === void 0 && ys.ch === ps.ch;
++/** A container's formatting equals a text node's marks (equalYTextPText's rule). */
++const cccEqualMarks = (attributes, marks) => {
++	const entries = Object.entries(attributes);
++	return entries.length === marks.length && entries.every(([yattrname, attr]) => {
++		const pmark = marks.find((mark) => mark.type.name === yattr2markname(yattrname));
++		return pmark !== void 0 && equalAttrs(attr, pmark.attrs);
++	});
++};
++/**
++ * [ccc #1017] P6: a textblock equals a ProseMirror node when its flat content does (characters, their marks and inline
++ * elements, in order), however many text containers hold it: the patch leaves sibling and empty containers, and the
++ * parent's matching must still pair the textblock with its node (or it would update another node into it and copy its
++ * text into a new one). Undefined when a child is neither a text container nor an element (upstream decides).
++ */
++const cccEqualTextblock = (yEl, pNode, mapping) => {
++	const children = yEl.toArray();
++	if (!children.every((c) => c instanceof Y.XmlText || c instanceof Y.XmlElement)) return void 0;
++	if (!equalAttrs(yEl.getAttributes(), pNode.attrs)) return false;
++	const ys = [];
++	for (const c of children) if (c instanceof Y.XmlText) {
++		for (const d of c.toDelta()) {
++			if (typeof d.insert !== "string") return false;
++			if (d.insert.length > 0) ys.push({ text: d.insert, attributes: d.attributes || {} });
++		}
++	} else ys.push({ el: c });
++	const ps = pNode.content.content;
++	let i = 0;
++	let j = 0;
++	let oi = 0;
++	let oj = 0;
++	while (i < ys.length && j < ps.length) {
++		const y = ys[i];
++		const p = ps[j];
++		if (y.el !== void 0) {
++			if (p.isText || !(mappedIdentity(mapping === null || mapping === void 0 ? void 0 : mapping.get(y.el), p) || equalYTypePNode(y.el, p, mapping))) return false;
++			i++;
++			j++;
++			continue;
++		}
++		if (!p.isText) return false;
++		const n = Math.min(y.text.length - oi, p.text.length - oj);
++		if (y.text.slice(oi, oi + n) !== p.text.slice(oj, oj + n) || !cccEqualMarks(y.attributes, p.marks)) return false;
++		oi += n;
++		oj += n;
++		if (oi === y.text.length) {
++			i++;
++			oi = 0;
++		}
++		if (oj === p.text.length) {
++			j++;
++			oj = 0;
++		}
++	}
++	return i === ys.length && j === ps.length;
++};
++/**
++ * [ccc #1017] P2–P4: update a textblock in place. One diff over the flat content (containers' characters and inline
++ * elements): the common prefix and suffix are kept (never ending between a surrogate pair's halves); in between, when
++ * the inline elements line up by name, each run segment gets a character diff and each element is updated in place;
++ * otherwise the changed range is deleted (characters and elements only) and the new content inserted. P3: emptying
++ * keeps every container; a textblock left with none gets one empty container.
++ */
++const cccUpdateTextblock = (y, yEl, pNode, meta) => {
++	if (!(yEl instanceof Y.XmlElement) || yEl.doc === null || !pNode.type.inlineContent) return false;
++	if (!yEl.toArray().every((c) => c instanceof Y.XmlText || c instanceof Y.XmlElement)) return false;
++	y.transact(() => {
++		const spans = cccSpans(yEl);
++		const yFlat = cccFlatY(spans);
++		const pFlat = cccFlatP(pNode);
++		const min = Math.min(yFlat.length, pFlat.length);
++		let pre = 0;
++		while (pre < min && cccSameSlot(yFlat[pre], pFlat[pre], meta)) pre++;
++		if (cccHigh(yFlat[pre - 1])) pre--;
++		let suf = 0;
++		while (suf < min - pre && cccSameSlot(yFlat[yFlat.length - 1 - suf], pFlat[pFlat.length - 1 - suf], meta)) suf++;
++		if (suf > 0 && cccLow(yFlat[yFlat.length - suf])) suf--;
++		const match = (ys, ps) => {
++			if (ys.el) meta.mapping.set(ys.el, ps.node);
++		};
++		for (let i = 0; i < pre; i++) match(yFlat[i], pFlat[i]);
++		for (let i = 0; i < suf; i++) match(yFlat[yFlat.length - 1 - i], pFlat[pFlat.length - 1 - i]);
++		const yMid = yFlat.slice(pre, yFlat.length - suf);
++		const pMid = pFlat.slice(pre, pFlat.length - suf);
++		const yEls = yMid.flatMap((s, i) => s.el ? [i] : []);
++		const pEls = pMid.flatMap((s, i) => s.node ? [i] : []);
++		const lineUp = yEls.length === pEls.length && yEls.every((yi, n) => yMid[yi].el.nodeName === pMid[pEls[n]].node.type.name);
++		if (lineUp) {
++			// From the last segment back, so earlier offsets stay valid: a segment's edits change only what lies at or after
++			// its own offset, so the spans read once above still describe every segment not yet edited (one pass over the
++			// paragraph in all). Within a segment the insert lands at the delete's start k and reads only spans that start
++			// at or before k, which the delete left as they were.
++			const indexOf = new Map(spans.map((s) => [s.child, s.index]));
++			for (let seg = yEls.length; seg >= 0; seg--) {
++				const ya = seg === 0 ? 0 : yEls[seg - 1] + 1;
++				const yb = seg === yEls.length ? yMid.length : yEls[seg];
++				const pa = seg === 0 ? 0 : pEls[seg - 1] + 1;
++				const pb = seg === pEls.length ? pMid.length : pEls[seg];
++				const yStr = yMid.slice(ya, yb).map((s) => s.ch).join("");
++				const pStr = pMid.slice(pa, pb).map((s) => s.ch).join("");
++				if (yStr !== pStr) {
++					const { insert, remove, index } = simpleDiff(yStr, pStr);
++					const lo = seg === 0 ? 0 : indexOf.get(yMid[yEls[seg - 1]].el) + 1;
++					const hi = seg === yEls.length ? spans.length : indexOf.get(yMid[yEls[seg]].el);
++					const run = spans.slice(lo, hi);
++					cccDeleteRange(yEl, pre + ya + index, pre + ya + index + remove, meta, run);
++					cccInsertText(yEl, pre + ya + index, insert, run, hi);
++				}
++				if (seg > 0) {
++					const ys = yMid[yEls[seg - 1]];
++					const ps = pMid[pEls[seg - 1]];
++					if (mappedIdentity(meta.mapping.get(ys.el), ps.node) || equalYTypePNode(ys.el, ps.node, meta.mapping)) meta.mapping.set(ys.el, ps.node);
++					else updateYFragment(y, ys.el, ps.node, meta);
++				}
++			}
++		} else {
++			cccDeleteRange(yEl, pre, yFlat.length - suf, meta);
++			cccInsertSlots(yEl, pre, pMid, meta);
++		}
++		cccApplyMarks(yEl, pNode, meta);
++		const children = yEl.toArray();
++		// A text container stands for a run only together with its siblings: no container maps to the run alone.
++		children.forEach((c) => {
++			if (c instanceof Y.XmlText) deleteMapping(meta.mapping, c);
++		});
++		if (!children.some((c) => c instanceof Y.XmlText) && (yMid.length > 0 || pMid.length > 0)) yEl.insert(children.length, [new Y.XmlText()]);
++	}, ySyncPluginKey);
++	return true;
++};
++//#endregion
+ //#region src/lib/utils/reconciliation/updateYFragment.ts
+ /** Updates a Yjs XML fragment to match a ProseMirror node while preserving mapped children. */
+ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1103,6 +1395,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+ 		}
+ 		for (const key in yDomAttrs) if (pAttrs[key] === void 0) yDomFragment.removeAttribute(key);
+ 	}
++	// [ccc #1017] P2–P4: a textblock is reconciled in place (cccUpdateTextblock), never by moving text between containers.
++	if (cccUpdateTextblock(y, yDomFragment, pNode, meta)) return;
+ 	const pChildren = normalizePNodeContent(pNode);
+ 	const pChildCnt = pChildren.length;
+ 	const yChildren = yDomFragment.toArray();

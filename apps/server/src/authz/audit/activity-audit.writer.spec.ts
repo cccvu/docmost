@@ -223,7 +223,19 @@ describe('ActivityAuditWriter.record (fire-and-forget)', () => {
     const warn = jest.spyOn((writer as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
     await expect(writer.record([pageEvent('page.trashed')], ctx)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain('dropped 1 row(s)');
+    expect(warn.mock.calls[0][0]).toMatch(/^ACTIVITY_FEED_WRITE_DROPPED events=page\.trashed rows=1: /);
+    expect(warn.mock.calls[0][0]).toContain('violates foreign key constraint');
+    warn.mockRestore();
+  });
+
+  it('logs the same token when the rows cannot be built (nothing written)', async () => {
+    const spy = spyKysely(() => []);
+    const writer = new ActivityAuditWriter(spy.db);
+    const warn = jest.spyOn((writer as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+    await expect(writer.record(null as never, ctx)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/^ACTIVITY_FEED_WRITE_DROPPED stage=build: /);
+    expect(spy.calls).toHaveLength(0);
     warn.mockRestore();
   });
 

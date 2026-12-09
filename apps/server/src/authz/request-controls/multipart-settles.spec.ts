@@ -2,6 +2,8 @@ import { HttpStatus } from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import fastifyMultipart from '@fastify/multipart';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { PassThrough, Writable } from 'stream';
 import { pipeline } from 'stream/promises';
 
@@ -68,6 +70,13 @@ const WORKSPACE = { id: '0198c2a1-0000-7000-8000-0000000000aa' };
 const PAGE_ID = '0198c2a1-7b3e-7c6d-9f10-2a3b4c5d6e7f';
 const BOUNDARY = 'x1025boundary';
 const SETTLE_MS = 3_000;
+/**
+ * `@fastify/multipart`'s default parts limit (`parts: options.limits?.parts ?? 1000`). Neither main.ts's registration
+ * nor the route's `req.file()` limits set `parts` (asserted from source below), so this is the effective limit the
+ * wh8h case must exceed. A configured `parts` turns that assertion red: then build the body from it instead.
+ */
+const DEFAULT_PARTS = 1000;
+const SRC_ROOT = join(__dirname, '..', '..');
 
 function settleWithin<T>(p: Promise<T>, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -89,9 +98,6 @@ describe('native upload settles on malformed multipart bodies (#1025: busboy pvm
     await pipeline(stream, new Writable({ write: (_chunk, _enc, cb) => cb() }));
     return { id: 'att-1025', fileName: 'a.txt' };
   });
-  const uncaught: unknown[] = [];
-  const onUncaught = (e: unknown) => uncaught.push(e);
-
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [AttachmentController],
@@ -118,20 +124,32 @@ describe('native upload settles on malformed multipart bodies (#1025: busboy pvm
       })
       .compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter(), { logger: false });
-    await app.register(fastifyMultipart as any); // as main.ts: no plugin options
+    await app.register(fastifyMultipart as any); // as main.ts: no plugin options (pinned from its source below)
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
-    process.on('uncaughtException', onUncaught);
   });
 
   afterAll(async () => {
-    process.off('uncaughtException', onUncaught);
     await app?.close();
   });
 
   beforeEach(() => {
     uploadFile.mockClear();
-    uncaught.length = 0;
+  });
+
+  it('mirrors main.ts: exactly one app.register(fastifyMultipart), with no options (mirror any new option here)', () => {
+    const main = readFileSync(join(SRC_ROOT, 'main.ts'), 'utf8');
+    const registrations = main.match(/app\.register\(\s*fastifyMultipart\b[^)]*\)/g) ?? [];
+    expect(registrations).toEqual(['app.register(fastifyMultipart)']);
+  });
+
+  it('no parts limit is configured, so the default applies (main.ts registration, the upload route\'s req.file())', () => {
+    const main = readFileSync(join(SRC_ROOT, 'main.ts'), 'utf8');
+    const controller = readFileSync(join(SRC_ROOT, 'core/attachment/attachment.controller.ts'), 'utf8');
+    const fileCalls = controller.match(/req\.file\(\{[\s\S]*?\}\s*\)/g) ?? [];
+    expect(fileCalls.length).toBeGreaterThan(0);
+    for (const call of fileCalls) expect(call).not.toMatch(/\bparts\b/);
+    expect(main).not.toMatch(/\bparts\s*:/);
   });
 
   const post = (payload: Buffer | string) =>
@@ -196,17 +214,30 @@ describe('native upload settles on malformed multipart bodies (#1025: busboy pvm
     });
   });
 
-  it('GHSA-wh8h-qr34-3rj3: a body ending inside a part skipped past the parts limit settles, no unhandled error', async () => {
-    // The default parts limit is 1000 (the route sets only fileSize/fields/files), so part 1001 is skipped by the
-    // parts limit; the body ends inside it, with no closing delimiter.
+  it('createByteCountingStream rejects with the source\'s error when the source fails after it is wrapped', async () => {
+    const source = new PassThrough();
+    const { stream, getBytesRead } = createByteCountingStream(source);
+    const consumed = pipeline(stream, new Writable({ write: (_chunk, _enc, cb) => cb() }));
+    source.write('partial');
+    await new Promise((r) => setImmediate(r));
+    const boom = new Error('boom');
+    source.destroy(boom);
+    await expect(settleWithin(consumed, 'post-wrap error')).rejects.toBe(boom);
+    expect(getBytesRead()).toBe(7);
+  });
+
+  it('GHSA-wh8h-qr34-3rj3: a body ending inside a part skipped past the parts limit settles (413)', async () => {
+    // Part DEFAULT_PARTS + 1 is skipped by the parts limit; the body ends inside it, with no closing delimiter. The
+    // route allows 3 fields, so the 4th already raises the fields limit: 413, mapped by the route to
+    // PayloadTooLargeException. An unhandled 'error' on the skipped part would fail this run through jest's own
+    // uncaughtException handling; a process listener here would sit on jest's sandboxed process and never fire.
     const field = (n: number) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="f${n}"\r\n\r\nv\r\n`;
     const body =
-      Array.from({ length: 1000 }, (_, i) => field(i)).join('') +
+      Array.from({ length: DEFAULT_PARTS }, (_, i) => field(i)).join('') +
       `--${BOUNDARY}\r\nContent-Disposition: form-data; name="last"\r\n\r\nvvvv`;
     const res = await settleWithin(post(body), 'wh8h');
-    expect(res.statusCode).toBeGreaterThanOrEqual(400);
+    expect(res.statusCode).toBe(HttpStatus.PAYLOAD_TOO_LARGE);
     await new Promise((r) => setImmediate(r));
-    expect(uncaught).toEqual([]);
     expect(uploadFile).not.toHaveBeenCalled();
   });
 });

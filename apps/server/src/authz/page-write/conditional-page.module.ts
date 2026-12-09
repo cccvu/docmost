@@ -7,6 +7,7 @@ import { ConditionalPageOpsController } from './conditional-page-ops.controller'
 import { IdempotencyLedgerModule } from '../idempotency/idempotency-ledger.module';
 import { IdempotentPageCreateController } from '../idempotency/idempotent-page-create.controller';
 import { PageDeleteModule } from '../page-delete/page-delete.module';
+import { PageExportModule } from '../page-export/page-export.module';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code.
@@ -27,12 +28,15 @@ import { PageDeleteModule } from '../page-delete/page-delete.module';
  * PageDeleteModule supplies `RemotePurgeService`: in remote mode the conditional permanent delete runs the locked,
  * fenced purge routine (#636 W6), the same one the native `PageController.delete` reaches via its interceptor.
  *
+ * PageExportModule mounts the page version export (`POST /api/pages/history/export`) and the acting-service echo hook
+ * for exports (authz/page-export/).
+ *
  * Mounted at the app root (app.module.ts — a documented composition seam) rather than via AuthzModule, for
  * the same reason as CollabDisconnectModule: to keep CollaborationModule's heavy graph out of the
  * database-module init chain.
  */
 @Module({
-  imports: [PageModule, PageAccessModule, CollaborationModule, IdempotencyLedgerModule, PageDeleteModule],
+  imports: [PageModule, PageAccessModule, CollaborationModule, IdempotencyLedgerModule, PageDeleteModule, PageExportModule],
   controllers: [ConditionalPageController, ConditionalPageOpsController, IdempotentPageCreateController],
 })
 export class ConditionalPageModule {}

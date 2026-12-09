@@ -355,6 +355,33 @@ describe('PDP repo primitives — deny propagation (leakage backbone)', () => {
       ).rejects.toBeInstanceOf(ForbiddenException);
     });
 
+    // The rest of the comment rule's truth table. This rule is mirrored outside this codebase, so a change to it here
+    // must be mirrored there too; these rows make such a change visible.
+    it('comment rule: an editor may comment with viewer comments OFF, and the space setting is never read', async () => {
+      const editor = { tryCheckBulk: jest.fn(async (_s: any, checks: any[]) => checks.map(() => true)) };
+      const off = { findById: jest.fn(async () => ({ settings: { comments: { allowViewerComments: false } } })) };
+      await expect(
+        new PageAccessService(
+          new PdpPagePermissionRepo({} as any, {} as any, {} as any, editor as any),
+          spaceMember as any,
+          off as any,
+        ).validateCanComment(page, user, 'w1'),
+      ).resolves.toBeUndefined();
+      expect(off.findById).not.toHaveBeenCalled();
+    });
+
+    it('comment rule: no view is a 403 even with viewer comments ON', async () => {
+      const nobody = { tryCheckBulk: jest.fn(async (_s: any, checks: any[]) => checks.map((c: any) => c.permission === 'locked')) };
+      const on = { findById: jest.fn(async () => ({ settings: { comments: { allowViewerComments: true } } })) };
+      await expect(
+        new PageAccessService(
+          new PdpPagePermissionRepo({} as any, {} as any, {} as any, nobody as any),
+          spaceMember as any,
+          on as any,
+        ).validateCanComment(page, user, 'w1'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
     it('control: the pre-fix all-false reading WOULD have fallen through to the space role (the test is not vacuous)', async () => {
       const legacy = new PageAccessService(
         { canUserEditPage: async () => ({ hasAnyRestriction: false, canAccess: false, canEdit: false }) } as any,

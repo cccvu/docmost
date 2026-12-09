@@ -20,6 +20,8 @@ import { Table } from "@tiptap/extension-table";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { CellSelection, TableMap } from "@tiptap/pm/tables";
 import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProsemirrorJSON } from "@tiptap/y-tiptap";
+// #1017: the server-side builders (TiptapTransformer → y-prosemirror) store an empty cell paragraph with no Y.XmlText.
+import { prosemirrorJSONToYXmlFragment as legacyJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { applyOptionsFor, CustomTable, padYTable, TableView } from "@docmost/editor-ext";
 import { cellExtensions } from "./table-sequencing.testkit";
@@ -145,6 +147,8 @@ interface WorldOptions {
   widthCap?: number;
   /** An old tab's try-later backoff. */
   retryMs?: number;
+  /** #1017: the stored page as the server-side builders wrote it (an empty cell's paragraph has no Y.XmlText). */
+  legacy?: boolean;
 }
 
 interface DelTag {
@@ -178,9 +182,11 @@ class World {
   readonly r: () => number;
   sdoc: Y.Doc;
   readonly clients: Client[] = [];
-  readonly opts: Required<Omit<WorldOptions, "rows" | "latency">> & Pick<WorldOptions, "latency">;
+  readonly opts: Required<Omit<WorldOptions, "rows" | "latency" | "legacy">> & Pick<WorldOptions, "latency">;
   readonly tokens = new Map<string, { by: number | "seed"; id: { client: number; clock: number } | null }>();
   readonly delTags: DelTag[] = [];
+  /** #1017: each local transaction's own new items (clock range) with its tag, to tell what made a duplicate. */
+  readonly insTags: DelTag[] = [];
   readonly stats = { frames: 0, pads: 0, padCells: 0, padAttrs: 0, gateSkips: 0, serverDeletes: 0, serverAttrReplaced: 0, capRefusals: 0, builds: 0 };
   tokenSeq = 0;
   /** Scenario time 0 (after the first syncs): `at`/`runTo` take times relative to it. */
@@ -203,7 +209,7 @@ class World {
     const rows = o.rows ?? R33;
     const seedDoc = new Y.Doc();
     seedDoc.clientID = 1;
-    prosemirrorJSONToYXmlFragment(schema, docJSON(rows), seedDoc.getXmlFragment("default"));
+    (o.legacy ? legacyJSONToYXmlFragment : prosemirrorJSONToYXmlFragment)(schema, docJSON(rows), seedDoc.getXmlFragment("default"));
     for (const t of rows.flat()) {
       const text = typeof t === "string" ? t : t.t;
       if (text) this.tokens.set(text, { by: "seed", id: findToken(seedDoc, 1, 0, text) });
@@ -292,6 +298,8 @@ class World {
       if (wrote && (c.action === "idle" || c.action === "aw") && !c.inRemote) c.idleWrites++;
       const tag = c.inRemote ? "ytiptap-remote" : c.action === "aw" ? "idle" : c.action;
       tr.deleteSet.clients.forEach((ds, client) => ds.forEach((d) => this.delTags.push({ client, clock: d.clock, len: d.len, tag })));
+      const [from, to] = [tr.beforeState.get(doc.clientID) ?? 0, tr.afterState.get(doc.clientID) ?? 0];
+      if (to > from) this.insTags.push({ client: doc.clientID, clock: from, len: to - from, tag });
     });
     this.clients.push(c);
     const element = document.createElement("div");
@@ -505,6 +513,8 @@ interface Report {
   rows: number[];
   empty: number;
   lost: string[];
+  /** #1017: tokens that appear more than once (a text copied between containers twice). */
+  dup: string[];
   /** Lost tokens per cause (see `attribute`). */
   causes: Record<string, number>;
   causeOf: Record<string, string>;
@@ -522,6 +532,7 @@ function report(w: World): Report {
   const t = tables[0];
   const text = node.textContent;
   const lost = [...w.tokens.keys()].filter((k) => !text.includes(tokenText(k)));
+  const dup = [...w.tokens.keys()].filter((k) => text.split(tokenText(k)).length > 2 && !copiedByOp(w, k));
   const causes: Record<string, number> = {};
   const causeOf: Record<string, string> = {};
   for (const k of lost) {
@@ -539,6 +550,7 @@ function report(w: World): Report {
     rows: t ? rowWidths(t) : [],
     empty: t ? emptyColumns(t) : 0,
     lost,
+    dup,
     causes,
     causeOf,
   };
@@ -578,13 +590,30 @@ function attribute(w: World, tok: string): string {
   return ([...tags].sort().join("|") || "untagged") + pad;
 }
 
+/**
+ * #1017: a duplicated token is explained when one of its live copies was written by an op that copies content on
+ * purpose (a merge moves a cell's content into another cell; undo/redo re-insert it): two such ops on the same cell
+ * copy it twice. A copy written by typing or by a render is y-tiptap's first-text duplication.
+ */
+const COPY_OPS = ["mergeCells", "splitCell", "undo", "redo"];
+function copiedByOp(w: World, tok: string): boolean {
+  const tags = new Set<string>();
+  w.sdoc.store.clients.forEach((structs) => {
+    for (const st of structs) {
+      if (!(st instanceof Y.Item) || st.deleted || !(st.content instanceof Y.ContentString) || !st.content.str.includes(tokenText(tok))) continue;
+      for (const t of w.insTags) if (t.client === st.id.client && st.id.clock >= t.clock && st.id.clock < t.clock + t.len) tags.add(t.tag);
+    }
+  });
+  return [...tags].some((t) => COPY_OPS.includes(t));
+}
+
 /** Ops that remove content on purpose: a token lost under one of these is the op's effect, not a convergence loss. */
 const USER_OPS = ["deleteRow", "deleteColumn", "mergeCells", "undo", "redo"];
 /**
- * y-tiptap's concurrent-first-text loss, a bug that exists today (#160 class; a follow-up of #999): two editors each
- * create the first Y.XmlText of the same empty paragraph, and y-tiptap later deletes one of the two whole texts (when
- * it applies the other's, or on its next write). Its signature: a token's whole Y.XmlText deleted while its paragraph
- * stays, by no op that removes content. The pad seeds its paragraphs' text, so it never happens in a pad cell (":pad").
+ * y-tiptap's concurrent-first-text loss (#160 class; #1017, fixed by the fork's y-tiptap patch): two editors each
+ * create the first Y.XmlText of the same empty paragraph, and stock y-tiptap 3.3.1 later deleted one of the two whole
+ * texts (when it applied the other's, or on its next write). Its signature: a token's whole Y.XmlText deleted while its
+ * paragraph stays, by no op that removes content. Kept as the detector: the fuzz below asserts it never happens.
  */
 const YTIPTAP_FIRST_TEXT = "ytiptap-first-text";
 
@@ -695,6 +724,7 @@ function expectConverged(w: World, rep: Report = report(w)): Report {
   expect(rep.sameStateVectors).toBe(true);
   expect(rep.viewEqualsY).toBe(true);
   expect(rep.rectangular).toBe(true);
+  expect(rep.dup).toEqual([]);
   expect(w.stats.serverDeletes).toBe(0);
   for (const c of w.clients) if (c.kind === "fixed") expect(c.idleWrites).toBe(0);
   return rep;
@@ -744,10 +774,10 @@ function cellTexts(d: Y.Doc): string[][] {
   return out;
 }
 
-/** Every lost token's cause is an op that removes content on purpose, or (`firstText`) y-tiptap's #160-class loss outside a pad cell. */
-function expectLossesExplained(rep: Report, o: { firstText?: boolean } = {}): void {
+/** Every lost token's cause is an op that removes content on purpose (#1017: y-tiptap's first-text loss is no longer allowed). */
+function expectLossesExplained(rep: Report): void {
   const isUser = (cause: string) => cause.replace(/:pad$/, "").split("|").every((t) => USER_OPS.includes(t));
-  const unexplained = Object.entries(rep.causeOf).filter(([, cause]) => !isUser(cause) && !(o.firstText && cause === YTIPTAP_FIRST_TEXT));
+  const unexplained = Object.entries(rep.causeOf).filter(([, cause]) => !isUser(cause));
   expect(unexplained).toEqual([]);
 }
 
@@ -1102,10 +1132,10 @@ describe("#999 multi-editor convergence (real editors, the real pad core, a mode
   describe("seeded fuzz: 12 seeds × 25 rounds, 3–4 editors, 20–620 ms latency, offline spells", () => {
     const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     const ROUNDS = 25;
-    async function fuzz(seed: number, pad: boolean) {
+    async function fuzz(seed: number, pad: boolean, o: Pick<WorldOptions, "rows" | "legacy"> = {}) {
       const r = rng(seed * 977 + 13);
       const n = 3 + (seed % 2);
-      const { w, C } = await world({ seed, pad, latency: (rr) => 20 + rr() * 600, widthCap: 60 }, Array<Kind>(n).fill("fixed"));
+      const { w, C } = await world({ seed, pad, latency: (rr) => 20 + rr() * 600, widthCap: 60, ...o }, Array<Kind>(n).fill("fixed"));
       const ops: Record<string, number> = {};
       const did = (name: string, ok: boolean) => void (ok && (ops[name] = (ops[name] ?? 0) + 1));
       // Always four draws, so a refused op leaves the same-seed control's op stream aligned.
@@ -1146,25 +1176,55 @@ describe("#999 multi-editor convergence (real editors, the real pad core, a mode
     for (const seed of SEEDS) {
       it(`seed ${seed}`, async () => {
         const { w, rep, ops } = await fuzz(seed, true);
+        // The same seed with no normalization anywhere (counted before any assertion, so the totals below are whole).
+        const control = await fuzz(seed, false);
+        firstText.fixed += rep.causes[YTIPTAP_FIRST_TEXT] ?? 0;
+        firstText.control += control.rep.causes[YTIPTAP_FIRST_TEXT] ?? 0;
         expectConverged(w, rep); // byte-equal, view == Y, rectangular, no server delete, no editor write on remote/idle
-        expectLossesExplained(rep, { firstText: true });
+        expectLossesExplained(rep); // #1017: no y-tiptap first-text loss any more, in or outside a pad cell
         // In a pad cell, nothing is lost but by an op that removes it (the pad seeds its text: no first-text loss there).
         expect(Object.values(rep.causeOf).filter((c) => c === `${YTIPTAP_FIRST_TEXT}:pad`)).toEqual([]);
         // No growth: every column beyond the 3 is one an op made (an add, or a delete/undo/redo racing an add).
         const widening = (ops.addColumn ?? 0) + (ops.deleteColumn ?? 0) + (ops.undo ?? 0) + (ops.redo ?? 0);
         expect(rep.width).toBeLessThanOrEqual(3 + widening);
         expect(ops.addColumn! + ops.addRow!).toBeGreaterThan(0);
-        firstText.fixed += rep.causes[YTIPTAP_FIRST_TEXT] ?? 0;
-
-        // The same seed with no normalization anywhere: the first-text losses happen there too (not caused by the pad).
-        const control = await fuzz(seed, false);
         expect(control.w.stats.padCells).toBe(0);
-        expectLossesExplained(control.rep, { firstText: true });
-        firstText.control += control.rep.causes[YTIPTAP_FIRST_TEXT] ?? 0;
+        expectLossesExplained(control.rep);
+        expect(control.rep.dup).toEqual([]);
       });
     }
-    it("the y-tiptap first-text class is pre-existing: the no-normalization control shows it too", () => {
-      expect(firstText.control).toBeGreaterThan(0);
+    // #1017: before the y-tiptap patch these were 5 (padded) and 20 (control) over the 12 seeds.
+    it("no y-tiptap first-text loss, padded or in the no-normalization control (#1017; was 5 and 20)", () => {
+      console.log(`[#1017 harness] first-text losses ${JSON.stringify(firstText)}`);
+      expect(firstText).toEqual({ fixed: 0, control: 0 });
+    });
+
+    // #1017: a stored page whose empty cells have no Y.XmlText (as the server-side builders write them): every editor
+    // that types the first text of such a cell creates its own container, concurrently with the others.
+    const LEGACY_ROWS: Cell[][] = [
+      ["s00", "", "s02"],
+      ["", "", "s12"],
+      ["s20", "s21", ""],
+    ];
+    const legacyLosses = { fixed: 0, control: 0 };
+    for (const seed of SEEDS) {
+      it(`legacy unseeded cells, seed ${seed}`, async () => {
+        const runs = [];
+        for (const pad of [true, false]) {
+          const run = await fuzz(seed, pad, { rows: LEGACY_ROWS, legacy: true });
+          legacyLosses[pad ? "fixed" : "control"] += run.rep.causes[YTIPTAP_FIRST_TEXT] ?? 0;
+          runs.push({ pad, ...run });
+        }
+        for (const { pad, w, rep } of runs) {
+          if (pad) expectConverged(w, rep);
+          else expect([rep.bytesEqual, rep.viewEqualsY, rep.dup]).toEqual([true, true, []]); // no pad: may stay ragged
+          expectLossesExplained(rep);
+        }
+      });
+    }
+    it("legacy unseeded cells: no y-tiptap first-text loss (#1017)", () => {
+      console.log(`[#1017 harness] legacy-cell first-text losses ${JSON.stringify(legacyLosses)}`);
+      expect(legacyLosses).toEqual({ fixed: 0, control: 0 });
     });
   });
 });
