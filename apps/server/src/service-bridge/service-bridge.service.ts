@@ -24,9 +24,9 @@ import { decode as decodeJwt } from 'jsonwebtoken';
  * CCC service-bridge — NOT upstream Docmost code.
  *
  * Session brokerage + shadow-user provisioning for the platform (or any implementer of the documented
- * service contract). Replaces the platform's former direct writes to Docmost's `users` table and its use
- * of native `/api/auth/login` — the fork now owns provisioning (writing its OWN database) and mints
- * sessions without a password. This is NOT a generic impersonation primitive (see `mintSession`).
+ * service contract). The fork owns provisioning (writing its OWN database) and mints sessions without a
+ * password; the platform never writes Docmost's `users` table or uses native `/api/auth/login`. This is NOT a
+ * generic impersonation primitive (see `mintSession`).
  *
  * Both endpoints are keyed on the caller's opaque `externalId`; the fork — not the caller — derives the
  * shadow email and resolves the workspace, so the caller never handles Docmost-internal ids.
@@ -84,7 +84,7 @@ export class ServiceBridgeService {
         workspaceId,
         emailVerifiedAt: new Date(),
       })
-      // Idempotent re-provision is a self-HEAL, not just a touch (#272 P5 + companion F3): a shadow row
+      // Idempotent re-provision is a self-HEAL, not just a touch (#272): a shadow row
       // the fork itself owns (guaranteed by the reserved-domain email = the conflict key) must come back in
       // the exact "plain, live member" shape provisioning promises. So the conflict update:
       //   - clears `deletedAt` — a soft-deleted shadow user (fork DB restore, offboard) is resurrected
@@ -290,10 +290,10 @@ export class ServiceBridgeService {
    * #330 — overwrite the CLS audit context's `ipAddress` with the platform-resolved client IP so the minted
    * session records where the human actually signed in from. `AuditContextMiddleware` already ran on this
    * loopback `/api/service/session` request and set `ipAddress` to the relay peer (`127.0.0.1`), so we
-   * ALWAYS overwrite — never leave it — or the session would persist that confidently-wrong value (the bug
-   * this fixes). A valid non-loopback address is stored; anything else (absent / junk / loopback /
-   * unspecified) becomes NULL: the honest "not known", and the only value safe for the `inet` column (a
-   * non-address would 500 the INSERT). Mirrors PlatformAuditService.setActorId's get→mutate→set.
+   * ALWAYS overwrite — never leave it — or the session would persist that confidently-wrong value. A valid
+   * non-loopback address is stored; anything else (absent / junk / loopback / unspecified) becomes NULL: the
+   * honest "not known", and the only value safe for the `inet` column (a non-address would 500 the INSERT).
+   * Mirrors PlatformAuditService.setActorId's get→mutate→set.
    */
   private applyClientIp(clientIp?: string): void {
     const resolved = this.trustedClientIp(clientIp);
@@ -329,10 +329,10 @@ export class ServiceBridgeService {
 
   private disqualify(user?: User): string | null {
     if (!user) return 'no such user';
-    // Companion F1: "not usable" is the platform-wide `isUserDisabled` (deactivatedAt OR deletedAt), the
-    // same predicate every native auth entrypoint enforces (jwt.strategy, token/auth services). Checking
-    // only `deletedAt` here was a fail-OPEN divergence: a workspace-admin-DEACTIVATED shadow member (which
-    // sets `deactivatedAt`, not `deletedAt`) would still mint a live session.
+    // "Not usable" is the platform-wide `isUserDisabled` (deactivatedAt OR deletedAt), the same predicate
+    // every native auth entrypoint enforces (jwt.strategy, token/auth services). Checking only `deletedAt`
+    // would fail OPEN: a workspace-admin-DEACTIVATED shadow member (which sets `deactivatedAt`, not
+    // `deletedAt`) would still mint a live session.
     if (isUserDisabled(user)) return 'disabled';
     if (user.role !== 'member') return `privileged role ${user.role ?? 'null'}`;
     if (!isShadowEmail(user.email)) return 'outside shadow namespace';

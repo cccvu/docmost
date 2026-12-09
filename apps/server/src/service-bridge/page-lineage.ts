@@ -9,7 +9,7 @@ import { KyselyDB } from '@docmost/db/types/kysely.types';
  * (`LiveAccessRevalidator`, #501) and the duplicate's copy guard (`authz/page-copy`, #573), so none of them can
  * disagree about which pages sit in a restricted section. It reads `pages`/`page_access` directly because the PDP
  * cannot answer this for a page it has not placed: a new or re-parented page has no `#space`/`#parent` edge until
- * the relay projects it. (Since ADR 0027 Release B a trashed page keeps its edges; only a purge reaps them.)
+ * the relay projects it. (A trashed page keeps its edges, ADR 0027 Release B; only a purge reaps them.)
  */
 
 /**

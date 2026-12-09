@@ -2,13 +2,13 @@ import { mapOutboxRow, OutboxRow } from './authz-change-event';
 
 /**
  * The raw-outbox-row -> typed-event mapping owns ALL of Docmost's schema knowledge (Group D, #171). These
- * pin the wrinkles the platform must no longer know about: the soft-vs-hard-delete divergence, the page_access
+ * pin the wrinkles the platform must never know about: the soft-vs-hard-delete divergence, the page_access
  * restriction idiom, and the page_permissions cascade-delete skip covered by PageRestrictionChanged.
  *
- * NB: `payload` keys are SNAKE_CASE here because that is the shape mapOutboxRow receives. postgres.js returns a
- * jsonb column as a raw JSON STRING (it does not parse json/jsonb), so the feed JSON.parses it back to the
- * ORIGINAL stored snake_case object before mapping (see AuthzChangeFeedService.parsePayload); CamelCasePlugin
- * never touches a string, so no camel-casing occurs. The real-PG spec proves this end-to-end.
+ * NB: `payload` keys are SNAKE_CASE here because that is the shape mapOutboxRow receives. The feed reads the
+ * column as TEXT (`payload::text`) and JSON.parses it back to the ORIGINAL stored snake_case object before
+ * mapping (see AuthzChangeFeedService.parsePayload); CamelCasePlugin never touches a string, so no camel-casing
+ * occurs (#181). The real-PG spec proves this end-to-end.
  */
 const row = (over: Partial<OutboxRow> & Pick<OutboxRow, 'op' | 'tableName' | 'payload'>): OutboxRow => ({
   id: 42,

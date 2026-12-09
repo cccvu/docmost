@@ -159,9 +159,8 @@ describe('ServiceAuthGuard', () => {
       expect(() => g.canActivate(ctx(sameLenWrong))).toThrow(UnauthorizedException);
     });
 
-    // F6 (companion #272): the UNAUTHENTICATED path is rate-limited too. Once the single coarse anon bucket
-    // is exhausted, a wrong/missing-secret flood gets 429 (not an unbounded stream of cheap 401s) — the DoS
-    // backstop now actually covers the pre-auth path.
+    // F6 (#272): the UNAUTHENTICATED path is rate-limited too. Once the single coarse anon bucket
+    // is exhausted, a wrong/missing-secret flood gets 429 (not an unbounded stream of cheap 401s).
     it('F6: rate-limits the unauthenticated (wrong-secret) path with 429 once the anon bucket is exhausted', () => {
       const g = new ServiceAuthGuard(reflectorReturning(ServiceScope.SessionMint));
       exhaustAnon(g);
@@ -174,7 +173,7 @@ describe('ServiceAuthGuard', () => {
       expect(status).toBe(429);
     });
 
-    // F6 hardening: the anon bucket is a SINGLE constant key, NOT keyed on req.ip. Under `trustProxy: true`
+    // F6: the anon bucket is a SINGLE constant key, NOT keyed on req.ip. Under `trustProxy: true`
     // req.ip is X-Forwarded-For-derived (attacker-controlled), so a per-IP key would let a spoofed XFF mint a
     // fresh budget per request (bypassing the backstop) AND grow the limiter Map without bound. A varying
     // req.ip must therefore NOT create new buckets — once 'anon' is exhausted, spoofed-IP requests still 429.

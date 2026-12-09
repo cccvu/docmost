@@ -39,22 +39,20 @@ const sanitizeInt = (raw: string | undefined, def: number, min: number): number 
  *
  * Installs the transactional-outbox table + `authz_outbox_capture()` trigger function + the AFTER triggers
  * INSIDE Docmost's OWN database, at boot, when (and only when) `AUTHZ_MODE=remote`. This is the change-data-
- * capture the platform's authz change feed drains. It moved here FROM the platform (which used to reach into
- * Docmost's DB to install it): the fork owns its schema, so the platform can drop its Docmost DB credentials
- * + DDL/NOTIFY privileges entirely.
+ * capture the platform's authz change feed drains. The fork owns its schema, so the platform needs no Docmost DB
+ * credentials or DDL/NOTIFY privileges.
  *
- * At-least-once + atomicity is UNCHANGED: the AFTER trigger writes the outbox row inside Docmost's own write
+ * At-least-once + atomicity: the AFTER trigger writes the outbox row inside Docmost's own write
  * transaction (every write path, all-or-nothing), then `pg_notify` wakes any long-poll. The capture function
  * stores ONLY the authz-relevant columns per table (data minimization + no write amplification — never the
  * large `pages.content`/`ydoc`) and ENRICHES `page_permissions` with `page_id` (resolved from `page_access`
  * while the RI cascade still leaves it visible), so the change feed never needs a live `page_access` lookup.
  *
- * R2 (issue #171) adds the COMMIT-SAFE WATERMARK the platform's cutover depends on: an `xact_id xid8` column
- * (the inserting transaction id) whose DEFAULT is `pg_current_xact_id()`, plus a `pg_current_xact_id`/
- * `pg_snapshot_xmin` version invariant (fail-fast in remote) and an `authz_outbox_gc` high-water table so the
- * feed's `(xact_id, id)` cursor is gap-free under commit reordering AND retention can never silently skip. The
- * capture function itself is UNCHANGED — the column DEFAULT supplies `xact_id` for both this trigger and the
- * legacy platform trigger during the rollout window.
+ * The COMMIT-SAFE WATERMARK (R2, issue #171): an `xact_id xid8` column (the inserting transaction id) whose
+ * DEFAULT is `pg_current_xact_id()`, plus a `pg_current_xact_id`/`pg_snapshot_xmin` version invariant (fail-fast
+ * in remote) and an `authz_outbox_gc` high-water table, so the feed's `(xact_id, id)` cursor is gap-free under
+ * commit reordering AND retention can never silently skip. The column DEFAULT supplies `xact_id`; the capture
+ * function never writes it.
  *
  * Design choices:
  *  - A boot installer, NOT a Kysely migration: it runs uniformly in dev + prod (auto-migrate is prod-only),
@@ -69,13 +67,9 @@ const sanitizeInt = (raw: string | undefined, def: number, min: number): number 
  *    HTTP routes are served by the main API. A dedicated main-API-only gate is a follow-up if the collab
  *    process is ever enabled.
  *  - Superset-compatible with the platform's LEGACY `authz_outbox` (keeps `processed_at`/`attempts`/`error`
- *    + the `authz_outbox` NOTIFY channel) so the OLD platform still drains it during the R1 rollout window.
- *    During that window BOTH this installer and the platform's legacy `ensureAuthzOutbox` `create or replace`
- *    the SAME capture function (last-writer-wins) and both install the triggers; this is benign in R1 (no
- *    fork consumer drains the feed yet), self-heals, and the legacy installer is retired at R2. The legacy
- *    function lacks the page_id enrichment, so if it wins the race the feed's page_permissions events would
- *    carry no page_id until this installer re-runs — inert in R1 (no consumer), and R2 removes the legacy
- *    writer. (Documented for the rollout runbook.)
+ *    + the `authz_outbox` NOTIFY channel). A legacy platform `ensureAuthzOutbox` `create or replace`s the SAME
+ *    capture function (last-writer-wins) without the page_id enrichment: if one ever runs, page_permissions
+ *    events carry no page_id until this installer re-runs.
  *  - FAIL-CLOSED in remote: if the table + triggers cannot be established after the bounded retry, it THROWS
  *    (Nest aborts boot -> the container crashes + alarms) rather than run without CDC (a silent authorization
  *    drift). The internal LISTEN is a latency optimization owned by the feed service and is best-effort (the
@@ -87,7 +81,7 @@ export class AuthzOutboxInstaller implements OnApplicationBootstrap {
   // Bounded retry for the TRANSIENT "Docmost's own migrations have not created the tables yet" case (module
   // init order does NOT guarantee migrations ran before this bootstrap: DatabaseModule imports AuthzModule).
   // After the bound, FAIL the boot in remote rather than run without CDC. Read from env at construction so
-  // the fail-closed path is unit-testable (defaults match the platform's proven boot-ensure: 30 x 2s).
+  // the fail-closed path is unit-testable (defaults: 30 x 2s).
   private readonly maxAttempts = sanitizeInt(process.env.AUTHZ_OUTBOX_INSTALL_MAX_ATTEMPTS, 30, 1);
   private readonly retryMs = sanitizeInt(process.env.AUTHZ_OUTBOX_INSTALL_RETRY_MS, 2000, 0);
 
@@ -140,7 +134,7 @@ export class AuthzOutboxInstaller implements OnApplicationBootstrap {
       if (versionNum < MIN_PG_VERSION_NUM) throw new UnsupportedPgVersionError(versionNum);
 
       // The outbox table. `processed_at`/`attempts`/`error` are the LEGACY platform-consumer columns, kept
-      // for old-platform compatibility during the rollout; the new platform consumer uses its OWN cursor.
+      // for schema compatibility; the platform consumer uses its OWN cursor.
       await sql`
         create table if not exists authz_outbox (
           id           bigserial primary key,
@@ -159,9 +153,9 @@ export class AuthzOutboxInstaller implements OnApplicationBootstrap {
 
       // R2 commit-safe watermark: capture the inserting transaction id (xid8, the 64-bit non-wrapping
       // FullTransactionId) on every outbox row. The DEFAULT evaluates in the WRITING transaction's context, so
-      // BOTH this fork trigger AND the legacy platform trigger (which omits xact_id during the rollout window)
-      // get the correct id. Backfill existing rows to a settled sentinel ('3' = the first normal xid8; every
-      // pre-migration row is already committed, so any value below the live xmin is correct). NOT NULL so a
+      // every trigger (a legacy platform one too, which omits xact_id) gets the correct id. Backfill existing
+      // rows to a settled sentinel ('3' = the first normal xid8; every pre-migration row is already committed,
+      // so any value below the live xmin is correct). NOT NULL so a
       // null can never be silently withheld by the feed gate (that would be a fail-open skip); the small table
       // makes the validating scan trivial. The (xact_id, id) index backs the feed's ordered, gated scan.
       await sql`
@@ -186,9 +180,8 @@ export class AuthzOutboxInstaller implements OnApplicationBootstrap {
 
       // The capture function. Stores ONLY the authz-relevant columns per table (jsonb_build_object, never the
       // full row) so large columns like pages.content/ydoc never land in the retained outbox. Enriches
-      // page_permissions with page_id (resolved while the RI cascade still leaves page_access visible). Same
-      // NOTIFY channel as the platform's legacy trigger (old-platform LISTEN still wakes; the fork's own
-      // change-feed LISTEN also wakes).
+      // page_permissions with page_id (resolved while the RI cascade still leaves page_access visible). NOTIFY
+      // on `authz_outbox`, the fork change feed's LISTEN channel (and the legacy platform trigger's).
       await sql`
         create or replace function authz_outbox_capture() returns trigger as $$
         declare full_row jsonb; rec jsonb;

@@ -194,9 +194,8 @@ describe('service-bridge.openapi.json is the canonical inbound contract (provide
   });
 
   // The content-list caps are enforced in three places (the fork DTO decorators, the OpenAPI request schema,
-  // and — on the platform side — content.maxListAuthorizedIds). A silent divergence is exactly what shipped
-  // the /v1 regression this guard exists to prevent: the DTO said 1000 while the platform forwarded up to
-  // 10000, so a well-authorized principal got a 400. Bind the DTO caps to the canonical spec here; the
+  // and — on the platform side — content.maxListAuthorizedIds). A silent divergence (a DTO cap below what the
+  // platform forwards) 400s a well-authorized principal. Bind the DTO caps to the canonical spec here; the
   // platform consumer contract test guards its side against the same spec.
   it('the content-list caps match the canonical spec (no silent DTO/spec cap drift)', () => {
     const req = SPEC.components.schemas.ContentListRequest.properties;
@@ -316,8 +315,8 @@ describe('service-bridge.openapi.json is the canonical inbound contract (provide
 });
 
 /**
- * Response-body schema tether (issue #174 remainder). C.4 (#179) tethered only the two feed responses; this
- * extends the SAME typed-key-map tether to the 16 body-bearing `/api/service/*` operations, so a renamed or
+ * Response-body schema tether (#174): the SAME typed-key-map tether the two feed responses get (#179), over the
+ * 16 body-bearing `/api/service/*` operations, so a renamed or
  * dropped field in any 2xx response schema fails a test from BOTH directions: a fork-type rename fails to
  * COMPILE (the `keysOf<T>(...)` maps below stop matching `keyof T`), and a document-side rename fails the
  * key-set comparison. The 7 reusable component schemas are all-required but not `additionalProperties:false`,

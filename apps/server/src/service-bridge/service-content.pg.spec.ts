@@ -14,7 +14,7 @@ import {
 } from './read-model-pg.testkit';
 
 /**
- * Real-Postgres proof of the `/v1` filter-then-retrieve read model (issue #174 remainder, items 1 + 2). The
+ * Real-Postgres proof of the `/v1` filter-then-retrieve read model (#174). The
  * unit spec (`service-content.service.spec.ts`) only string-matches the compiled SQL via the Kysely spy, so
  * two correctness properties it CANNOT prove are pinned here on the engine:
  *

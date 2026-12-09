@@ -15,10 +15,9 @@ const row = (over: Partial<{ name: string | null; settings: unknown }> = {}) => 
 });
 
 /**
- * Guards the workspace-settings write that Phase C moved from the platform into the fork. The
- * highest-risk property is the JSONB SHALLOW-MERGE: a regression to a plain `settings = jsonb_build_object(...)`
- * assignment would silently wipe sibling keys with green CI. Before this spec that merge had NO test in
- * EITHER repo (the platform docstring wrongly claimed fork coverage). Asserted against the REAL compiled SQL
+ * Guards the fork's workspace-settings write. The highest-risk property is the JSONB SHALLOW-MERGE: a
+ * regression to a plain `settings = jsonb_build_object(...)` assignment would silently wipe sibling keys with
+ * green CI. Asserted against the REAL compiled SQL
  * via the spy Kysely (same Postgres compiler + CamelCasePlugin as production).
  */
 describe('ServiceWorkspaceService — workspace settings (JSONB shallow-merge preserved)', () => {

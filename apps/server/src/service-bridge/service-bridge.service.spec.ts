@@ -42,7 +42,7 @@ const shadow = (over: Record<string, unknown> = {}) => ({
  *  - `insertInto('users')…executeTakeFirstOrThrow()` → provisioning; captures the inserted values AND
  *    (issue #50) the `onConflict` target columns + `doUpdateSet` payload, so the conflict semantics are
  *    asserted rather than assumed.
- * The default-workspace resolution now lives in WorkspaceResolver (mocked separately below); the REAL
+ * The default-workspace resolution lives in WorkspaceResolver (mocked separately below); the REAL
  * upsert SQL is proven against Postgres in `service-bridge.pg.spec.ts` (T-040…T-046).
  */
 function makeDb(opts: { insertedId?: string } = {}) {
@@ -171,11 +171,10 @@ describe('ServiceBridgeService.mintSession — no direct identity selection', ()
     await expect(svc.mintSession(EXTERNAL_ID)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  // F1 (companion #272): a DEACTIVATED shadow member (deactivatedAt set, deletedAt still null — the state a
+  // F1 (#272): a DEACTIVATED shadow member (deactivatedAt set, deletedAt still null — the state a
   // workspace admin's "deactivate member" produces) must also be refused. `isUserDisabled` = deactivatedAt
-  // OR deletedAt is the platform-wide "not usable" predicate every native auth entrypoint enforces; the
-  // mint path checking only `deletedAt` was a fail-OPEN divergence that would issue a live session to a
-  // deliberately-disabled account.
+  // OR deletedAt is the platform-wide "not usable" predicate every native auth entrypoint enforces; a
+  // mint path checking only `deletedAt` would fail OPEN, issuing a live session to a disabled account.
   it('F1: refuses a DEACTIVATED user (deactivatedAt set, not deleted) — no fail-open divergence', async () => {
     const { svc, sessionService } = makeService(
       shadow({ deactivatedAt: new Date(), deletedAt: null }),
@@ -298,14 +297,14 @@ describe('ServiceBridgeService.provisionShadowUser', () => {
     expect(typeof vals.password).toBe('string'); // an (unusable) hash, not null
   });
 
-  // T-030 (issue #50 + companion P5/F3): the takeover boundary IS the conflict target. Only a row the fork
+  // T-030 (issue #50, #272): the takeover boundary IS the conflict target. Only a row the fork
   // owns can match (reserved synthetic domain + same workspace). The conflict update SELF-HEALS to the
   // "plain, live member" shape provisioning promises — resurrect (deletedAt:null), de-escalate
   // (role:'member'), refresh emailVerifiedAt — but must NEVER rewrite the password or the email.
   // `role` is PRESENT in the update but pinned to the literal 'member', which STRENGTHENS no-escalation
   // (the upsert can only ever write plain-member) and matches the sibling `space_members` upsert.
   //
-  // CCC (real names): `name` is now updated ONLY when the caller supplied one. A NAMELESS re-provision —
+  // CCC (real names): `name` is updated ONLY when the caller supplied one. A NAMELESS re-provision —
   // the space control-plane path (service-space.service.ts), which knows only the externalId — must NOT
   // clobber an existing good name back to the UUID, so `name` is ABSENT from the conflict update here.
   it('T-030: nameless re-provision self-heals to plain-member and does NOT rewrite name (no clobber); never password/email/role-escalation', async () => {
@@ -362,10 +361,9 @@ describe('ServiceBridgeService.provisionShadowUser', () => {
   });
 
   /**
-   * T-036 (companion issue P5 — FIXED). A soft-deleted shadow user (offboarding, DB restore to a deleted
-   * state) must become usable again on re-provision, or `mintSession` disqualifies on `deletedAt` forever.
-   * The conflict update now clears `deletedAt`, so re-provisioning the same externalId resurrects the
-   * fork-owned row. (Was committed red-on-purpose; the P5 fix flips it green.) Real-Postgres mirror: T-046.
+   * T-036 (#272). A soft-deleted shadow user (offboarding, DB restore to a deleted state) must become usable
+   * again on re-provision, or `mintSession` disqualifies on `deletedAt` forever. The conflict update clears
+   * `deletedAt`, so re-provisioning the same externalId resurrects the fork-owned row. Real-Postgres mirror: T-046.
    */
   it('T-036: re-provisioning a soft-deleted shadow user clears deletedAt (resurrects the row)', async () => {
     const { svc, captured } = makeService(shadow());

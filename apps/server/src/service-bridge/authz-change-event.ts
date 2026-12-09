@@ -2,7 +2,7 @@
  * CCC service-bridge — NOT upstream Docmost code.
  *
  * The canonical typed change-event contract the fork emits over the east-west authz change feed (Group D,
- * issue #171). The platform consumes THESE events and maps them to SpiceDB tuples; it no longer parses
+ * issue #171). The platform consumes THESE events and maps them to SpiceDB tuples; it never parses
  * Docmost's raw table rows. All Docmost-schema knowledge (column names, the `page_access` restriction idiom,
  * the `page_permissions.page_access_id` indirection, the soft-vs-hard-delete divergence) lives HERE, in the
  * fork that owns the schema — so a Docmost upgrade that renames a column is fixed in this one place, never on
@@ -69,10 +69,9 @@ export type AuthzChangeEventType = AuthzChangeEvent['type'];
  *  AuthzChangeFeedService.parsePayload). The trigger stores the payload via `jsonb_build_object('space_id',
  *  ...)` with SNAKE_CASE keys and the feed reads it as TEXT (`payload::text`), so the parsed object carries the
  *  ORIGINAL snake_case keys (space_id, deleted_at, page_id, ...) and this mapper reads them snake_cased.
- *  History (incident #181): the R1 note that CamelCasePlugin recurses into the payload was RIGHT for the
- *  production read path (postgres.js parses jsonb to an object in the built image; the plugin camelCases
- *  nested keys); R2 observed a string under jest and switched the mapper to snake_case, which left every live
- *  event unmapped in production. Reading the column as text makes the key case independent of the driver,
+ *  Never read the jsonb column directly (#181): in the built image postgres.js parses it to an object and
+ *  CamelCasePlugin camelCases its nested keys, while under jest it arrives as a string, so a jest spec cannot
+ *  tell the two apart. Reading the column as text makes the key case independent of the driver,
  *  the environment and any result-key plugin; pinned by authz-change-feed.service.spec.ts (SQL mechanism) and
  *  authz-outbox-commit-safety.pg.spec.ts (real rows through the app-shaped Kysely). */
 export interface OutboxRow {
@@ -88,14 +87,13 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 
  * Map ONE raw outbox row to a typed change event (or `null` to skip). `null` is a deliberate no-op for the
  * one case that carries no actionable state: a `page_permissions` cascade-delete whose `page_id` could not be
  * resolved at trigger time (the parent `page_access` was already gone) — it is covered by the paired
- * `PageRestrictionChanged{restricted:false}` event, which clears every grant on the page by filter, exactly
- * as the platform's legacy `forPageAccess` DELETE did.
+ * `PageRestrictionChanged{restricted:false}` event, which clears every grant on the page by filter.
  *
  * `removed` normalizes BOTH a hard DELETE and an UPDATE that set `deleted_at` (the `space_members`/`spaces`
  * hard-vs-soft divergence); `group_users`/`page_access`/`page_permissions` are hard-delete only.
  */
 /** Tables `mapOutboxRow` knows. A row from one of these that still maps to `null` is a payload-shape or mapper
- *  defect (incident #181: every live event was dropped this way for a whole release), EXCEPT the one documented
+ *  defect (#181), EXCEPT the one documented
  *  no-op above (a `page_permissions` cascade DELETE whose `page_id` could not be resolved). */
 const AUTHZ_TABLES = new Set(['spaces', 'space_members', 'group_users', 'pages', 'page_access', 'page_permissions']);
 

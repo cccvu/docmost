@@ -16,8 +16,8 @@ import { externalIdOfShadow } from './shadow-user';
  * single-tenant, so the CANONICAL workspace is the oldest non-soft-deleted one; every service-bridge
  * endpoint resolves it here rather than accepting a caller-supplied Docmost workspace id. Centralising it
  * (instead of each service re-querying) is what makes the single-tenant invariant testable in one place:
- * the platform, after Phase C, stops resolving the canonical workspace itself and consumes
- * `GET /api/service/workspace/default`, so this method is the ONLY definition of "canonical workspace".
+ * the platform never resolves the canonical workspace itself; it consumes `GET /api/service/workspace/default`,
+ * so this method is the ONLY definition of "canonical workspace".
  */
 @Injectable()
 export class WorkspaceResolver {
@@ -29,7 +29,7 @@ export class WorkspaceResolver {
    * The fork's own default workspace (oldest, not soft-deleted). A not-yet-bootstrapped fork returns 503
    * (not ready), never a silent wrong workspace.
    *
-   * Companion F4: the pick is DETERMINISTIC — oldest `createdAt`, then lowest `id` as a tiebreak — so two
+   * The pick is DETERMINISTIC — oldest `createdAt`, then lowest `id` as a tiebreak — so two
    * workspaces created in the same instant can't flip "the canonical workspace" between calls. And it is
    * OBSERVABLE — if more than one non-deleted workspace exists (the single-tenant invariant this whole
    * module rests on is breached), it WARNs rather than silently misrouting every service-bridge op. It does
@@ -69,7 +69,7 @@ export class WorkspaceResolver {
     // NOTE: the fork's Kysely runs CamelCasePlugin, which camelCases result keys even for raw `sql` — so a
     // `select workspace_id` column comes back as `workspaceId` (not `workspace_id`). Every raw-sql read in
     // this module reads camelCase result keys for that reason.
-    // Companion F5: exclude soft-deleted users (a deleted user must not anchor a PDP grant), and reject a
+    // Exclude soft-deleted users (a deleted user must not anchor a PDP grant), and reject a
     // null `workspace_id` (the column is nullable) rather than returning `null` typed as `string` — a bogus
     // anchor is worse than a clean 404.
     const res = await sql<{ workspaceId: string | null; email: string | null }>`

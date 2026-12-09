@@ -3,7 +3,7 @@ import { spyKysely, SpyQuery } from './kysely-spy.testkit';
 
 /**
  * The fork-owned outbox installer (Group D, #171): mode-gated, advisory-locked, idempotent, column-scoped
- * capture, and FAIL-CLOSED in remote. R2 adds the commit-safe watermark DDL (the `xact_id xid8` column with a
+ * capture, and FAIL-CLOSED in remote. Plus the R2 commit-safe watermark DDL (the `xact_id xid8` column with a
  * `pg_current_xact_id()` default + the `authz_outbox_gc` high-water table) behind a PG 13+ version invariant
  * that fails the boot IMMEDIATELY (no retry) on a too-old engine.
  */

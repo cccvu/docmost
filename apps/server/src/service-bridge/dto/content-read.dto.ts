@@ -21,7 +21,7 @@ import { normalizeLabelName } from '../../core/label/utils';
 /**
  * Max authorized ids the platform may forward in one content-list call. This MUST stay >= the platform's
  * `content.maxListAuthorizedIds` default (10000) or a principal authorized on more objects than the fork
- * accepts gets a 400 on `/v1` lists (a regression of the shipped endpoint). It is also the canonical
+ * accepts gets a 400 on `/v1` lists. It is also the canonical
  * `maxItems` in `service-bridge.openapi.json#/components/schemas/ContentListRequest`; the provider contract
  * test (`service-bridge.contract.spec.ts`) fails the build if the three drift apart.
  */
@@ -196,7 +196,7 @@ export class ContentListDto {
   @IsISO8601()
   updatedUntil?: string;
 
-  /** Pages + spaces (pages since #615): created-at range [since, until). */
+  /** Pages + spaces (pages: #615): created-at range [since, until). */
   @IsOptional()
   @IsISO8601()
   createdSince?: string;

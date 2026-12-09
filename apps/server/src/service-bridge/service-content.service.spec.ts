@@ -43,9 +43,8 @@ describe('ServiceContentService — privileged data plane (trusts the platform P
   });
 
   // Confidentiality is enforced by two predicates the trust model depends on: single-tenant scoping and
-  // soft-delete exclusion. The deleted real-Postgres contract test used to assert these end to end; pin them
-  // on the compiled SQL here so a future edit that drops either predicate fails CI instead of silently
-  // leaking trashed or cross-workspace content into /v1. (Real-Postgres re-homing is tracked in issue 174.)
+  // soft-delete exclusion. Pin them on the compiled SQL here so a future edit that drops either predicate
+  // fails CI instead of silently leaking trashed or cross-workspace content into /v1.
   it('scopes both list queries to the workspace AND excludes soft-deleted rows', async () => {
     const ids = ['11111111-1111-1111-1111-111111111111'];
     const pages = make(() => []);
@@ -255,7 +254,7 @@ describe('ServiceContentService — allowlisted filters + sort pushdown (backwar
   it('a text sort does NOT fall back to a legacy timestamp cursor (400, never wrong-boundary pagination)', async () => {
     const { svc } = make(() => []);
     // A title sort with only `updatedAt` (a timestamp) and no `value` must 400 — falling back would compare a
-    // timestamp string against titles and paginate wrong (Correctness #2).
+    // timestamp string against titles and paginate wrong.
     await expect(
       svc.listPagesByIds({
         ids: IDS,

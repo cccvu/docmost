@@ -12,7 +12,7 @@ import {
 } from './read-model-pg.testkit';
 
 /**
- * Real-Postgres proof for the attachment read ops (PR #22 review, Testing lens). The unit spec only
+ * Real-Postgres proof for the attachment read ops. The unit spec only
  * string-matches the compiled SQL via the Kysely spy, so a raw-`sql` column/table typo in `resolvePage` /
  * `listByPage` ships green (ts-jest does not type-check raw `sql` templates). This runs both queries on the
  * engine and also walks the opt-in paging keyset across a shared-millisecond tie (no skip / no duplicate).

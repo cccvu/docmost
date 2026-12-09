@@ -29,10 +29,7 @@ import { AuthzChangeFeedService, StaleCursorError } from './authz-change-feed.se
 const PG_URL = process.env.AUTHZ_TEST_PG_URL;
 const d = PG_URL ? describe : describe.skip;
 
-// Anti-vacuity guard (ALWAYS runs, even without a URL): if the CI lane declares it REQUIRES Postgres
-// (AUTHZ_REQUIRE_PG=1, set by the docmost-authz-pg job) but AUTHZ_TEST_PG_URL is unset, this proof would
-// silently self-skip and the required gate would go green with ZERO coverage. Fail loudly instead, so a
-// regression in the ci.yml env wiring reds the lane rather than passing vacuously.
+// Anti-vacuity: under AUTHZ_REQUIRE_PG=1 (docmost-authz-pg job) a missing AUTHZ_TEST_PG_URL fails, never skips green.
 describe('real-PG retention gate', () => {
   it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
     if (process.env.AUTHZ_REQUIRE_PG === '1') {

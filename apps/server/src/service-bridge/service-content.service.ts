@@ -139,16 +139,16 @@ const iso = (d: Date | string): string =>
 /**
  * CCC service-bridge — NOT upstream Docmost code.
  *
- * The read side of the platform's `/v1` filter-then-retrieve model, moved into the fork. This is a
+ * The read side of the platform's `/v1` filter-then-retrieve model. This is a
  * PRIVILEGED DATA PLANE, NOT an authorization gate: the `ids` are the PDP-authorized set the platform
  * computed FIRST (the belt), and this endpoint returns metadata for EXACTLY those ids without any
  * re-authorization. The security of `/v1` therefore rests entirely on the platform passing only authorized
  * ids; a future change here must NOT assume the fork re-checks access.
  *
  * The correctness-sensitive keyset (millisecond-truncated updated_at + id::text tiebreak, `id = any(...)`
- * against the uuid PK for index use) is a byte-faithful port of the platform's query. Cursor encode/decode
+ * against the uuid PK for index use) is pinned by the SQL-shape tests. Cursor encode/decode
  * stays on the PLATFORM (the fork takes the decoded bound + returns limit+1 rows), so the `/v1` cursor
- * format is unchanged. The fork resolves its own default workspace (single-tenant), so the caller never
+ * format is the platform's alone. The fork resolves its own default workspace (single-tenant), so the caller never
  * supplies a Docmost workspace id.
  */
 @Injectable()
@@ -227,7 +227,7 @@ export class ServiceContentService {
     }
     if (dto.before) conds.push(this.keysetCond(dto.sort, 'title', dto.before));
     // The creator / last-editor names are scalar subqueries on the page's own workspace; every outer column stays
-    // unqualified (only `pages` is in FROM), so the default-path SQL keeps its legacy shape.
+    // unqualified (only `pages` is in FROM), so the default-path SQL keeps the shape the SQL-shape tests pin.
     const res = await sql<PageRow>`
       ${withClause}
       select id, slug_id, title, icon, space_id, parent_page_id, position, created_at, updated_at,
@@ -291,9 +291,9 @@ export class ServiceContentService {
 
   // --- keyset sort helpers (pages/spaces share these; `textCol` is the resource's text sort column) --------
   //
-  // Backward-compat is load-bearing: with NO `sort`, orderClause + keysetCond emit the EXACT legacy SQL
-  // (`date_trunc('milliseconds', updated_at) desc`, id-tiebroken) so an un-updated platform (the C9 bump gap)
-  // and the SQL-shape guard tests are unchanged. A `sort` opts into the generalized keyset.
+  // Backward-compat is load-bearing: with NO `sort`, orderClause + keysetCond emit the EXACT default SQL
+  // (`date_trunc('milliseconds', updated_at) desc`, id-tiebroken), which a platform that sends no `sort` and the
+  // SQL-shape guard tests rely on. A `sort` opts into the generalized keyset.
 
   /** Reject a sort field that isn't valid for this resource (title/position↔pages, name↔spaces; timestamps for both). */
   private assertSortAllowed(sort: ContentSortDto | undefined, textCol: 'title' | 'name'): void {
@@ -323,7 +323,7 @@ export class ServiceContentService {
     }
     const isTimestamp = sort.field === 'updatedAt' || sort.field === 'createdAt';
     // A TEXT sort (title/name) MUST carry `value`: falling back to a timestamp `updatedAt` would compare a
-    // timestamp string against titles and paginate WRONG (Correctness #2). Timestamp sorts may use either
+    // timestamp string against titles and paginate WRONG. Timestamp sorts may use either
     // (both are instants), keeping the legacy `updatedAt`-only cursor working.
     const bound = isTimestamp ? (before.value ?? before.updatedAt) : before.value;
     if (bound === undefined) {
@@ -334,7 +334,7 @@ export class ServiceContentService {
       );
     }
     // Guard the cast: a Date.parse-lenient-but-Postgres-invalid bound (e.g. bare '2026') must 400 HERE, not
-    // 500 at the ::timestamptz cast (Security F1 / Correctness #1).
+    // 500 at the ::timestamptz cast.
     if (isTimestamp && !isIsoInstant(bound)) {
       throw new BadRequestException("cursor bound is not a valid ISO-8601 timestamp");
     }
@@ -458,7 +458,7 @@ export class ServiceContentService {
    * The explicit ACL grants on a page (page_permissions ⋈ page_access); grantee by Docmost user/group id.
    * Opt-in keyset paging (same contract as space members): with `page.limit` the fork walks
    * `(pp.created_at, pp.id)` ascending and returns up to limit+1; without it the read is unpaged (all grants).
-   * The default (unpaged) query is unchanged. #616: the items, `restricted` and the ACL `version` come from ONE
+   * #616: the items, `restricted` and the ACL `version` come from ONE
    * snapshot (a read-only REPEATABLE READ transaction), so the version always describes the grants returned.
    */
   async listPagePermissions(

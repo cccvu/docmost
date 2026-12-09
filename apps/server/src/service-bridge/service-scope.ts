@@ -20,8 +20,8 @@ export enum ServiceScope {
   // devices out need not be able to disable the account.
   SessionRevokeOthers = 'session:revoke-others',
   UsersProvision = 'users:provision',
-  // Phase C reverse-coupling: the platform stops reaching into Docmost's DB and instead calls these
-  // scoped, service-secret-guarded endpoints. Reads and writes are distinct scopes so a future
+  // The platform never reaches into Docmost's DB; it calls these scoped, service-secret-guarded
+  // endpoints. Reads and writes are distinct scopes so a future
   // per-scope credential can be granted read-only access without any write capability.
   UsersResolve = 'users:resolve',
   WorkspaceRead = 'workspace:read',
@@ -39,7 +39,7 @@ export enum ServiceScope {
   // page — this scope guards the metadata lookups only; the bytes ride Docmost's native file endpoint.
   AttachmentsRead = 'attachments:read',
   // Group D (issue #171): the authz change-feed + snapshot the platform drains to project membership/page/
-  // restriction changes into SpiceDB. Read-only; replaces the platform's direct Docmost-DB outbox access.
+  // restriction changes into SpiceDB. Read-only.
   ChangesRead = 'changes:read',
   // #545: the CURRENT authorization structure of pages (placement, restriction, lineage) the platform's page
   // projector re-reads on every page event. Read-only, and distinct from changes:read because it is called once per

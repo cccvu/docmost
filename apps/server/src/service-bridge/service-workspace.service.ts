@@ -21,11 +21,10 @@ type WorkspaceRow = {
  *
  * Platform-governed workspace name + `defaultPageEditMode`. Docmost gates `POST /api/workspace/update`
  * behind a workspace owner/admin CASL role; platform admins are deliberately non-privileged Docmost
- * members, so the platform used to write `workspaces` directly out-of-process. That write now lives here in
- * the fork (which owns the schema), still gated by the platform's `workspace#administer` decision on the
- * calling side. These fields are not authz-relevant, so there is no SpiceDB outbox to feed. The `settings`
- * JSONB SHALLOW-MERGE mirrors Docmost's own `workspace.repo.ts` write so both producers agree on shape and
- * sibling keys survive.
+ * members, so the write lives here in the fork (which owns the schema), gated by the platform's
+ * `workspace#administer` decision on the calling side. These fields are not authz-relevant, so there is no SpiceDB
+ * outbox to feed. The `settings` JSONB SHALLOW-MERGE mirrors Docmost's own `workspace.repo.ts` write so both
+ * producers agree on shape and sibling keys survive.
  */
 @Injectable()
 export class ServiceWorkspaceService {
