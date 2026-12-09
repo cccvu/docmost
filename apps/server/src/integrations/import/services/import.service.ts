@@ -64,6 +64,8 @@ import {
   insertWithinImportQueue,
 } from '../../../editor-compat/import/import-admission';
 import { markImportTaskFailed } from '../../../editor-compat/import/import-task-failure';
+// CCC seam #147: a body that ends inside the file part is the client's fault (400), recognized narrowly
+import { uploadEndedEarly, uploadSourceEndedEarly } from '../../../editor-compat/import/import-upload-fault';
 
 // CCC #1032: a single-file import takes its title from a heading of any level (as `extractTitleAndRemoveHeading` below)
 const PAGE_TITLE_ANY_LEVEL: ImportPageOptions = { anyHeadingLevel: true };
@@ -395,6 +397,9 @@ export class ImportService {
     const fileTaskId = uuid7();
     const filePath = `${getFileTaskFolderPath(FileTaskType.Import, workspaceId)}/${fileTaskId}/${fileNameWithExt}`;
 
+    // CCC seam #147: a body that already ended inside the file part is the client's (400), before any byte is stored.
+    if (uploadSourceEndedEarly(file.file)) throw uploadEndedEarly();
+
     // upload file
     const { stream, getBytesRead } = createByteCountingStream(file.file);
 
@@ -404,6 +409,8 @@ export class ImportService {
       // CCC #308: remove any partial object left by a mid-stream abort, then rethrow. `filePath` is a
       // FRESH `fileTaskId` path (never an overwrite), so the object is always one this call created.
       await this.deletePartialImport(filePath, 'aborted import');
+      // CCC seam #147: the body ended mid-upload (the parser's own error on the source) → 400; anything else as is.
+      if (uploadSourceEndedEarly(file.file)) throw uploadEndedEarly();
       throw err;
     }
 
