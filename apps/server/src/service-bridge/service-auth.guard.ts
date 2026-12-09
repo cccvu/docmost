@@ -117,7 +117,7 @@ const SCOPE_RATE_LIMITS: Partial<Record<ServiceScope, ScopeRateLimits>> = {
   [ServiceScope.PagesImportRead]: scopeLimits('SERVICE_BRIDGE_PAGES_IMPORT', 120, 1200, 120),
 };
 const DEFAULT_RATE_LIMITS = scopeLimits('SERVICE_BRIDGE', 1200, 6000, 600);
-/** The single bucket every missing/wrong-secret request shares (F6). */
+/** The single bucket every missing/wrong-secret request shares (#272). */
 const ANON_RATE_LIMIT = envLimit('SERVICE_BRIDGE_ANON_RATE_LIMIT', 600);
 
 export function rateLimitsFor(scope: ServiceScope): ScopeRateLimits {
@@ -153,7 +153,7 @@ export class ServiceAuthGuard implements CanActivate {
 
   constructor(private readonly reflector: Reflector) {
     const raw = process.env.PLATFORM_AUTHZ_SERVICE_SECRET ?? '';
-    // F6 (companion #272): a whitespace-only value is NOT a configured credential — it would otherwise pass
+    // #272: a whitespace-only value is NOT a configured credential — it would otherwise pass
     // the truthy check and be accepted as a real secret. Treat blank/whitespace as unconfigured → 503.
     const shared = raw.trim().length > 0 ? raw : '';
     this.credentials = shared
@@ -211,9 +211,8 @@ export class ServiceAuthGuard implements CanActivate {
   }
 
   /**
-   * F6 (companion #272): rate-limit the UNAUTHENTICATED path too. The credential's buckets are only charged
-   * AFTER a valid credential matches, so a missing/wrong-secret flood was previously unbounded — the "DoS
-   * backstop" the class docstring promises did not cover the anonymous path.
+   * #272: rate-limit the UNAUTHENTICATED path too. The credential's buckets are only charged AFTER a valid
+   * credential matches, so without this a missing/wrong-secret flood would be unbounded.
    *
    * A SINGLE coarse `anon` bucket — deliberately NOT keyed on `req.ip`. `main.ts` sets `trustProxy: true`, so
    * `req.ip` is derived from a client-supplied `X-Forwarded-For`; keying on it would let an attacker (a) mint

@@ -361,7 +361,10 @@ export function lineageEpoch(doc: Y.Doc): number {
   return epoch;
 }
 
-/** When the document's lineage was written (its last compaction), or null (never compacted, or a value compaction never writes). */
+/**
+ * When the document's lineage was written (its last compaction), or null (never compacted, or a value compaction never
+ * writes).
+ */
 export function lineageAt(doc: Y.Doc): number | null {
   if (!doc.share.has(LINEAGE_ROOT)) return null;
   const at = doc.getMap<unknown>(LINEAGE_ROOT).get('at');

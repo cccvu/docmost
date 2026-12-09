@@ -9,9 +9,9 @@ import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version'
  * it again (same workspace, same space, not in the trash). The insert's own foreign-key check takes only `FOR KEY
  * SHARE` on the parent, which does not conflict with the `FOR NO KEY UPDATE` that a move to another space, a trash, a
  * restore or a purge holds on every row it plans. Without this read, a child inserted while its parent was being moved
- * stayed live in the old space under a parent that had left it. With it, either the create waits for the move and then
- * sees the parent's new space (404), or the move waits for the create and its re-walk under its locks sees the child.
- * `FOR SHARE` does not conflict with `FOR KEY SHARE`, so the database guards that take that lock are unaffected.
+ * would stay live in the old space under a parent that had left it. With it, either the create waits for the move and
+ * then sees the parent's new space (404), or the move waits for the create and its re-walk under its locks sees the
+ * child. `FOR SHARE` does not conflict with `FOR KEY SHARE`, so the database guards that take that lock are unaffected.
  *
  * The sibling position is read and the row inserted inside the same transaction.
  *

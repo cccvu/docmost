@@ -36,7 +36,7 @@ const responder =
 // The feed reads `payload::text as payload_json` (a STRING), so the spy answers `payload_json` as a string
 // (the spy's CamelCasePlugin maps the column NAME to payloadJson and never touches the keys inside a string).
 // This mirrors production: the driver parses a jsonb column to an object and the plugin would camelCase its
-// nested keys, which is exactly why the feed never reads the jsonb column directly (incident #181).
+// nested keys, which is exactly why the feed never reads the jsonb column directly (#181).
 const memberRow = (id: number, xactId: string) => ({
   id,
   op: 'INSERT',
@@ -144,9 +144,9 @@ describe('AuthzChangeFeedService (R2 commit-safe cursor)', () => {
   });
 
   it('warns AUTHZ_CHANGE_EVENT_DROPPED when a KNOWN authz table row does not map (defect detector, incident #181) and stays silent for unknown tables', async () => {
-    // The second #181 defect (every live event dropped by a key-shape mismatch) survived a whole release because a
-    // null mapping was silent. A row from a table the mapper KNOWS that still maps to null is a mapper/payload
-    // defect and must leave a greppable marker; rows from tables the mapper ignores stay a silent skip.
+    // #181: a null mapping must never be silent (a key-shape mismatch drops every live event). A row from a table
+    // the mapper KNOWS that still maps to null is a mapper/payload defect and must leave a greppable marker; rows
+    // from tables the mapper ignores stay a silent skip.
     const rows = [
       memberRow(6, '50'),
       { id: 7, op: 'INSERT', table_name: 'space_members', payload_json: JSON.stringify({ user_id: 'u1', role: 'reader' }), xact_id: '50' }, // known table, no space_id -> null

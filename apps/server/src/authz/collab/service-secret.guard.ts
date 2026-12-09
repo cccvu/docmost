@@ -10,9 +10,10 @@ import { timingSafeEqual } from 'crypto';
 /**
  * CCC authorization integration — NOT upstream Docmost code.
  *
- * Verifies the platform's shared service secret (`x-authz-service-secret`) on the inbound
- * force-disconnect signal — the same secret convention the fork's HttpAuthzClient presents
- * outbound. Fails closed if the secret is unconfigured.
+ * Verifies the platform's shared service secret (`x-authz-service-secret`) on the inbound east-west
+ * `/api/collab/*` routes (revalidate, force-disconnect-user, flush, quiesce) and the collab process's
+ * `GET /collab/stats` (#80) — the same secret convention the fork's HttpAuthzClient presents outbound.
+ * Fails closed if the secret is unconfigured.
  */
 @Injectable()
 export class CollabServiceSecretGuard implements CanActivate {

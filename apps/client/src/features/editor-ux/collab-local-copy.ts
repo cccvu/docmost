@@ -65,7 +65,7 @@ export const COLLAB_LEGACY_SEEN_STORAGE_KEY = "ccc:collab-legacy-seen";
 /**
  * A clean legacy copy is deleted only once this browser has listed it for this long. A tab still running a pre-#867
  * bundle opens copies by their legacy names, and deleting a copy it holds open closes its database under it: its
- * next edit throws inside the document's update event and never reaches the server (PR 972 review C1). A week
+ * next edit throws inside the document's update event and never reaches the server (#867). A week
  * outlasts any such tab in practice; a copy written by a rolled-back bundle gets its own week from first sight.
  */
 export const LEGACY_COPY_DELETE_GRACE_MS = 7 * 24 * 60 * 60 * 1_000;

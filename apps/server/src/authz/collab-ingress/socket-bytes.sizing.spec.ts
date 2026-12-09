@@ -43,8 +43,8 @@ import {
  * never terminate a slow honest client for its pings).
  *
  * So COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES = 512 covers a distinct frame's 405 B on production with 26% to spare (19%
- * on Node 24), and COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288 a read's 233 B with 24% (18% on Node 24). It was 256,
- * which 233 B left under the 10% margin below (#996). A Node upgrade re-runs the bench and updates this table, and
+ * on Node 24), and COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288 a read's 233 B with 24% (18% on Node 24); 256 would
+ * leave 233 B under the 10% margin below (#996). A Node upgrade re-runs the bench and updates this table, and
  * the assertions below.
  */
 /** What the table above was measured on; the tripwire below goes red when either moves (#834). */
@@ -73,7 +73,7 @@ describe('#810 sizing: the byte accounting overheads cover the measured heap', (
     const now = Math.floor(allowance / (52 + COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES));
     expect(before * MEASURED_NODE22.frameDistinct).toBeGreaterThan(60 * 1e6);
     expect(now * MEASURED_NODE22.frameDistinct).toBeLessThan(6.5 * 1e6);
-    // and one account's 32 such sockets stay well under docmost's 1 GiB heap (they were past it)
+    // and one account's 32 such sockets stay well under docmost's 1 GiB heap (counting bytes only, they pass it)
     expect(COLLAB_CONNECTIONS_PER_USER * before * MEASURED_NODE22.frameDistinct).toBeGreaterThan(1024 * MiB);
     expect(COLLAB_CONNECTIONS_PER_USER * now * MEASURED_NODE22.frameDistinct).toBeLessThan(256 * MiB);
   });

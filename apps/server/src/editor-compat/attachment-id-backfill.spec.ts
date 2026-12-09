@@ -3,9 +3,9 @@
  *
  * Every attachment node type parses `attachmentId` ONLY from a `data-attachment-id` attribute, so an
  * agent authoring the natural `<img src="/api/files/<uuid>/x.png">` (or `<video src>`/`<audio src>`)
- * over the `/v1` API produced a node with `attachmentId: null` — it rendered (the view reads `src`
- * alone) but the page↔attachment linkage was lost, orphaning the file to `getAttachmentIds` (which
- * export / share / duplicate all key on). `htmlToJson` now back-fills `attachmentId` from the node's
+ * over the `/v1` API would produce a node with `attachmentId: null` — it renders (the view reads `src`
+ * alone) but the page↔attachment linkage is lost, orphaning the file to `getAttachmentIds` (which
+ * export / share / duplicate all key on). `htmlToJson` back-fills `attachmentId` from the node's
  * same-origin file URL (`attrs.src`, or `attrs.url` for the `attachment` node). These specs pin the
  * real conversion path: the natural-HTML footgun types (Class A: image/video/audio), the URL variants,
  * that an explicit id still wins, that external URLs and the inline-`data:` gate are unaffected, and

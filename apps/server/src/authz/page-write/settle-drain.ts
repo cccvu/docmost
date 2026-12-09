@@ -4,14 +4,14 @@
  * The settle (`flushPageContent`) answers "the `pages` row is current" and then reads the store-failure signal. Both
  * need EVERY store that was pending when it arrived to have finished, including one queued behind another.
  *
- * Hocuspocus 4.x's debouncer deletes a store's timer BEFORE it waits for the store already executing (3.4.4 deleted it
- * after). While it waits, the queued store is invisible to `isDebounced` and holds no `saveMutex`, so running the
- * pending store and draining the mutex once returned as soon as the FIRST store finished: the row still lacked what
- * the queued store carried, and a failure of that store was read too early to count. Only `isCurrentlyExecuting`
+ * Hocuspocus 4.x's debouncer deletes a store's timer BEFORE it waits for the store already executing. While it waits,
+ * the queued store is invisible to `isDebounced` and holds no `saveMutex`, so running the pending store and draining
+ * the mutex once would return as soon as the FIRST store finished: the row would still lack what the queued store
+ * carried, and a failure of that store would be read too early to count. Only `isCurrentlyExecuting`
  * still sees it (the store it waits on stays registered until the queued one registers itself, in the same microtask
  * run).
  *
- * So: run the pending store once (as before, keeping the human's attribution), then drain the mutex and re-check
+ * So: run the pending store once (keeping the human's attribution), then drain the mutex and re-check
  * until no store is executing or waiting and the mutex is free. Two signals, each relying on a different internal:
  * `isCurrentlyExecuting` stays true across the hand-over from one store to the one queued behind it, and after a
  * macrotask turn the queued store has started and holds `saveMutex`. Either alone closes the race the spec pins; both

@@ -5,7 +5,7 @@ import { AddressInfo, createServer, connect, Server, Socket } from 'node:net';
 import { yieldToEventLoop } from './yield-to-event-loop';
 import { yieldToEventLoop as handlersYield } from './replace-update';
 
-/** The pre-#731 F1 yield: one `setImmediate`. Kept here only to prove the scenario tells the two apart. */
+/** A one-`setImmediate` yield (too weak, #731). Kept here only to prove the scenario tells the two apart. */
 const singleImmediate = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** Busy-wait: the "heavy synchronous step" (and ample time for the kernel to deliver a loopback write already made). */

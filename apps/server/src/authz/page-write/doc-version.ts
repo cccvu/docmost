@@ -1,11 +1,11 @@
 /**
  * CCC integration — NOT upstream Docmost code (#716, UPSTREAM_MODIFICATIONS.md §2, ADR 0019 note).
  *
- * The live document's content digest (`stableHash(storeSafeJson(fromYdoc(doc)))`), computed at most once per state of the document.
- * A conditional write compares it twice — the pre-check before the direct connection opens, and the authoritative
- * compare inside the transaction — and the settle (`flushPageContent`) hands the same digest out first. Each is three
- * full-page passes (serialize, sorted stringify, sha256), so a page that nobody changed in between was walked up to
- * nine times for one write.
+ * The live document's content digest (`stableHash(storeSafeJson(fromYdoc(doc)))`), computed at most once per state of
+ * the document. A conditional write compares it twice — the pre-check before the direct connection opens, and the
+ * authoritative compare inside the transaction — and the settle (`flushPageContent`) hands the same digest out first.
+ * Each is three full-page passes (serialize, sorted stringify, sha256), so unmemoized a page that nobody changed in
+ * between would be walked up to nine times for one write.
  *
  * Soundness — why a memoized digest can never pass a CAS it should fail:
  *   - every change to a Y.Doc (a local edit, a delete-only edit, a remote update, a load) runs inside a Yjs
@@ -18,7 +18,7 @@
  *   - keyed by the Document object (a WeakMap): a document unloaded and reloaded is a new object, recomputed from
  *     scratch; entries vanish with the document.
  * Do NOT key this on `encodeStateVector`: a deletion does not change the state vector, so a stale digest would pass the
- * CAS and lose an update (#716 M1 review).
+ * CAS and lose an update (#716).
  */
 import type * as Y from 'yjs';
 import { TiptapTransformer } from '@hocuspocus/transformer';
@@ -75,11 +75,11 @@ export function memoizedDigest(doc: Y.Doc, compute: (doc: Y.Doc) => string): str
 }
 
 /**
- * The ADR 0019 content digest. A module constant, so the memo above (keyed on the function) hits across calls.
- * It hashes the STORED projection (`storeSafeJson`, #773), the same JSON the collab store writes: a clean page comes
- * back as the same reference, so its digest is what it always was. For a page holding a lone surrogate, NUL or a
- * non-JSON value (a BigInt makes `JSON.stringify` throw, which failed every settle), the digest is defined and stays
- * the same across an unload and reload, and an edit that changes nothing the store keeps changes no version.
+ * The ADR 0019 content digest. A module constant, so the memo above (keyed on the function) hits across calls. It
+ * hashes the STORED projection (`storeSafeJson`, #773), the same JSON the collab store writes: a clean page comes back
+ * as the same reference, so its digest is what it always was. For a page holding a lone surrogate, NUL or a non-JSON
+ * value (a BigInt makes `JSON.stringify` throw, which would fail every settle), the digest is defined and stays the
+ * same across an unload and reload, and an edit that changes nothing the store keeps changes no version.
  */
 const contentDigest = (d: Y.Doc): string => stableHash(storeSafeJson(TiptapTransformer.fromYdoc(d, 'default')));
 

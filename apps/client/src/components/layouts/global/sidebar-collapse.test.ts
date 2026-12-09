@@ -24,9 +24,8 @@ describe("getSidebarCollapseState (rail-vs-hide truth table)", () => {
     });
   });
 
-  // Regression guard for the Settings-sidebar-vanishing bug: settings MUST rail,
-  // never hide. If someone drops settings from railsWhenCollapsed, the asserts
-  // below flip and the sidebar hides again — this test fails loudly.
+  // Settings MUST rail, never hide: dropping settings from railsWhenCollapsed
+  // flips the asserts below.
   it("settings is a navigation sidebar → rails when collapsed, never hides", () => {
     const collapsed = getSidebarCollapseState(SETTINGS, false);
     expect(collapsed.showGlobalSidebar).toBe(false);
@@ -35,11 +34,8 @@ describe("getSidebarCollapseState (rail-vs-hide truth table)", () => {
     expect(getSidebarCollapseState(SETTINGS, true).isRail).toBe(false);
   });
 
-  // CCC (#1/#2): the space page-tree used to HIDE on collapse — Mantine slid the
-  // whole navbar off-screen (translateX), which read as "some sidebars vanish and
-  // slide". Every navbar sidebar now RAILS to the 52px icon strip instead, so the
-  // collapse is consistent and nothing slides. This guards against a regression to
-  // the hide-on-collapse behavior.
+  // CCC (#1/#2): the space page-tree RAILS to the 52px icon strip, never hides
+  // (Mantine's hide slides the whole navbar off-screen; see sidebar-collapse.ts).
   it("space page-tree rails when collapsed, never hides", () => {
     const collapsed = getSidebarCollapseState(SPACE, false);
     expect(collapsed.railsWhenCollapsed).toBe(true);

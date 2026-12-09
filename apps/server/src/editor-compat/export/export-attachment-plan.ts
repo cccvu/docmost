@@ -1,7 +1,7 @@
 /**
  * #699 — the attachments one export writes, decided in full before the first byte is sent. Fork-owned.
  *
- * The upstream `ExportService.zipAttachments` (seam) no longer reads anything: for every attachment a page references
+ * The upstream `ExportService.zipAttachments` (seam) reads nothing: for every attachment a page references
  * that is in the export's already-authorized `allowed` map, it calls `add()`. After the pages are zipped, `seal()`
  * decides the archive, in this order, all before the response starts:
  *   1. budget: Σ `file_size` over the planned entries, counted once per archive path (the same attachment under two

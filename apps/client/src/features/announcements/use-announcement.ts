@@ -10,8 +10,8 @@
 // last good answer. That answer is trusted for MAX_STALE_MS after it arrived, or past that while a refetch is in
 // flight and none has failed since the answer (each request has a 10 s deadline, so a hang ends as a failure), and
 // then hidden: the fail-safe is that the banner never outlives a cancellation by more than MAX_STALE_MS plus one
-// request deadline, and once a refetch has failed it stays hidden until a good answer. Nothing is persisted, so a
-// reload starts clean.
+// request deadline, and once a refetch has failed it stays hidden until a good answer. No answer is persisted (only the
+// dismissed version is), so a reload starts clean.
 //
 // Time: `now` is state, read from the clock only in a lazy initialiser, a timer and a `visibilitychange` callback
 // (fork lint enforces `react-hooks/purity`, so never `Date.now()` during render). One timer is armed at the next

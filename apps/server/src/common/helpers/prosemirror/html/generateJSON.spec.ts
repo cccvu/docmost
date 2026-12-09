@@ -228,8 +228,8 @@ describe('#621 happy-dom parsing never reaches the network', () => {
 /**
  * Each isolation setting is load-bearing on its own.
  *
- * happy-dom 21 switched CSS and iframe loading OFF by default, so a default window no longer shows that anything
- * would load, and a setting that only repeats a default proves nothing. Every control and proof here therefore
+ * happy-dom 21 has CSS and iframe loading OFF by default, so a default window does not show that anything would
+ * load, and a setting that only repeats a default proves nothing. Every control and proof here therefore
  * starts from LOADERS_ON: each loader switched ON explicitly, as a later happy-dom (or a changed default) could
  * have it. One isolation setting is then applied ALONE, with the value the real parse window has (read back from
  * `createNetworkIsolatedWindow()`, not restated here), and must stop its loaders by itself. Dropping a setting from
@@ -447,10 +447,10 @@ describe('#621 the hardening leaves ordinary content unchanged', () => {
 });
 
 /**
- * #626: before, the parse ran in a DOMParser document, where every connected `<iframe srcdoc>` made happy-dom build a
- * child window and `document.write()` the srcdoc into it (~0.3 ms of blocking CPU per iframe, with no setting to
- * turn it off). `generateJSON` now parses into a detached `<html>` element: happy-dom runs the same
- * document-structure parser, but nothing is connected, so nothing is loaded or built.
+ * #626: in a DOMParser document, every connected `<iframe srcdoc>` makes happy-dom build a child window and
+ * `document.write()` the srcdoc into it (~0.3 ms of blocking CPU per iframe, with no setting to turn it off).
+ * `generateJSON` parses into a detached `<html>` element: happy-dom runs the same document-structure parser, but
+ * nothing is connected, so nothing is loaded or built.
  */
 describe('#626 the parse builds no child window', () => {
   let createChildFrame: jest.SpyInstance;

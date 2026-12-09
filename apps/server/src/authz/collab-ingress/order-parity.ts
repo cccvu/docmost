@@ -1,7 +1,7 @@
 /**
  * CCC collab integration — NOT upstream Docmost code (#840, ADR 0036).
  *
- * Order parity between two Yjs replicas. Yjs integrates some frames (crafted ones, and an honest grouped redo before
+ * Order parity between two Yjs replicas. Yjs integrates some frames (crafted ones, and an honest grouped redo without
  * the patched `redoItem`, yjs #794/#823) into one order when applied incrementally and into another after a reload
  * (`applyUpdate(new Y.Doc(), encodeStateAsUpdate(doc))`). The bytes and `toJSON` cannot see it, so a shadow rebuilt by
  * reload can validate a frame in an order live does not have, and a reload can serve a joiner yet another order.

@@ -21,12 +21,12 @@ const restrictedNoAccess = () => ({ hasAnyRestriction: true, canAccess: false, c
  * CCC authorization integration — NOT upstream Docmost code.
  *
  * PDP-backed PagePermissionRepo: page view/edit DECISIONS come from the platform (SpiceDB). Page
- * restrictions ARE mirrored now (platform projects page_access → `page:#restricted` and
+ * restrictions ARE mirrored (platform projects page_access → `page:#restricted` and
  * page_permissions → `#viewer`/`#editor`), so `hasAnyRestriction` reflects the schema's `locked`
  * permission (page or an ancestor is restricted). Non-overridden methods delegate to upstream.
  *
  * One input comes from the fork's own rows (#524): for a page the PDP has not placed (new or re-parented and not
- * projected yet — since ADR 0027 Release B a trashed page keeps its #space/#parent edges; only a purge reaps them),
+ * projected yet — a trashed page keeps its #space/#parent edges, ADR 0027 Release B; only a purge reaps them),
  * `locked` cannot see a restriction the page only inherits, so canUserEditPage walks `pages`/`page_access` before it
  * lets upstream fall back to the space role. That read can only turn an answer into a denial, never widen one.
  *
@@ -77,12 +77,12 @@ export class PdpPagePermissionRepo extends PagePermissionRepo implements CopyRes
     // #492 FAIL CLOSED on an UNKNOWN restriction state. `locked=false` RELAXES access (upstream then falls back
     // to the space role, which comes from a SEPARATE call that may well have succeeded), so reading a failed
     // batch as all-false would open a restricted page to every space member during a PDP error. #696: unknown is
-    // a 503 — retryable, and never an answer at all (it used to be restricted-with-no-access, a 403 that reads as
-    // a permanent deny). Throwing returns nothing upstream could fall back from.
+    // a 503 — retryable, and never an answer at all (never restricted-with-no-access, a 403 that reads as a
+    // permanent deny). Throwing returns nothing upstream could fall back from.
     if (!results) throw authzUnavailable();
     const [canAccess, canEdit, locked] = results;
     // #524 FAIL CLOSED on a page the PDP has not PLACED. A page that is new or re-parented has no #space/#parent
-    // edge until the relay projects it (a trashed page keeps its edges since ADR 0027 Release B; only a purge reaps
+    // edge until the relay projects it (a trashed page keeps its edges, ADR 0027 Release B; only a purge reaps
     // them). The PDP then answers view=false AND locked=false: `locked` (restricted + parent->locked) cannot see a
     // restriction the page only INHERITS through the missing #parent (a subject without space view gets the same
     // answer for a placed, unrestricted page; the walk below then passes it on to the space role, which decides).

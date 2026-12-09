@@ -32,7 +32,7 @@ import { SESSION_SCOPED_ROUTE_KEY } from './native-auth-mode.decorator';
  *
  * NOTE: the class-level `@UseGuards(ThrottlerGuard, NativeAuthModeGuard)` runs ThrottlerGuard first, so a
  * denied route may surface a 429 instead of 404 under sustained load. That is deliberate (rate-limiting a
- * dead route is harmless) and pre-existing; the order is intentionally unchanged.
+ * dead route is harmless).
  */
 @Injectable()
 export class NativeAuthModeGuard implements CanActivate {

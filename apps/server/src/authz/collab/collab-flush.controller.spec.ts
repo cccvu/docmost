@@ -28,7 +28,7 @@ import { CollabServiceSecretGuard } from './service-secret.guard';
  *     successful 200 `{flushed:false}`, the second a 503. Both would otherwise be `{flushed:false}`, and
  *     the caller reads that as "no live document to race with" — which would let a guarded write proceed
  *     unconditionally against a stale row, i.e. the #282 lost update this seam exists to prevent;
- *   - emit a BARE body (no upstream `{data,success,status}` envelope), per incident #181.
+ *   - emit a BARE body (no upstream `{data,success,status}` envelope) (#181).
  */
 describe('CollabFlushController.flushPageContent', () => {
   const PAGE = '22222222-2222-4222-8222-222222222222';
@@ -61,7 +61,6 @@ describe('CollabFlushController.flushPageContent', () => {
     });
   });
 
-  // RedisSync disabled ⇒ gateway.handleYjsEvent resolves to undefined. That must degrade to
   // RedisSync disabled makes handleYjsEvent resolve to undefined. That is "we don't know whether a live
   // document holds unsaved edits", NOT "there is none" — and with Redis off, content writes are dropped
   // silently anyway, so answering "nothing to settle" would be the worst possible guess. Fail loudly.
@@ -121,7 +120,7 @@ describe('CollabFlushController.flushPageContent', () => {
     expect(await validate(good)).toHaveLength(0);
   });
 
-  // Incident #181: a service-facing route must emit the bare documented body, not the upstream
+  // #181: a service-facing route must emit the bare documented body, not the upstream
   // `{ data, success, status }` envelope the global interceptor would otherwise add.
   it('is annotated @SkipTransform() so the wire body is bare', () => {
     expect(

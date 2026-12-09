@@ -165,9 +165,9 @@ export function toEngineBusy(err: unknown): ServiceUnavailableException | null {
 /**
  * CCC authorization integration — NOT upstream Docmost code (#616).
  *
- * ATOMIC compare-and-write for page trash / permanent delete / move / move-to-space / metadata update. The platform
- * used to check a page's `If-Match` and then call the native route — a window in which another write could land and
- * be overwritten or deleted. Here the version is compared INSIDE the write's own transaction, under the row lock:
+ * ATOMIC compare-and-write for page trash / permanent delete / move / move-to-space / metadata update. A platform
+ * pre-check of a page's `If-Match` followed by the native route leaves a window in which another write could land
+ * and be overwritten or deleted. Here the version is compared INSIDE the write's own transaction, under the row lock:
  *
  *   slot (≤2 per process, ≤2s wait) → BEGIN → SET LOCAL lock_timeout/statement_timeout → the page row
  *   `FOR NO KEY UPDATE` → 404 → the native route's authorization, REPLICATED → convergence (already done ⇒ `noop`)

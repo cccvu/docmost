@@ -1,10 +1,10 @@
 /**
- * Runtime brand configuration (issue #30 follow-up).
+ * Runtime brand configuration (#30).
  *
  * This module is the fork's ONLY source of institution branding. The public AGPL fork ships no
- * institution trademarks or names — `features/brand/assets/` is gone and the favicons are upstream
- * defaults. When a `/brand/manifest.json` bundle is served (same-origin, by the proprietary platform),
- * the app fetches it at boot and renders that identity; otherwise it renders a neutral "Wiki".
+ * institution trademarks or names (its own `public/icons/*` are a neutral glyph). When a `/brand/manifest.json`
+ * bundle is served (same-origin, by the proprietary platform), the app fetches it at boot and renders that
+ * identity; otherwise it renders a neutral "Wiki".
  *
  * The fetch fails CLOSED to {@link NEUTRAL_BRAND}: a missing bundle, a network error, a non-JSON body, or
  * a timeout all leave the generic identity. Note Docmost's server answers unknown paths with its SPA
@@ -53,9 +53,7 @@ const BRAND_ASSET_PREFIX = "/brand/";
  *  request cannot poison the others and a transient stall is survivable instead of silently dropping
  *  the brand. There is deliberately NO aggregate cap: the documented worst-case first-paint bound is
  *  ~3 s when /brand/manifest.json hangs (two 1.5 s attempts) and ~4.5 s composed with a hung wordmark —
- *  accepted because a hung /brand is a broken deployment anyway, and the healthy path stays ~ms.
- *  (The old single shared 1.5 s deadline bounded total paint tightly but let one stale abort silently
- *  downgrade a completed 200 manifest into the neutral identity — the CI run-35550624904 failure.) */
+ *  accepted because a hung /brand is a broken deployment anyway, and the healthy path stays ~ms. */
 const LOAD_TIMEOUT_MS = 1500;
 
 let brand: BrandConfig = NEUTRAL_BRAND;

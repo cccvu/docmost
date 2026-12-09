@@ -36,13 +36,8 @@ const tsquery = require('pg-tsquery')();
 /**
  * CCC authorization integration — NOT upstream Docmost code.
  *
- * Permission-aware search: **filter-then-retrieve** (architecture D9 / §8 / §9). Upstream
- * `SearchService` runs the FTS query with `LIMIT/OFFSET` and only THEN drops inaccessible pages via
- * `filterAccessiblePageIds` (the PDP-rebound repo). That is confidentiality-safe (a restricted page
- * never survives the post-filter) but it is *retrieve-then-filter*: the SQL limit is spent on rows the
- * caller may not see, so an authenticated search can under-return — worst case, return zero results
- * while accessible matches sit just past the truncated window (the `authorized-k-under-truncation`
- * gap), and OFFSET paging skips/duplicates.
+ * Permission-aware search: **filter-then-retrieve** (architecture D9 / §8 / §9; rationale: ADR 0005). Upstream
+ * `SearchService` post-filters a `LIMIT/OFFSET` page, which under-returns (`authorized-k-under-truncation`).
  *
  * This subclass makes the guarantee **structural**: the authorized object set gates retrieval BEFORE
  * `limit/offset` are applied. One rank-ordered candidate statement reads at most `budget` narrow rows (id + rank —
@@ -57,9 +52,9 @@ const tsquery = require('pg-tsquery')();
  * higher-ranked matches the caller cannot see, up to the scan budget — accepted as low-risk here (see
  * docs/adr/0005-permission-aware-retrieval.md); a higher-sensitivity RAG path should flatten it.
  *
- * Search can no longer take the engine down (#696): every search has ONE deadline; each statement runs in its own
- * short transaction under `statement_timeout = min(3 s, what is left)` and no transaction is ever held across a PDP
- * call; authenticated searches share a small bulkhead (one principal runs at most `perPrincipal` searches and
+ * Search is bounded so it cannot take the engine down (#696): every search has ONE deadline; each statement runs in
+ * its own short transaction under `statement_timeout = min(3 s, what is left)` and no transaction is ever held across
+ * a PDP call; authenticated searches share a small bulkhead (one principal runs at most `perPrincipal` searches and
  * `perPrincipal` suggestions in it; more of its own wait their turn); the anonymous share search has its own one-slot
  * lane. Overload, a statement timeout or the deadline answer 503 `engine_busy`; a PDP that cannot answer aborts the
  * search with a 503 (never an empty "no results").
@@ -149,10 +144,10 @@ export interface SearchLimits {
    */
   perPrincipal: number;
   /**
-   * #716 review: how long a SEARCH (not a suggestion) may wait for its own principal's previous search, within its
-   * deadline. Longer than `slotWaitMs` so an agent's parallel searches run one after another instead of the second
-   * being shed 503 after 1.5 s (before #716 both ran at once); a suggestion keeps `slotWaitMs`, because a stale
-   * keystroke's answer is worth less the longer it waits. The bulkhead slot wait after it is still `slotWaitMs`.
+   * How long a SEARCH (not a suggestion) may wait for its own principal's previous search, within its deadline
+   * (#716). Longer than `slotWaitMs` so an agent's parallel searches run one after another instead of the second
+   * being shed 503 after 1.5 s; a suggestion keeps `slotWaitMs`, because a stale keystroke's answer is worth less
+   * the longer it waits. The bulkhead slot wait after it is still `slotWaitMs`.
    */
   searchTurnWaitMs: number;
   /**
@@ -263,8 +258,7 @@ export class PdpSearchService extends SearchService {
   private static readonly HARD_SCAN_CAP = 2048;
   private static readonly OVERSCAN = 4;
 
-  // The parent keeps its deps `private`, so we cannot reuse them from here — re-hold our own
-  // distinctly-named references (and pass the params straight through to super).
+  // The parent keeps its deps `private`, so re-hold our own distinctly-named references.
   private readonly database: KyselyDB;
   private readonly pageRepository: PageRepo;
   private readonly spaceMemberRepository: SpaceMemberRepo;
@@ -323,10 +317,10 @@ export class PdpSearchService extends SearchService {
       return { items: [] };
     }
 
-    // ReDoS guard (sweep F6): reject an over-long query HERE, ahead of the share branch below, so
-    // this ONE fork-owned choke point covers BOTH the authenticated path (tsquery below) AND the @Public
-    // /search/share-search path (whose tsquery runs in runShare). Bounding length keeps pg-tsquery's O(N²) backtracking negligible. Defensive twin to the DTO
-    // @MaxLength edge validation — same MAX_SEARCH_QUERY_LENGTH so the two bounds can never drift.
+    // ReDoS guard: reject an over-long query HERE, ahead of the share branch below, so this ONE fork-owned choke
+    // point covers BOTH the authenticated path and the @Public /search/share-search path (runShare). Bounding
+    // length keeps pg-tsquery's O(N²) backtracking negligible. Defensive twin to the DTO @MaxLength edge
+    // validation — same MAX_SEARCH_QUERY_LENGTH so the two bounds can never drift.
     if (query.length > MAX_SEARCH_QUERY_LENGTH) {
       throw new BadRequestException(`search query too long (max ${MAX_SEARCH_QUERY_LENGTH} characters)`);
     }
@@ -518,8 +512,8 @@ export class PdpSearchService extends SearchService {
     }
 
     const searchQuery = tsquery(query.trim() + '*');
-    // Clamp pagination in the fork (SearchDTO is upstream-owned + unvalidated): a huge limit can't force
-    // an unbounded scan, and a negative offset can't slice-from-end over the authorized set.
+    // Clamp pagination (SearchDTO is upstream-owned + unvalidated): a huge limit can't force an unbounded
+    // scan, and a negative offset can't slice-from-end over the authorized set.
     const limit = Math.min(
       Math.max(Math.trunc(Number(searchParams.limit) || 25), 1),
       PdpSearchService.MAX_LIMIT,
@@ -802,9 +796,8 @@ export class PdpSearchService extends SearchService {
     const authorized: Candidate[] = [];
     const seen = new Set<string>(); // an id is collected once, whatever the list holds
     let cursor = 0;
-    // #716: the first window is sized from the page (twice what it needs, at least pdpWindowMin), then doubles up to
-    // pdpWindowMax — a 10-result page asks about 32 ids, not 128. At the defaults (min = max = 32) every window is 32
-    // ids. The scan budget is unchanged.
+    // The first window is sized from the page (twice what it needs, at least pdpWindowMin), then doubles up to
+    // pdpWindowMax (#716). At the defaults (min = max = 32) every window is 32 ids.
     const windowMax = Math.max(1, this.limits.pdpWindowMax);
     let size = Math.min(windowMax, Math.max(this.limits.pdpWindowMin, 2 * opts.need, 1));
 
@@ -927,8 +920,8 @@ export class PdpSearchService extends SearchService {
   /**
    * Admission for an authenticated search: its principal's turn for this kind (`perPrincipal` at a time; the rest
    * wait in arrival order, a search up to `searchTurnWaitMs`, a suggestion up to `slotWaitMs`), then a bulkhead slot
-   * (up to `slotWaitMs` more). Every wait is capped by the deadline, which starts here, so time spent waiting counts. A shed, an expired deadline or a busy SQLSTATE is a 503
-   * `engine_busy`; anything else passes.
+   * (up to `slotWaitMs` more). Every wait is capped by the deadline, which starts here, so time spent waiting counts.
+   * A shed, an expired deadline or a busy SQLSTATE is a 503 `engine_busy`; anything else passes.
    */
   private async bounded<T>(
     kind: 'search' | 'suggest',
@@ -1026,7 +1019,7 @@ export class PdpSearchService extends SearchService {
     });
   }
 
-  /** Ms left of a search's deadline: never more than one whole deadline, so a wrong clock can only shorten it (#736). */
+  /** Ms left of a search's deadline: never more than one whole deadline, so a wrong clock only shortens it (#736). */
   private msLeft(deadline: number): number {
     return Math.min(this.limits.deadlineMs, deadline - monotonicNow());
   }

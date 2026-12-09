@@ -9,9 +9,9 @@
  *
  * Two states:
  * - `unknown`: not fetched yet (the platform still booting), not served (an older platform, the reference stub: 404),
- *   malformed, or the fork not in remote mode. Every key is `null`, so the per-address share is OFF: exactly the
- *   behaviour before #810 (the pool, the deadlines and the byte bounds still apply). It never guesses a key, so proxied
- *   users never collapse into the proxy's bucket. An attacker cannot cause it: the call is loopback plus the secret.
+ *   malformed, or the fork not in remote mode. Every key is `null`, so the per-address share is OFF (the pool, the
+ *   deadlines and the byte bounds still apply). It never guesses a key, so proxied users never collapse into the
+ *   proxy's bucket. An attacker cannot cause it: the call is loopback plus the secret.
  * - `active`: the last good answer. A failed refresh keeps it.
  *
  * `start()` (CollabSocketBounds.onModuleInit) fetches at once without blocking the boot, retries with backoff

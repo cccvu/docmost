@@ -7,7 +7,7 @@ import { spyKysely } from './kysely-spy.testkit';
 describe('WorkspaceResolver.resolveDefaultWorkspaceId (canonical single-tenant workspace)', () => {
   it('selects the OLDEST non-deleted workspace (deterministic: order by created_at asc, id asc)', async () => {
     // The query itself pins determinism: order by created_at asc THEN id asc (F4 tiebreak) means the DB
-    // returns exactly the oldest, and rows created in the same instant no longer resolve non-deterministically.
+    // returns exactly the oldest, and rows created in the same instant resolve deterministically.
     const { resolver, spy } = makeResolver([{ id: 'ws-oldest' }]);
     await expect(resolver.resolveDefaultWorkspaceId()).resolves.toBe('ws-oldest');
     const sql = spy.calls[0].sql.toLowerCase();
@@ -26,7 +26,7 @@ describe('WorkspaceResolver.resolveDefaultWorkspaceId (canonical single-tenant w
     );
   });
 
-  // F4 (companion #272): more than one non-deleted workspace breaches the single-tenant invariant. The
+  // F4 (#272): more than one non-deleted workspace breaches the single-tenant invariant. The
   // resolver must still return a DETERMINISTIC answer (the oldest) — never flip between calls — and must
   // WARN so the anomaly is visible, but must NOT hard-fail (that would take the whole east-west surface down
   // over an accidental second workspace).
@@ -101,7 +101,7 @@ describe('WorkspaceResolver.resolveUser (#871)', () => {
     await expect(r.resolveUser('nope')).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  // F5 (companion #272): a soft-deleted user must not anchor a PDP grant, and (#871) a deleted shadow user must not
+  // F5 (#272): a soft-deleted user must not anchor a PDP grant, and (#871) a deleted shadow user must not
   // name an identity either. The fake database holds a deleted shadow row and honours the query's own filter: drop
   // the `deleted_at is null` predicate and the row comes back, so this goes red.
   it('F5: 404s a soft-deleted user, even a shadow one (the query filters deleted_at is null)', async () => {

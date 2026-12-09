@@ -49,11 +49,12 @@ class RestoreDenied extends Error {
  *
  * The ONE restore routine in `AUTHZ_MODE=remote`. Upstream's `PageRepo.restorePage` un-trashes the root and EVERY
  * descendant — live ones, ones trashed with it, and ones trashed separately before — then detaches the root from a
- * trashed parent in a second statement, and upstream checks edit on the ROOT only. So the #545 g2 guard's refusal of
- * the detach left the un-trash committed (half-applied), a restore of a LIVE page un-trashed every trashed descendant,
- * and a restorer could bring back restricted sub-pages they cannot edit. Here a restore is atomic, brings back exactly
- * the pages trashed together with the root, and needs an affirmative PDP `page#edit` on EVERY one of them, for the
- * human and for a delegated service account the platform named (`acting-service.ts`) — the trash's rule (#661):
+ * trashed parent in a second statement, and upstream checks edit on the ROOT only. So upstream's path leaves the
+ * un-trash committed (half-applied) when the #545 g2 guard refuses the detach, un-trashes every trashed descendant on a
+ * restore of a LIVE page, and lets a restorer bring back restricted sub-pages they cannot edit. Here a restore is
+ * atomic, brings back exactly the pages trashed together with the root, and needs an affirmative PDP `page#edit` on
+ * EVERY one of them, for the human and for a delegated service account the platform named (`acting-service.ts`) — the
+ * trash's rule (#661):
  *
  *   pre-check (404; upstream's space CASL Edit; upstream's `validateCanEdit` on the root: fast refusals that take no
  *   lock) → BEGIN → SET LOCAL lock_timeout/statement_timeout → 1. lock the full subtree (trashed rows included)
@@ -77,8 +78,8 @@ class RestoreDenied extends Error {
  * 4. A deny is fenced once OUTSIDE the transaction and retried, exactly as the trash does (a page created or
  *    unrestricted a moment ago may not be projected yet). Still denied → 403 `restore_needs_edit`; fence unconfirmed →
  *    503 `restore_unconfirmed`; fence disabled → 403. A PDP failure is a 503, never a 403 and never a pass.
- * 5. Since #1072 a move-to-space carries the trashed sub-pages with it (upstream 60047d64d), so a page left in the old
- *    space under a parent now in another one is a legacy strand (moves before #1072, #870's case). `restorePage`
+ * 5. A move-to-space carries the trashed sub-pages with it (#1072, upstream 60047d64d), so a page left in the old
+ *    space under a parent now in another one is a legacy strand (an older move, #870's case). `restorePage`
  *    detaches it to its own space's root, as upstream does; the `/v1` restore lands it there too. A move of the parent
  *    that races us is consistent either way: committed first, `restorePage` (reading after our locks) sees where it
  *    went; committed after, its lock-and-re-walk sees our page live under it and carries it. A strand under a restricted
@@ -88,7 +89,7 @@ class RestoreDenied extends Error {
  *    `ccc_page_restriction_strip`, the code the platform already maps, with a restore-specific text. `restorePage`
  *    emits `PAGE_RESTORED` before our COMMIT (its listeners only enqueue jobs); a rollback after it is a refusal above.
  *
- * Native mode never reaches this class: the native handler keeps upstream's semantics (every descendant), now
+ * Native mode never reaches this class: the native handler keeps upstream's semantics (every descendant),
  * all-or-nothing through seam #172. Entry point (`remote-purge.fitness.spec.ts` pins it): `RemotePurgeInterceptor`
  * (native `POST /api/pages/restore`, restore branch). /v1 and MCP relay that same route.
  */

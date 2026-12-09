@@ -53,7 +53,7 @@ const ACCESS_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 
 const userOf = (id: string) => ({ id }) as unknown as User;
 
-/** #616: every ACL write now answers the ACL's new version and the write's effect. */
+/** #616: every ACL write answers the ACL's new version and the write's effect. */
 const WRITTEN = expect.objectContaining({
   version: expect.stringMatching(/^[0-9a-f]{64}$/),
   effect: expect.objectContaining({ added: expect.any(Array), changed: expect.any(Array), removed: expect.any(Array) }),
@@ -452,7 +452,7 @@ describe('PageRestrictionService — who may grant/revoke/update a page permissi
     expect(select.parameters).toEqual([ACCESS_ID, TARGET_GROUP]);
   });
 
-  // #486: upstream's updatePagePermissionRole returns void, so a PATCH for a non-grantee used to "succeed".
+  // #486: upstream's updatePagePermissionRole returns void, so a PATCH for a non-grantee would "succeed".
   it('404s when the subject holds no grant on the page (rolled back, no UPDATE)', async () => {
     const { service, spy } = makeService({ role: 'admin', accessSeq: [{ id: ACCESS_ID }] });
     await expect(
@@ -584,7 +584,7 @@ describe('PageRestrictionService — A1: no self page-grant (#486)', () => {
 });
 
 describe('PageRestrictionService — remote mode gates on the PDP\'s space#administer (#542)', () => {
-  // Since #542 the native space role needs space#view, so a view-less space admin (manage_members only, ADR 0025)
+  // The native space role needs space#view (#542), so a view-less space admin (manage_members only, ADR 0025)
   // has NO CASL role. In remote mode the gate asks the PDP's space#administer instead, which keeps the /v1 ACL relay
   // working for them; native mode keeps upstream's CASL rule.
   const ADMIN_GATE = [{ permission: 'administer', resourceType: 'space', resourceId: SPACE_ID }];
@@ -748,10 +748,9 @@ describe('PageRestrictionService — A2: restrict keeps only the access the acto
 });
 
 describe('PageRestrictionService — A3: every unrestrict is covered, on every path (#486, #673)', () => {
-  // #673: A3 used to run only when the CLIENT sent `requireActorCoverage` (the platform relay always did). A raw call
-  // to the native route without it let any space admin — even a view-less one — lift a restriction on a page they
-  // cannot edit. A3 is now unconditional: the flag is accepted and ignored. These go through the real controller so
-  // the body a native caller sends is what is under test.
+  // #673: A3 is unconditional — never gated on a CLIENT flag (`requireActorCoverage` is accepted and ignored), or a
+  // raw native call without it would let any space admin, even a view-less one, lift a restriction on a page they
+  // cannot edit. These go through the real controller so the body a native caller sends is what is under test.
   const unrestrictAs = (opts: Parameters<typeof makeService>[0]) =>
     makeService({ role: 'admin', mode: 'remote', ...opts });
   const PAGE_EDIT = [{ permission: 'edit', resourceType: 'page', resourceId: PAGE_ID }];
@@ -1010,7 +1009,7 @@ describe('PageRestrictionController (auth guard + delegation)', () => {
     expect(service.unrestrict).toHaveBeenCalledWith(PAGE_ID, admin, {});
   });
 
-  // #673: A3 is unconditional, so the flag no longer reaches the service — whatever a caller sends, the service decides.
+  // #673: A3 is unconditional, so the flag never reaches the service — whatever a caller sends, the service decides.
   it.each([[undefined], [false], [true]])(
     'remove-restriction ignores requireActorCoverage=%p (accepted for rolling-deploy compatibility, never forwarded)',
     async (flag) => {

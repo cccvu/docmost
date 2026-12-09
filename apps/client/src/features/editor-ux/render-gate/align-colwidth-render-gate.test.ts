@@ -1,7 +1,7 @@
-// #145 (review of PR 754): the same render-gate class as CccColor and the cell background. Stock TextAlign
-// (paragraph/heading `textAlign`) and the table cell/header `align` attribute interpolated the stored value into
-// `text-align: …`, and the table summed its first-row `colwidth` entries into `width: …px` with `+=`, so a JSON,
-// API or Yjs-authored string (which never passes parseHTML) could open a second CSS declaration. Now only a listed
+// #145: the same render-gate class as CccColor and the cell background. Stock TextAlign
+// (paragraph/heading `textAlign`) and the table cell/header `align` attribute interpolate the stored value into
+// `text-align: …`, and the stock table sums its first-row `colwidth` entries into `width: …px` with `+=`, so a
+// JSON, API or Yjs-authored string (which never passes parseHTML) could open a second CSS declaration. Only a listed
 // alignment renders, and the table renders from numeric widths. The server schema is swept attribute by attribute in
 // `apps/server/src/editor-compat/render-gate.fitness.spec.ts`; this pins the client side.
 //

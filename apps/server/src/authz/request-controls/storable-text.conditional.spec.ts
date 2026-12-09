@@ -17,11 +17,11 @@ import { ConditionalPageController } from '../page-write/conditional-page.contro
 import { StorableTextModule } from './storable-text.module';
 
 /**
- * #781 (ADR 0036, false-positive review finding 5): `POST /api/pages/conditional-update` applies the CONTENT to the live
- * document first and writes the metadata (title, …) after it, through `PageService.update`. A NUL in the title failed
- * only at that second write (22021), after the content had committed — a 500 the platform rendered "may have been
- * applied", and the pg backstop alone would have made it a 400 that says "nothing applied". So NUL and lone surrogates
- * are refused BEFORE the handler: nothing is parsed, applied or written.
+ * #781 (ADR 0036): `POST /api/pages/conditional-update` applies the CONTENT to the live document first and writes the
+ * metadata (title, …) after it, through `PageService.update`. A NUL in the title would fail only at that second write
+ * (22021), after the content had committed — a 500 the platform renders "may have been applied", and the pg backstop
+ * alone would make it a 400 that says "nothing applied". So NUL and lone surrogates are refused BEFORE the handler:
+ * nothing is parsed, applied or written.
  *
  * The control arm runs the same request without the module, with `PageService.update` failing the way Postgres does,
  * and proves the content WAS applied before the failure.

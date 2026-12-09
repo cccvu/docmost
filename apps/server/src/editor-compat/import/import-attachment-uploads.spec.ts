@@ -13,7 +13,7 @@ jest.mock('../content-parse/content-parse.service', () => {
  * (import-attachment.service.ts, UPSTREAM_MODIFICATIONS §330):
  *   - each page's planned uploads are charged to the import's budget (import-budget.ts) before the first starts, and a
  *     refusal is never swallowed by upstream's catch around the uploads;
- *   - an upload that fails after its retries fails the import, naming up to 3 files (it used to leave a dangling link);
+ *   - an upload that fails after its retries fails the import, naming up to 3 files (never a dangling link);
  *   - after a failed last attempt, an attachment row that exists means it was stored (its INSERT committed but the
  *     answer was lost); otherwise the object is deleted, so none is left without a row.
  *

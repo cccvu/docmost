@@ -1,6 +1,6 @@
 // CCC (fork-owned test, wiki-v2 #858): the native invite form also opens from the global sidebar, so after a
 // successful send it must go to the members page's Invites tab by ABSOLUTE path (a relative "?tab=invites"
-// left /home?tab=invites, which shows nothing), and a refused send must keep the modal open.
+// would leave /home?tab=invites, which shows nothing), and a refused send must keep the modal open.
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import {
   act,

@@ -1,11 +1,12 @@
 /**
  * CCC collab integration — NOT upstream Docmost code (#999, ADR 0036 amendment).
  *
- * The collab server is the only writer of table padding. prosemirror-tables' `fixTables` used to run in every open
- * editor on every remote change, so each editor wrote its own pad within milliseconds of the others and Yjs kept them
- * all: tables grew empty columns, geometrically with three editors. Fixed editors (`?cccTables=1`) never normalize a
- * remote table and refuse structural commands on a ragged one; this module makes the table rectangular instead, right
- * after the frame that left it ragged, with the insert-only pad of `@docmost/editor-ext`'s y-table-pad.ts.
+ * The collab server is the only writer of table padding. Were prosemirror-tables' `fixTables` to run in every open
+ * editor on every remote change, each editor would write its own pad within milliseconds of the others and Yjs would
+ * keep them all: tables grow empty columns, geometrically with three editors. Current editors (`?cccTables=1`) never
+ * normalize a remote table and refuse structural commands on a ragged one; this module makes the table rectangular
+ * instead, right after the frame that left it ragged, with the insert-only pad of `@docmost/editor-ext`'s
+ * y-table-pad.ts.
  *
  * Hook: live's `afterAllTransactions`, installed synchronously by the guard extension's `afterLoadDocument` (so never
  * at load). Yjs has cleared `_transactionCleanups` there, so the pad is its own transaction, not a nested one; it runs
@@ -17,7 +18,7 @@
  * found through `tr.changed` (where Yjs also records the parent of every struct it deleted) and the table elements it
  * inserted whole (a paste). A STRUCTURAL change (a row or cell inserted or deleted, `colspan`/`rowspan` set) always
  * runs the cheap shape pass on its table; any other change inside a table (typing) runs it once, and a table found
- * rectangular is known until its next structural change (so a table stored ragged, from before #999 or an import, is
+ * rectangular is known until its next structural change (so a table stored ragged, before #999 or by an import, is
  * padded the first time anyone edits inside it, and typing in a known-rectangular one costs a lookup). The full
  * TableMap build only runs for a ragged or spanning table of at most TABLE_PAD_FULL_BUILD_MAX_CELLS cells.
  *
@@ -31,12 +32,13 @@
  * the cells of the padded rows right after it (a WeakSet: O(padded-row cells), never O(client ids); the last
  * PAD_RECORDS pads, expired ones dropped). A row a recorded pad padded that is now wider than every row that pad left
  * alone, its surplus whole empty single-span cells, AND that holds an empty cell another client inserted after the pad
- * (a cell the record does not hold), is another writer's pad of the same row: logged COLLAB_TABLE_PAD_DUPLICATE, the record
- * is consumed, and the other rows are still padded once (one empty column). Honest edits never match: a column add or
- * delete lands in every row an editor sees (so the padded row is never wider), and a column delete racing a padded row
- * leaves the row wider only by the server's own cell. One residual: a client offline since before a pad can still
- * cause one false duplicate on its reconnect (accepted; no text is at risk). Three on one table within PAD_DUPLICATE_WINDOW_MS pause that
- * table (COLLAB_TABLE_PAD_LOOP) until PAD_PAUSE_MS pass with no pad there. Monotonic clock (`performance.now()`).
+ * (a cell the record does not hold), is another writer's pad of the same row: logged COLLAB_TABLE_PAD_DUPLICATE, the
+ * record is consumed, and the other rows are still padded once (one empty column). Honest edits never match: a column
+ * add or delete lands in every row an editor sees (so the padded row is never wider), and a column delete racing a
+ * padded row leaves the row wider only by the server's own cell. One residual: a client offline since before a pad can
+ * still cause one false duplicate on its reconnect (accepted; no text is at risk). Three on one table within
+ * PAD_DUPLICATE_WINDOW_MS pause that table (COLLAB_TABLE_PAD_LOOP) until PAD_PAUSE_MS pass with no pad there. Monotonic
+ * clock (`performance.now()`).
  *
  * Cost: charged to the user whose frame triggered it (the guard's collab CPU budget), and a shadow rebuild the pad
  * causes (it landed between another frame's accept and its apply) is charged to that user too.
@@ -418,8 +420,7 @@ export class TableSequencer {
    * The duplicate signature on a structural change, checked against each remembered pad (newest first): a row the pad
    * padded is now wider than every row it left alone that is still in the table, its surplus whole empty single-span
    * cells at its end, and it holds an empty cell another client inserted after the pad (one the record does not hold).
-   * Consumes the matching record;
-   * true when one matched.
+   * Consumes the matching record; true when one matched.
    */
   private duplicate(table: Y.XmlElement, shape: YTableShape, s: TableState, pageId: string | undefined, trigger: Trigger, now: number): boolean {
     s.records = s.records.filter((rec) => now - rec.at < PAD_DUPLICATE_WINDOW_MS);

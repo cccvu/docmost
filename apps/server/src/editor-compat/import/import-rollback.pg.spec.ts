@@ -8,7 +8,7 @@ import {
 } from '../../service-bridge/read-model-pg.testkit';
 
 /**
- * CCC #716 I2 (review): the zip import tells a certain rollback from an unknown outcome by whether its transaction
+ * CCC #716 I2: the zip import tells a certain rollback from an unknown outcome by whether its transaction
  * callback finished (`txBodyFinished`, seam #176). This pins the Kysely behaviour that rule rests on, on real Postgres:
  *   - a callback that throws is rolled back WITHOUT a COMMIT, and the error reaches the caller with the flag unset;
  *   - a failure raised BY the COMMIT (a deferred constraint trigger stands in for a reset or timeout on COMMIT)

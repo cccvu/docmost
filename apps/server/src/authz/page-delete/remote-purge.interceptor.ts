@@ -44,10 +44,10 @@ type AuthedRequest = FastifyRequest & {
  *    of them, under locks; a live page is a no-op (#556).
  * Upstream's handlers check the ROOT only, outside any lock, and cover no descendant. The answer is upstream's: the
  * delete handler's empty 200, or the restore handler's page, in main.ts's response envelope. An APP_INTERCEPTOR runs
- * OUTSIDE that global envelope (main.ts adds it after the app-module enhancers), so an interceptor that never calls
- * the handler never reaches it: the envelope is applied here, by the same `TransformHttpResponseInterceptor`. The services write the handlers'
- * `page.deleted` / `page.trashed` / `page.restored` audit rows. Native (standalone) mode passes through to the
- * upstream handlers untouched, and ignores the acting-service header.
+ * OUTSIDE that global envelope (main.ts adds it after the app-module enhancers), so an interceptor that never calls the
+ * handler never reaches it: the envelope is applied here, by the same `TransformHttpResponseInterceptor`. The services
+ * write the handlers' `page.deleted` / `page.trashed` / `page.restored` audit rows. Native (standalone) mode passes
+ * through to the upstream handlers untouched, and ignores the acting-service header.
  *
  * The platform's `x-ccc-acting-service` header (`acting-service.ts`, #670) names a delegated service account; it is
  * parsed strictly here, before any branch (malformed → 400, on a restore too), and only ever adds that account's

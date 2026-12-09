@@ -4,10 +4,9 @@
  *
  * `FileImportTaskService.processGenericImport` builds the page tree (page map, folder placeholders, Notion matching,
  * parents, sibling order, positions, levels) on the engine's main thread before its transaction. Every step is linear
- * (or n log n for the sibling sort), but an archive could hold 250,000 entries (50,000 since wiki-v2 issue 1035), and
- * the steps ran back to back with no turn of the event loop: ~1.7 s at 160k pages on a laptop, so every other request
- * waited for it. Each long loop now counts its work here and gives the event loop a turn once a slice's budget is
- * spent.
+ * (or n log n for the sibling sort), but an archive may hold 50,000 entries (wiki-v2 issue 1035), and steps run back
+ * to back with no turn of the event loop would hold every other request (~1.7 s at 160k pages on a laptop). Each long
+ * loop counts its work here and gives the event loop a turn once a slice's budget is spent.
  *
  * A UNIT is about one page's work in a loop (a few µs): a loop charges 1 per page, or the number of path segments it
  * walks for that page. `IMPORT_SLICE_UNITS` units per slice is ~10 ms on a laptop at the heaviest per-page cost

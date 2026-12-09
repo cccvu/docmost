@@ -147,7 +147,7 @@ describe("ShareShell — the source offer (seam §10)", () => {
     const body = screen.getByText("shared page body").parentElement as HTMLElement;
     expect(footer.previousElementSibling).toBe(body);
     // wiki-v2 #986: Main's min-height (100dvh) less the header offset and Main's TOP padding: the box's bottom edge is
-    // then the fold. Main's bottom padding comes after the footer, so subtracting it too (as before) put the footer
+    // then the fold. Main's bottom padding comes after the footer, so subtracting it too would put the footer
     // one padding above the fold. Both variables carry a 0rem fallback, which can only over-reserve.
     expect(body.style.minHeight).toBe(
       "calc(100dvh - var(--app-shell-header-offset, 0rem) - var(--app-shell-padding, 0rem))",

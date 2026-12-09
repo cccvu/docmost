@@ -19,10 +19,10 @@ import { CollabSocketBounds } from './socket-bounds';
 import { SocketLimitLog } from './socket-limit-log';
 
 /**
- * #810 (round-5 Security L2): the pre-auth pool shared per client address. One key holds at most
+ * #810: the pre-auth pool shared per client address. One key holds at most
  * COLLAB_PREAUTH_SOCKETS_PER_ADDRESS slots (429 past it) while other keys still get the rest; an upgrade the walk cannot
- * key is refused 400; every exit gives the slot back to its key; and while the platform's trust is unknown nothing
- * changes from before #810.
+ * key is refused 400; every exit gives the slot back to its key; and while the platform's trust is unknown there is no
+ * share (the pool alone decides).
  */
 const PROXY = '107.22.62.237';
 const TRUST: EdgeTrust = { trustedProxies: [PROXY], xffTrusted: true };
@@ -154,7 +154,7 @@ describe('#810 the per-address share of the pre-auth pool', () => {
     }
     expect(slots.addresses).toBe(0);
     expect(slots.admitUpgrade(fromClient('198.51.100.8'))).toBe('pool');
-    // and a slots object built without a clientKey (every pre-#810 caller) is the same
+    // and a slots object built without a clientKey (no share) is the same
     expect(new CollabPreAuthSlots({ cap: 1, limitLog: quiet() }).admitUpgrade(twoLines)).toBe('ok');
   });
 

@@ -1,10 +1,10 @@
 /**
  * CCC colour render gate (#145), server schema.
  *
- * Stock Tiptap `Color` / `Highlight` interpolated the stored attribute into
+ * Stock Tiptap `Color` / `Highlight` interpolate the stored attribute into
  * inline CSS, so JSON written through /v1 or MCP (which never passes
  * `parseHTML`) could carry `red; background:url(https://…)` into every HTML
- * render: share pages, exports, `format=html` reads. The server schema now
+ * render: share pages, exports, `format=html` reads. The server schema
  * registers `CccColor` / `CccHighlight` (matched pair with the client schema),
  * which emit the style only for a safe single CSS colour token.
  *

@@ -23,8 +23,7 @@ export class ForceDisconnectUserDto {
  * the collab and ws gateways only expose their connections.
  *
  *   - `revalidate` (#501): after projecting a narrowing access change, the platform asks this node to
- *     re-check every live connection against the PDP (the revalidator narrows, never widens). It replaced the
- *     per-page `force-disconnect`, which covered only a user's page-grant removal and re-checked view only.
+ *     re-check every live connection against the PDP (the revalidator narrows, never widens).
  *   - `force-disconnect-user` (#455): account disable — close every realtime socket of one user.
  */
 @UseGuards(RemoteOnlyGuard, CollabServiceSecretGuard)

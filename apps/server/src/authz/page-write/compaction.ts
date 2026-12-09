@@ -1,10 +1,9 @@
 /**
  * CCC collab integration — NOT upstream Docmost code (#827, ADR 0036, UPSTREAM_MODIFICATIONS.md §2 and #122).
  *
- * Automatic compaction and the bounded load. Yjs never shrinks a document: tombstones, client ids and a crafted struct
- * order stay in `pages.ydoc` for good, and a full replace does not help (it adds structs). Some of that makes every
- * later load of the page cost seconds (load-order inversion: two cheap frames, 7 s+ per load, growing M·N), and with
- * desired_count=1 a stall is an outage. So:
+ * Automatic compaction and the bounded load. Yjs never shrinks a document (a full replace adds structs), and a crafted
+ * struct order can make every later load cost seconds; at desired_count=1 a stall is an outage. Rationale: ADR 0036
+ * (#827 amendment, "Automatic compaction"; #840 amendment for the heal image). So:
  *
  *   - The load (`loadStoredYdoc`, seam #122) applies the stored bytes under the #816 meter in count/enforce mode
  *     (W_MAX walk steps) with a vm deadline as the backstop (LOAD_DEADLINE_MS). A trip throws the compacting refusal
@@ -29,7 +28,8 @@
  *
  * The build runs under `runWithDeadline` (COMPACTION_DEADLINE_MS) and touches only documents it made: the live
  * document is read before it, outside the deadline. Its row's lineage and ledger are read from the decoded update
- * (write-idem.ts `ledgerOfDecoded`, over reconcile-store.ts `readRootMapEntries`), which integrates nothing and so also works on a row too costly to load.
+ * (write-idem.ts `ledgerOfDecoded`, over reconcile-store.ts `readRootMapEntries`), which integrates nothing and so
+ * also works on a row too costly to load.
  *
  * Logs: `COLLAB_PAGE_COMPACTION {"event":"requested"|"done"|"skipped"|"load_refused",…}` and `COLLAB_COMPACTION_FAILED
  * {…}`, written only through collab-ingress/compaction-log.ts, the guard's emitter too (check-infra-config §14 lists
@@ -262,7 +262,8 @@ export const LOAD_BOUNDS: LoadBounds = Object.freeze({ steps: W_MAX, deadlineMs:
  *
  * On a trip (W_MAX walk steps, or LOAD_DEADLINE_MS) it throws `pageCompactingRefusal()` and starts a compaction of the
  * page from its row when one may start. The half-loaded document must be discarded (Hocuspocus destroys it when the
- * hook throws). Any other failure (a malformed row, a meter that failed) is rethrown: the load fails, as before.
+ * hook throws). Any other failure (a malformed row, a meter that failed) is rethrown: the load fails, as upstream's
+ * does.
  *
  * Nothing listening on `document` may run deadline work: a nested deadline is refused.
  *
@@ -497,10 +498,10 @@ export function skipStoreOfSuperseded(document: object): boolean {
 
 // --- compaction from the row (after a load trip)
 
-/** Start a compaction of `pageId` from its row in the background, when one may start. Returns whether it started. */
 /**
- * Start a compaction of `pageId` from its row (after a load trip), unless one may not start now, or a build of these
- * very bytes (`digest`, when the caller has it) already failed for good (`buildRefused`).
+ * Start a compaction of `pageId` from its row in the background (after a load trip), unless one may not start now, or
+ * a build of these very bytes (`digest`, when the caller has it) already failed for good (`buildRefused`). Returns
+ * whether it started.
  */
 export function startRowCompaction(store: CompactionStore, pageId: string, reason: CompactionReason, digest?: string): boolean {
   if (digest !== undefined && buildRefused(pageId, digest)) return false;

@@ -251,8 +251,8 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
 
     // The move-to-space's descendant UPDATE sets space_id to the target on every moved row — also on a row already
     // IN the target space — and upstream then deletes every moved row's restriction. So g1 must hold on a row whose
-    // space_id "does not change". Since #1072 a move carries trashed sub-pages, so native steps no longer strand a
-    // child in the old space; the state is legacy-only (moves before #1072, or the #527 create race), seeded here.
+    // space_id "does not change". A move carries trashed sub-pages (#1072), so native steps never strand a child
+    // in the old space; the state is legacy-only (moves before #1072, or the #527 create race), seeded here.
     it('refuses a restricted descendant ALREADY in the target space (a legacy stranded child), keeping its restriction', async () => {
       await page(uuid(1), null, { space: S2 });
       await page(uuid(2), uuid(1)); // in S1, under a parent in S2: what an older move left behind
@@ -513,7 +513,8 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       expect(await accessRows()).toEqual([{ pageId: uuid(2), spaceId: S1 }]);
     });
 
-    // Equivalence (order-independent by design): an allowed move with an orphan ends the same as before #1083.
+    // Equivalence (order-independent by design): #1083 leaves an allowed move with an orphan unchanged; it ends in
+    // the state below.
     const seedOrphanTree = async () => {
       // 1 → 2 (live, HIDDEN, unrestricted) → 3 (trashed); 1 → 4 (live, visible). 3 is pruned with its parent.
       await page(uuid(1), null);

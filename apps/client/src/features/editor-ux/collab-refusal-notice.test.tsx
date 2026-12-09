@@ -88,7 +88,7 @@ describe("CollabRefusalNotice", () => {
   it("is an alert that takes focus, so keyboard and screen-reader users reach it", () => {
     setup();
     const alert = screen.getByRole("alert");
-    // the default (generic) cause says editing is paused, never that changes were lost (the incident's copy)
+    // the default (generic) cause says editing is paused, never that changes were lost (#781)
     expect(alert).toHaveProperty(
       "textContent",
       expect.stringContaining("Editing is paused on this page"),
@@ -194,7 +194,7 @@ describe("CollabRefusalNotice", () => {
   });
 });
 
-// cccvu/wiki-v2#810 (review F1) — after a 1009 the oversized change is in this browser's copy, which a reload replays
+// cccvu/wiki-v2#810 — after a 1009 the oversized change is in this browser's copy, which a reload replays
 // (and the server closes 1009 again), so only Discard recovers: the notice leads with it and offers no Reload.
 describe("CollabRefusalNotice after a 1009 (too-big)", () => {
   it("says the change is too large, offers no Reload, and makes Discard the primary (filled) button", () => {
@@ -459,8 +459,8 @@ describe("CollabPageNotices (#827)", () => {
   });
 });
 
-// The ledger-echo incident (#781 lineage): one red "Your latest changes were not saved" was shown for every rule, so a
-// writer who had typed nothing was told their work was lost. The copy now follows the rule's cause.
+// The ledger-echo case (#781): the copy follows the rule's cause, so a writer who typed nothing is never told their
+// work was lost (one red "Your latest changes were not saved" for every rule would).
 describe("CollabRefusalNotice copy by cause", () => {
   const alertText = () => screen.getByRole("alert").textContent ?? "";
   const alertBox = () => screen.getByRole("alert");

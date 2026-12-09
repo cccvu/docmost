@@ -26,7 +26,7 @@ import { resetLoadTripsForTests } from '../page-write/compaction';
  * The attack (the joiner evidence, reproduced byte for byte: 54 B, 100 B, 23 B): three crafted frames, each schema-valid
  * in live order, after which every RELOAD of the page orders the honest list item's children with a bulletList first
  * (`listItem: paragraph block*` broken). A browser opening that reload (y-tiptap `initProseMirrorDoc`) deletes the
- * honest list, and the delete syncs. Before #840 a joiner's Step2, a restart and a store all served that reload.
+ * honest list, and the delete syncs. Without #840, a joiner's Step2, a restart and a store would all serve that reload.
  *
  * Asserted: the guard accepts all three frames (they are valid where live applies them); the join (or the store)
  * detects the instability; no joiner is served the unstable state (1013); the page heals into the next epoch; what a

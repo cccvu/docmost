@@ -12,8 +12,8 @@
  *
  * `queue.module.ts` (seam §117) binds both queue tokens (`getQueueToken(...)`) to an `InertQueue` instead of a BullMQ
  * queue, so every `@InjectQueue` of them resolves here and no producer file changes. `add`/`addBulk` resolve at once
- * and open no Redis connection; every caller only awaits `add` (none reads the job). The jobs already in Redis from
- * before this change are left in place: nothing reads them.
+ * and open no Redis connection; every caller only awaits `add` (none reads the job). Jobs an older build left in
+ * Redis stay in place: nothing reads them.
  *
  * `queue-consumers.fitness.spec.ts` keeps this set honest: every injected queue has a `@Processor`, or is inert here,
  * or is in its reasoned gated set.

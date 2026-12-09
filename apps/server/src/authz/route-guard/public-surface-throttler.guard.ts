@@ -34,12 +34,12 @@ import { CollabClientTrust } from '../collab-ingress/client-trust';
  *     victim's bucket. The walk cannot be forged on either path (a client-written X-Forwarded-For entry always sits
  *     left of the one the ALB appends). An upgrade-style request it cannot key (two X-Forwarded-For lines, a non-IP
  *     address) shares ONE bucket. While the trust is unknown (the platform not answering yet, an older platform,
- *     native mode) it keys as before #810: `X-Real-IP`, else `req.ip` (Fastify `trustProxy:true`: the leftmost
+ *     native mode) it falls back to `X-Real-IP`, else `req.ip` (Fastify `trustProxy:true`: the leftmost
  *     X-Forwarded-For token, the footgun `service-bridge/service-auth.guard.ts` F6 documents).
  *   - Availability (`handleRequest`): the limiter reuses the shared Redis storage, which makes the whole
  *     public surface depend on Redis. So it FAILS OPEN — a throttle-storage error or timeout logs a warning
- *     and admits the request, rather than 500-ing (or hanging) the anonymous read surface that was
- *     Redis-independent before this guard. A genuine over-limit `ThrottlerException` (429) still propagates.
+ *     and admits the request, rather than 500-ing (or hanging) the anonymous read surface, which does not
+ *     otherwise depend on Redis. A genuine over-limit `ThrottlerException` (429) still propagates.
  *
  * Defense-in-depth: the WAF `X-Real-IP` rate rule (unspoofable, coarse) is the hard edge backstop; this
  * app-layer limit is the per-endpoint, Redis-distributed layer #29 asked for.
@@ -100,8 +100,6 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
             name: 'default',
             ttl,
             limit,
-            // Apply ONLY to anonymously-reachable HTTP routes; skip everything else (authenticated HTTP,
-            // WS/RPC contexts). `skipIf` is a documented ThrottlerOptions predicate — no internals override.
             skipIf: (context: ExecutionContext) =>
               !isPublicHttpRoute(reflector, context),
           },
@@ -118,7 +116,7 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
 
   /**
    * Key on the platform's trusted-proxy walk once its list is known (#810); one shared bucket for a request it cannot
-   * key. Until then, today's key: X-Real-IP, else `req.ip`.
+   * key. Until then: X-Real-IP, else `req.ip`.
    */
   protected async getTracker(req: Record<string, any>): Promise<string> {
     const client = this.clientTrust.keyFor(req?.raw ?? req);
@@ -131,9 +129,8 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
   }
 
   /**
-   * Fail OPEN: this guard put the whole @Public surface behind Redis, so a storage error/timeout must admit
-   * the request (with a warning) rather than take the surface down. A genuine 429 (ThrottlerException) still
-   * propagates. The WAF X-Real-IP rate rule remains the hard backstop while the app limiter is degraded.
+   * Fail OPEN on a storage error/timeout (see the class doc); a genuine 429 still propagates. The WAF X-Real-IP rate
+   * rule remains the hard backstop while the app limiter is degraded.
    */
   protected async handleRequest(
     requestProps: ThrottlerRequest,

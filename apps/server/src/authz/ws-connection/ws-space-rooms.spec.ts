@@ -4,7 +4,7 @@ import { authzUnavailable } from '../authz-unavailable';
 import { spaceIdsForConnect } from './ws-space-rooms';
 
 /**
- * #716: the socket.io connect's space rooms. `getUserSpaceIds` now answers a PDP outage with a 503; the connect alone
+ * #716: the socket.io connect's space rooms. `getUserSpaceIds` answers a PDP outage with a 503; the connect alone
  * degrades it to no space rooms (a throw would disconnect the socket for the session) and logs it. Every other error
  * still reaches the gateway's catch, which refuses the connection.
  */

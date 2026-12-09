@@ -167,7 +167,6 @@ describe('#731 whole-page passes per content write (real Hocuspocus 4.7.1)', () 
     // #840: + the load's order check (an encode of the loaded page and its reload) and the store's (a reload of the
     // bytes it encodes): a reload-unstable page is never served or stored unhealed (heal-image.ts).
     expect(passes.counts).toEqual({ encode: 2, apply: 3, diff: 0, fromYdoc: 1, toYdoc: 0 });
-    // (before #731: encode 4, apply 3, diff 2, fromYdoc 2, toYdoc 1, two stores ran)
     expect(rowHas(s.db, 'B paragraph 1499')).toBe(true);
     expect(rowHas(s.db, 'A paragraph')).toBe(false);
     expect(s.hocuspocus.documents.has(DOC)).toBe(false); // unloaded as before
@@ -200,7 +199,6 @@ describe('#731 whole-page passes per content write (real Hocuspocus 4.7.1)', () 
       // The reconcile reads the bytes this document last loaded or wrote: a memo hit, no diff.
       // #840: apply 1 is the store's order check (a reload of the bytes it encodes, heal-image.ts).
       expect(passes.counts).toEqual({ encode: 1, apply: 1, diff: 0, fromYdoc: 2, toYdoc: 0 });
-      // (before #731: encode 3, apply 1, diff 2, fromYdoc 3, toYdoc 1, two stores ran)
       // Each replace's structs sit under ONE new client id (insertAsOwnClient), never the document's own, whose struct
       // array would otherwise collect every replace and tombstone and make each later transaction slower (3–4×).
       const added = [...doc.store.clients.keys()].filter((c) => !clientsBefore.has(c));

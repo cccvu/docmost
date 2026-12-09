@@ -1,4 +1,4 @@
-// The ledger-echo incident (#781 lineage) — after a refusal the page header must not say "Real-time editor connection
+// The ledger-echo case (#781) — after a refusal the page header must not say "Real-time editor connection
 // lost. Retrying..." (nothing retries; the refusal notice says what happened).
 //
 // The REAL @hocuspocus/provider 4.7.1 runs over the scripted socket, with the collab access controller, and its
@@ -173,7 +173,7 @@ describe("the header after a refusal, through the real 4.7.1 provider", () => {
     expect(installedProviderVersion()).toBe("4.7.1");
   });
 
-  // Before the first sync (the incident: the IndexedDB echo is sent on connect, ahead of the sync) and after it.
+  // Before the first sync (the IndexedDB echo is sent on connect, ahead of the sync) and after it.
   describe.each([
     ["before the first sync", false],
     ["after the first sync", true],
@@ -212,9 +212,9 @@ describe("the header after a refusal, through the real 4.7.1 provider", () => {
     expect(h.retrying).toBe(true);
   });
 
-  // Why a document CLOSE after the first sync never needed the fix: 4.7.1 emits `synced` only when it becomes true
-  // (`onClose` sets it false silently), and the controller detaches before closing the socket, so the header keeps
-  // reading connected.
+  // Why a document CLOSE after the first sync needs no `collabHeaderStatus`: 4.7.1 emits `synced` only when it
+  // becomes true (`onClose` sets it false silently), and the controller detaches before closing the socket, so the
+  // header keeps reading connected.
   it("a document CLOSE after the first sync leaves the header connected even with upstream's wiring", async () => {
     const { h, access } = pageHeader("upstream");
     const s = await connect(true);
@@ -248,7 +248,8 @@ describe("the header after a refusal, through the real 4.7.1 provider", () => {
     expect(ScriptedSocket.instances).toHaveLength(7); // nothing retries, as the header now says
   });
 
-  // Control: the fix changes nothing before a refusal. A connection that never syncs still reads disconnected.
+  // Control: `collabHeaderStatus` changes nothing before a refusal. A connection that never syncs still reads
+  // disconnected.
   it("without a refusal, the 7.5 s check still marks an unsynced editor disconnected (and Retrying)", async () => {
     const { h, access } = pageHeader("full");
     await connect(false);

@@ -292,7 +292,7 @@ describe('#642 one principal never causes another principal\'s 503', () => {
   });
 
   it("a conversion that killed the worker keeps its principal's turn until the replacement is ready: a newcomer goes first", async () => {
-    // The replacement loads for 700 ms. #716: the newcomer now spends that reload inside its wait (the slot is held
+    // The replacement loads for 700 ms. #716: the newcomer spends that reload inside its wait (the slot is held
     // until the replacement is ready), so its wait is sized to cover it: the bound the production limits pin.
     const { pool, spawned } = track(makePool({ deadlineMs: 300, waitMs: 1_500 }, ['normal', 'slow-ready:700']));
     await pool.parse('warm', 'html', q('user:A'));
@@ -323,7 +323,7 @@ describe('#642 one principal never causes another principal\'s 503', () => {
 
   it('a principal looping deadline-length conversions, with slow reloads, never gets a newcomer refused', async () => {
     const deadlineMs = 300;
-    // #716: the reload is inside the newcomer's wait now, so the wait covers deadline + reload (300 + 250) with margin.
+    // #716: the reload is inside the newcomer's wait, so the wait covers deadline + reload (300 + 250) with margin.
     const { pool, spawned } = track(makePool({ deadlineMs, waitMs: 900 }, ['normal', 'slow-ready:250']));
     await pool.parse('warm', 'html', q('user:A'));
     let stop = false;
@@ -389,9 +389,9 @@ describe('#642 one principal never causes another principal\'s 503', () => {
 });
 
 /**
- * #642 worker-time budget. After the echo fix, one abuser looping deadline-length conversions still kept the single
- * worker busy back to back (7 s + kill + reload > the 8 s wait) and 35% of another person's small writes were refused
- * busy. Each human key now has a bucket of worker time; an empty one is refused at admission with 429 + Retry-After.
+ * #642 worker-time budget. One abuser looping deadline-length conversions can keep the single worker busy back to
+ * back (7 s + kill + reload > the 8 s wait), refusing other people's small writes busy. Each human key has a bucket of
+ * worker time; an empty one is refused at admission with 429 + Retry-After.
  * Real fixture workers (they do not run under fake timers). wiki-v2 #736: the budget and the admission wait run on the
  * monotonic clock, so stepping the wall clock moves neither. Time past a refill is advanced on an INJECTED budget
  * clock (`ahead`, `budgetClock`); `wallStep` steps `Date.now`, for the specs proving a wall-clock step changes nothing.
@@ -678,9 +678,8 @@ describe('#642 the per-principal worker-time budget', () => {
   it('a batch is gated once: admitted on its first conversion, its later ones are charged but never wait or fail', async () => {
     // A zip import converts thousands of pages in one batch: a budget wait per page would stall it for minutes.
     // #716 I8: deterministic — no refill (exact charges) and a deadline far past every fixture sleep, so the CI
-    // runner's timer stalls can no longer turn a fixture sleep into a deadline kill (the observed flake).
-    // wiki-v2 #736: every budget and sleep ×10 (was capacity 200, sleeps 210 + 60): the same ratios and checks, with
-    // the slack below at 1.3 s instead of 130 ms.
+    // runner's timer stalls cannot turn a fixture sleep into a deadline kill.
+    // wiki-v2 #736: budgets and sleeps are scaled ×10 so the slack below is 1.3 s.
     const { pool } = track(makePool({ deadlineMs: 20_000, budgetCapacityMs: 2_000, budgetRefillMsPerMinute: 0 }));
     await pool.parse('warm', 'html', q('background'));
     const turn = batchConversion('file-task:1', 'A').budgetTurn;
@@ -688,7 +687,7 @@ describe('#642 the per-principal worker-time budget', () => {
     await expect(pool.toHtml('first', bq('user:A', 5_000, turn))).resolves.toBe('<p>first</p>');
     expect(turn.admitted).toBe(true);
     // The same batch spends the human's bucket below zero: charged, never gated.
-    // #734: 2.1 s (×10 of 210 ms; was 250): below zero by at least 100 ms (a fixture sleep never ends early by the
+    // #734: 2.1 s: below zero by at least 100 ms (a fixture sleep never ends early by the
     // pool's clock), and 1.3 s of slack before the next charge reaches the floor (4 s - 2.1 s - 0.6 s).
     await pool.toHtml('sleep:2100:spend', bq('user:A', 5_000, turn));
     const left = pool.budgetLeft('user:A');
@@ -709,8 +708,8 @@ describe('#642 the per-principal worker-time budget', () => {
   }, 30_000);
 
   it('debt is floored at -capacity: a large admitted batch locks its human out for at most one full refill', async () => {
-    // #716 I8 (the flaky case seen in CI): a 200 ms deadline under 60 ms sleeps was killed by a stalled CI
-    // timer. Now: a deadline 33× the sleeps, no refill, and an EXACT expectation.
+    // #716 I8: a deadline 33× the sleeps (a short one can be killed by a stalled CI timer), no refill, and an EXACT
+    // expectation.
     const { pool } = track(makePool({ deadlineMs: 5_000, budgetCapacityMs: 100, budgetRefillMsPerMinute: 0 }));
     await pool.parse('warm', 'html', q('background'));
     const turn = batchConversion('file-task:1', 'A').budgetTurn;
@@ -723,17 +722,17 @@ describe('#642 the per-principal worker-time budget', () => {
   });
 
   it('#716 I3: an admitted batch overdrawn past batchOverdraftMs is refused 429 before any more work', async () => {
-    // wiki-v2 #736: capacity, overdraft limit and sleeps ×10 (were 100, 100, 100 + 250 ms): the same ratios and
-    // checks, with `a`'s slack before the floor at ~1 s instead of ~100 ms. The deadline stays far past every sleep.
+    // wiki-v2 #736: capacity, overdraft limit and sleeps are scaled so `a`'s slack before the floor is ~1 s. The
+    // deadline stays far past every sleep.
     const { pool } = track(
       makePool({ deadlineMs: 20_000, budgetCapacityMs: 1_000, budgetRefillMsPerMinute: 0, batchOverdraftMs: 1_000 }),
     );
     await pool.parse('warm', 'html', q('background'));
     const turn = batchConversion('file-task:1', 'A').budgetTurn;
     await pool.toHtml('first', bq('user:A', 5_000, turn));
-    // #734: 1 s + 2.5 s (×10 of 100 + 250 ms; was 150 + 150, which put the overdraft exactly on the limit when the
-    // conversions measured exactly their sleeps). The fixture's sleeps never end early by the pool's clock, so the
-    // overdraft is ≥ 1.5 s; and `a` leaves ~1 s of slack before the floor for a late timer.
+    // #734: 1 s + 2.5 s, never two equal sleeps (those put the overdraft exactly on the limit when the conversions
+    // measure exactly their sleeps). The fixture's sleeps never end early by the pool's clock, so the overdraft is
+    // ≥ 1.5 s; and `a` leaves ~1 s of slack before the floor for a late timer.
     await pool.toHtml('sleep:1000:a', bq('user:A', 5_000, turn)); // to about 0: on the books, no overdraft yet
     expect(turn.overdraftMs).toBe(0);
     await pool.toHtml('sleep:2500:b', bq('user:A', 5_000, turn)); // past the floor by ≥ 1.5 s: the overdraft
@@ -831,7 +830,7 @@ describe('#716 small interactive conversions', () => {
     const { smallInputBytes, smallAgingMs, deadlineMs, waitMs, reloadCreditMs } = CONTENT_PARSE_LIMITS;
     expect(smallInputBytes).toBe(32 * 1024);
     expect(smallAgingMs).toBe(3_000);
-    // #716 load run: a 3 s small deadline answered a 3.3 s 17 KB edit 422. A small input keeps the normal bounds.
+    // #716: a small input keeps the normal bounds (a 3 s small deadline answers a 3.3 s 17 KB edit 422).
     expect(CONTENT_PARSE_LIMITS).not.toHaveProperty('smallDeadlineMs');
     expect(CONTENT_PARSE_LIMITS).not.toHaveProperty('smallWaitMs');
     // Worst case, small or large: wait + a credited reload + the deadline stays inside the 20 s relay.
@@ -878,8 +877,8 @@ describe('#716 small interactive conversions', () => {
   it('#731 the A1 trace: behind a killed conversion and an aged large one, a small write is served after the reload', async () => {
     // i2-M-r1 18:14:43–51: the abuser killed at the deadline, the reload, then an aged large conversion (the next
     // abuser's, killed at the deadline too) granted ahead of the small write, which gave up after its 8 s wait. Scaled:
-    // deadline 400, wait 600, reload ~200 (credited up to 1 s). Before the fix the small write here was a 503.
-    // wiki-v2 issue 1032: the reload is now a process spawn (bash + node, ~100-300 ms more on a loaded runner) plus the
+    // deadline 400, wait 600, reload ~200 (credited up to 1 s). Without the #731 rule the small write here is a 503.
+    // wiki-v2 issue 1032: the reload is a process spawn (bash + node, ~100-300 ms more on a loaded runner) plus the
     // fixture's 200 ms, so the credit covers it whole: what this pins is the order, not the credit cap (specs above).
     const { pool, spawned } = track(
       makePool(

@@ -1040,8 +1040,8 @@ describe('compactFromRow (#827): the row content is the source', () => {
 
   it('content with several nodes of a type and no attrs (API content, stored verbatim) compacts: shared defaults are no cycle', async () => {
     // ProseMirror gives every node built without attrs its type's ONE defaultAttrs object, and toJSON hands that object
-    // out as is; stableStringify collapses an object it has seen before to null. Found live (yjs-adversarial inversion
-    // --pairs 4): the page tripped its load, its row compaction failed digest_mismatch, and it stayed try-later for good.
+    // out as is; stableStringify collapses an object it has seen before to null. Uncopied, a page that tripped its load
+    // fails its row compaction `digest_mismatch` and stays try-later for good.
     const para = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
     const raw = { type: 'doc', content: [para('a'), para('b'), para('c')] };
     const pm = serverSchema().nodeFromJSON(raw).toJSON() as { content: Array<{ attrs: unknown }> };
@@ -1150,7 +1150,10 @@ describe('#847 a wedged live document heals by compaction from live; a stored sp
   const K = 9;
   const pageJson = { type: 'doc', content: [para(text('one')), para(text('two')), para(text('three'))] };
   const textOf = (d: Y.Doc) => JSON.stringify(TiptapTransformer.fromYdoc(d, 'default'));
-  /** Client K's two-value `textAlign` item on paragraph `index` (what a pre-#847 frame could store), its second value deleted. */
+  /**
+   * Client K's two-value `textAlign` item on paragraph `index` (what a pre-#847 frame could store), its second value
+   * deleted.
+   */
   const strand = (doc: Y.Doc, index: number) => {
     const peer = new Y.Doc();
     peer.clientID = K;

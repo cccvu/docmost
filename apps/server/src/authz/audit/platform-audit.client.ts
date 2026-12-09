@@ -51,8 +51,8 @@ export interface AuditIngestEvent {
   workspaceId?: string;
   /**
    * LEGACY. Docmost's own `request.ip`, which at middleware time is the unvalidated leftmost
-   * `X-Forwarded-For` token. Still sent so an older platform build keeps working; since wiki-v2 #327 the
-   * platform never reads it (an older build read it only when `clientEvidence` was absent).
+   * `X-Forwarded-For` token. Sent only for older platform builds, which read it when `clientEvidence` is
+   * absent; the current platform never reads it (wiki-v2 #327).
    */
   ipAddress?: string;
   clientEvidence?: AuditClientEvidence;
@@ -66,7 +66,7 @@ export class PlatformAuditClient {
   private readonly secret = process.env.PLATFORM_AUTHZ_SERVICE_SECRET ?? '';
   /**
    * Per-forward wall-clock bound (env `PLATFORM_AUDIT_FORWARD_TIMEOUT_MS`, default 2000ms). undici's global
-   * `fetch` has no default timeout (~300s headers timeout), and #467 newly routes a PER-REQUEST `/api` access
+   * `fetch` has no default timeout (~300s headers timeout), and #467 routes a PER-REQUEST `/api` access
    * stream through here — so a slow-not-down sink under `/api` load would let in-flight forwards accumulate
    * unbounded on the fork container. A timeout aborts the request; the abort surfaces as a transport error in
    * the catch below (logged `AUDIT_FORWARD_FAILED`, the row dropped loudly) exactly like any other failure, so

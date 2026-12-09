@@ -20,7 +20,7 @@ import { AuthzChangeEvent, isExpectedSkip } from './authz-change-event';
  *  3. THE TRIGGER CHAIN (G1): real `install()` over real base tables, then INSERT / UPDATE / DELETE on every
  *     authz table, asserting (a) exactly the expected outbox rows appear (column-scoped `pages` / `spaces`
  *     triggers fire ONLY on the structural columns; NO trigger on `users`), (b) every payload is a jsonb OBJECT
- *     (never a double-encoded string scalar, the fixture defect that let incident #181 pass), and (c) each row
+ *     (never a double-encoded string scalar, the fixture defect that hid #181), and (c) each row
  *     maps through the REAL `AuthzChangeFeedService` under the PRODUCTION Kysely configuration (CamelCasePlugin
  *     + the bigint parser of database.module.ts) into the expected typed `AuthzChangeEvent`, with the feed's
  *     `AUTHZ_CHANGE_EVENT_DROPPED` detector never firing.
@@ -28,16 +28,13 @@ import { AuthzChangeEvent, isExpectedSkip } from './authz-change-event';
  * Runs only when AUTHZ_TEST_PG_URL points at a THROWAWAY PostgreSQL 13+ instance (a `postgres:18` container the
  * run owns, never the shared compose PG); otherwise it self-skips so the Docker-less unit lane stays green. The
  * dedicated `docmost-authz-pg` CI job provisions Postgres, sets the URL and runs the pg specs IN BAND: this spec
- * owns a private schema (search_path), but the pre-existing commit-safety spec assumes a quiet cluster
+ * owns a private schema (search_path), but the commit-safety spec assumes a quiet cluster
  * (`pg_snapshot_xmin` is cluster-wide, not schema-isolated), so the pg specs must not share the engine concurrently.
  */
 const PG_URL = process.env.AUTHZ_TEST_PG_URL;
 const d = PG_URL ? describe : describe.skip;
 
-// Anti-vacuity guard (ALWAYS runs, even without a URL): if the CI lane declares it REQUIRES Postgres
-// (AUTHZ_REQUIRE_PG=1, set by the docmost-authz-pg job) but AUTHZ_TEST_PG_URL is unset, this proof would
-// silently self-skip and the required gate would go green with ZERO coverage. Fail loudly instead, so a
-// regression in the ci.yml env wiring reds the lane rather than passing vacuously.
+// Anti-vacuity: under AUTHZ_REQUIRE_PG=1 (docmost-authz-pg job) a missing AUTHZ_TEST_PG_URL fails, never skips green.
 describe('real-PG installer gate', () => {
   it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
     if (process.env.AUTHZ_REQUIRE_PG === '1') {

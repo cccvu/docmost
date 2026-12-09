@@ -14,7 +14,7 @@ import { RESET } from "jotai/utils";
 
 // CCC (wiki-v2 #911): UserProvider stores the loaded user in `currentUserAtom` from an effect, after
 // its first render with the data. A direct load with no stored user (fresh profile, after sign-out)
-// rendered the children against a null `userAtom`, and Preferences crashed reading `user.settings`.
+// must not render the children against a null `userAtom` (Preferences would crash reading `user.settings`).
 const query = vi.hoisted(() => ({
   state: {} as {
     data?: unknown;

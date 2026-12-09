@@ -12,8 +12,8 @@
  *
  * Enforced twice:
  * - `admitCollabUserConnection` (through `CollabSocketBounds.admitUser`), in `onAuthenticate` right after the
- *   per-session auth rate and before any user, session, page or PDP read (authentication.extension.ts, seam #213): a user already at
- *   the cap is refused without a DB call;
+ *   per-session auth rate and before any user, session, page or PDP read (authentication.extension.ts, seam #213): a
+ *   user already at the cap is refused without a DB call;
  * - the `connected` hook: authentications run concurrently, so several can pass that check together; one that would
  *   take the user past the cap is closed there (`connection.close`, then its socket, which would otherwise stay open
  *   holding no document), and the editor reconnects after its try-later wait, to be refused at the first check.
@@ -32,8 +32,8 @@
  * sends no CLOSE frame. The editor answers a document CLOSE by reopening at once (collab-access.ts), and the raw 1013
  * as "try later": it closes its socket and reopens it after its own jittered wait (5 s doubling to 60 s), by when the
  * next node holds the document. Not the provider's backoff: Hocuspocus provider 4.7.1 reconnects a socket that had
- * received a frame after a fixed ~1 s. A proxied connection's 1013 is relayed to the
- * node holding the real socket (CollabProxySocket); only 4408 is not.
+ * received a frame after a fixed ~1 s. A proxied connection's 1013 is relayed to the node holding the real socket
+ * (CollabProxySocket); only 4408 is not.
  */
 import { COLLAB_USER_CONNECTIONS_REASON, collabAuthRefusal } from './auth-refusal';
 import { COLLAB_CONNECTIONS_PER_USER } from './limits';

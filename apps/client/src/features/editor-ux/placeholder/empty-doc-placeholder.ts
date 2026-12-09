@@ -8,8 +8,8 @@ import i18n from "@/i18n.ts";
  *
  * Upstream `@tiptap/extensions` Placeholder (v3.27) only renders its decorations
  * while the editor `isFocused` (and only on the cursor's node), so a freshly
- * opened, empty, editable page showed NO "Write anything…" invitation until the
- * user clicked in — the page looked dead (the #135 audit bug).
+ * opened, empty, editable page shows NO "Write anything…" invitation until the
+ * user clicks in — the page looks dead (#135).
  *
  * This complements — never replaces — the upstream Placeholder: it decorates the
  * first block of an EMPTY, EDITABLE, UNFOCUSED document with the same

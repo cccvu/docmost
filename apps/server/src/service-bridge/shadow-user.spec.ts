@@ -44,7 +44,7 @@ describe('shadow-user namespace (no-impersonation boundary)', () => {
     for (const email of rejected) expect(isShadowEmail(email)).toBe(false);
   });
 
-  // F2 (companion #272): the derivation LOWER-CASES the id. It is the single chokepoint both the
+  // F2 (#272): the derivation LOWER-CASES the id. It is the single chokepoint both the
   // case-SENSITIVE `(email, workspace_id)` upsert and the case-INSENSITIVE `findByEmail` lookup flow
   // through, so case-variant ids must collapse to one address — otherwise `Alice` and `alice` insert two
   // rows the lookup then resolves ambiguously (a cross-identity hazard).

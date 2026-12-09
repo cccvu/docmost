@@ -8,8 +8,8 @@
  *
  * Calibrated by the sizing bench (yjs-bounds.sizing.bench.cjs, kept with the super-repo's load kit) on the production
  * image (node:22-slim, yjs 13.6.30), 2026-11-11/12, on three hosts: Graviton2 (c6g.large, Neoverse N1, Node 22.23.5),
- * the PRODUCTION class (Fargate ARM64); Graviton3 (c7g.large) for comparison; x86 (svr-2-dell, Node 22.23.4), the
- * box first used, kept for reference. Graviton2 runs honest Yjs work 3.4-5x slower than that x86 box. Graviton2 figures
+ * the PRODUCTION class (Fargate ARM64); Graviton3 (c7g.large) for comparison; x86 (a reference x86 host, Node 22.23.4),
+ * kept for reference. Graviton2 runs honest Yjs work 3.4-5x slower than that x86 box. Graviton2 figures
  * are the slowest of three runs (they agreed within about 2%); a busy-loop on the other vCPU added 3-30% (loads and
  * probes most). doc-bounds.spec.ts holds these numbers against the constants. Times in ms unless marked.
  *
@@ -137,8 +137,8 @@ export const W_MAX = 1_000_000;
  * this much. A page already past it (written before #827, or one API write over it) is never drained for a structure
  * cap (`compactionWouldHelp` says no); a row build of such a page that runs out of time is not retried for the same
  * bytes (`startRowCompaction`). #840's order heal is not gated by it (its goal is order, not size): an order-diverged
- * page past it still drains and is rebuilt from live, bounded like every build by COMPACTION_DEADLINE_MS, and only a
- * page written before #827 or by an API write can be past it (frames never grow one across it).
+ * page past it still drains and is rebuilt from live, bounded like every build by COMPACTION_DEADLINE_MS (frames never
+ * grow a page across it).
  */
 export const COMPACT_MAX_LIVE_STRUCTS = 50_000;
 /**

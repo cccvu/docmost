@@ -58,7 +58,7 @@ export function parseEpochStaleReason(reason: string): number | null {
 }
 
 /**
- * #827's new update-guard rules (`ccc:collab-update-refused:<rule>`, 4422, detaching). Each is Discard-first on the
+ * #827's update-guard rules (`ccc:collab-update-refused:<rule>`, 4422, detaching). Each is Discard-first on the
  * client: what the copy holds cannot be sent as it is.
  *   - frame-too-large: a Step2/Update payload over PAGE_MAX_YDOC_BYTES, refused before it is decoded;
  *   - apply-deadline: a frame whose shadow apply ran out of time twice for this user and page with nothing accepted

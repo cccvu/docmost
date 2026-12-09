@@ -1,7 +1,7 @@
 import { isAxiosError } from "axios";
 import { getApiErrorMessage } from "@/lib/api-error";
 
-// #384: a rate limit used to read exactly like an outage ("Failed to fetch recent pages"). These helpers
+// A rate limit must not read like an outage ("Failed to fetch recent pages", #384). These helpers
 // classify a failed request so the query layer can retry the fork's short per-principal limit once and every
 // error surface can say what actually happened. Everything here reads the error defensively: a 429 can come
 // from the WAF (JSON `{error, message}` + `Retry-After: 60`), the fork's limiter (Nest's `{statusCode,

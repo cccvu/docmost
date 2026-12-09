@@ -23,8 +23,9 @@ import { PdpSearchService } from './pdp-search.service';
  *
  * The remote subclass also gets its own `HttpAuthzClient`: its gate asks the PDP through it for BOTH legs (the user,
  * and the service account of an on-behalf-of search, #615), with `tryFilterResources`, so an authorization outage is a
- * 503 rather than an empty result (#696). The client is stateless (env-configured, like the one PageRestrictionModule provides for itself), and injecting
- * it would need an export from the upstream-owned DatabaseModule — so it is constructed here, in fork code.
+ * 503 rather than an empty result (#696). The client is stateless (env-configured, like the one PageRestrictionModule
+ * provides for itself), and injecting it would need an export from the upstream-owned DatabaseModule — so it is
+ * constructed here, in fork code.
  *
  * `ShareService` (from the ShareModule that search.module.ts imports, #660) gives the remote subclass the
  * public share-search gate: sharing enabled and the space not archived. Native mode keeps stock upstream.

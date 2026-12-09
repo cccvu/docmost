@@ -10,7 +10,10 @@ import type { CompactionStore } from './compaction';
 import type { HealImageStore } from './heal-image';
 import type { BindingSealStore, SealRow } from './binding-seal';
 
-/** The store transaction the memory store's `clear`/`put` ignore (#851: the Postgres store's is a real `KyselyTransaction`). */
+/**
+ * The store transaction the memory store's `clear`/`put` ignore (#851: the Postgres store's is a real
+ * `KyselyTransaction`).
+ */
 export const NO_TRX = {} as KyselyTransaction;
 
 const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('base64');

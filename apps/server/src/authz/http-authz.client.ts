@@ -7,8 +7,8 @@ import { Injectable, Logger } from '@nestjs/common';
  * SpiceDB semantics, identity translation, the schema — lives in the platform; this is only a
  * client. FAIL-CLOSED: any transport error or non-200 resolves to "denied" (false / empty), so a
  * platform outage cannot silently grant access. The `try*` methods report that same failure as `null`
- * instead, for callers that must answer "unknown" (a retryable 503, #696) rather than a deny-shaped status. Since
- * #716 every PDP repo list primitive uses them too (an empty list reads as "you have nothing"); the fail-closed
+ * instead, for callers that must answer "unknown" (a retryable 503, #696) rather than a deny-shaped status. Every
+ * PDP repo list primitive uses them too (#716: an empty list reads as "you have nothing"); the fail-closed
  * originals stay for the contract/round-trip specs and any caller for which empty is the right answer.
  */
 export type AuthzSubject =

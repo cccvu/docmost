@@ -2,12 +2,12 @@
  * CCC typography compatibility trace (issue #135).
  *
  * Font size/family are attributes on the existing `textStyle` mark. The server
- * schema (`tiptapExtensions`) is the choke point that used to SILENTLY STRIP
- * unknown `textStyle` attributes — so before `CccFontSize`/`CccFontFamily` were
- * registered there, every schema-bound path (jsonToNode, ydoc rehydration,
- * duplicate, share, html) dropped these attrs. These specs pin that they now
- * survive, that the render path gates hostile values, that search text is
- * unaffected, and that Markdown degrades (the documented fidelity policy).
+ * schema (`tiptapExtensions`) is the choke point that SILENTLY STRIPS unknown
+ * `textStyle` attributes, so without `CccFontSize`/`CccFontFamily` registered
+ * there every schema-bound path (jsonToNode, ydoc rehydration, duplicate,
+ * share, html) drops these attrs. These specs pin that they survive, that the
+ * render path gates hostile values, that search text is unaffected, and that
+ * Markdown degrades (the documented fidelity policy).
  *
  * Run in CI via the `docmost-authz` job's jest glob (`src/authz src/editor-compat`).
  */

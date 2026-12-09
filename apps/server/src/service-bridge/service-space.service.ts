@@ -205,13 +205,11 @@ const selfGrant = () =>
  *
  * The platform-governed space + membership control plane. The platform is the authorization authority: it
  * checks `space#administer` (workspace/space) BEFORE calling these endpoints, which are a service-secret-
- * guarded DATA plane carrying no policy. Spaces live in Docmost's DB, so these writes previously ran in the
- * platform process reaching into Docmost's schema; they now live in the fork (which owns the schema). The
- * existing Docmost-DB outbox triggers mirror the writes into SpiceDB (`space#workspace`, `space#<role>`), so
- * a moved write projects identically.
+ * guarded DATA plane carrying no policy. Spaces live in Docmost's DB, so these writes live in the fork, which owns
+ * the schema. The Docmost-DB outbox triggers mirror the writes into SpiceDB (`space#workspace`, `space#<role>`).
  *
- * Behaviour is a FAITHFUL port of the platform's queries (soft-delete archive, the exact member upsert, the
- * simple member count) via `sql` templates — deliberately NOT the fork's own SpaceRepo/SpaceMemberRepo,
+ * The queries are `sql` templates (soft-delete archive, the exact member upsert, the simple member count) —
+ * deliberately NOT the fork's own SpaceRepo/SpaceMemberRepo,
  * which hard-delete and emit SPACE_DELETED events (different semantics that would drift the outbox and break
  * archive reversibility). No `users.role` is ever touched: a space `admin` is a per-space role only.
  *
@@ -232,12 +230,12 @@ const selfGrant = () =>
  * Versions (#616): the space detail and every membership carry a fork-issued `version` (`resource-version.ts`). A
  * space rename / archive and a member role change / removal take an optional `expectedVersion` (or `"*"`: it
  * exists), compared INSIDE the write's transaction after the row lock — the space row `FOR NO KEY UPDATE`, the member
- * row `FOR UPDATE`, as before — so the compare and the write are atomic: a stale version is a 412 `precondition_failed`
+ * row `FOR UPDATE` — so the compare and the write are atomic: a stale version is a 412 `precondition_failed`
  * with nothing changed, checked before rule M and the last-admin guard. Only a compared write bounds its waits
- * (`lock_timeout`/`statement_timeout`); without `expectedVersion` every statement is exactly as before, and each write
- * now also answers the new version. A lock not got in time, a deadlock or a statement timeout is a retryable 503
- * `engine_busy`. `previewMember` runs the same decisions under the same locks and rolls back; it only LOOKS UP shadow
- * users (never provisions one) and writes nothing.
+ * (`lock_timeout`/`statement_timeout`); without `expectedVersion` there is no compare and no bound (the unguarded
+ * write), and every write answers the new version. A lock not got in time, a deadlock or a statement timeout is a
+ * retryable 503 `engine_busy`. `previewMember` runs the same decisions under the same locks and rolls back; it only
+ * LOOKS UP shadow users (never provisions one) and writes nothing.
  *
  * Groups and ceilings (wiki-v2 #797): an add names a user (`externalId`) or a group (`groupId`), never both. Every
  * write that RAISES a membership is checked against what the acting human holds on the space (INV-2,
@@ -307,7 +305,7 @@ export class ServiceSpaceService {
    * Raw members of a space (the platform enriches user ids with its own identities). Opt-in keyset paging:
    * with `page.limit` the fork walks `(created_at, id)` ascending and returns up to limit+1 (so the platform
    * can detect hasMore + build the next cursor from the last kept row); without it the read is unpaged
-   * (returns all — the backward-compatible default). The default (unpaged) query is unchanged.
+   * (returns all — the default).
    */
   async listMembers(spaceId: string, page?: SubCollectionPage): Promise<RawSpaceMember[]> {
     await this.loadSpaceRow(spaceId);
@@ -401,7 +399,7 @@ export class ServiceSpaceService {
   /**
    * #858: after a create COMMITS (never on a keyed replay, which wrote nothing), settle the PDP once so the creator's
    * next request sees the space: the console's member add right after a create is decided on `space#administer` at
-   * the platform's watermark, which lagged the outbox relay and answered 403. Best effort (`settleBestEffort` never
+   * the platform's watermark, which can lag the outbox relay and answer 403. Best effort (`settleBestEffort` never
    * throws): the space is created either way.
    */
   private async settleCreated(): Promise<void> {
@@ -497,8 +495,8 @@ export class ServiceSpaceService {
 
   /**
    * Rename / re-describe a space (never changes the slug — links are stable). Answers the space's new version. With
-   * `expectedVersion` the space row is locked first and the version compared (412 when stale); without it, the one
-   * UPDATE as before.
+   * `expectedVersion` the space row is locked first and the version compared (412 when stale); without it, one
+   * UPDATE with no lock and no compare.
    */
   async update(spaceId: string, input: UpdateSpaceDto, expectedVersion?: string): Promise<{ version: string }> {
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
@@ -650,7 +648,7 @@ export class ServiceSpaceService {
     );
   }
 
-  /** Remove a member. Allowed on an ARCHIVED space too (as before) — and still guarded: there a direct admin
+  /** Remove a member. Allowed on an ARCHIVED space too — and still guarded: there a direct admin
    *  row is the only administer path left (the workspace cascade is severed), so orphaning it is worse.
    *  `expectedVersion` (a soft-deleted row's version says `live: false`) is compared under the row lock. */
   async removeMember(spaceId: string, memberId: string, expectedVersion?: string): Promise<void> {
@@ -1035,7 +1033,7 @@ export class ServiceSpaceService {
 
   /**
    * One transaction for a member / space write. `bounded` (a compared write, a preview) sets the lock and statement
-   * timeouts first; without it the statements are exactly the pre-#616 ones. A busy-engine SQLSTATE becomes a
+   * timeouts first; without it no timeout is set (the unguarded write). A busy-engine SQLSTATE becomes a
    * retryable 503 `engine_busy` (the transaction rolled back); a `preview` rolls back and hands its result out.
    */
   private async versionedTx<T>(

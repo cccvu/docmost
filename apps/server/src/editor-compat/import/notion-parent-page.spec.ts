@@ -7,9 +7,9 @@ import { Logger } from '@nestjs/common';
  *
  * A current Notion export names a page `A <32 hex id>.html` (or `.md`) and its sub-pages' folder `A/`, without the id.
  * The folder claims the page and moves its `pagesMap` key to `A.md` (upstream's tree key, kept), a path no file has,
- * so the body was read from nowhere: the page imported with no content and no icon, and every link to its file stayed
- * a dead relative link. Now the page is read from the file it was claimed from (`NotionFolderIndex.sourceOf`), its
- * references resolve from that file's directory, and links to that file name the page.
+ * so reading the body from that key would import the page with no content and no icon, and every link to its file
+ * would stay a dead relative link. The page is read from the file it was claimed from (`NotionFolderIndex.sourceOf`),
+ * its references resolve from that file's directory, and links to that file name the page.
  *
  * The whole `FileImportTaskService.processGenericImport` runs on the fixtures under `__fixtures__/notion-parent-page/`
  * with the same in-process converter and recording doubles as import-golden.spec.ts (see its header).

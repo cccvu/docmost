@@ -41,8 +41,8 @@ import { PageAuthzStateDto } from './dto/page-authz-state.dto';
  * 409 with the current head, signalling the platform to rebaseline rather than skip.
  *
  * Shutdown (#810): once the feed is closing, a new poll is a 503 and every answer carries `Connection: close`. The
- * platform re-polls at once on its keep-alive connection, so without this a poll arriving after the destroy kept the
- * connection busy and the HTTP server's close (and the process) waited for the SIGKILL.
+ * platform re-polls at once on its keep-alive connection, so without this a poll arriving after the destroy would keep
+ * the connection busy and the HTTP server's close (and the process) would wait for the SIGKILL.
  */
 @Controller('service/authz')
 @UseGuards(RemoteOnlyGuard, ServiceAuthGuard)

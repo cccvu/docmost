@@ -16,15 +16,15 @@ import {
 
 /**
  * #781 lineage (ADR 0036 §4): a client id is bound to a user by that user's own awareness, or by its first struct only
- * when the sender's connection announced that id (or announced nothing: the rule before this evidence). A lifetime that
- * lost a co-editor's structs (a crash inside the store debounce) gets them back from whichever peer resends them first:
- * the server's relay to that peer made them part of its Step2 or IndexedDB echo. Binding them to that peer refused the
- * real author `foreign-client` for the rest of the lifetime. And the mirror ordering (the author's awareness lands first,
- * then the peer's relay) is answered `unresolved`, never applied: the peer reconnects once and by then the author's own
- * Step2 has made those clocks known. That alone recovers a ONE-SIDED relay. Since #842 a relay there also lands when it
- * equals what the author itself sent in a frame refused that way (an owner claim, relay-claims.ts), so co-editors who
- * both lost a tail no longer block each other (relay-claims.spec.ts pins the forgeries). The timing limit is pinned as a
- * residual below (and the crash corpus in honest-concurrency.spec.ts measures it).
+ * when the sender's connection announced that id (or announced nothing). A lifetime that lost a co-editor's structs (a
+ * crash inside the store debounce) gets them back from whichever peer resends them first: the server's relay to that
+ * peer made them part of its Step2 or IndexedDB echo. Binding them to that peer would refuse the real author
+ * `foreign-client` for the rest of the lifetime. And the mirror ordering (the author's awareness lands first, then the
+ * peer's relay) is answered `unresolved`, never applied: the peer reconnects once and by then the author's own Step2
+ * has made those clocks known. That alone recovers a ONE-SIDED relay. A relay there also lands when it equals what the
+ * author itself sent in a frame refused that way (an owner claim, relay-claims.ts, #842), so co-editors who both lost a
+ * tail do not block each other (relay-claims.spec.ts pins the forgeries). The timing limit is pinned as a residual
+ * below (and the crash corpus in honest-concurrency.spec.ts measures it).
  *
  * Driven like update-guard.spec.ts: `deliver` stands in for Hocuspocus (the guard first, then the apply), and `meta` for
  * the awareness clocks Hocuspocus's Document keeps. One describe runs the orderings through a real Hocuspocus 4.7.1.
@@ -526,7 +526,7 @@ describe('the per-connection announcement evidence is bounded', () => {
 describe('pinned residual (ADR 0036 §4): a client that does not re-announce its regenerated id', () => {
   it('a connection that announced its old id writes at a never-seen regenerated id: applied, unbound, and forgeable', () => {
     // Yjs gives a doc a new clientID when a remote transaction touches its current one; y-protocols' Awareness keeps
-    // announcing the id it was built with unless the client re-announces (the editor does since #845: the real-Hocuspocus
+    // announcing the id it was built with unless the client re-announces (the editor does, #845: the real-Hocuspocus
     // case below). A client that does not (an older bundle, a custom client) leaves the connection's evidence naming only
     // the old id, and the new id joins the stored-id class (#793). Honest regeneration needs a remote write at the doc's
     // current id, which the guard refuses (or answers unresolved) for every bound id, so on an honest page it follows

@@ -1,11 +1,11 @@
 /**
  * #643 — what one imported page file may cost the engine.
  *
- * Fork-owned. The conversion runs in the bounded converter (`content-parse.service.ts`, #626), and since wiki-v2 issue
- * 1032 so do the importers' DOM passes over the page's HTML (the import pre-pass ops, `editor-compat/import`: one for
- * a single-file import, two for a zip page). Before that they ran on the engine's MAIN thread, where an unbounded page
- * file was an engine restart — a full outage — that any space editor could cause. These bounds still decide what is
- * handed to the converter at all, and they are the refusals the engine answers before any conversion is queued.
+ * Fork-owned. The conversion runs in the bounded converter (`content-parse.service.ts`, #626), and so do the
+ * importers' DOM passes over the page's HTML (the import pre-pass ops, `editor-compat/import`, #1032: one for a
+ * single-file import, two for a zip page). On the engine's MAIN thread an unbounded page file would be an engine
+ * restart — a full outage — that any space editor could cause. These bounds decide what is handed to the converter at
+ * all, and they are the refusals the engine answers before any conversion is queued.
  *
  * Bounds, each measured on a dev laptop with `--max-old-space-size=1024` (production Graviton is ~2–2.5× slower):
  *   - `maxPageFileBytes` 4 MiB per .md/.html file, checked on the raw bytes before they are decoded: the single-file
@@ -171,11 +171,12 @@ export function assertImportPageCount(pages: number): void {
 }
 
 /**
- * wiki-v2 issue 1032 — the rest of the zip pre-flight, before the import's transaction and any upload: refuse the
- * whole import if it holds more page files than an import may create (wiki-v2 issue 1035), if a page file is nested more than `MAX_IMPORT_PATH_SEGMENTS` deep (the page tree's ancestor walks
- * repeat once per level), or if the export's metadata file is larger than `MAX_IMPORT_METADATA_BYTES` (the converter
- * child parses it whole). Each refusal names its limit and only archive-relative paths. The path walk pauses once a
- * slice's budget is spent (`slicer`, import-slices.ts): an archive may hold 10,000 page files.
+ * wiki-v2 issue 1032 — the rest of the zip pre-flight, before the import's transaction and any upload: refuse the whole
+ * import if it holds more page files than an import may create (wiki-v2 issue 1035), if a page file is nested more than
+ * `MAX_IMPORT_PATH_SEGMENTS` deep (the page tree's ancestor walks repeat once per level), or if the export's metadata
+ * file is larger than `MAX_IMPORT_METADATA_BYTES` (the converter child parses it whole). Each refusal names its limit
+ * and only archive-relative paths. The path walk pauses once a slice's budget is spent (`slicer`, import-slices.ts): an
+ * archive may hold 10,000 page files.
  */
 export async function assertZipArchiveWithinBounds(
   extractDir: string,

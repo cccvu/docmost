@@ -5,7 +5,8 @@
  * string can hold: a lone UTF-16 surrogate (half an emoji) in jsonb (22P02), and U+0000 in jsonb (22P05) and text
  * (22021). Yjs writes format (mark attribute), embed and JSON content as escaped JSON, so a lone surrogate an editor
  * client sends there survives decoding (text, keys and `ContentAny` go through UTF-8 and come back as U+FFFD); NUL
- * survives everywhere. Either one made `onStoreDocument` fail on every store of the page while it stayed open.
+ * survives everywhere. Unreplaced, either one makes `onStoreDocument` fail on every store of the page while it stays
+ * open.
  *
  * Both become U+FFFD, in values and object keys: one replacement that keeps the text length and shows something was
  * replaced. Only the stored projection (`pages.content`, `text_content`, the transclusion rows) and the ADR 0019
@@ -14,7 +15,7 @@
  * loop starts.
  *
  * The walk follows what `JSON.stringify` (and so the postgres.js jsonb serializer) writes, because a crafted client
- * controls the SHAPE as well as the strings (#773 security review):
+ * controls the SHAPE as well as the strings (#773):
  *   - `toJSON` is called first (a `Y.Map`/`Y.Array`/`Y.Text` element attribute value, a `Date`), and its result walked;
  *   - every other object is walked by its own enumerable string keys WHATEVER its prototype — an attribute named
  *     `__proto__` re-prototypes the attrs object that Yjs builds by assignment, and lib0 `readAny` does the same to a
@@ -30,7 +31,8 @@
  *
  * Copy-on-write: a clean, plain input comes back as the SAME reference (nothing allocated), and the input is never
  * mutated — y-prosemirror hands back Yjs's own format and attribute objects, so writing into them would edit the live
- * document. If two keys of one object normalize to the same name, the later one (in `Object.keys` order) wins. *
+ * document. If two keys of one object normalize to the same name, the later one (in `Object.keys` order) wins.
+ *
  * Depth bound (#781, ADR 0036): a crafted client can also nest a value far deeper than any page needs, and every
  * recursive walk after `fromYdoc` (this one, the no-op check's `isDeepStrictEqual`, the digest's `stableStringify`)
  * then throws RangeError (about 10k levels) on every store. So a value nested deeper than `STORE_SAFE_MAX_DEPTH` (the

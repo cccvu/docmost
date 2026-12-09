@@ -995,7 +995,7 @@ describe('#827 the lineage epoch, on each connection\'s first frame', () => {
     const c = s.conn('w');
     expect(s.deliver(c, step1Frame(s.live))).toBe(REFUSED('internal'));
     expect(s.deliver(c, step1Frame(s.live))).toBe(REFUSED('internal'));
-    // #888: logged with its stage and as blocked, so it no longer reads like a report-mode internal that applied
+    // #888: logged with its stage and as blocked, so it does not read like a report-mode internal that applied
     const lines = s.logs.filter((l) => l.startsWith('COLLAB_UPDATE_REFUSED ')).map((l) => JSON.parse(l.slice(l.indexOf('{'))));
     expect(lines).toEqual([expect.objectContaining({ rule: 'internal', stage: 'lineage', mode: 'report', outcome: 'blocked' })]);
   });

@@ -1050,8 +1050,8 @@ describe('PdpSearchService — filter-then-retrieve (searchSuggestions)', () => 
 /**
  * Sweep F6: pg-tsquery 8.4.2 backtracks O(N²) on a crafted query, so an unbounded search string blocks the
  * event loop for seconds before any DB call. The clamp sits at the TOP of searchPage — ahead of the
- * `if (!opts.userId) super.searchPage(...)` delegation — so it covers BOTH the authenticated path and the
- * unauthenticated @Public /search/share-search path (which reaches the upstream tsquery via super).
+ * `if (!opts.userId)` share branch — so it covers BOTH the authenticated path and the unauthenticated @Public
+ * /search/share-search path (whose tsquery runs in runShare).
  */
 describe('PdpSearchService — search-query length guard (sweep F6)', () => {
   const WS = 'ws-1';
@@ -1067,8 +1067,8 @@ describe('PdpSearchService — search-query length guard (sweep F6)', () => {
   });
 
   it('rejects an over-length query on the UNAUTHENTICATED public-share path (guard precedes super.searchPage)', async () => {
-    // No userId → without the guard this would delegate to the upstream tsquery via super.searchPage. The
-    // clamp is ahead of that delegation, so the anonymous path is protected by this one fork choke point.
+    // No userId → without the guard this would reach the share search's tsquery (runShare). The clamp is ahead
+    // of that branch, so the anonymous path is protected by this one fork choke point.
     const { service } = build({ pageCandidates: mkRows(['a']), denied: new Set() });
     await expect(
       service.searchPage({ query: overLong, shareId: 's1' } as any, { workspaceId: WS }),
@@ -1085,7 +1085,7 @@ describe('PdpSearchService — search-query length guard (sweep F6)', () => {
   });
 
   it('adversarial: a max-length run of tsquery backtracking chars parses FAST (no event-loop block)', async () => {
-    // The pre-fix attack was ~50KB of `&` then `>`. Bounded to MAX_SEARCH_QUERY_LENGTH, the same shape is
+    // The attack shape is ~50KB of `&` then `>`. Bounded to MAX_SEARCH_QUERY_LENGTH, the same shape is
     // parsed in well under the ReDoS timescale — this completes rather than hanging.
     const { service } = build({ pageCandidates: mkRows(['a']), denied: new Set() });
     const start = Date.now();

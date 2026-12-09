@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
 
-// The membership-management mode gate (the fix under test).
+// The membership-management mode gate (the gate under test).
 const nativeState = vi.hoisted(() => ({ value: false }));
 vi.mock("@/features/auth-native/lib/auth-mode.ts", () => ({
   isNativeAuthEnabled: () => nativeState.value,

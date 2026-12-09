@@ -1,6 +1,6 @@
-// #145: the slash menu's group header (the only group is `basic`) was rendered raw, so the visible text
-// was "Basic" only through CSS capitalize and the role=group accessible name stayed lowercase "basic" in
-// every language. Both now go through t() (en-US catalog: "basic" → "Basic"). Lives under the fork-owned
+// #145: the slash menu's group header (the only group is `basic`) goes through t() (en-US catalog: "basic" →
+// "Basic"), both the visible text and the role=group accessible name; rendered raw, the text is "Basic" only through
+// CSS capitalize and the accessible name stays lowercase "basic" in every language. Lives under the fork-owned
 // editor-ux prefix so the test does not become a new upstream file beside command-list.tsx (seam #71).
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";

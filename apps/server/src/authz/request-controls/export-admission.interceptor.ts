@@ -17,9 +17,9 @@ import { Observable, defer, finalize, throwError } from 'rxjs';
  * run at once; any more answer 503 `engine_busy` with `Retry-After` before the handler runs. Each export holds its
  * pages' content and their serialized output on the main heap until the archive has streamed, and while it streams
  * holds one storage socket (the S3 pool has 50, shared with every download and upload), so eight leaves the pool to
- * everyone else and keeps the heap the exports can hold together bounded (export-limits.ts). Since #716 the pages are
- * serialized in the conversion worker, not on the main thread: one export page at a time across ALL exports (the
- * worker's serialize lane), under the human's own `:export` budget, inside a 45 s build deadline
+ * everyone else and keeps the heap the exports can hold together bounded (export-limits.ts). The pages are serialized
+ * in the conversion worker (#716), not on the main thread: one export page at a time across ALL exports (the worker's
+ * serialize lane), under the human's own `:export` budget, inside a 45 s build deadline
  * (editor-compat/export/export-conversion.ts). That also bounds the single-page export without attachments, which the
  * platform's `/v1` export job uses (`includeChildren:false, includeAttachments:false`): it stays unadmitted here, but
  * its one serialization takes the human's turn and the lane like any other.

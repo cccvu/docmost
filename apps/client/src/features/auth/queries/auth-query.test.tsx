@@ -18,7 +18,7 @@ vi.mock("../services/auth-service", () => ({
 }));
 
 // axios's isAxiosError() only checks `payload.isAxiosError === true`, so plain objects are enough here.
-// networkError = the shape the old predicate threw on: isAxiosError true, but NO `response`.
+// networkError = isAxiosError true, but NO `response` (a predicate must not throw on it).
 const networkError = () =>
   Object.assign(new Error("Network Error"), {
     isAxiosError: true,

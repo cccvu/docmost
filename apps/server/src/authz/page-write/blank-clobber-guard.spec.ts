@@ -17,7 +17,7 @@ describe('isBlankProseMirror', () => {
     ).toBe(false);
   });
 
-  // Correctness reviewer #390: a text-only "blank" check mis-reads image-only / table-only / drawio pages.
+  // #390: a text-only "blank" check mis-reads image-only / table-only / drawio pages.
   it('treats a node with no text but real content (image/table) as NON-blank', () => {
     expect(isBlankProseMirror({ type: 'doc', content: [{ type: 'image', attrs: { src: '/x.png' } }] })).toBe(false);
     expect(isBlankProseMirror({ type: 'doc', content: [{ type: 'table', content: [] }] })).toBe(false);

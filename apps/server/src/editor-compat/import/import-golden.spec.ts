@@ -8,9 +8,9 @@ import { Logger } from '@nestjs/common';
  *
  * WHY. The import pre-pass (cheerio passes over untrusted HTML: `ImportService.processHTML`'s normalize step,
  * `ImportAttachmentService.processAttachments`, `formatImportHtml`, the zip loop in
- * `FileImportTaskService.processGenericImport`) is being moved off the engine's main thread and bounded. That
- * refactor must produce BYTE-IDENTICAL output for honest input. These goldens were captured from the code BEFORE the
- * refactor (`expected/*.json`); this spec compares the pipeline to them. Inputs are neutral, synthetic fixtures under
+ * `FileImportTaskService.processGenericImport`) runs off the engine's main thread, bounded (#1032), and must produce
+ * BYTE-IDENTICAL output for honest input to the main-thread code it replaced. These goldens were captured from that
+ * code (`expected/*.json`); this spec compares the pipeline to them. Inputs are neutral, synthetic fixtures under
  * `__fixtures__/import-golden/`.
  *
  * WHAT IS COMPARED (per fixture; every id is normalized, see `IdNormalizer`):
@@ -24,19 +24,20 @@ import { Logger } from '@nestjs/common';
  *                        parents, sibling order), the final rows, the backlinks, every planned upload, AND, per page,
  *                        the output of each stage (attachments, format, prepass HTML, JSON)
  *
- * RE-POINTED (wiki-v2 issue 1032): each DOM stage now runs in the converter child, as the `import-attachments` and
- * `import-format` ops. Every call into the pipeline sits behind one of the small `stage*` functions below, and the zip
- * run's per-stage recorders live in `installZipStageRecorders`: they record at what the loop calls now, and the
- * expected files are the SAME ones, captured before the refactor. The files are split so a stage that no longer exists as a separate call
- * can be dropped from `*.stages.json` while `*.final.json` (the tree, rows, backlinks, uploads) still pins the whole.
+ * RE-POINTED (#1032): each DOM stage runs in the converter child, as the `import-attachments` and `import-format`
+ * ops. Every call into the pipeline sits behind one of the small `stage*` functions below, and the zip run's per-stage
+ * recorders live in `installZipStageRecorders`: they record at what the loop calls, and the expected files are the
+ * ones captured before #1032, unchanged. The files are split so a stage that stops being a separate call can be dropped
+ * from `*.stages.json` while `*.final.json` (the tree, rows, backlinks, uploads) still pins the whole.
  *
  * WHAT IS PINNED DETERMINISTICALLY. `fs.readdir` order is platform dependent and the Notion folder matching depends on
  * `pagesMap` insertion order, so the run sorts `collectMarkdownAndHtmlFiles` (a call-through spy). That makes the
  * order-dependent cases reproducible: a plain folder claims the FIRST remaining same-named file in `pagesMap` order; a
  * claimed page moves to the end of that order (delete + set), which is why a plain `Notes/` folder skips the
- * `Notes 9f8e-7a6b` file a partial folder already claimed. Task D (the indexed folder matching) must keep exactly this.
+ * `Notes 9f8e-7a6b` file a partial folder already claimed. The indexed folder matching (notion-folder-index.ts) must
+ * keep exactly this.
  *
- * MOCKS (identical before and after the refactor):
+ * MOCKS (the same ones the goldens were captured with):
  *   - `@sindresorhus/slugify` and `p-limit` are ESM-only and jest does not transform them: replaced by a simple
  *     lower-case/hyphen slug and a small concurrency limiter (same contract).
  *   - the content-parse worker is not spawned: `parseUntrustedContent`/`untrustedMarkdownToHtml` run the SAME functions
@@ -48,8 +49,8 @@ import { Logger } from '@nestjs/common';
  * NOT COVERED: see the notes at the bottom of this file.
  *
  * Regenerate with `UPDATE_IMPORT_GOLDENS=1` (only when the output is MEANT to change, and say so in the PR).
- * Re-captured once since, for wiki-v2 issue 1053: the corpus had pinned four upstream bugs (a folder-claimed Notion
- * page imported empty, nested to-dos flattened, `#fragment` links never resolved, a Confluence-style page's extra
+ * Re-captured for wiki-v2 issue 1053, which fixes four upstream bugs the corpus pinned (a folder-claimed Notion page
+ * imported empty, nested to-dos flattened, `#fragment` links never resolved, a Confluence-style page's extra
  * attachments appended after `</html>`). Their fixed behaviour is also asserted readably near the end of this file.
  * Run from docmost/apps/server: `pnpm exec jest --config ../../../scripts/ci/docmost-server-jest.config.cjs
  *   src/editor-compat/import/import-golden.spec.ts` (the CI invocation, TMPDIR per job, is in ci.yml).
@@ -866,8 +867,8 @@ describe('import golden: the issue 1053 fixes (readable assertions, beside the g
 //  - Worker behaviour: the real conversion worker (deadline, caps, budgets) has its own specs; here the converter is
 //    the same `markdownToHtml`/`htmlToJson` in process.
 //  - Unusual and over-cap input (that is the bounds corpus); the `"` in a URL embedded by string building is
-//    omitted on purpose: the refactor fixes it (wiki-v2 issue 1032, escape `data-src`), so it is not an honest golden.
-//  - The goldens were captured with whole-file `fs.readFile` + `image-dimensions`; the attachment pass now reads at
+//    omitted on purpose: #1032 escapes `data-src`, so its output differs and it is not an honest golden.
+//  - The goldens were captured with whole-file `fs.readFile` + `image-dimensions`; the attachment pass reads at
 //    most 1 MiB of each image (image-head.ts). The golden pins the WIDTHS (including the JPEG whose SOF marker sits
 //    past 128 KB of APP segments), not how they were read; attachment-rewrite.spec.ts pins the bounded read.
 //  - Page `position` strings are jittered (`fractional-indexing-jittered`): only the sibling ORDER is pinned.

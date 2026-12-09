@@ -76,15 +76,15 @@ function tupleGt(a: Cursor, b: Cursor): boolean {
   return BigInt(a.id) > BigInt(b.id);
 }
 
-/** The outbox `payload` is read as TEXT (`payload::text`) on purpose (incident #181 follow-through). In the
- *  built image (plain node) postgres.js parses a stored `jsonb` column to an OBJECT and the application
- *  Kysely's CamelCasePlugin then camelCases its NESTED keys (workspace_id -> workspaceId), which silently
- *  defeated the snake_case mapper for every live event: spaces projected with a null workspace, members and
- *  pages dropped, while only the snapshot reconcile wrote tuples. (Under jest the same column arrived as a
- *  string, which is why the R2 real-Postgres spec never caught it.) A text column can be touched by no
- *  result-key plugin, so parsing it here yields exactly the snake_case keys the trigger stored, in every
- *  environment. Defensive: an object passes through unchanged, and an unparseable value degrades to `{}`
- *  (the mapper then yields null, and the reconciler backstops) rather than throwing and wedging the drain. */
+/** The outbox `payload` is read as TEXT (`payload::text`) on purpose (#181). In the built image (plain node)
+ *  postgres.js parses a stored `jsonb` column to an OBJECT and the application Kysely's CamelCasePlugin then
+ *  camelCases its NESTED keys (workspace_id -> workspaceId), which silently defeats the snake_case mapper for
+ *  every live event (spaces project with a null workspace, members and pages drop; only the snapshot reconcile
+ *  writes tuples). Under jest the same column arrives as a string, so a jest spec cannot catch it. A text
+ *  column can be touched by no result-key plugin, so parsing it here yields exactly the snake_case keys the
+ *  trigger stored, in every environment. Defensive: an object passes through unchanged, and an unparseable
+ *  value degrades to `{}` (the mapper then yields null, and the reconciler backstops) rather than throwing and
+ *  wedging the drain. */
 function parsePayload(v: unknown): Record<string, unknown> {
   if (v && typeof v === 'object') return v as Record<string, unknown>;
   if (typeof v === 'string') {
@@ -153,11 +153,11 @@ export class FeedClosingError extends Error {
  * ONLY once its inserting transaction (and every older one) is fully settled, so the classic transactional-
  * outbox commit-ordering skip (a lower bigserial that commits after the consumer passed a higher one) is
  * impossible: the cursor advances in transaction-id order, never in bigserial order. `xid8` is the non-wrapping
- * 64-bit FullTransactionId, so the cursor is a permanent total order. See the plan's proof; the real-PG
- * two-connection concurrency test proves it on the engine.
+ * 64-bit FullTransactionId, so the cursor is a permanent total order. The real-PG two-connection concurrency
+ * test (`authz-outbox-commit-safety.pg.spec.ts`) proves it on the engine.
  *
  * `getChanges` long-polls: if nothing is available it waits up to `waitMs` for a NOTIFY (or the timeout), then
- * reads once more. Stale-cursor detection guards future outbox retention: the retention sweep records the max
+ * reads once more. Stale-cursor detection guards outbox retention: the retention sweep records the max
  * `(xact_id, id)` it ever deletes into `authz_outbox_gc`; a cursor STRICTLY below that mark means an un-consumed
  * row was GC'd, so the feed throws (409) and the platform rebaselines rather than skipping the gap (a cursor AT
  * the mark has already consumed the reclaimed row, so it passes).
@@ -171,12 +171,12 @@ export class AuthzChangeFeedService implements OnModuleInit, OnModuleDestroy {
   private readonly waiters = new Set<() => void>();
   /** Bumped by every wake. `getChanges` captures it BEFORE its first read, so a NOTIFY that lands while the
    *  read is in flight (a commit the read's snapshot could not see) is never lost: the call re-reads instead of
-   *  parking for the full wait (#501 lost-wakeup fix). */
+   *  parking for the full wait (#501). */
   private wakeSeq = 0;
   /** Set first in onModuleDestroy (#810): the process is shutting down. A long-poll then never parks again, and a
    *  new one is refused (FeedClosingError), because the platform re-polls at once on its keep-alive connection: a
-   *  poll parked for the full wait after the destroy kept that connection busy, so the HTTP server's close never
-   *  finished and the process waited for the SIGKILL. */
+   *  poll parked for the full wait after the destroy keeps that connection busy, so the HTTP server's close never
+   *  finishes and the process waits for the SIGKILL. */
   private closingFlag = false;
 
   /** Whether the process is shutting down (onModuleDestroy has run). */
@@ -287,7 +287,7 @@ export class AuthzChangeFeedService implements OnModuleInit, OnModuleDestroy {
       else if (!isExpectedSkip(r.row)) dropped.push(`${r.row.tableName}:id=${r.row.id}:op=${r.row.op}`);
     }
     if (dropped.length > 0) {
-      // DETECTOR for the incident #181 class (a key-shape mismatch silently dropped every live event for a release):
+      // DETECTOR for a key-shape mismatch that silently drops every live event (#181):
       // a row from a table the mapper knows that still maps to nothing is a defect, never a routine skip. The cursor
       // still advances (below) so the feed cannot wedge; the reconciler is the backstop. Greppable marker.
       this.logger.warn(
@@ -303,7 +303,7 @@ export class AuthzChangeFeedService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The long-poll wait after an empty gated read. Parks until a wake or the deadline, EXCEPT that (a) a wake
-   *  that already happened since `seq0` skips the park (lost-wakeup fix), and (b) while committed rows exist
+   *  that already happened since `seq0` skips the park (no lost wakeup), and (b) while committed rows exist
    *  after the cursor but the xmin gate withholds them, it re-reads every WITHHELD_POLL_MS: those rows' NOTIFY
    *  has already fired, and the blocking transaction's commit sends none unless it wrote an authz table, so a
    *  plain park would add up to the full wait of latency to every narrowing change behind it (#501). */

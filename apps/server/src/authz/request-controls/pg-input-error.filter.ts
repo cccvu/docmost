@@ -22,7 +22,7 @@ import { InvalidCharactersException } from './storable-text';
  * a hit is visible (#794).
  *
  * Everything else falls through to Nest's own handling, unchanged (`BaseExceptionFilter`): a 22P02 about a uuid, an
- * integer or an enum (a malformed id: upstream answers it 500 and this issue does not change that), and every other
+ * integer or an enum (a malformed id: upstream answers it 500 and this filter does not change that), and every other
  * SQLSTATE. `PostgresError` reaches the filter unwrapped: Kysely's PostgresJSDialect rethrows the driver's error as is
  * (pinned against a real Postgres by `pg-input-error.pg.spec.ts`).
  *

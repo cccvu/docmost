@@ -37,8 +37,9 @@ export function exitOf(proc: ChildProcess): Promise<void> {
 }
 
 /**
- * The limits (from wiki-v2 issue 1032) an older spec runs with: no hot spare (the #716 reload path those specs pin), no exit cooldown
- * and no import breaker (they test other mechanisms, and reuse a principal after its op killed the converter).
+ * The limits a spec of the pre-#1032 mechanisms runs with: no hot spare (the #716 reload path those specs pin), no
+ * exit cooldown and no import breaker (they test other mechanisms, and reuse a principal after its op killed the
+ * converter).
  */
 export const NO_SPARE_NO_BREAKERS = {
   dataCapMb: 1536,

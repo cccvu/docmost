@@ -21,7 +21,7 @@ import { StorableTextModule } from './storable-text.module';
  * real comment insert (the real `CommentService.create` and `CommentRepo`): a NUL in the selection is refused by the
  * interceptor before the handler, and a comment `content` whose JSON string decodes to NUL — invisible to the
  * interceptor, it only becomes NUL inside the service — is refused by Postgres and answered 400 by the filter, where
- * both used to be a 500. Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
+ * neither is a 500. Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
 const d = PG_URL ? describe : describe.skip;
 

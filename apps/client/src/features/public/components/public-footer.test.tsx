@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
 
-// CCC (wiki-v2 UI cleanup): the AGPL §13 source link (one label and target since #973) and the native-mode
+// CCC (wiki-v2 UI cleanup): the AGPL §13 source link (one label and target, #973) and the native-mode
 // request-access gate.
 const nativeState = vi.hoisted(() => ({ value: false }));
 vi.mock("@/features/auth-native/lib/auth-mode.ts", () => ({

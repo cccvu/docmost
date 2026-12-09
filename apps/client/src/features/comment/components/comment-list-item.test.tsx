@@ -1,6 +1,6 @@
 // CCC (fork-owned test, wiki-v2 #858 + #913). A comment thread can be resolved and re-opened from the SPA: the
 // fork serves POST /api/comments/resolve in both modes, so the never-granted `comment:resolution` licence
-// entitlement no longer hides the action. And deleting a comment through its confirm dialog puts keyboard
+// entitlement never hides the action. And deleting a comment through its confirm dialog puts keyboard
 // focus back on the comment tab instead of dropping it on <body> when the comment unmounts. The actions are
 // reachable by keyboard: transparent at rest rather than hidden, and shown while they hold focus.
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";

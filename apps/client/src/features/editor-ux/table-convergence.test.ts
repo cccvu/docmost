@@ -611,8 +611,8 @@ function copiedByOp(w: World, tok: string): boolean {
 const USER_OPS = ["deleteRow", "deleteColumn", "mergeCells", "undo", "redo"];
 /**
  * y-tiptap's concurrent-first-text loss (#160 class; #1017, fixed by the fork's y-tiptap patch): two editors each
- * create the first Y.XmlText of the same empty paragraph, and stock y-tiptap 3.3.1 later deleted one of the two whole
- * texts (when it applied the other's, or on its next write). Its signature: a token's whole Y.XmlText deleted while its
+ * create the first Y.XmlText of the same empty paragraph, and stock y-tiptap 3.3.1 later deletes one of the two whole
+ * texts (when it applies the other's, or on its next write). Its signature: a token's whole Y.XmlText deleted while its
  * paragraph stays, by no op that removes content. Kept as the detector: the fuzz below asserts it never happens.
  */
 const YTIPTAP_FIRST_TEXT = "ytiptap-first-text";
@@ -774,7 +774,7 @@ function cellTexts(d: Y.Doc): string[][] {
   return out;
 }
 
-/** Every lost token's cause is an op that removes content on purpose (#1017: y-tiptap's first-text loss is no longer allowed). */
+/** Every lost token's cause is an op that removes content on purpose (#1017: y-tiptap's first-text loss is not one). */
 function expectLossesExplained(rep: Report): void {
   const isUser = (cause: string) => cause.replace(/:pad$/, "").split("|").every((t) => USER_OPS.includes(t));
   const unexplained = Object.entries(rep.causeOf).filter(([, cause]) => !isUser(cause));
@@ -1193,7 +1193,6 @@ describe("#999 multi-editor convergence (real editors, the real pad core, a mode
         expect(control.rep.dup).toEqual([]);
       });
     }
-    // #1017: before the y-tiptap patch these were 5 (padded) and 20 (control) over the 12 seeds.
     it("no y-tiptap first-text loss, padded or in the no-normalization control (#1017; was 5 and 20)", () => {
       console.log(`[#1017 harness] first-text losses ${JSON.stringify(firstText)}`);
       expect(firstText).toEqual({ fixed: 0, control: 0 });

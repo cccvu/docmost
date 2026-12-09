@@ -97,7 +97,7 @@ describe('import-attachments replies', () => {
     ['an id that is not a UUIDv7', 'attachment-id', (r) => (r.uploads[0].attachmentId = v4())],
     ['an id with a path in it', 'attachment-id', (r) => (r.uploads[0].attachmentId = '../x')],
     ['the same id twice', 'attachment-id', (r) => (r.uploads[1].attachmentId = r.uploads[0].attachmentId)],
-    // wiki-v2 issue 1032 review: a fresh UUIDv7 the engine did not mint for this page
+    // wiki-v2 issue 1032: a fresh UUIDv7 the engine did not mint for this page
     ['an id the engine did not send', 'attachment-id', (r) => (r.uploads[0].attachmentId = v7())],
     ['a file name with a separator', 'file-name', (r) => (r.uploads[0].fileNameWithExt = '../a.png')],
     ['a file name that is a dot segment', 'file-name', (r) => ((r.uploads[0].fileNameWithExt = '..'), (r.uploads[0].ext = ''))],

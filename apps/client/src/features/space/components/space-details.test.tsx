@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
 
-// The space-delete mode gate (the fix under test, #502).
+// The space-delete mode gate (the gate under test, #502).
 const nativeState = vi.hoisted(() => ({ value: false }));
 vi.mock("@/features/auth-native/lib/auth-mode.ts", () => ({
   isNativeAuthEnabled: () => nativeState.value,

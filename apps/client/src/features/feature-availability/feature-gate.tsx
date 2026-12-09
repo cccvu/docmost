@@ -5,7 +5,7 @@ import { Feature } from "@/ee/features";
 import { isCloud } from "@/lib/config";
 import { workspaceAtom } from "@/features/user/atoms/current-user-atom";
 
-// CCC feature-availability gate (issue: UI consistency).
+// CCC feature-availability gate.
 //
 // This is an internal, self-hosted deployment with no paid/enterprise entitlements,
 // so Docmost's licensed features are NEVER available. Upstream renders those
@@ -31,8 +31,7 @@ export function useFeatureAvailable(feature: string): boolean {
  * True iff the space "Security" surface has anything to show — i.e. either paid space
  * control (public sharing or viewer comments) is available. Defined once here so the
  * parent tab-gate and the child panel agree on the rule. Both hooks are called
- * UNCONDITIONALLY (not `a || b` at a call site, which would short-circuit the second
- * hook and violate the Rules of Hooks if entitlements ever change between renders).
+ * UNCONDITIONALLY (see the file header).
  */
 export function useSpaceSecurityAvailable(): boolean {
   const hasSharingControls = useFeatureAvailable(Feature.SHARING_CONTROLS);
@@ -80,8 +79,8 @@ export function useAiChatAvailable(): boolean {
  * True iff a comment thread can be resolved or re-opened from the SPA. Always true (wiki-v2 #858): the fork
  * serves `POST /api/comments/resolve` itself in both auth modes (`apps/server/src/authz/comment-resolution/`,
  * mounted unconditionally), decided by the same `validateCanComment` rule as posting a comment. Upstream
- * gates the UI on the `comment:resolution` licence entitlement, which this build never grants, so threads
- * resolved through the API showed under "Resolved" while the SPA could neither resolve nor re-open one.
+ * gates the UI on the `comment:resolution` licence entitlement, which this build never grants, so gating on it
+ * would leave a thread resolved through the API under "Resolved" with no way to resolve or re-open one in the SPA.
  */
 export function useCommentResolutionAvailable(): boolean {
   return true;

@@ -33,7 +33,7 @@ import { stableHash } from './stable-hash';
 import { scopedWriteKey } from './write-idem';
 
 /**
- * #716: the fake documents need the Y.Doc surface the handler now uses — `transact` (ONE Yjs transaction around a
+ * #716: the fake documents need the Y.Doc surface the handler uses — `transact` (ONE Yjs transaction around a
  * write's whole callback) and `on('afterTransaction')` (doc-version.ts's generation counter, which the memoized
  * digest is keyed on). `transact` fires the listeners at its end exactly as Yjs does; `remoteEdit` stands for a
  * transaction from anywhere else (a websocket frame, a delete-only edit, a remote update).
@@ -221,7 +221,7 @@ describe('CollaborationHandler.conditionalUpdatePageContent (#282)', () => {
     expect(fromYdoc).not.toHaveBeenCalled(); // no digest ⇒ nothing to serialize or compare
   });
 
-  // The settle-then-unload race, which the previous `wasResident` term silently waived: a digest can only
+  // The settle-then-unload race (never waive it on residency): a digest can only
   // exist because the document WAS resident when the settle ran, so finding it gone now means it stored
   // and unloaded inside our own request window — the concurrent-edit case, not a reason to skip the check.
   // The connection reloads it from the row, and the compare must still run.
@@ -272,7 +272,7 @@ describe('CollaborationHandler.conditionalUpdatePageContent (#282)', () => {
   });
 
   // The handler reports an outcome rather than throwing (a throw reaches the caller as a bare rejection,
-  // cross-node through RedisSync's customEventError since wiki-v2 #650) — and "error" must NOT read as applied.
+  // cross-node through RedisSync's customEventError, wiki-v2 #650) — and "error" must NOT read as applied.
   it('reports an error outcome instead of throwing when the transaction fails', async () => {
     const hocuspocus = {
       // Not resident, so the cheap pre-check waives and we actually reach the connection that throws.
@@ -303,11 +303,11 @@ describe('CollaborationHandler.conditionalUpdatePageContent (#282)', () => {
 /**
  * Build-before-delete for a content `replace` (#342).
  *
- * `applyContentOperation` used to empty the Yjs fragment and THEN build the new document from the request
- * body. When that build throws (content that passed `jsonToNode` but that `TiptapTransformer.toYdoc`
- * rejects), the empty fragment is what the connection's closing `disconnect()` store persists — the page
- * is silently WIPED while the request also fails. The fix builds first, so a conversion failure aborts
- * before any mutation and the original content survives. Exercised through the ordinary `updatePageContent`
+ * `applyContentOperation` builds the new document from the request body BEFORE it empties the Yjs fragment.
+ * Emptied first, a build that throws (content that passed `jsonToNode` but that `TiptapTransformer.toYdoc`
+ * rejects) would leave the empty fragment for the connection's closing `disconnect()` store to persist — the
+ * page silently WIPED while the request also fails. Built first, a conversion failure aborts before any
+ * mutation and the original content survives. Exercised through the ordinary `updatePageContent`
  * handler, which shares the same `applyContentOperation`.
  */
 describe('CollaborationHandler.updatePageContent — build-before-delete (#342)', () => {
@@ -353,8 +353,8 @@ describe('CollaborationHandler.updatePageContent — build-before-delete (#342)'
 
     // The fragment is intact — nothing was deleted.
     expect(fragment.delete).not.toHaveBeenCalled();
-    // #716: stronger than before — the update is built BEFORE the connection opens, so a build failure opens no
-    // connection at all: no store runs, nothing is persisted or reattributed (previously: opened, then released).
+    // #716: the update is built BEFORE the connection opens, so a build failure opens no connection at all: no
+    // store runs, nothing is persisted or reattributed.
     expect(hocuspocus.openDirectConnection).not.toHaveBeenCalled();
     expect(connection.transact).not.toHaveBeenCalled();
   });
@@ -388,8 +388,8 @@ describe('CollaborationHandler.updatePageContent — build-before-delete (#342)'
 /**
  * Bounded idempotency for keyed content writes (#429, ADR 0019).
  *
- * The regression #429 exists for: a non-idempotent `append`/`prepend` that the fork COMMITS but the platform
- * then 504s must not double-apply on a client/agent retry. The fix records the caller's key on the LIVE doc
+ * The case #429 exists for: a non-idempotent `append`/`prepend` that the fork COMMITS but the platform
+ * then 504s must not double-apply on a client/agent retry. The handler records the caller's key on the LIVE doc
  * INSIDE the same transaction as the content, and a repeat within the window is a no-op that mutates nothing
  * (so the closing store deep-equal-skips). Ledger mechanics/pruning are unit-tested in write-idem.spec.ts;
  * these pin the HANDLER wiring: check-before-apply, record-on-apply, duplicate → `reason:'duplicate'`.
@@ -472,7 +472,7 @@ describe('CollaborationHandler.conditionalUpdatePageContent — idempotency (#42
     expect(ledger.has(scoped('K2'))).toBe(true);
   });
 
-  // #429 security review (S1): the ledger is per-page but the key is caller-chosen, so it MUST be scoped by
+  // #429: the ledger is per-page but the key is caller-chosen, so it MUST be scoped by
   // identity — otherwise user B's genuine write with a key user A already used is silently swallowed as a
   // duplicate (a cross-user lost update returning success). Two users, same key string, both must apply.
   it('scopes per user — a different user with the SAME key still applies (no cross-user suppression)', async () => {
@@ -510,8 +510,8 @@ describe('CollaborationHandler.conditionalUpdatePageContent — idempotency (#42
     }
   });
 
-  // #845: the one-release dual read is removed. A raw `${userId}\0${key}` entry a pre-v0.12.4 replica recorded is
-  // only an aging tombstone: it no longer dedups (every rollback target below v0.12.4 also crosses #827).
+  // #845: a raw `${userId}\0${key}` entry a pre-v0.12.4 replica recorded is only an aging tombstone and never
+  // dedups (every rollback target below v0.12.4 also crosses #827).
   it('a retry recorded raw by a pre-v0.12.4 replica no longer dedups (the dual read is removed)', async () => {
     const { handler, ledger, opsLog } = build();
     ledger.set('user-1\u0000K1', Date.now());
@@ -526,7 +526,7 @@ describe('CollaborationHandler.conditionalUpdatePageContent — idempotency (#42
 });
 
 /**
- * #429 testing review (T1) — the ORDER of the two in-transaction guards is load-bearing and was untested:
+ * #429 — the ORDER of the two in-transaction guards is load-bearing:
  *   (a) dedup runs BEFORE the CAS, so a retry of a committed keyed write dedups instead of 412-ing on the
  *       digest its OWN first apply moved; and
  *   (b) the key is recorded ONLY on an actual apply (after the CAS), so a write that FAILS the precondition
@@ -621,7 +621,7 @@ describe('CollaborationHandler.conditionalUpdatePageContent — key × CAS order
 });
 
 /**
- * #716 main thread + outcome-unknown. Phase 1 is three semantics-preserving changes, each pinned here:
+ * #716 main thread + outcome-unknown. Three semantics-preserving rules, each pinned here:
  *   - a replace's update is built BEFORE the pre-check (pure function of the request), then one tick is yielded;
  *     a build failure opens nothing;
  *   - nothing yields between the pre-check and the transaction (that would widen the #282 window);

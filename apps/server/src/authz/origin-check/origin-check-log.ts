@@ -2,10 +2,10 @@
  * The `FORK_ORIGIN_CHECK_REFUSED` warn line — NOT upstream Docmost code (wiki-v2 #655).
  *
  * The engine has no request access log in any environment, and the origin check runs before every interceptor that
- * writes an audit row, so without this line a refusal was visible only in the refused browser. One line per refusal,
- * rate-limited per surface (30 a minute, the rest counted into one `log_suppressed` summary), so a real cross-site
- * attempt the WAF passed and a misconfiguration that refuses every browser write (a Host or APP_URL change) both show
- * on the server.
+ * writes an audit row, so without this line a refusal would be visible only in the refused browser. One line per
+ * refusal, rate-limited per surface (30 a minute, the rest counted into one `log_suppressed` summary), so a real
+ * cross-site attempt the WAF passed and a misconfiguration that refuses every browser write (a Host or APP_URL change)
+ * both show on the server.
  *
  * Fields are fixed enums only: the surface (`http` | `socket`), the HTTP method, and which browser signals were
  * present (`Sec-Fetch-Site` as one of its four values, else `other` or `absent`; `Origin` and `Referer` as `present`,

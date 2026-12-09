@@ -15,7 +15,7 @@
  *  - `spaceSettings`: the space update, which can turn public sharing back on.
  *
  * Reads are never stepped up, here or on the platform: the space export is one, and the page/subtree export and
- * `/v1/pages/export` reach the same content ungated, so gating it alone was cosmetic. The fitness spec records the
+ * `/v1/pages/export` reach the same content ungated, so gating it alone would be cosmetic. The fitness spec records the
  * routes deliberately left ungated, with their reasons (exports, and the share writes).
  *
  * Every key is pinned to a real `@Post` route whose path equals `route`, and each kind's key set is pinned both ways

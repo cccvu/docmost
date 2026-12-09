@@ -14,7 +14,7 @@ import { RetryAfterModule } from './retry-after.module';
  * service parses, so `"\\u0000"` in it only becomes NUL inside the handler.
  *
  * Everything else falls through to Nest's default handling unchanged: a 22P02 about a uuid, an integer, an enum is a
- * malformed id (upstream answers it 500 today, and this issue does not change that), and every other SQLSTATE.
+ * malformed id (upstream answers it 500, and this filter does not change that), and every other SQLSTATE.
  */
 const PostgresError = (postgres as unknown as { PostgresError: new (x: object) => Error & { code: string } })
   .PostgresError;

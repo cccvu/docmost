@@ -3,11 +3,11 @@ import { Readable } from 'stream';
 import { AttachmentService } from './attachment.service';
 
 /**
- * CCC #308 regression: an oversize upload is TRUNCATED by @fastify/multipart at the `fileSize` cap
- * (busboy sets `file.truncated = true` and ends the stream cleanly, without erroring it). Before the
- * fix, `uploadFile` recorded `fileSize = getBytesRead()` (the truncated byte count) and persisted the
- * row → a corrupted attachment returned as a 200 success. The fix fails CLOSED: on `.truncated` it
- * deletes the partial object and throws 413, before any DB row or index job is created.
+ * CCC #308: an oversize upload is TRUNCATED by @fastify/multipart at the `fileSize` cap (busboy sets
+ * `file.truncated = true` and ends the stream cleanly, without erroring it). Recording
+ * `fileSize = getBytesRead()` (the truncated byte count) and persisting the row would return a corrupted
+ * attachment as a 200 success. `uploadFile` fails CLOSED: on `.truncated` it deletes the partial object
+ * and throws 413, before any DB row or index job is created.
  *
  * The unit under test is the guard; that busboy actually sets `.truncated` at the correct boundary is
  * a library invariant covered end-to-end by the platform's real-parser integration test.
@@ -84,7 +84,7 @@ describe('AttachmentService — #308 oversize upload fails closed (413), never t
   });
 
   /**
-   * CCC #308 review (Correctness, P4): on the OVERWRITE path (`attachmentId` set, e.g. a diagram re-save or
+   * CCC #308: on the OVERWRITE path (`attachmentId` set, e.g. a diagram re-save or
    * a `/v1` upload with `?attachmentId=`), `filePath` resolves to the EXISTING attachment's object and
    * `updateAttachment` never changes it. Deleting that object on truncation/abort would leave the surviving
    * row pointing at a deleted file — data loss. The cleanup must fire ONLY for a fresh upload (`!isUpdate`).

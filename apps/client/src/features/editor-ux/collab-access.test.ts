@@ -489,7 +489,7 @@ describe("a socket close with 1009 (a frame over the server's maxPayload) (#790)
     }
   });
 
-  // #810 (review F1): only a 1009 says "too big"; every other refusal keeps Reload in the notice (anti-vacuity).
+  // #810: only a 1009 says "too big"; every other refusal keeps Reload in the notice (anti-vacuity).
   it("no other refusal is too big, and refused stays final", () => {
     const others = [
       nextCollabAccess(initialCollabAccess, {
@@ -561,7 +561,7 @@ describe("disconnectSocket", () => {
     }
   });
 
-  // #810 (review R4-F3): the server closes a refused socket (4401) right after its PermissionDenied, and the provider
+  // #810: the server closes a refused socket (4401) right after its PermissionDenied, and the provider
   // would reconnect it after a fixed 1 s with the OLD token, racing the refetch (a refused retry that then reads as
   // lost, and an extra pre-auth slot and auth-rate token). So every refetch closes the socket first.
   it("every token refetch (an expiry, or the first other refusal) closes the socket and is not lost", () => {
@@ -637,7 +637,7 @@ describe("disconnectSocket", () => {
   });
 });
 
-// The ledger-echo incident (#781 lineage): the notice's copy follows the rule the server refused on, so the state keeps
+// The ledger-echo case (#781): the notice's copy follows the rule the server refused on, so the state keeps
 // it (`refusedRule`) instead of only "refused"; `collab-refusal-cause.ts` maps it to a cause.
 describe("the refused rule (refusedRule)", () => {
   const refusedClose = (rule: string, code?: number) =>
@@ -756,7 +756,7 @@ describe("collabRefusalCause", () => {
   });
 });
 
-// cccvu/wiki-v2#810 — the wiring in page-editor.tsx (seam 169) is now one controller (collab-access-controller.ts,
+// cccvu/wiki-v2#810 — the wiring in page-editor.tsx (seam 169) is one controller (collab-access-controller.ts,
 // tested with the real 4.7.1 provider in collab-access-controller.test.ts); these scans pin only what stays in the seam.
 describe("page-editor wiring", () => {
   const source = readFileSync(
@@ -781,7 +781,7 @@ describe("page-editor wiring", () => {
     );
   });
 
-  // #810 (final live check L2-2, EXT-4): the visibility effect undoes only a close (its own idle close, or the
+  // #810: the visibility effect undoes only a close (its own idle close, or the
   // controller's lost/try-later close), never a provider that is already retrying with its own backoff.
   it("the visibility effect reconnects only a socket nothing is retrying", () => {
     expect(source).toMatch(
@@ -823,7 +823,7 @@ describe("page-editor wiring", () => {
     expect(provider).toMatch(/if \(!stored \|\| !currentUser \|\| !swept\) \{\s*return <><\/>;\s*\}\s*return <>\{children\}<\/>;/);
   });
 
-  // The ledger-echo incident: the notice's copy, its role and its Discard wording follow the refusal and the view.
+  // The ledger-echo case: the notice's copy, its role and its Discard wording follow the refusal and the view.
   it("the refusal notice gets the rule's cause, passive outside Edit mode, whether the user can edit (#845), and whether this browser's copy is shown", () => {
     // the cause comes from `refusedRule` inside CollabPageNotices (collab-refusal-notice.test.tsx pins it)
     expect(source).toMatch(
@@ -847,8 +847,9 @@ describe("page-editor wiring", () => {
   });
 });
 
-// cccvu/wiki-v2#810 (T2, F2) — the server's "try later" answers are a bounded, slowed retry: never the #537 refetch,
-// never lost, never refused, still editable; the wait grows to COLLAB_LOST_RETRY_MS and an authentication resets it.
+// cccvu/wiki-v2#810 — the server's "try later" answers are a bounded, slowed retry: never the #537 refetch,
+// never lost, never refused, still editable; the wait grows to COLLAB_LOST_RETRY_MS and a completed sync resets it
+// (#827).
 describe("try later (#810)", () => {
   const tryLaterEvents: [string, CollabAccessEvent][] = [
     ["auth refused: auth rate", { kind: "auth-failed", tokenExpired: false, reason: "ccc:collab-auth-rate-limited" }],
@@ -980,7 +981,7 @@ describe("collabRetryDelay (#810)", () => {
 });
 
 // cccvu/wiki-v2#827 — the page-level answers: a compacted lineage, a compaction in progress, a load in debt, and the
-// update guard's new Discard-first rules.
+// update guard's Discard-first rules.
 describe("#827 epoch, compaction and the Discard-first rules", () => {
   const close = (reason: string, code = 1000, socketConnected = true) =>
     ({ kind: "server-close", socketConnected, reason, code }) as const;

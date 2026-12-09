@@ -49,8 +49,8 @@ import type { ConfirmMethod } from "../types.ts";
 //   - email: `POST /auth/reauth/request` mails a code, `POST /auth/reauth/verify` checks it. A success makes the
 //     platform session fresh AND records the mailbox proof that keeps passkeys working and lets one be added.
 //   - passkey: `/auth/reauth/passkey/*`. Makes the session fresh only; it records no mailbox proof.
-// So "Add a passkey" and the email-confirmation reminder pass `["email"]` (adding needs a recent email code, owner
-// decision 2), and "Remove passkey" passes `["passkey", "email"]` (a removal must work while email is down).
+// So "Add a passkey" and the email-confirmation reminder pass `["email"]` (adding needs a recent email code, ADR 0040
+// owner decision 2), and "Remove passkey" passes `["passkey", "email"]` (a removal must work while email is down).
 //
 // After `onConfirmed` the caller shows a NEW "Continue" button: a passkey ceremony may start only from a click.
 

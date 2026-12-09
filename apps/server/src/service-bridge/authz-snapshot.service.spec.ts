@@ -3,7 +3,7 @@ import { spyKysely, SpyQuery } from './kysely-spy.testkit';
 
 /**
  * The reconciler snapshot (Group D, #171): the full desired set as typed events, keyset-paginated on each
- * row's IMMUTABLE id (the race-safety guarantee), one concern-phase per page. R2 adds the phase-0 `baseline`
+ * row's IMMUTABLE id (the race-safety guarantee), one concern-phase per page, plus (R2) the phase-0 `baseline`
  * (the xmin-horizon change cursor) the platform checkpoints to after a successful reconcile.
  */
 describe('AuthzSnapshotService', () => {
@@ -26,7 +26,7 @@ describe('AuthzSnapshotService', () => {
     ]);
     // spaces returned < limit -> advance to phase index 1 (space_members) at the zero uuid.
     expect(res.nextCursor).toBe('1.00000000-0000-0000-0000-000000000000');
-    // #193: the spaces phase no longer filters archived spaces out — it selects deleted_at and keysets on the
+    // #193: the spaces phase does not filter archived spaces out — it selects deleted_at and keysets on the
     // immutable id. (space_members/pages KEEP their own `deleted_at is null` — their rows stay desired.)
     const spacesCall = spy.calls.find((c) => c.sql.includes('from spaces'))!;
     expect(spacesCall.sql).not.toMatch(/deleted_at is null/);

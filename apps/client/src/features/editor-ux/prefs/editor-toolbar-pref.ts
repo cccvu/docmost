@@ -5,7 +5,7 @@
  * The fixed formatting toolbar ships ON by default so a non-technical user sees
  * discoverable controls immediately. An explicit user preference (true OR
  * false) is always honored — only the absence of a stored value falls back to
- * the default, so users who previously opted out stay opted out (the pref is a
+ * the default, so users who opted out stay opted out (the pref is a
  * nullable jsonb key; no migration).
  *
  * Read from all three upstream sites (the editor mount, the bubble menu, and

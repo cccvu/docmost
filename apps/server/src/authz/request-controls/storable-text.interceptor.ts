@@ -13,7 +13,7 @@ import {
  *
  * Refuses a request carrying a NUL or a lone UTF-16 surrogate in its JSON body, its query string or its path
  * parameters with 400 `invalid_characters` BEFORE the handler runs, so nothing of it is applied. Without it the string
- * reached Postgres and failed there as a 500 — on the `/v1` conditional update after the content had already been
+ * would reach Postgres and fail there as a 500 — on the `/v1` conditional update after the content had already been
  * written to the live document (the title is written second), which the platform renders "may have been applied".
  * `PgInputErrorFilter` is the backstop for what this cannot see (a string the handler decodes itself, such as a
  * comment's JSON-string `content`).

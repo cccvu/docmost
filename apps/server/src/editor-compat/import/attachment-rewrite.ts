@@ -8,7 +8,7 @@
  * returns (`candidateAliases`) to the archive's whole map so later pages see them, as upstream's loop did.
  *
  * MOVED FROM UPSTREAM. The body of `ImportAttachmentService.processAttachments` (its DOM loop, the Confluence alias
- * loop, the Draw.io pairing `analyzeAttachments` and the size post-pass) lives here now. On an upstream bump, port
+ * loop, the Draw.io pairing `analyzeAttachments` and the size post-pass) lives here. On an upstream bump, port
  * changes of that method to this file (UPSTREAM_MODIFICATIONS §330). It is the same code with these changes, and the
  * same output but for the one divergence named below (import-golden.spec.ts pins it byte for byte):
  *   - the HTML is loaded with the bounded loader (bounded-html.ts) and the output is capped at `maxChars`;
@@ -491,8 +491,8 @@ export async function rewriteImportAttachments(
 
     const pngAbsPath = pair.pngFile ? attachmentCandidates.get(pair.pngFile.href) : undefined;
 
-    // CCC: upstream built the SVG here and skipped the pair when the .drawio file could not be read; the engine now
-    // streams the SVG at upload time (drawio-svg.ts), so only the read is checked here.
+    // CCC: upstream builds the SVG here and skips the pair when the .drawio file cannot be read; the engine streams
+    // the SVG at upload time (drawio-svg.ts), so only the read is checked here.
     if (!(await readable(drawioAbsPath))) {
       warnings.drawioUnreadable++;
       continue;

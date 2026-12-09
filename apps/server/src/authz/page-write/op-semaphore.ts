@@ -86,7 +86,7 @@ export class OpSemaphore {
   /**
    * Resolves with a release function once a slot is held; rejects with `OpSemaphoreTimeout` after `waitMs` (the
    * constructor's, unless the caller passes what is left of its own budget — #626). `urgent` (#716) queues the caller
-   * ahead of every normal waiter (subject to `agingMs`); without it the queue is plain FIFO, as before.
+   * ahead of every normal waiter (subject to `agingMs`); without it the queue is plain FIFO.
    */
   acquire(waitMs: number = this.waitMs, opts: { urgent?: boolean } = {}): Promise<() => void> {
     const urgent = opts.urgent === true;
@@ -124,8 +124,8 @@ export class OpSemaphore {
    * #716: stop every waiter's clock — the ones waiting now and any that join — until `resume()`. Used while the holder
    * of the slot is not doing anyone's work but recovering (the conversion worker reloading after a kill): that time is
    * given back to each waiter, up to `pauseCreditMs` in total per waiter, so a waiter's wait counts only the work
-   * ahead of it plus at most one bounded recovery. Without it the recovery had to be folded into every waiter's wait,
-   * which lengthened the worst case of a wait that saw no recovery at all. Idempotent.
+   * ahead of it plus at most one bounded recovery. Without it the recovery would be folded into every waiter's wait,
+   * lengthening the worst case of a wait that saw no recovery at all. Idempotent.
    */
   pause(): void {
     if (this.pausedAt !== null) return;

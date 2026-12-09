@@ -1,5 +1,5 @@
 // wiki-v2 UI cleanup: the search Type filter offers "Attachments" only when attachment indexing is
-// entitled (it was a disabled option with an "Enterprise" badge), and the whole Type menu is hidden
+// entitled (never a disabled option with an "Enterprise" badge), and the whole Type menu is hidden
 // when "Pages" is the only option left. Mirrors export-modal.tsx's docx option.
 import {
   describe,

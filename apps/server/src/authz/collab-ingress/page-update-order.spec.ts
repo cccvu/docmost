@@ -6,10 +6,10 @@ import { PageService } from '../../core/page/services/page.service';
 import { buildPrelimContent } from '../page-write/prelim-content';
 
 /**
- * #781 (ADR 0036), seam #121: native `/api/pages/update` (which `/v1` PATCH relays to) used to write the page row —
- * title, `updatedAt`, `lastUpdatedById`, so the page ETag — BEFORE it parsed the content. A content refusal then
- * answered 400 "not applied" while the title had changed and the caller's next `If-Match` 412'd. The content is now
- * parsed, and refused, before any write, and applied from that one parse.
+ * #781 (ADR 0036), seam #121: native `/api/pages/update` (which `/v1` PATCH relays to) parses, and refuses, the content
+ * before any write, and applies it from that one parse. Writing the page row first (title, `updatedAt`,
+ * `lastUpdatedById`, so the page ETag) would answer a content refusal 400 "not applied" with the title changed, and the
+ * caller's next `If-Match` would 412.
  */
 function service() {
   const calls: string[] = [];

@@ -8,8 +8,8 @@ import { ConfirmItsYouDialog } from "./confirm-its-you-dialog.tsx";
 // wiki-v2 #818 — NOT upstream Docmost code. The full-page "confirm your email" reminder, shown once the wiki session is
 // open after a PASSKEY sign-in whose email proof lapses within 30 days (the platform sends `emailConfirmationDueDays`
 // only then; `usePasswordless` decides, never on an OAuth resume). A passkey works only while the last email-code
-// sign-in or confirmation is at most 90 days old (owner decision 1), so the fix is an emailed code: the dialog runs
-// with the email method ONLY (a passkey step-up records no mailbox proof and would change nothing).
+// sign-in or confirmation is at most 90 days old (ADR 0040 owner decision 1), so the fix is an emailed code: the
+// dialog runs with the email method ONLY (a passkey step-up records no mailbox proof and would change nothing).
 
 export interface PasskeyReminderProps {
   /** Whole days left before passkeys stop working (1–30). */

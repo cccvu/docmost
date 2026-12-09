@@ -18,7 +18,7 @@ jest.setTimeout(180_000);
 
 /**
  * wiki-v2 #757: this spec asserts the output (byte-identical to the in-process path) and the main thread's lag, never
- * the production 7 s deadline: on an overloaded CI runner the ~1.75 MiB Markdown serialization ran past it and was
+ * the production 7 s deadline: on an overloaded CI runner the ~1.75 MiB Markdown serialization can run past it and be
  * killed (422), failing a test about something else. So its pools get a generous deadline, and a budget that a slow
  * runner's long conversions cannot spend (its key would be refused 429 for the same reason). The timings are still
  * printed. The production deadline has its own specs (content-parse.service.spec.ts, content-parse.real-worker.spec.ts).

@@ -166,7 +166,7 @@ describe('storeSafeJson (#773)', () => {
     expect(seen[0]).toBe(native[0]);
   });
 
-  // The shape is attacker-controlled too (#773 security review): the walk writes what JSON.stringify writes.
+  // The shape is attacker-controlled too (#773): the walk writes what JSON.stringify writes.
   describe('follows what JSON.stringify writes, whatever the shape', () => {
     it('calls toJSON once and walks its result (a Y type attribute value, a Date)', () => {
       const yMapLike = { toJSON: () => ({ a: `x\0`, nested: { toJSON: () => 'kept as an object' } }) };

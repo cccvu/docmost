@@ -20,7 +20,7 @@ export function shareNotPermitted(): ForbiddenException {
  * (`includeSubPages`, `searchIndexing`) or setting its expiry — needs `page#share` on top of the edit check the
  * routes already make. Upstream gates all three on page edit alone, and both native "disable sharing" switches are
  * licence-gated (and the workspace one is refused in remote mode), so without this the console's `share` capability
- * governed nothing. Deleting a share only narrows exposure and stays edit-only.
+ * would govern nothing. Deleting a share only narrows exposure and stays edit-only.
  *
  * One bulk check for the user over `[page#edit, page#share, space#edit, space#share]`, on the RESOLVED page id (never
  * a raw slug) and on the space its ROW is in now (`page.spaceId`). The space leg is not redundant: the route's own

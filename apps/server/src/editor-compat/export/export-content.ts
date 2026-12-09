@@ -1,10 +1,10 @@
 /**
  * #699 — load the page content of an export only once it is known to fit. Fork-owned.
  *
- * A space export loaded every page's `content` in one query, and a subtree export did the same for the subtree, so a
- * large enough export exhausted the 1 GiB main heap: a process abort, a full outage at desired_count=1. The seam in
- * `ExportService` now selects the pages WITHOUT content, applies the permission filter, and hands the surviving pages
- * here. So the bound is over exactly what this caller may export (no signal about pages it cannot see), and over
+ * Upstream's space export loads every page's `content` in one query, and a subtree export does the same for the
+ * subtree, so a large enough export exhausts the 1 GiB main heap: a process abort, a full outage at desired_count=1.
+ * The seam in `ExportService` selects the pages WITHOUT content, applies the permission filter, and hands the surviving
+ * pages here. So the bound is over exactly what this caller may export (no signal about pages it cannot see), and over
  * exactly what is about to be loaded.
  *
  * Two queries decide it before the content query runs:

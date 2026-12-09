@@ -1,11 +1,11 @@
 /**
  * #716 — the native export serializes its pages in the conversion worker, inside a build deadline. Fork-owned.
  *
- * `ExportService.exportPage` (seam §196) turned every page into HTML (`jsonToHtml`, a happy-dom window) and, for
- * Markdown, into Markdown (Turndown on a jsdom window) on the MAIN thread, with no yield between pages: ~0.9 s for the
- * legit 990 KB page and ~2.5 s for a table-heavy one on a laptop (×~2.5 on Graviton), per page, blocking every other
- * request. `renderExportPage` now hands that to the bounded worker (`serializePageContent`): the same composition, the
- * same output. The main thread keeps the JSON walks (mentions → links, internal links, attachment paths) and the
+ * Upstream's `ExportService.exportPage` (seam §196) turns every page into HTML (`jsonToHtml`, a happy-dom window)
+ * and, for Markdown, into Markdown (Turndown on a jsdom window) on the MAIN thread, with no yield between pages: ~0.9 s
+ * for the legit 990 KB page and ~2.5 s for a table-heavy one on a laptop (×~2.5 on Graviton), per page, blocking every
+ * other request. `renderExportPage` hands that to the bounded worker (`serializePageContent`): the same composition,
+ * the same output. The main thread keeps the JSON walks (mentions → links, internal links, attachment paths) and the
  * structured clone of each page to the worker (~20 ms per 2.7 MB of JSON).
  *
  * `withExportConversion` scopes one export: whose turn and budget its pages take, and how long it may take.

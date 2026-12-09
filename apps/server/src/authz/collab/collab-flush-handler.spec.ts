@@ -224,8 +224,6 @@ describe('CollaborationHandler.flushPageContent (content settle, issue 282)', ()
     expect(result.reason).toBeUndefined(); // a successful settle, not a failure
   });
 
-  // Cross-node, a throwing custom-event handler never publishes its reply and the caller hangs until
-  // RedisSync's customEvent TTL. The settle must therefore report failure, never throw.
   // The digest is only produced on request. Serializing and hashing a whole document runs on the event
   // loop every live editor on this node shares, and a read settle (`GET ?settle=true`) never looks at it.
   it('does NOT serialize or hash the document unless a digest was requested', async () => {
@@ -240,6 +238,8 @@ describe('CollaborationHandler.flushPageContent (content settle, issue 282)', ()
     expect(hocuspocus.debouncer.executeNow).toHaveBeenCalledTimes(1);
   });
 
+  // Cross-node, a throwing custom-event handler never publishes its reply and the caller hangs until
+  // RedisSync's customEvent TTL. The settle must therefore report failure, never throw.
   it('reports an ERROR outcome instead of throwing when the store rejects', async () => {
     const { doc } = makeDoc();
     const hocuspocus = makeHocuspocus(doc, {
@@ -291,9 +291,7 @@ describe('CollaborationHandler.flushPageContent (content settle, issue 282)', ()
       },
     });
 
-    // `reason: 'error'` distinguishes this from the not-resident answer below, which is ALSO
-    // `flushed: false` but means "safe, the row is authoritative". Collapsing the two lets a guarded
-    // write fall back to an unconditional one against a stale row — the #282 lost update itself.
+    // Same `reason: 'error'` distinction as the store-rejects case above.
     await expect(
       flushOf(hocuspocus)(DOC, { withDigest: true }),
     ).resolves.toEqual({ flushed: false, reason: 'error' });

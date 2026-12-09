@@ -1,4 +1,4 @@
-// #145: Mod-K now opens the link panel on a text selection, so the toolbar Link button advertises it: the
+// #145: Mod-K opens the link panel on a text selection, so the toolbar Link button advertises it: the
 // tooltip names the shortcut and assistive tech gets it through aria-keyshortcuts. Rendered for real with a
 // minimal Tiptap editor (the mainExtensions barrel throws under jsdom) inside a MantineProvider.
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";

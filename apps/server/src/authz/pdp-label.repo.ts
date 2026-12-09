@@ -185,9 +185,9 @@ export async function authorizedKeysetPage<R extends { id: string }>(
  *
  * PDP-backed LabelRepo (#615): the native label lists are filter-then-retrieve. Upstream scopes them to SPACE
  * membership read from the local mirror — "per-page permission restrictions intentionally do not narrow this
- * further" — so `POST /api/labels` listed the name of every label attached to a restricted page in any space the
- * caller belongs to, and `POST /api/labels/pages` paginated BEFORE its post-filter (short pages; `hasNextPage`
- * and the cursors computed over rows the caller cannot see).
+ * further" — so upstream's `POST /api/labels` lists the name of every label attached to a restricted page in any
+ * space the caller belongs to, and `POST /api/labels/pages` paginates BEFORE its post-filter (short pages;
+ * `hasNextPage` and the cursors computed over rows the caller cannot see).
  *
  * Both overrides keep upstream's candidates and `{ items, meta }` shapes (the stock client keeps working), swap the
  * mirror subquery for the PDP-backed space set (`getUserSpaceIds` → lookup-resources), and gate every candidate

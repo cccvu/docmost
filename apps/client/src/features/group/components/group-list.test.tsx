@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
 
-// Gate the row action menu on the caller's admin role (the fix under test).
+// Gate the row action menu on the caller's admin role (the gate under test).
 const roleState = vi.hoisted(() => ({ isAdmin: false }));
 vi.mock("@/hooks/use-user-role.tsx", () => ({
   default: () => ({ isAdmin: roleState.isAdmin }),

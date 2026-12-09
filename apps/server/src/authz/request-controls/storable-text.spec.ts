@@ -29,8 +29,8 @@ import { PgInputErrorFilter } from './pg-input-error.filter';
 
 /**
  * #781 (ADR 0036): Postgres refuses U+0000 (jsonb 22P05, text 22021) and a lone UTF-16 surrogate (jsonb 22P02). A
- * request string carrying one used to reach the database and come back as a 500 — after any earlier step of the same
- * request had already applied (the `/v1` conditional update writes content to the live document, then the title).
+ * request string carrying one would otherwise reach the database and come back as a 500 — after any earlier step of the
+ * same request had already applied (the `/v1` conditional update writes content to the live document, then the title).
  * The interceptor refuses it before the handler: 400 `invalid_characters`.
  */
 const HIGH = '\ud83d';

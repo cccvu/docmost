@@ -20,9 +20,9 @@ import type {
  *
  * WHY THIS EXISTS: Fastify defaults `requestTimeout` to 0 and copies it onto the http server it builds, which
  * overrides Node's own 300 s default and disables the bound. The front door streams bodies to us
- * (`proxy_request_buffering off`) and its `client_body_timeout` limits only the gap between two reads, so a
- * client that drips a body a byte at a time held a request open indefinitely. Slow HEADERS were already cut at
- * Node's 60 s `headersTimeout`; only bodies had no limit.
+ * (`proxy_request_buffering off`) and its `client_body_timeout` limits only the gap between two reads, so without
+ * this a client that drips a body a byte at a time holds a request open indefinitely. Slow HEADERS are cut at
+ * Node's 60 s `headersTimeout`; only bodies need this bound.
  *
  * SIZING (1024-based sizes, the slowest sustained upload rate that still finishes inside 900 s):
  *  - the largest body is a zip import at prod's `FILE_IMPORT_SIZE_LIMIT=99mb` = 103,809,024 B, which needs

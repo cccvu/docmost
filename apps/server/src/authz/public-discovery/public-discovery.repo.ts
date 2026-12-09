@@ -10,12 +10,12 @@ import { shareIsLiveSql } from '../share-lifecycle/share-expiry.sql';
  * CCC authorization integration — NOT upstream Docmost code.
  *
  * Read-only enumeration of pages that are EXPLICITLY public and discoverable, for the anonymous
- * front page. A row is listed iff ALL of these hold — the set-based twin of the three gates the
+ * front page. A row is listed iff ALL of these hold — the set-based twin of the gates the
  * anonymous read path already enforces (share.controller `@Public` handlers → share.service):
  *   1. a `shares` row exists and is not soft-deleted,
  *   2. the owner opted the page into public discovery (`search_indexing = true`; default false),
  *   3. sharing is not disabled at the workspace OR the space, and the space is not archived
- *      (share.service.isSharingAllowed; #660 added the archived-space arm),
+ *      (share.service.isSharingAllowed; the archived-space arm is #660),
  *   4. neither the page nor any ancestor is restricted (page-permission.repo.hasRestrictedAncestor),
  *   5. the page itself is not soft-deleted,
  *   6. in remote mode only, the share has not expired (#335, `shareIsLiveSql` — the same rule `PdpShareRepo` applies
@@ -25,7 +25,7 @@ import { shareIsLiveSql } from '../share-lifecycle/share-expiry.sql';
  */
 export interface PublicPageListRow {
   // share row id — the pagination cursor key. Surfaced ONLY base64url-encoded inside `meta.nextCursor`
-  // (an opaque, random share-row UUID), never as a bare `items[]` field. #29: comment corrected.
+  // (an opaque, random share-row UUID), never as a bare `items[]` field (#29).
   id: string;
   shareKey: string;
   pageId: string;

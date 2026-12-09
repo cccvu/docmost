@@ -1,7 +1,7 @@
 /**
  * #626: the REAL conversion worker (the parsers, loaded through ts-node from `src`, as `dist` would load the compiled
- * file). Its output must be exactly what the in-process conversion gives, and what used to block the event loop
- * for seconds must now leave it free.
+ * file). Its output must be exactly what the in-process conversion gives, and input that would block the event loop
+ * for seconds on the main thread must leave it free.
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */

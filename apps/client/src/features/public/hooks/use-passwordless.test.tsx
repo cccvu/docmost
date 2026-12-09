@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Same load-bearing guarantee as the password login (issue #46), now for passwordless: a verified
+// Same load-bearing guarantee as the password login (#46): a verified passwordless
 // sign-in only sets the PLATFORM session, so openDocmostSession() (the BFF bridge) MUST run before
 // navigating, and a bridge failure must roll the platform session back and NOT navigate.
 
@@ -97,12 +97,10 @@ describe("usePasswordless().completeSignIn — verify → BFF bridge → navigat
     expect(result.current.isVerifying).toBe(false); // spinner cleared on the error path (no stuck spinner)
   });
 
-  // INVARIANT (issue #52, PR 48 Round-2 test re-review): when the compensating rollback logout() ITSELF
-  // rejects, the `.catch(() => undefined)` swallow (use-passwordless.ts) must keep the ORIGINAL bridge
-  // failure — the `stage: "bridge"` sentinel — as the surfaced error, never the rollback error, and must
-  // still not navigate. Otherwise a future refactor (or a logout() that stops using Promise.allSettled)
-  // could let a rollback error mask the real cause and mislead the interstitial page. Mutation-verified:
-  // deleting the `.catch(() => undefined)` makes the rollback rejection propagate → this test goes red.
+  // INVARIANT (#52): when the compensating rollback logout() ITSELF rejects, the `.catch(() => undefined)`
+  // swallow (use-passwordless.ts) must keep the ORIGINAL bridge failure — the `stage: "bridge"` sentinel —
+  // as the surfaced error, never the rollback error (which would mislead the interstitial page), and must
+  // still not navigate. Deleting the `.catch(() => undefined)` turns this red.
   it("swallows a rollback-logout() failure and still surfaces the bridge sentinel (no navigate)", async () => {
     (openDocmostSession as any).mockRejectedValueOnce(new Error("bridge down"));
     (logout as any).mockRejectedValueOnce(new Error("rollback logout failed"));

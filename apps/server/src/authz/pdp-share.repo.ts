@@ -22,7 +22,7 @@ import { boundWaits } from '../service-bridge/resource-version';
  * PDP-backed, expiry-enforcing ShareRepo (remote mode only; native keeps the stock repo). Two jobs:
  *
  * 1. The shares list (`POST /api/shares`, #660) is filter-then-retrieve. Upstream lists every share in a space the
- *    caller belongs to per the LOCAL `space_members` mirror, with no page check, so it listed the title of a page
+ *    caller belongs to per the LOCAL `space_members` mirror, with no page check, so it lists the title of a page
  *    restricted after it was shared. Here the candidate spaces come from the PDP (`getUserSpaceIds` →
  *    lookup-resources), `shares.workspace_id` is pinned to the caller's workspace, trashed pages and expired shares
  *    are excluded in SQL, and every candidate window is gated through the PDP page view
@@ -41,7 +41,7 @@ import { boundWaits } from '../service-bridge/resource-version';
  *    `insertShare` deletes the page's expired rows in the same transaction before inserting, so a re-share after
  *    expiry is a fresh share and never a duplicate row the `limit 1` CTE in `getShareForPage` could pick.
  *
- * 3. ONE live share per page (#335 review). Upstream `createShare` is check-then-insert with no unique constraint, so
+ * 3. ONE live share per page (#335). Upstream `createShare` is check-then-insert with no unique constraint, so
  *    two concurrent publishes of one page could both insert: unpublish or an expiry change then acts on one row and
  *    the page stays public through the other. `insertShare` takes the per-page lock
  *    `pg_advisory_xact_lock(SHARE_PUBLISH_LOCK_CLASS, hashtext(pageId))` FIRST, re-checks for a live share under it

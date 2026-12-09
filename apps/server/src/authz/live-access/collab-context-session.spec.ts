@@ -10,7 +10,7 @@ import { authFrame, DOC_NAME, FakeSocket } from '../collab-ingress/collab-ingres
 import { LiveAccessRevalidator } from './live-access.revalidator';
 
 /**
- * CCC authorization integration test (wiki-v2 #751, PR 972 review T1) — NOT upstream Docmost code.
+ * CCC authorization integration test (wiki-v2 #751) — NOT upstream Docmost code.
  *
  * The live-access sweep re-checks each open collab connection's wiki session from `connection.context.sessionId`.
  * That field exists only because `AuthenticationExtension.onAuthenticate` RETURNS `{ user, sessionId }` and

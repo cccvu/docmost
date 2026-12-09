@@ -11,10 +11,11 @@
  * transaction, as live applied it, so Yjs's per-transaction cleanup (GC, merges) runs at the same points. Never
  * `mergeUpdates`: it is not live's order and costs far more than the replay.
  *
- * The log is one packed append-only buffer, each entry behind a 4-byte length (an array of Uint8Arrays costs ~236 B
- * of heap per entry). It is native memory (#679), so the caps count what the log RETAINS (the buffer's capacity), and
- * growth is clamped to the cap: a log that fits its cap never holds more, and an empty log holds nothing. The caps also bound the replay a rebuild pays. Recording never drops an entry (that would break exactness),
- * so a caller asks `wouldRetain` first and, when the entry does not fit, stops trusting the log instead of recording
+ * The log is one packed append-only buffer, each entry behind a 4-byte length (an array of Uint8Arrays costs ~236 B of
+ * heap per entry). It is native memory (#679), so the caps count what the log RETAINS (the buffer's capacity), and
+ * growth is clamped to the cap: a log that fits its cap never holds more, and an empty log holds nothing. The caps also
+ * bound the replay a rebuild pays. Recording never drops an entry (that would break exactness), so a caller asks
+ * `wouldRetain` first and, when the entry does not fit, stops trusting the log instead of recording
  * (exact-replica-registry.ts does). The process-wide total is the registry's.
  */
 import * as Y from 'yjs';

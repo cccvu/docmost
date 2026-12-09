@@ -10,11 +10,11 @@
  * `RateLimitedWarn` is the fork's generic rate-limited warn window, not only this file's: the update guard's own lines
  * (update-guard.ts `log`, keyed by token) and its load-repair lines (collab-update-guard.extension.ts), the origin
  * check's (origin-check/origin-check-log.ts), the binding seal's (page-write/binding-seal.ts), the heal image's
- * (page-write/heal-image.ts) and the order-divergence log (page-write/order-divergence-log.ts) all use it. It lives here
- * for history; moving it is a pure move (this file's imports and the monotonic-clock allowlist entry move with it). A
- * window that suppressed anything arms one unref'd timer for its end, which writes one summary line per key that
- * suppressed, so the last count of a burst is written even if nothing is logged after it. The timer never holds the
- * process open; the counts of a window still open at exit are lost (accepted: no shutdown hook).
+ * (page-write/heal-image.ts) and the order-divergence log (page-write/order-divergence-log.ts) all use it. Moving it
+ * out of this file is a pure move (this file's imports and the monotonic-clock allowlist entry move with it). A window
+ * that suppressed anything arms one unref'd timer for its end, which writes one summary line per key that suppressed,
+ * so the last count of a burst is written even if nothing is logged after it. The timer never holds the process open;
+ * the counts of a window still open at exit are lost (accepted: no shutdown hook).
  */
 import { Logger } from '@nestjs/common';
 import { COLLAB_SOCKET_LIMIT_LOGS_PER_MINUTE } from './limits';

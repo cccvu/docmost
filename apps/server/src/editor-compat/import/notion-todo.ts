@@ -3,9 +3,9 @@
  * the blocks nested under them (import-formatter.ts `notionFormatter` delegates here; port upstream changes of its
  * to-do loop here).
  *
- * Fork-owned; runs in the converter child (no Nest, no logging). Upstream flattened every nested item into a sibling
- * (`find('li')` is a descendant search), marked a parent checked when any descendant box was checked, kept only the
- * item's plain text and dropped everything under `div.indented`.
+ * Fork-owned; runs in the converter child (no Nest, no logging). Upstream flattens every nested item into a sibling
+ * (`find('li')` is a descendant search), marks a parent checked when any descendant box is checked, keeps only the
+ * item's plain text and drops everything under `div.indented`.
  *
  * Lists convert innermost first, over their direct items only, so a nested list is already a task list when its parent
  * item is built. Each item takes its OWN checkbox, keeps the span's inner HTML, and moves every other direct child

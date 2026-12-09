@@ -7,11 +7,10 @@
  * The acceptance test is the editor schema itself. Every browser renders the shared document with @tiptap/y-tiptap
  * 3.3.1 (re-verified for wiki-v2 #968: it deletes a text node holding an embed, refused here first as `text-kind`; it
  * skips `XmlHook` children, refused here first as `content-kind`; its keep-invalid-content mode stays off), and when
- * its `createNodeFromYElement` / `createTextNodesFromYText` cannot build
- * a node (`schema.node` = `NodeType.createChecked`, `schema.text` + `schema.mark`) it DELETES the offending Yjs element
- * or text from the shared document, and that delete syncs to everyone (upstream y-prosemirror policy). `checkElement`
- * runs exactly those checks through ProseMirror's public schema API, so "accepted" means "no browser's y-tiptap deletes
- * anything because of it":
+ * its `createNodeFromYElement` / `createTextNodesFromYText` cannot build a node (`schema.node` =
+ * `NodeType.createChecked`, `schema.text` + `schema.mark`) it DELETES the offending Yjs element or text from the shared
+ * document, and that delete syncs to everyone (upstream y-prosemirror policy). `checkElement` runs exactly those checks
+ * through ProseMirror's public schema API, so "accepted" means "no browser's y-tiptap deletes anything because of it":
  *   - the children as y-tiptap maps them (an XmlElement is a node of its name; an XmlText is one text node per delta run,
  *     adjacent runs with the same marks merged as `Fragment.from` merges them), matched with `contentMatch.matchType`
  *     and `validEnd`;
@@ -397,10 +396,10 @@ function walkJson(json: unknown): Violation | null {
 }
 
 /**
- * The HTTP twin of the collab guard: `/v1`, MCP, imports and the conditional write store JSON, which used to pass only
- * `Node.fromJSON` (no structure check, no attribute types), so every browser then silently deleted what the schema
- * forbids. Refuses element depth beyond the bound as 422 `content_too_complex` (ADR 0031's refusal), anything else as
- * 400 `content_not_allowed`. Returns the built node.
+ * The HTTP twin of the collab guard: `/v1`, MCP, imports and the conditional write store JSON, and `Node.fromJSON`
+ * alone (no structure check, no attribute types) would let them store what every browser then silently deletes because
+ * the schema forbids it. Refuses element depth beyond the bound as 422 `content_too_complex` (ADR 0031's refusal),
+ * anything else as 400 `content_not_allowed`. Returns the built node.
  *
  * The structure rule is y-tiptap's, the same one `checkElement` applies to a collab frame, NOT `Node.check()`: every
  * node's children match its content expression (`matchFragment` + `validEnd`, over the Fragment, whose adjacent

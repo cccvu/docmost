@@ -31,7 +31,7 @@ export type SpaceMemberRole = (typeof SPACE_ROLES)[number];
 export const EXTERNAL_ID = /^[A-Za-z0-9._+-]{1,128}$/;
 
 /**
- * #797: how an add treats an existing live membership. `set` (the default, the pre-#797 behaviour) writes exactly
+ * #797: how an add treats an existing live membership. `set` (the default) writes exactly
  * `role` — it can demote. `atLeast` never lowers: a live membership already at or above `role` is left as it is (the
  * add answers `applied: false`), which is what a bulk "give these people/groups access" fan-out wants.
  */

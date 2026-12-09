@@ -9,9 +9,9 @@
  * `content-parse.ops.ts` the op table that dispatches to them.
  *
  * #716: it also SERIALIZES a stored page for the native export (`serialize`: ProseMirror JSON → the export's HTML or
- * Markdown), which built a happy-dom window and, for Markdown, a jsdom one per page on the main thread: ~0.9 s for the
- * legit 990 KB page on a laptop, ~2.5 s for a table-heavy one (WS5 step 0). Everything it needs was already loaded
- * here (editor-ext imports Turndown, which loads jsdom), so no new heap.
+ * Markdown), which upstream builds with a happy-dom window and, for Markdown, a jsdom one per page on the main thread:
+ * ~0.9 s for the legit 990 KB page on a laptop, ~2.5 s for a table-heavy one (WS5 step 0). Everything it needs is
+ * already loaded here (editor-ext imports Turndown, which loads jsdom), so no new heap.
  *
  * Protocol (content-parse.child.ts): the child posts `{ ready: true, canary }` once loaded, then answers each
  * `ParseRequest` with one `ParseReply` carrying the same `id`. Never throws across the boundary: every failure is a
@@ -92,13 +92,13 @@ export interface RlimitCanary {
 export type ChildMessage = { ready: true; canary?: RlimitCanary } | ParseReply;
 
 /**
- * Upstream's export strip (export.service.ts, before #716): tables' `<colgroup>` has no Markdown form. Since #145
- * editor-ext `htmlToMarkdown` strips it itself for every caller (`lib/ccc/markdown/strip-colgroup.ts`), so this is
+ * Upstream's export strip (from export.service.ts, #716): tables' `<colgroup>` has no Markdown form. editor-ext
+ * `htmlToMarkdown` strips it itself for every caller (#145, `lib/ccc/markdown/strip-colgroup.ts`), so this is
  * redundant but harmless (the strip is idempotent); kept so the export composition stays upstream's.
  */
 const COLGROUP_RE = /<colgroup[^>]*>[\s\S]*?<\/colgroup>/gim;
 
-/** #716: the export's serialization of one page, on this thread. Pure: the real-worker spec compares it in-process. */
+/** #716: the export's serialization of one page, in this process. Pure: the real-worker spec compares it in-process. */
 export function serializeForExport(json: unknown, format: ParseFormat, maxChars: number): string | null {
   const html = jsonToHtml(json);
   if (html.length > maxChars) return null;

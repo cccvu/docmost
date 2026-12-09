@@ -34,10 +34,9 @@ import { SocketLimitLog } from './socket-limit-log';
 import { CollabQuiescedException } from './collab-quiesce';
 
 /**
- * #810 T1 (and N3, the drain across nodes, F3): RedisSync between two collab nodes, which no spec ran before. CI boots no
- * Redis for the fork, so the bus is an in-memory model of the eight commands RedisSync uses (redis-bus.testkit.ts); the
- * live compose run uses real Redis 8. jest's fake clock, so the lock TTL, the 30 s custom-event TTL and Hocuspocus's 60 s
- * timeout are exact.
+ * #810 T1 (and N3, the drain across nodes, F3): RedisSync between two collab nodes. CI boots no Redis for the fork, so
+ * the bus is an in-memory model of the eight commands RedisSync uses (redis-bus.testkit.ts); the live compose run uses
+ * real Redis 8. jest's fake clock, so the lock TTL, the 30 s custom-event TTL and Hocuspocus's 60 s timeout are exact.
  *
  * Scenarios, each with its control or anti-vacuity arm:
  * - a socket on B for a document A owns authenticates through A, and edits travel both ways;

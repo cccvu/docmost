@@ -16,14 +16,14 @@ export class RestrictPageDto {
   /**
    * #616: the page ACL version the caller last read (`GET …/permissions` `version`), or `"*"` (the page exists). When
    * sent, it is compared inside the write's transaction under the page's ACL lock — a stale one is a 412
-   * `precondition_failed` with nothing changed. Absent = today's behaviour.
+   * `precondition_failed` with nothing changed. Absent = no compare.
    */
   @IsExpectedVersion() expectedVersion?: string;
 }
 
 /**
- * `requireActorCoverage` is ACCEPTED AND IGNORED (#673). It used to switch A3 on (unrestrict refused unless the actor
- * can edit the page and no direct sub-page would be exposed); A3 now runs on every unrestrict, whatever the body says.
+ * `requireActorCoverage` is ACCEPTED AND IGNORED (#673): A3 (unrestrict refused unless the actor can edit the page
+ * and no direct sub-page would be exposed) runs on every unrestrict, whatever the body says.
  * The field stays declared — validated as a boolean — so the platform relay, which keeps sending `true`, validates
  * against this fork in both directions of a rolling deploy (an old platform against a new fork, and a new platform
  * against an old fork that still needs it). Never read it: a client flag must not decide an authorization.

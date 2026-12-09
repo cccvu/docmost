@@ -151,8 +151,8 @@ interface AclRun {
  *   - A3: EVERY unrestrict is refused unless the actor can edit the page (403 `actor_cannot_edit`) and no direct
  *     sub-page is unrestricted (409 `exposes_subpages`: it would be exposed). Decided here, server-side, never by a
  *     client flag: `requireActorCoverage` is accepted and ignored (dto.ts). There is no admin bypass — a space
- *     admin is not a page editor. #673: the flag-less native route used to skip A3, so any space admin, even a
- *     view-less one, could declassify a page they could not see to the whole space.
+ *     admin is not a page editor; otherwise any space admin, even a view-less one, could declassify a page they
+ *     cannot see to the whole space (#673).
  * Recovering a page nobody can manage is a two-identity re-grant, never a one-admin lift: a space or workspace
  * admin grants writer to a DIFFERENT admin (A1 refuses a self-grant), who lifts or edits it under A3; the binding is
  * removed afterwards, and every step is audited (ADR 0025, #673/#504 amendment).
@@ -165,18 +165,19 @@ interface AclRun {
  * optional `expectedVersion` (412 `precondition_failed`, nothing changed), and the write re-validated against what
  * the lock now protects (still restricted, grant still there, A3's children). The PDP reads (A2, A3, INV-4's inputs)
  * and the A1 group probe stay BEFORE the lock. The one exception is INV-4's page-level read (#797), which must follow
- * a settle fence read under the lock; it runs only when the actor's own rows do not decide, while the transaction holds
- * no xid (see `decideCeiling`). Each write answers the ACL's new
- * `version` and its `effect`; `preview` runs the same code and rolls it back.
+ * a settle fence read under the lock; it runs only when the actor's own rows do not decide, while the transaction
+ * holds no xid (see `decideCeiling`). Each write answers the ACL's new `version` and its `effect`; `preview` runs the
+ * same code and rolls it back.
  *
  * Audit (#503): each APPLIED write emits exactly one domain-audit row (`acl-audit.ts`: upstream event names, ids and
  * roles only, `metadata.surface: 'engine'`) after its transaction commits. A write REFUSED as self-dealing
- * (`self_grant`, `actor_cannot_edit`; #673; `grant_exceeds_actor`, #797) emits exactly one `page.acl_write_refused` row instead (ids only), and
- * still answers its 403. A no-op, any other refusal, a busy or failed transaction and a preview emit nothing; a
- * broken audit sink never fails a committed write and never changes a refusal.
+ * (`self_grant`, `actor_cannot_edit`; #673; `grant_exceeds_actor`, #797) emits exactly one `page.acl_write_refused`
+ * row instead (ids only), and still answers its 403. A no-op, any other refusal, a busy or failed transaction and a
+ * preview emit nothing; a broken audit sink never fails a committed write and never changes a refusal.
  *
- * Grant ceilings (#797), on every path that lands here (the native route and the platform relay, which calls the same
- * route as the relayed human — the fork cannot tell them apart, so nothing here depends on which it is), real or preview:
+ * Grant ceilings (#797, ADR 0025), on every path that lands here (the native route and the platform relay, which calls
+ * the same route as the relayed human — the fork cannot tell them apart, so nothing here depends on which it is), real
+ * or preview:
  *   - INV-4 (A4): a grant never exceeds the acting human. Granting reader needs their own page `view`, granting writer
  *     (add, or an update that RAISES reader → writer) needs page `edit` — or the workspace-admin disjunct
  *     (`workspace#admin_cascade`; native: upstream's owner/admin role). Refused: 403 `grant_exceeds_actor`, audited
@@ -371,12 +372,11 @@ export class PageRestrictionService {
   /**
    * Load the page and enforce that `user` may manage its restrictions (space admin).
    *
-   * Remote: a STRICT PDP `space#administer` on the page's space (no answer → 503, never a guess). Since #542 the
-   * native space role needs `space#view` (`PdpSpaceMemberRepo.getUserSpaceRoles`), so a view-less space admin (a
+   * Remote: a STRICT PDP `space#administer` on the page's space (no answer → 503, never a guess). The native space
+   * role needs `space#view` (`PdpSpaceMemberRepo.getUserSpaceRoles`, #542), so a view-less space admin (a
    * `manage_members`-only binding, ADR 0025) has no CASL role at all; deciding here on `administer` keeps the
-   * `/v1` ACL relay (restrict, grant, unrestrict, preview) working for them, as ADR 0025 intends. Before #542 the
-   * two were exactly equivalent (CASL admin ⇔ administer). Self-dealing stays closed by A1–A3 below: A2 retains
-   * nothing for an actor without space view, and A3 needs a strict `page#edit`.
+   * `/v1` ACL relay (restrict, grant, unrestrict, preview) working for them, as ADR 0025 intends. Self-dealing stays
+   * closed by A1–A3 below: A2 retains nothing for an actor without space view, and A3 needs a strict `page#edit`.
    *
    * Native (no PDP): upstream's CASL rule, `Manage` on space Settings, unchanged.
    */
@@ -404,7 +404,7 @@ export class PageRestrictionService {
     return page;
   }
 
-  /** A pre-check (outside the transaction, today's 400): the write re-checks inside, under the lock. */
+  /** A pre-check (outside the transaction, a 400): the write re-checks inside, under the lock. */
   private async requireAccessId(pageId: string): Promise<string> {
     const access = await this.pagePermissionRepo.findPageAccessByPageId(pageId);
     if (!access) throw notRestricted();
@@ -462,7 +462,7 @@ export class PageRestrictionService {
   private async runRestrict(pageId: string, user: User, run: RunOptions): Promise<AclRun> {
     const page = await this.authorize(pageId, user, run);
     if (run.expectedVersion === undefined && (await this.pagePermissionRepo.findPageAccessByPageId(pageId))) {
-      // Already restricted: nothing is written and the PDP is not asked (today's behaviour).
+      // Already restricted: nothing is written and the PDP is not asked.
       const { state, version } = await this.committedAcl(page.id, page.workspaceId);
       return { outcome: 'noop', version, versionBefore: version, effect: noEffect(state), page };
     }
@@ -616,8 +616,8 @@ export class PageRestrictionService {
 
   /**
    * Change a subject's role (reader ↔ writer) on a restricted page. #486: 404 when the subject holds no grant
-   * here — upstream's `updatePagePermissionRole` returns void and cannot tell, so a PATCH for a non-grantee used
-   * to answer success. The grant row is found and locked in this transaction, then updated by its id.
+   * here — upstream's `updatePagePermissionRole` returns void and cannot tell, so a PATCH for a non-grantee would
+   * answer success. The grant row is found and locked in this transaction, then updated by its id.
    */
   async updatePermission(dto: UpdatePagePermissionDto, user: User): Promise<AclWriteResult> {
     return this.write('update', { expectedVersion: dto.expectedVersion }, (run) => this.runUpdatePermission(dto, user, run));

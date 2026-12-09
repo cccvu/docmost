@@ -310,7 +310,7 @@ describe('loadStableYdoc (#840): the branches the crash matrix does not reach', 
   });
 });
 
-// --- review fixes (#840): items 1–4 of the phase-2 review
+// --- #840: reload failures, the load's divergence lines and the under-lock snapshot
 
 const linesOf = (spy: jest.SpyInstance) => spy.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('COLLAB_ORDER_DIVERGENCE '));
 const outcomes = (spy: jest.SpyInstance) => linesOf(spy).map((l) => JSON.parse(l.slice('COLLAB_ORDER_DIVERGENCE '.length)).outcome);

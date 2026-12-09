@@ -48,8 +48,8 @@ type AuthedRequest = {
  *    `findById(shareId)` in the caller's workspace, else `Share not found`, then ITS page. The body's optional
  *    `pageId` is never read: deciding on it would let a caller authorize on one page and update another's share.
  * The workspace is read as `@AuthWorkspace` reads it (`req.raw.workspace ?? req.user.workspace`). The PDP is asked
- * about the resolved `page.id` and its row's `spaceId`, never the raw input. Only after the gate allows does the handler run, with all of
- * its own checks.
+ * about the resolved `page.id` and its row's `spaceId`, never the raw input. Only after the gate allows does the
+ * handler run, with all of its own checks.
  *
  * An APP_INTERCEPTOR of the fork-owned `ShareLifecycleModule` (mounted from AuthzModule, no upstream seam). It runs
  * after `JwtAuthGuard` (so `req.user` is set) and inside AppModule's own interceptors (access audit, rate limit). A

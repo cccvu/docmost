@@ -29,7 +29,7 @@ import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { yXmlFragmentToProsemirrorJSON, ySyncPluginKey } from "@tiptap/y-tiptap";
 // The stored page as the server-side builders write it (TiptapTransformer → y-prosemirror): an empty textblock has no
-// Y.XmlText. (The client's y-tiptap seeds one since #1017, so it cannot build the legacy shapes.)
+// Y.XmlText. (The client's y-tiptap seeds one (#1017), so it cannot build the legacy shapes.)
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { CustomTable, TableView } from "@docmost/editor-ext";

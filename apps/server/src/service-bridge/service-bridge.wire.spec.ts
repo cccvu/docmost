@@ -25,7 +25,7 @@ import { requestQueue } from '../editor-compat/content-parse/content-parse.servi
 import { allowAllCeiling } from './space-grant-ceiling.testkit';
 
 /**
- * CCC service-bridge — NOT upstream Docmost code. Wire-level proof for incident #181.
+ * CCC service-bridge — NOT upstream Docmost code. Wire-level proof for #181.
  *
  * The metadata assertion in service-scope-coverage.spec.ts proves every handler DECLARES @SkipTransform();
  * this spec proves the declaration actually defeats the upstream global TransformHttpResponseInterceptor
@@ -234,7 +234,7 @@ describe('service-bridge member mutation refusals on the wire (#486)', () => {
  * ValidationPipe exactly as main.ts mounts it, which strips unknown keys and would silently drop an undeclared
  * `expectedVersion`): a stale version is a 412 whose body carries `code: 'precondition_failed'` (the platform maps
  * it by code), the optional DELETE / archive body is parsed and validated, a body-less archive / removal is the
- * pre-#616 request, and the preview answers its bare body with a 200 and writes nothing.
+ * unguarded request, and the preview answers its bare body with a 200 and writes nothing.
  */
 describe('service-bridge versioned writes + member preview on the wire (#616)', () => {
   const SPACE = '22222222-2222-4222-8222-222222222222';

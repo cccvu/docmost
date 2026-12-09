@@ -1,14 +1,13 @@
 // CCC: the collapsed-sidebar mode decision, extracted from global-app-shell.tsx as
-// a PURE function so it can be unit-tested (sidebar-collapse.test.ts). The wiki's
-// Settings sidebar used to VANISH when the sidebar was minimized; this is the logic
-// that fixes it, so it carries a regression guard against a silent revert.
+// a PURE function so it can be unit-tested (sidebar-collapse.test.ts): the Settings
+// sidebar must never vanish when the sidebar is minimized.
 //
 // When the desktop sidebar toggle is off, EVERY navbar sidebar (home, settings,
 // the space page-tree, AI chat) collapses to a 52px icon rail — none hide. This is
 // deliberate (#1/#2): Mantine's "hide" slides the whole navbar off-screen
-// (translateX) and jumps content to full width, so collapsing the space/AI
-// sidebars used to read as "some sidebars vanish and slide" while home/settings
-// merely shrank. Railing every sidebar makes collapse consistent and non-sliding;
+// (translateX) and jumps content to full width, so hiding the space/AI sidebars
+// while home/settings merely shrink reads as "some sidebars vanish and slide".
+// Railing every sidebar makes collapse consistent and non-sliding;
 // content sections that can't reduce to a single icon (the page tree, chat history)
 // are hidden within the rail via each sidebar's `railHidden` CSS.
 // `railsWhenCollapsed` is the single source of truth for both the navbar width and
@@ -41,8 +40,7 @@ export function getSidebarCollapseState(
 ): SidebarCollapseState {
   const showGlobalSidebar =
     !routes.isSpaceRoute && !routes.isSettingsRoute && !routes.isAiRoute;
-  // Every navbar sidebar rails when collapsed — home, settings, the space
-  // page-tree, and AI chat alike — so none slide off-screen (#1/#2). A route
+  // Every navbar sidebar rails when collapsed (see the file header). A route
   // with no navbar sidebar simply never rails.
   const railsWhenCollapsed =
     showGlobalSidebar ||

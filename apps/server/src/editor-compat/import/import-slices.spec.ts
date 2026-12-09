@@ -129,8 +129,8 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
   const EXTRACT = '/tmp/ccc-import-slices';
   const hex32 = (i: number) => i.toString(16).padStart(32, '0');
 
-  /** Runs the tree build to its first spill write (wiki-v2 #1051: where the conversion phase begins, the point the
-   *  transaction used to open); returns the slicer it used and the longest wait for a turn (ms). */
+  /** Runs the tree build to its first spill write (wiki-v2 #1051: where the conversion phase begins); returns the
+   *  slicer it used and the longest wait for a turn (ms). */
   async function treeBuild(source: string): Promise<{ slicer: ImportSlicer; maxGapMs: number }> {
     const selectFrom = () => {
       const chain: Record<string, unknown> = {};
@@ -187,7 +187,7 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
   }
 
   // wiki-v2 issue 1035: sized to the 10,000-page cap (8,400 page files + 800 placeholders = 9,200 pages); a larger tree
-  // is refused before its build (the page-file count) or during it (the folder count), so it can no longer be built
+  // is refused before its build (the page-file count) or during it (the folder count), so it cannot be built
   it('a Notion export at the page cap, each page with a same-named folder (matching, placeholders, levels)', async () => {
     const n = 4_000;
     mockFiles.metadata = null;

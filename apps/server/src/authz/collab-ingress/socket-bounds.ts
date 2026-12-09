@@ -20,14 +20,14 @@
  *
  * Nest builds it once, from `collabSocketBoundsProvider`, registered in CollaborationModule (seam §227), and injects
  * that one instance into the module (which hands it to the ws adapter, §226), the gateway (§3) and the authentication
- * extension (§213). CollaborationModule is a static module, so this is exactly as process-wide as the module-level
- * singletons it replaced, and a spec builds its own. The class is undecorated, so Nest never resolves its options.
+ * extension (§213). CollaborationModule is a static module, so this is process-wide, and a spec builds its own. The
+ * class is undecorated, so Nest never resolves its options.
  *
  * It also holds the drain flag (#810): the collab drain (collab-quiesce.ts `runCollabDrain`, run by the gateway's
- * `destroy` and, #919, by `POST /api/collab/quiesce`) sets it first (`beginDrain`), and from then on the `connected` hook
- * closes every new connection 1013 (user-connections.ts), so the drain never waits for the SIGKILL behind a late Auth;
- * since #919 the update guard extension also refuses every frame and every load, and the handler every direct write
- * (collab-quiesce.ts). The flag is sticky for the life of the process: only `endDrain` (the quiesce abort) lifts it.
+ * `destroy` and, #919, by `POST /api/collab/quiesce`) sets it first (`beginDrain`), and from then on the `connected`
+ * hook closes every new connection 1013 (user-connections.ts), so the drain never waits for the SIGKILL behind a late
+ * Auth; the update guard extension also refuses every frame and every load, and the handler every direct write
+ * (collab-quiesce.ts, #919). The flag is sticky for the process's life: only `endDrain` (the quiesce abort) lifts it.
  * Each drain run writes `COLLAB_DRAIN {"phase":"start","trigger","documents"}` and, through `beginDrain`'s returned
  * callback, `COLLAB_DRAIN done resident=<n> failed=<n> {"phase":"done","trigger","documents","ms"}` (`documents`:
  * resident when the run began; `resident` and `failed`: what it left), so a drain, its length and what it could not
@@ -123,7 +123,7 @@ export class CollabSocketBounds implements OnModuleInit, OnModuleDestroy {
   private drainingSince: number | null = null;
   /** #919: bumped by every `endDrain`, so a drain run can tell it was aborted. */
   private drainEpoch = 0;
-  /** #919: a shutdown drain began; it is final, so no abort lifts the flag from then on (PR 921 review). */
+  /** #919: a shutdown drain began; it is final, so no abort lifts the flag from then on. */
   private shutdownBegun = false;
 
   constructor(opts: CollabSocketBoundsOptions = {}) {
@@ -263,8 +263,9 @@ export class CollabSocketBounds implements OnModuleInit, OnModuleDestroy {
   /**
    * Open one collab ws socket on either gateway path (seam §3): `connect` gets the outbound-bounded socket (which ends
    * the pre-auth slot on the first Authenticated reply), every inbound frame passes the frame check before `forward`
-   * sees it (its first Auth frame moves the slot's deadline: preauth-slots.ts), and the keepalive pings it, touches the connection on each pong and reaps it once it holds no document.
-   * The 'message' listener is registered here, synchronously, inside ws's 'connection' emit, so no frame is missed.
+   * sees it (its first Auth frame moves the slot's deadline: preauth-slots.ts), and the keepalive pings it, touches the
+   * connection on each pong and reaps it once it holds no document. The 'message' listener is registered here,
+   * synchronously, inside ws's 'connection' emit, so no frame is missed.
    */
   open<C extends { touch(): void }>(
     client: CollabClientSocket,

@@ -3,22 +3,22 @@
  *
  * The conflict-scan meter. To integrate an item, Yjs walks the structs between the item's `left` (origin) and its
  * `right` (rightOrigin) until a break (yjs 13.6.30 `Item.integrate`, Item.js:415-496; every Item.js line here is stock
- * 13.6.30's, before the fork's patches/yjs@13.6.30.patch). Honest edits send adjacent
- * origins, so the walk only crosses concurrent structs they had not seen; a crafted frame can make it cross the whole
- * document once per item (siblings at one origin with rising client ids, two clients, one client with distinct
- * rightOrigins, a rightOrigin left of the origin, a keyed history), which costs seconds to minutes in one synchronous
- * apply, paid again by live and by every browser. Nothing in Yjs or Hocuspocus bounds it.
+ * 13.6.30's, before the fork's patches/yjs@13.6.30.patch). Honest edits send adjacent origins, so the walk only crosses
+ * concurrent structs they had not seen; a crafted frame can make it cross the whole document once per item (siblings at
+ * one origin with rising client ids, two clients, one client with distinct rightOrigins, a rightOrigin left of the
+ * origin, a keyed history), which costs seconds to minutes in one synchronous apply, paid again by live and by every
+ * browser. Nothing in Yjs or Hocuspocus bounds it.
  *
  * How: `installConflictScanMeter` wraps `Y.Item.prototype.integrate` once (idempotent, marked by a symbol). Inside a
  * `metered` scope for one document (the guard's shadow apply), the wrapper first REPLAYS the walks Yjs is about to make
  * for that item, read for read, using the exported `compareIDs`, `getItem`, `createID` and `GC` and the `_start`/`_map`
- * fields Yjs's own loop reads (never a splitting read):
- * the `offset > 0` left resolution (:416-422, as patch C `[ccc #847]` rewrites :419: the origin is the client's previous
- * clock, and a GC there integrates the item as a GC), the entry condition (:425), the keyed pre-walk (:440-442), the loop's
- * case 1, case 2 and break (:459-482), and the keyed reconnect walk (:489-494). It counts one step per iteration and
- * throws past CONFLICT_SCAN_STEPS_PER_FRAME steps for the scope, BEFORE delegating, so Yjs never pays the walk. The
- * trip is recorded on the scope (`trip`); the thrown value is only a way out of Yjs's stack and is never recognized by
- * identity. In report mode it counts and never throws.
+ * fields Yjs's own loop reads (never a splitting read): the `offset > 0` left resolution (:416-422, as patch C
+ * `[ccc #847]` rewrites :419: the origin is the client's previous clock, and a GC there integrates the item as a GC),
+ * the entry condition (:425), the keyed pre-walk (:440-442), the loop's case 1, case 2 and break (:459-482), and the
+ * keyed reconnect walk (:489-494). It counts one step per iteration and throws past CONFLICT_SCAN_STEPS_PER_FRAME steps
+ * for the scope, BEFORE delegating, so Yjs never pays the walk. The trip is recorded on the scope (`trip`); the thrown
+ * value is only a way out of Yjs's stack and is never recognized by identity. In report mode it counts and never
+ * throws.
  *
  * It fails closed: an unexpected error inside the replay is recorded (`failure`) and rethrown as a
  * ConflictScanMeterError, which the guard refuses as `internal`. The replay makes only the reads Yjs's loop makes, in the
@@ -28,9 +28,9 @@
  * conflict-scan.spec.ts pins the source of `integrate` and the yjs version: re-diff the replay on any bump.
  *
  * #827: a scan can also be ARMED on one document (`arm`/`disarm`), across awaits, for a load that must be metered where
- * no synchronous `metered` callback can wrap it. No production code calls them today: the load is metered
- * synchronously (`metered` in compaction.ts `loadStoredYdoc`). They are kept, spec-covered (conflict-scan.spec.ts), for
- * such a load. The wrapper looks the document up only while something is armed. A scan may carry its own exit value
+ * no synchronous `metered` callback can wrap it. No production code calls them: the load is metered synchronously
+ * (`metered` in compaction.ts `loadStoredYdoc`). They are kept, spec-covered (conflict-scan.spec.ts), for such a load.
+ * The wrapper looks the document up only while something is armed. A scan may carry its own exit value
  * (`ConflictScan.exit`): a load's trip throws `{ reason: 'ccc:collab-page-compacting' }`, an ordinary throw that leaves
  * Yjs clean (its `transact` finally runs) and that Hocuspocus answers as a refused load. The guard's frame scans keep
  * the anonymous BUDGET.

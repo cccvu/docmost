@@ -16,7 +16,7 @@ import type { AuditClientEvidence } from './platform-audit.client';
  * Together-or-neither: the platform treats a supplied `clientEvidence` as AUTHORITATIVE and records a
  * refusal when it cannot resolve a peer, so sending `forwardedFor` alone would mislabel a torn-down socket
  * as a forgery attempt. With no peer we return `undefined`, and the platform records no client address: it
- * no longer falls back to the legacy `ipAddress` field (wiki-v2 #327), which is accepted on the wire and never read.
+ * never falls back to the legacy `ipAddress` field (wiki-v2 #327), which is accepted on the wire and never read.
  */
 export function buildClientEvidenceFromReq(
   req: IncomingMessage | undefined,

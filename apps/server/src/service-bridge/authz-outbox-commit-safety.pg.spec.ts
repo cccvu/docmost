@@ -13,7 +13,7 @@ import { AuthzChangeFeedService, maxCommittedPosition } from './authz-change-fee
  * `xact_id < pg_snapshot_xmin(pg_current_snapshot())` and cursored by `(xact_id, id)` — must instead WITHHOLD
  * the early row until the older transaction settles, then deliver BOTH in transaction-id order with no skip.
  * Also proves the rollback case (an aborted row is never delivered and never blocks the frontier) and, by
- * construction, that `xid8` ordering + the xmin gate behave as the plan's proof assumes on the real engine.
+ * construction, that `xid8` ordering + the xmin gate behave as the feed assumes on the real engine.
  *
  * Runs only when AUTHZ_TEST_PG_URL points at a PostgreSQL 13+ instance (a throwaway `postgres:18` container or
  * the local compose PG); otherwise it self-skips so the Docker-less unit lane stays green. The dedicated
@@ -22,10 +22,7 @@ import { AuthzChangeFeedService, maxCommittedPosition } from './authz-change-fee
 const PG_URL = process.env.AUTHZ_TEST_PG_URL;
 const d = PG_URL ? describe : describe.skip;
 
-// Anti-vacuity guard (ALWAYS runs, even without a URL): if the CI lane declares it REQUIRES Postgres
-// (AUTHZ_REQUIRE_PG=1, set by the docmost-authz-pg job) but AUTHZ_TEST_PG_URL is unset, the commit-safety
-// proof would silently self-skip and the required gate would go green with ZERO coverage. Fail loudly instead,
-// so a regression in the ci.yml env wiring reds the lane rather than passing vacuously.
+// Anti-vacuity: under AUTHZ_REQUIRE_PG=1 (docmost-authz-pg job) a missing AUTHZ_TEST_PG_URL fails, never skips green.
 describe('real-PG commit-safety gate', () => {
   it('is not vacuous — runs against a real Postgres when the CI lane requires it', () => {
     if (process.env.AUTHZ_REQUIRE_PG === '1') {
@@ -61,11 +58,10 @@ d('AuthzChangeFeedService — real-Postgres commit-safety (Group D R2)', () => {
   let a: postgres.ReservedSql<{ bigint: number }>;
   let b: postgres.ReservedSql<{ bigint: number }>;
 
-  // Store a REAL jsonb object, exactly as the capture trigger's jsonb_build_object does. (The earlier fixture
-  // passed a pre-stringified JSON string to a ::jsonb parameter; postgres.js infers json for that parameter
-  // and stringifies it AGAIN, so the stored value was a jsonb STRING scalar. That masked incident #181: a
-  // string scalar reads back as a string the old feed then parsed, while production's object reads back as
-  // an object whose nested keys the app Kysely camelCases.)
+  // Store a REAL jsonb object, exactly as the capture trigger's jsonb_build_object does. Never pass a
+  // pre-stringified JSON string to a ::jsonb parameter: postgres.js infers json for it and stringifies it AGAIN,
+  // storing a jsonb STRING scalar that reads back as a string, while production's object reads back as an
+  // object whose nested keys the app Kysely camelCases (the fixture defect that hid #181).
   const memberPayload = (space: string) => ({ space_id: space, user_id: 'u', group_id: null, role: 'reader' });
   const insertMember = (conn: postgres.Sql<{ bigint: number }> | postgres.ReservedSql<{ bigint: number }>, space: string) =>
     conn`
@@ -155,7 +151,7 @@ d('AuthzChangeFeedService — real-Postgres commit-safety (Group D R2)', () => {
     await a`commit`;
 
     // After A settles: BOTH delivered, ordered by (xact_id, id) => A (lower xid) THEN B (higher xid, lower id).
-    // A naive id-cursor would have shipped B (id 1) during the in-flight poll and skipped A (id 2) forever.
+    // A naive id-cursor would ship B (id 1) during the in-flight poll and skip A (id 2) forever.
     const after = await feed.getChanges('0.0', 0, 100);
     expect(after.events.map((e: any) => e.spaceId)).toEqual(['sA', 'sB']);
     // Consumed exactly once: re-polling from the returned cursor yields nothing more.
@@ -166,7 +162,7 @@ d('AuthzChangeFeedService — real-Postgres commit-safety (Group D R2)', () => {
   it('#501: a row withheld by the xmin gate is delivered within ~250 ms after the blocker ends, with NO notify', async () => {
     // A pins a LOW xid and writes nothing an authz trigger would see; B's row commits but is withheld behind
     // A. When A commits there is no NOTIFY (A wrote no outbox row, and this feed's LISTEN is not even started),
-    // so before the fix the long-poll parked for its whole wait. It must now re-poll and return promptly.
+    // so a plain park would last its whole wait (#501). It must re-poll and return promptly.
     await a`begin`;
     await a`select pg_current_xact_id()`;
     await insertMember(admin, 'sB'); // autocommit, higher xid, withheld while A is open
@@ -225,10 +221,9 @@ d('AuthzChangeFeedService — real-Postgres commit-safety (Group D R2)', () => {
   });
 
   it('a spaces row keeps its workspace id through the app-shaped Kysely (CamelCasePlugin must not touch the payload)', async () => {
-    // Incident #181 follow-through: in the built image postgres.js returns jsonb as a parsed OBJECT and the
-    // application Kysely's CamelCasePlugin then camelCases the NESTED keys (workspace_id -> workspaceId), so a
-    // mapper reading the stored snake_case keys sees nothing: spaces mapped with workspaceId null, members and
-    // pages dropped, the live feed projecting nothing while only the snapshot reconcile wrote tuples. The feed
+    // #181: in the built image postgres.js returns jsonb as a parsed OBJECT and the application Kysely's
+    // CamelCasePlugin then camelCases the NESTED keys (workspace_id -> workspaceId), so a mapper reading the
+    // stored snake_case keys sees nothing (spaces map with workspaceId null, members and pages drop). The feed
     // must read the payload as text so no result-key plugin can rewrite the data. This spec uses the SAME
     // Kysely config as database.module.ts, so it fails if the read path regresses.
     await admin`

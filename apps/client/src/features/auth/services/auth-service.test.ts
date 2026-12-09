@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Mock BOTH axios instances so we can assert exactly which surface each auth op targets.
-// The bug in #46 was login/logout resolving to Docmost's ALB-blocked /api/auth/*; these tests
+// Login/logout must never resolve to Docmost's ALB-blocked /api/auth/* (#46); these tests
 // pin them to the platform surface (/auth/*, /bff/*).
 vi.mock("@/lib/platform-client", () => ({
   default: { post: vi.fn(async () => ({ data: {} })) },
@@ -24,8 +24,8 @@ import {
 import { clearPlatformAdminSeen } from "@/features/admin-entry/use-platform-admin-context";
 import { requestAccess } from "@/features/public/services/public-service";
 
-// NOTE: password login() was removed (passwordless — issue #4); its routing test is gone with it.
-// The BFF exchange + logout routing (the load-bearing #46 seam) is still asserted below, and the
+// There is no password login() (passwordless, #4). The BFF exchange + logout routing (the load-bearing
+// #46 seam) is asserted below, and the
 // passwordless request/verify routing is covered in features/public/services/public-service.test.ts.
 describe("auth-service platform routing (issue #46)", () => {
   beforeEach(() => {

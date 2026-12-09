@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * #310 self-heal: in remote mode a Docmost 401 (stale/absent session cookie, e.g. right after the
- * `__Host-authToken` rename deploy) must re-mint the Docmost session ONCE and retry — not bounce an
- * authenticated user (whose platform `__Host-wiki_session` is still valid) to /login. Loop-guarded; skipped
- * in native mode and on public routes. Driven end-to-end through the real interceptor via a mock adapter.
+ * #310 self-heal: in remote mode a Docmost 401 (stale/absent session cookie) must re-mint the Docmost session
+ * ONCE and retry — not bounce an authenticated user (whose platform `__Host-wiki_session` is still valid) to
+ * /login. Loop-guarded; skipped in native mode and on public routes. Driven end-to-end through the real
+ * interceptor via a mock adapter.
  */
 
 // vi.mock factories are hoisted above imports/consts, so the mock fns must come from vi.hoisted().
@@ -253,10 +253,10 @@ describe("api-client 401 self-heal (#310)", () => {
 });
 
 /**
- * wiki-v2 #755: a 401 from POST /api/auth/collab-token returned `undefined` before the #310 re-mint, so getCollabToken
- * threw a TypeError with no `response`, the token query retried it as a network error for ~30 s, and an editor whose
- * wiki session ended behind a live platform session stayed lost until a reload. Now it takes the one re-mint and,
- * when a 401 remains, rejects with that AxiosError (terminal for the token query); it never redirects to /login.
+ * wiki-v2 #755: a 401 from POST /api/auth/collab-token takes the one #310 re-mint and, when a 401 remains, rejects with
+ * that AxiosError (terminal for the token query); it never redirects to /login. Resolving `undefined` instead makes
+ * getCollabToken throw a TypeError with no `response`, which the token query retries as a network error for ~30 s,
+ * leaving an editor whose wiki session ended behind a live platform session lost until a reload.
  * Driven through the real interceptor with a real AxiosError on the collab-token responseURL.
  */
 describe("api-client collab-token 401 (#755)", () => {
@@ -423,9 +423,9 @@ describe("api-client collab-token 401 (#755)", () => {
 });
 
 /**
- * #384: the 404 branch read `data.message.toLowerCase()` unguarded, so a 404 with no message, an array
- * message (validation shape) or an HTML body threw a TypeError out of the interceptor and the caller saw that
- * instead of the real AxiosError (and its status).
+ * #384: the 404 branch must not read `data.message.toLowerCase()` unguarded: a 404 with no message, an array
+ * message (validation shape) or an HTML body would throw a TypeError out of the interceptor, and the caller would
+ * see that instead of the real AxiosError (and its status).
  */
 describe("api-client 404 handling (#384)", () => {
   function notFound(data: unknown) {

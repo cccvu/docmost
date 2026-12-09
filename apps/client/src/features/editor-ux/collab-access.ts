@@ -6,8 +6,8 @@ import { COLLAB_LOCAL_COPY_RULE } from "./collab-refusal-cause";
  *
  * The fork's live-access revalidator closes a collab connection whose user lost access (restricted, removed,
  * demoted to reader). Hocuspocus closes it PER DOCUMENT: the server sends a CLOSE message and the websocket
- * stays open, so upstream's editor noticed nothing — no status, still editable, and everything typed afterwards
- * was silently held back. These rules turn that into a visible, correct state:
+ * stays open, so upstream's editor notices nothing — no status, still editable, and everything typed afterwards
+ * is silently held back. These rules turn that into a visible, correct state:
  *
  *   - a server-side close while the socket is still connected → reconnect now, so the server re-decides
  *     (a demoted user comes back read-only; a user who lost access is refused);
@@ -15,8 +15,8 @@ import { COLLAB_LOCAL_COPY_RULE } from "./collab-refusal-cause";
  *     the token is bound to the session that minted it, so a refusal can mean that session ended while a newer
  *     one is live, e.g. the user signed in again); a second refusal with no successful authentication in
  *     between, or a refetch that fails, means access is lost: stop editing and show the connection-lost
- *     status. An expired token refetches every time, as upstream did; a refetch that fails is lost there too
- *     (upstream left that editor editable with nothing syncing). #790: a lost editor also closes its socket and
+ *     status. An expired token refetches every time, as upstream does; a refetch that fails is lost there too
+ *     (upstream leaves that editor editable with nothing syncing). #790: a lost editor also closes its socket and
  *     opens it again after COLLAB_LOST_RETRY_MS, or when the tab becomes visible again, never at the provider's pace;
  *   - a successful authentication → the server's scope decides whether the editor may edit;
  *   - #781: the server's collab ingress guard refuses a frame it will not apply with that same per-document CLOSE,
@@ -31,7 +31,7 @@ import { COLLAB_LOCAL_COPY_RULE } from "./collab-refusal-cause";
  *       - `ccc:collab-update-unresolved` → the server could not decide yet (ADR 0036 §5): most often this copy relays a
  *         co-editor's structs at an id that co-editor has only announced, which lands once the owner's own frame has
  *         reached the server (its Step2 lands, or its refused frame is kept as the owner's claim). So retry, at most
- *         COLLAB_UNRESOLVED_RETRY_MS.length times (#842): the first at once, as before #842, then after a growing
+ *         COLLAB_UNRESOLVED_RETRY_MS.length times (#842): the first at once, then after a growing
  *         jittered wait through the same retry timer as a try later, which gives a slower owner its round trip. The
  *         budget is spent until `sync-acked` (every frame this provider sent was applied), NOT until the next
  *         authentication, which happens before the replay is judged; one more `unresolved` after the last retry is
@@ -45,7 +45,7 @@ import { COLLAB_LOCAL_COPY_RULE } from "./collab-refusal-cause";
  *     open it again after a jittered, growing wait (5 s doubling to COLLAB_LOST_RETRY_MS, `collabRetryDelay`). Never
  *     the #537 token refetch (a rate-limited refusal says nothing about the token) and never lost: the editor stays
  *     editable, as offline, and its edits wait in the Y doc. The provider's own reconnect after any received frame
- *     is a FIXED 1 s with no backoff, so leaving these to the provider re-sent each refused attempt every second.
+ *     is a FIXED 1 s with no backoff, so left to the provider each refused attempt would be re-sent every second.
  *   - #810: every token refetch also closes the socket first. The server closes a refused socket (4401) right after
  *     its refusal, and the provider would reconnect it in 1 s with the OLD token, racing the refetch.
  *   - #827: the page's lineage moved on (`ccc:collab-update-refused:epoch-stale:<N>`: the server compacted it, so this
@@ -58,8 +58,8 @@ import { COLLAB_LOCAL_COPY_RULE } from "./collab-refusal-cause";
  *     COLLAB_LOST_RETRY_MS. A socket's load refused while its user is in CPU debt (`ccc:collab-load-try-later`) is an
  *     ordinary try later. Both are pace hints that grant nothing, never the #537 refetch;
  *   - #827: the try-later backoff resets on `synced` (the server's Step2 applied), not on `authenticated`: a load that
- *     trips is refused AFTER the authentication, so resetting there kept the wait at 5 s forever;
- *   - #827: the update guard's new rules are Discard-first (`refusalKind`): `frame-too-large` (as a 1009), the
+ *     trips is refused AFTER the authentication, so resetting there would keep the wait at 5 s forever;
+ *   - #827: these update guard rules are Discard-first (`refusalKind`): `frame-too-large` (as a 1009), the
  *     `apply-deadline` strike ("too complex") and `page-full`. A reload would replay the same copy.
  *   - #847: this browser's own Yjs copy broke (`local-copy-broken`, from `collab-copy-health.ts`: a wedged document
  *     that will never send or persist again, or a stored copy whose replay threw) → refused, like a server refusal:
@@ -289,7 +289,7 @@ export const COLLAB_RETRY_MIN_MS = 1_000;
 
 /**
  * #842: the wait before each `unresolved` retry since the last `sync-acked`, and so the budget (its length, 6 retries):
- * the first at once (the controller reconnects the socket directly, as before #842), then 0.5, 1, 2, 4 and 8 s, each
+ * the first at once (the controller reconnects the socket directly), then 0.5, 1, 2, 4 and 8 s, each
  * jittered by `collabRetryDelay` to half to all of it (so the sub-second waits keep their jitter under the 1 s floor):
  * about 8 to 16 s in all. Each retry opens a new socket, so the server's per-socket refusal budget is not spent by it.
  */
@@ -387,8 +387,7 @@ export function nextCollabAccess(
       ) {
         return tryLaterStep(prev);
       }
-      // #810 (review R4-F3): every refetch closes the socket first. The server closes a refused socket (4401), and
-      // the provider would reconnect it in 1 s with the OLD token; the refetch reopens it with the new one.
+      // #810: every refetch closes the socket first (see the header); the refetch reopens it with the new token.
       if (event.tokenExpired) {
         return {
           ...NO_ACTION,
@@ -461,7 +460,7 @@ function tryLaterStep(prev: CollabAccessState): CollabAccessStep {
  * jittered COLLAB_UNRESOLVED_RETRY_MS wait. A timed retry closes the socket so the retry timer owns the redial (the
  * provider's own reconnect would be a fixed 1 s, and a live socket would wait for nothing). No `markDisconnected`:
  * the socket's own status says disconnected while it is closed, and that is true (it is retrying). The budget spent,
- * it is a refusal (`"unresolved"`, the notice's copy cause), final until a reload, as before #842.
+ * it is a refusal (`"unresolved"`, the notice's copy cause), final until a reload.
  */
 function unresolvedStep(
   prev: CollabAccessState,

@@ -58,19 +58,21 @@ function sameAddress(a: string | null, b: string | null): boolean {
 }
 
 /**
- * Passwordless sign-in (magic link + OTP). Two steps, reachable two ways:
+ * Passwordless sign-in (emailed code, #815) and passkey sign-in (#818, ADR 0040; see "Passkeys" below). Two steps,
+ * reachable two ways:
  *   1. enter email → request a sign-in email (response is always generic — no account disclosure);
- *   2. the code step → click the emailed link OR enter the emailed code here.
+ *   2. the code step → enter the emailed code here (an address over its failure cap is mailed a sign-in
+ *      link instead, `link_fallback`, #815).
  *
  * Step 2 is ALSO reachable WITHOUT requesting anything, via "I already have a code" (#319 review).
  * That path is load-bearing, not a convenience: issuing supersedes every prior live token for the
  * address (`issuePasswordlessToken` → `invalidateOutstanding`), so if the only way to reach this
- * field were `requestEmail`, then a user holding a perfectly good code — the one the magic-link
- * page tells them to fall back to, and the one `admin:login-link` break-glass prints — would have
- * to destroy it in order to type it. The OTP is the documented recovery path for a link whose
- * fragment a mail rewriter dropped (ADR 0018); a recovery path that invalidates the credential it
- * recovers is not one. Reaching this step is a pure client-side state change: it discloses nothing
- * and costs nothing, because the code itself is still verified server-side.
+ * field were `requestEmail`, then a user holding a perfectly good code — one an earlier email sent, or
+ * the one `admin:login-link` break-glass prints — would have to destroy it in order to type it, and a
+ * recovery path that invalidates the credential it recovers is not one. (A `link_fallback` email
+ * carries no code, #815, so this step cannot recover that link.) Reaching this step is a pure
+ * client-side state change: it discloses nothing and costs nothing, because the code itself is
+ * still verified server-side.
  *
  * The code field (#815) is ONE text field, not a row of cells: the code is moving from 6 to 8 digits, eight cells
  * overflow a 360 px phone, and a row of cells cannot take a pasted "1234 5678". It takes 6 to 12 digits with spaces

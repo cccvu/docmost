@@ -21,7 +21,8 @@ import { PLATFORM_AUTHZ_KEY, PLATFORM_PUBLIC_KEY } from './platform-authz.decora
 /**
  * The security-sensitive allow-list of guard NAMES that constitute an AUTHENTICATION decision:
  *  - JwtAuthGuard: the standard human-session authentication (honors @Public).
- *  - CollabServiceSecretGuard: service-to-service auth for the fork-owned collab revalidate / force-disconnect routes.
+ *  - CollabServiceSecretGuard: service-to-service auth for the fork-owned east-west `/api/collab/*` routes
+ *    (revalidate, force-disconnect-user, flush, quiesce) and the collab process's `/collab/stats`.
  *  - ServiceAuthGuard: scoped service-to-service auth for the fork-owned `/api/service/*` endpoints
  *    (session brokerage + provisioning) — fail-closed, constant-time, per-route-scope (see service-bridge/).
  * NOT ThrottlerGuard / SetupGuard (rate-limit / one-time-bootstrap gates — those routes are pre-auth public
@@ -76,14 +77,10 @@ function readGuardNames(target: object): string[] {
 }
 
 /**
- * Runtime adapter (used by PlatformAuthorizationGuard): build RouteFacts from live metadata via reflection,
- * then classify. `ledgerKeys` is the set of `Controller.handler` keys from the intentional-unguarded ledger.
- */
-/**
  * The single source of truth for "is this route anonymously reachable": `@Public()` (Docmost) OR the fork's
  * `@PlatformPublic()`, on the handler or its controller class. Both the classifier here and the
  * @Public-surface rate limiter (authz/route-guard/public-surface-throttler.guard.ts) consume this, so the two
- * can never drift on what "public" means (#29 review).
+ * can never drift on what "public" means (#29).
  */
 export function isPublicRoute(
   reflector: Reflector,
@@ -96,6 +93,10 @@ export function isPublicRoute(
   );
 }
 
+/**
+ * Runtime adapter (used by PlatformAuthorizationGuard): build RouteFacts from live metadata via reflection,
+ * then classify. `ledgerKeys` is the set of `Controller.handler` keys from the intentional-unguarded ledger.
+ */
 export function classifyFromContext(
   handler: Function,
   controllerClass: NewableFunction,

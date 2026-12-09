@@ -3,8 +3,8 @@
  *
  * In-memory token-bucket rate limiter for the east-west `/api/service/*` endpoints (#780). Each key is a bucket
  * holding up to `limit` tokens (its per-minute rate) that refills continuously at `limit` per 60 s, so a throttled
- * caller gets tokens back one at a time — there is no fixed window whose reset lets everyone back in at once (the
- * 60 s lockout cliff of the fixed-window limiter it replaces). One fork container per task, so in-memory suffices.
+ * caller gets tokens back one at a time — there is no fixed window whose reset lets everyone back in at once (no
+ * 60 s lockout cliff). One fork container per task, so in-memory suffices.
  *
  * `take` is all-or-nothing: it debits one token from EVERY bucket named, or from none. A refused request charges
  * nothing, so a principal throttled on its own bucket never drains a shared (global) bucket it is also charged to.

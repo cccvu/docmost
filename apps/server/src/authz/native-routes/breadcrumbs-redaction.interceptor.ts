@@ -37,12 +37,12 @@ interface WrappedBody {
 /**
  * CCC authorization integration — NOT upstream Docmost code (#574).
  *
- * `POST /api/pages/breadcrumbs` checks view on the requested page only, then returns every live ancestor's id,
- * slugId, title and icon. In `AUTHZ_MODE=remote` a grant on a page does not open its restricted ancestors (the
- * schema's `page_grant_view` admits the grantee to that page alone), so a grantee learned the titles of pages they
- * cannot see. This cuts the chain at the first ancestor the caller cannot view, exactly as `/v1 …/ancestors` (#615)
- * does: walk from the requested page up through `parentPageId` and keep the contiguous viewable run, never anything
- * above a hidden page (skipping one would also tell where the hidden page sits). The topmost kept row's
+ * `POST /api/pages/breadcrumbs` checks view on the requested page only, then returns every live ancestor's id, slugId,
+ * title and icon. In `AUTHZ_MODE=remote` a grant on a page does not open its restricted ancestors (the schema's
+ * `page_grant_view` admits the grantee to that page alone), so without this a grantee would learn the titles of pages
+ * they cannot see. This cuts the chain at the first ancestor the caller cannot view, exactly as `/v1 …/ancestors`
+ * (#615) does: walk from the requested page up through `parentPageId` and keep the contiguous viewable run, never
+ * anything above a hidden page (skipping one would also tell where the hidden page sits). The topmost kept row's
  * `parentPageId` is nulled when the chain is cut, as `/v1 expand=parent` withholds an unreadable parent; that also
  * keeps the client's `buildTreeWithChildren` from dereferencing a parent that is not in the list.
  *

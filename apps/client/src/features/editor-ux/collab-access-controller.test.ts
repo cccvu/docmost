@@ -160,9 +160,9 @@ describe("the provider under test", () => {
 });
 
 describe("reconnect pace (#810, final live check L2-2)", () => {
-  // The bug: page-editor's visibility effect ran on EVERY status render (an unstable resetIdle in its deps) and called
-  // connect() while the tab was visible and the status read disconnected, so a refused upgrade was retried at the
-  // round trip's pace: 42 attempts in 15 s. Here the effect's decision runs on every status event (the worst case).
+  // An unstable resetIdle in its deps runs page-editor's visibility effect on EVERY status render, calling connect()
+  // while the tab is visible and the status reads disconnected, so a refused upgrade would be retried at the round
+  // trip's pace. Here the effect's decision runs on every status event (the worst case).
   function stormingVisibilityEffect(socket: HocuspocusProviderWebsocket) {
     socket.on("status", ({ status }: { status: WebSocketStatus }) => {
       if (reopensOnVisible("visible", status, socket)) void socket.connect();
@@ -794,7 +794,7 @@ describe("#827 through the real provider", () => {
   });
 });
 
-// The ledger-echo incident (#781 lineage): the notice's copy follows the rule, so the rule must survive the real
+// The ledger-echo case (#781): the notice's copy follows the rule, so the rule must survive the real
 // provider's CLOSE handling (MessageReceiver → forwardClose, code 1000) and a raw socket close with a reason.
 describe("the refused rule reaches the controller (refusedRule)", () => {
   it.each(["root", "schema"])(

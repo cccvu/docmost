@@ -5,7 +5,7 @@ import type { Readable } from 'stream';
  * CCC integration — NOT upstream Docmost code. Called from `ImportService.importZip` (seam §147).
  *
  * A zip import whose body ends inside the file part (no closing boundary, or the request closed early) is the
- * client's fault: the route answers 400 and keeps nothing, as `files/upload` does. It used to answer 500.
+ * client's fault: the route answers 400 (never 500) and keeps nothing, as `files/upload` does.
  *
  * The parser's fault is recognized NARROWLY, by the multipart parser's own errors on the file stream:
  *   - busboy's "Unexpected end of multipart data";

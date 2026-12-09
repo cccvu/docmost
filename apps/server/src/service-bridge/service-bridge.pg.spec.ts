@@ -28,7 +28,7 @@ import {
  *
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane provides
  * Postgres and sets AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard below reds if that wiring regresses.
- * Full case inventory: docs/test-plans/issue-50-docmost-bridge.md.
+ * Full case inventory: the #50 test plan.
  */
 const d = PG_URL ? describe : describe.skip;
 

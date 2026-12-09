@@ -26,10 +26,10 @@
  * `{4 hex}-{4 hex}`), and a `set` or a move onto a key `pagesMap` already holds (the caller handles only folders whose
  * `.md`/`.html` page is absent).
  *
- * wiki-v2 issue 1053: the move left the page with a key no file has (`<folder>.md`), so its body was read from nowhere
- * and imported empty (every Notion page with sub-pages). The index records, on a page's FIRST claim, the key it held
- * then: the archive file it came from (`sourceOf`). A placeholder page (`set`) has no file and never gets one, even
- * if a later folder claims it. `pagesMap` and the claim order are unchanged.
+ * wiki-v2 issue 1053: the move leaves the page with a key no file has (`<folder>.md`), so its body would be read from
+ * nowhere and imported empty (every Notion page with sub-pages). The index records, on a page's FIRST claim, the key it
+ * held then: the archive file it came from (`sourceOf`). A placeholder page (`set`) has no file and never gets one,
+ * even if a later folder claims it. `pagesMap` and the claim order are unchanged.
  */
 import * as path from 'path';
 import type { ImportSlicer } from './import-slices';

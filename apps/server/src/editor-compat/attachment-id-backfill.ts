@@ -11,8 +11,8 @@ import { isAttachmentNode } from '../common/helpers/prosemirror/attachment-node-
  *
  * Every attachment node type (`image`/`video`/`audio`/`pdf`/`attachment`/`excalidraw`/`drawio`) parses
  * `attachmentId` ONLY from a `data-attachment-id` attribute, so an agent authoring the natural
- * `<img src="/api/files/<uuid>/x.png">` (or `<video src>`/`<audio src>`) over the /v1 API produced a node
- * with `attachmentId: null` — it rendered (the view reads `src` alone) but the page↔attachment linkage was
+ * `<img src="/api/files/<uuid>/x.png">` (or `<video src>`/`<audio src>`) over the /v1 API would produce a node
+ * with `attachmentId: null` — it renders (the view reads `src` alone) but the page↔attachment linkage is
  * silently lost, orphaning the file to `getAttachmentIds` (export / share / duplicate all key on it).
  */
 

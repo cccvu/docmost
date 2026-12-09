@@ -13,18 +13,19 @@ import { ConversionBudgetExhaustedException } from '../../editor-compat/content-
  * Every 503 the engine answers says when to come back. A 503 here is always a CCC refusal for now (no upstream file
  * throws one): the PDP could not answer (`authzUnavailable`), a search could not be authorized or was shed, a guarded
  * write could not take its lock (`engineBusy`), no conversion slot was free (`ContentParseBusyException`), … — all of
- * them retryable, and all of them used to leave without a `Retry-After`. The platform prefers the engine's own value
+ * them retryable, and none of them carries a `Retry-After` of its own. The platform prefers the engine's own value
  * when it relays one, so this is also what a `/v1` caller is told.
  *
  * Rules: a `Retry-After` already on the reply is kept (export admission sets its own 30 s); otherwise an exception
- * that knows when it may pass carries its own whole `retryAfterSeconds` (wiki-v2 issue 1032: the content converter's import
- * fence, `ConverterImportsUnavailableException`, which since wiki-v2 issue 1094 covers only a missing data cap: the
- * import breaker fences principals with the 429 exit cooldown instead), and that is
- * used; otherwise the jittered PDP brown-out window, 2–5 s, so retrying clients do not return in step.
+ * that knows when it may pass carries its own whole `retryAfterSeconds` (wiki-v2 issue 1032: the content converter's
+ * import fence, `ConverterImportsUnavailableException`, which covers only a missing data cap, wiki-v2 issue 1094: the
+ * import breaker fences principals with the 429 exit cooldown instead), and that is used; otherwise the jittered PDP
+ * brown-out window, 2–5 s, so retrying clients do not return in step.
  *
  * Also the one 429 the engine raises itself (#642): `ConversionBudgetExhaustedException` carries the seconds until the
- * caller's converter budget is positive again, and that is its `Retry-After` (again, never over a value already set). The body is untouched: the response is then
- * rendered by Nest's own `BaseExceptionFilter`, exactly as without this filter.
+ * caller's converter budget is positive again, and that is its `Retry-After` (again, never over a value already set).
+ * The body is untouched: the response is then rendered by Nest's own `BaseExceptionFilter`, exactly as without this
+ * filter.
  *
  * One exception (wiki-v2#716): the native UNKEYED page create (`POST /api/pages/create`). Its route reads the PDP
  * again AFTER the insert commits (`validateCanViewWithPermissions`), so an uncoded 503 there does not mean nothing was

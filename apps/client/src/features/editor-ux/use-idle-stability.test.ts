@@ -1,7 +1,7 @@
-// cccvu/wiki-v2#810 (final live check L2-2) — `useIdle`'s resetIdle must keep its identity across renders.
+// cccvu/wiki-v2#810 — `useIdle`'s resetIdle must keep its identity across renders.
 // page-editor.tsx lists it in the deps of the effect that reconnects a visible, disconnected editor, so an unstable
-// resetIdle re-ran that effect on every status render and reconnected at the round trip's pace (42 attempts in 15 s),
-// defeating the provider's backoff and the lost / try-later waits. The fix is in the hook (upstream-owned
+// resetIdle would re-run that effect on every status render and reconnect at the round trip's pace, defeating the
+// provider's backoff and the lost / try-later waits. The stable identity is in the hook (upstream-owned
 // `hooks/use-idle.ts`, UPSTREAM_MODIFICATIONS), so the upstream page-editor that still lists resetIdle keeps working.
 import { act, renderHook } from "@testing-library/react";
 import { useEffect, useState } from "react";

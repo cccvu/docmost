@@ -49,10 +49,10 @@ $fn$`;
  *    restriction or under a restricted page (walked from its OLD parent; an unfinished walk counts as restricted).
  *    Only the engine's move-to-space sets `space_id`, and it then deletes every moved page's `page_access` rows and
  *    re-roots the page (#493 G2) — including a page whose `space_id` already equals the target (a descendant left
- *    in that space by an earlier move that skipped it while trashed, then restored and restricted). So "the value
- *    did not change" is no reason to skip the check. Since #1072 a move carries the trashed sub-pages too (each one
- *    judged here like a live one), so that state is legacy-only: moves before #1072, or the #527 create race.
- *    And (#589, red-team F1) a REAL space change of a page whose OLD space is archived is refused with its own code:
+ *    in that space by a move that skipped it while trashed, then restored and restricted: legacy data from moves
+ *    before #1072, or the #527 create race). So "the value did not change" is no reason to skip the check. A move
+ *    carries the trashed sub-pages too (#1072), each one judged here like a live one.
+ *    And (#589) a REAL space change of a page whose OLD space is archived is refused with its own code:
  *    an archived space is frozen against irreversible removal, and a direct space admin (who keeps `edit` there)
  *    could otherwise move its pages out and purge them from the live space. A move WITHIN the archived space, and a
  *    move into one, are not this rule's business.
@@ -108,7 +108,7 @@ $fn$`;
 
 /**
  * g0 on `page_access`: a restriction written takes the same per-workspace lock, then takes its `space_id` from the
- * page itself. So a restrict and a move serialize (a restrict can no longer be erased by a move-to-space that read
+ * page itself. So a restrict and a move serialize (a restrict cannot be erased by a move-to-space that read
  * the page before it), and `page_access.space_id` never goes stale — a stale one is deleted by the cascade when the
  * OLD space is deleted, silently lifting the restriction. The page's workspace never changes, so reading it before
  * the lock is safe; a missing page is left to the foreign key.

@@ -15,8 +15,8 @@ import { hasStoreFailure } from './store-failure-registry';
 /**
  * #773 on real Postgres: a raw Yjs update — what a crafted collab WebSocket client sends, not the editor UI — that puts
  * a lone UTF-16 surrogate into a mark attribute value and a mark attribute KEY (Yjs keeps both: a format value is
- * escaped JSON) and U+0000 into text and an element attribute (valid UTF-8, so it survives everywhere) used to make
- * every store of the page fail: jsonb refuses `\ud83d` (22P02) and `\u0000` (22P05), text refuses 0x00 (22021).
+ * escaped JSON) and U+0000 into text and an element attribute (valid UTF-8, so it survives everywhere) would make every
+ * store of the page fail unnormalized: jsonb refuses `\ud83d` (22P02) and `\u0000` (22P05), text refuses 0x00 (22021).
  * The REAL store path: Hocuspocus 4.7.1 (its update handling, debouncer and DirectConnection), the real
  * PersistenceExtension and CollaborationHandler settle, the real PageRepo and `executeTx`, the postgres.js driver and a
  * real Postgres. Only the queues, the contributor history and the transclusion service are fakes.
@@ -323,8 +323,8 @@ d('the collab store on real Postgres (#773)', () => {
     expect(normalized).toEqual([]);
   });
 
-  // #784: the /v1 symptom end to end. A content write on a resident poisoned page used to apply, find the store failed
-  // and answer `500 write_outcome_unknown`.
+  // #784: the /v1 path end to end. A content write on a resident poisoned page must not find its store failed and
+  // answer `500 write_outcome_unknown`.
   it('a /v1 content write to a resident poisoned page resolves, and the row stores both the write and the poison', async () => {
     const s = stack();
     const doc = await s.open();
@@ -348,8 +348,8 @@ d('the collab store on real Postgres (#773)', () => {
     expect(textNode(r.content, 'link')?.marks).toEqual([{ type: 'link', attrs: { href: `x${R}` } }]);
   });
 
-  // The shape is attacker-controlled too (#773 security review): each of these reached Postgres raw, or made
-  // JSON.stringify throw, on every store and every settle, before the store followed what JSON.stringify writes.
+  // The shape is attacker-controlled too (#773): unnormalized, each of these reaches Postgres raw, or makes
+  // JSON.stringify throw, on every store and every settle; the store follows what JSON.stringify writes.
   it.each<[string, (p: Y.XmlElement) => void, unknown]>([
     [
       'an element attribute named __proto__ (Yjs builds attrs by assignment, so it re-prototypes them) beside a NUL',

@@ -4,11 +4,11 @@
  * Every Markdown reader (REST/MCP `format=markdown`, the native/MCP export, Copy as Markdown, the clipboard) goes
  * through editor-ext `htmlToMarkdown`, and every Markdown writer (REST/MCP writes, import, paste) through
  * `markdownToHtml`. These pin, through the real server paths (`jsonToMarkdown`, `htmlToJson`), that:
- *  - a table's `<colgroup>` no longer invents an empty header row (string AND DOM-node input);
+ *  - a table's `<colgroup>` never invents an empty header row (string AND DOM-node input);
  *  - `==text==` reads back as a highlight, and ordinary `==` in text and code does not;
  *  - underline stays lossy on Markdown (ADR 0012 §4);
  *  - a task item keeps its links, code and nested tasks, tight;
- *  - `<details>` converts its children without a new jsdom per child, with the same output as before;
+ *  - `<details>` converts its children without a new jsdom per child, with the golden output;
  *  - a literal `<br>` in code survives, while a multi-paragraph table cell still exports on one line.
  *
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
@@ -142,11 +142,11 @@ describe('==highlight== re-import (#145)', () => {
     expect(md(input)).not.toContain('<mark');
   });
 
-  // Review of PR 754: the reader was quadratic (every unclosed opener rescanned to the end of the paragraph), so
-  // ~120 KB of Markdown held the one shared conversion worker past its 7 s deadline. A wall-clock budget flakes on a
+  // A quadratic reader (every unclosed opener rescanning to the end of the paragraph) holds the one shared conversion
+  // worker past its 7 s deadline on ~120 KB of Markdown (PR 754). A wall-clock budget flakes on a
   // loaded runner, so each input is measured against work done in the same moment: stock marked on the same input
   // (marked has its own cost on code-span-heavy text) plus our reader on a benign input of the same length and
-  // shape (every highlight closes). Linear, the input stays within a small multiple of that; quadratic, it was 30–1000x.
+  // shape (every highlight closes). Linear, the input stays within a small multiple of that; quadratic, it is 30–1000x.
   const stockMarked = new (createRequire(require.resolve('@docmost/editor-ext'))('marked').Marked)();
   const fastest = (convert: (s: string) => unknown, input: string): number =>
     Math.min(
@@ -172,10 +172,9 @@ describe('==highlight== re-import (#145)', () => {
     expect(fastest(md, input)).toBeLessThan(4 * reference + 20);
   }, 60_000);
 
-  // #756: looking for a code span's closing backtick run used to scan to the end of the text for every unmatched run,
-  // once per opener: an opener followed by many runs of distinct lengths cost O(L^1.5) (321 KB: ~2.2 s against stock
-  // marked's ~80 ms). The runs are now found by one forward scan per inline run, shared by every opener in it, so the
-  // characters scanned for backticks never exceed the text's length. Counted, not timed.
+  // #756: a code span's closing backtick runs are found by one forward scan per inline run, shared by every opener in
+  // it, so the characters scanned for backticks never exceed the text's length. A scan to the end of the text per
+  // opener costs O(L^1.5) (321 KB: ~2.2 s against stock marked's ~80 ms). Counted, not timed.
   describe('backtick runs are scanned once per inline run (#756)', () => {
     const highlightModule = createRequire(require.resolve('@docmost/editor-ext'))('./lib/ccc/markdown/highlight.marked') as {
       BacktickRuns: { prototype: { scanRun(src: string): number } };
@@ -445,8 +444,8 @@ describe('task lists keep their content (#145)', () => {
 });
 
 describe('<details> converts its children as DOM nodes (#145)', () => {
-  // The exact output before #145 (captured from the string-based rule): this change must not move a byte. #756 kept
-  // every editor-shaped case byte-identical; only the non-editor 'text nodes and whitespace' case changed (see there).
+  // Captured from the pre-#145 string-based rule: the DOM-node rule must not move a byte. Every editor-shaped case is
+  // byte-identical through #756 too; only the non-editor 'text nodes and whitespace' case differs (see there).
   const GOLDEN: Array<[string, string, string]> = [
     [
       'snippet',
@@ -461,9 +460,9 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       '<details>\n<summary>Outer **b**</summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep _e_\n\n- x\n\n</details>\n\ntwo\n\n</details>',
     ],
     [
-      // Not the editor's shape (direct text and block children, no detailsContent). Before #756 each child was
-      // converted alone and glued (` textp1```…```tail`, a fence that is not on its own line); the children are now
-      // converted once, with Turndown's own block separators.
+      // Not the editor's shape (direct text and block children, no detailsContent). The children are converted once,
+      // with Turndown's own block separators, never each alone and glued (` textp1```…```tail`: a fence not on its own
+      // line, #756).
       'text nodes and whitespace',
       '<details>  <summary>S  with   space</summary>\n text <p>p1</p><pre><code>a\n  b</code></pre> tail </details>',
       '<details>\n<summary>S with space</summary>\n\n text\n\np1\n\n```\na\n  b\n```\n\ntail\n\n</details>',
@@ -503,8 +502,8 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
     expect(inputs.filter((i) => typeof i === 'string')).toEqual([]);
   });
 
-  // #756: the rule used to re-convert every child, nested toggles included, so the work doubled per nesting level
-  // (depth 14 took ~1.5 s, depth 20 minutes). Counted, not timed: every text node Turndown converts goes through its
+  // #756: re-converting every child, nested toggles included, doubles the work per nesting level (depth 14 took
+  // ~1.5 s, depth 20 minutes). Counted, not timed: every text node Turndown converts goes through its
   // `escape`, so the number of escape calls is the work done. Linear means each extra level adds the same amount.
   it('converts nested toggles in work linear in their depth (counted, not timed)', () => {
     const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
@@ -537,8 +536,8 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
 
 describe('the #145 rules keep #699 (no DOM kept after the conversion returns)', () => {
   it('a page of toggles, task lists and header tables keeps no DOM, where htmlToMarkdown keeps one (control)', () => {
-    // The rules this change touched: details (summary + children), task items, the colgroup strip. Each used to (or
-    // could) keep the jsdom alive: a string handed to Turndown (a new JSDOM) or a selector query (nwsapi).
+    // The rules #145 touched: details (summary + children), task items, the colgroup strip. Each could keep the jsdom
+    // alive: a string handed to Turndown (a new JSDOM) or a selector query (nwsapi).
     const p = (i: number) => `<p>word ${i} the of and <strong>bold</strong> <a href="https://e.org/${i}">link</a> text text</p>`;
     const block = (i: number) =>
       i % 3 === 0

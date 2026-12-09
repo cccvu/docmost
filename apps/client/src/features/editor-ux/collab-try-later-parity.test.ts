@@ -3,8 +3,8 @@
 // renamed reason or code on either side goes red here instead of silently turning a pace hint into the #537 path (a
 // token refetch, then "connection lost") or a refusal into a retry loop.
 //
-// Where the server keeps them moves (auth-refusal.ts holds the connect's refusal reasons since #810; auth-rate.ts and
-// user-connections.ts held them before; collab-reasons.ts holds #827's), so the constants are found by NAME in
+// Where the server keeps them can move (auth-refusal.ts holds the connect's refusal reasons, #810; collab-reasons.ts
+// holds #827's; auth-rate.ts and user-connections.ts are still searched), so the constants are found by NAME in
 // whichever of these files exist.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -190,7 +190,7 @@ describe("server ↔ client collab reasons (#810)", () => {
   });
 });
 
-// The ledger-echo incident (#781 lineage) — the refusal notice's copy follows the rule the server refused on
+// The ledger-echo case (#781) — the refusal notice's copy follows the rule the server refused on
 // (collab-refusal-cause.ts). Every rule in the server's `CollabRule` union must be a decision on the client: exactly one
 // cause. A new or renamed server rule goes red here until it joins one. The client and server ship in one image, so the
 // two lists are equal; an older cached bundle that meets a newer rule falls back to `other` (collabRefusalCause).

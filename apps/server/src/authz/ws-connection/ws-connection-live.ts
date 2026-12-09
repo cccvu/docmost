@@ -11,12 +11,11 @@ import { JwtPayload } from '../../core/auth/dto/jwt-payload';
  * after the ACCESS JWT signature/expiry are verified, RE-READ the fork user and the session row so a
  * mid-session revocation takes effect at the next connection instead of riding the token's 30–90d life.
  *
- * Why this exists (#455): before this gate, the notifications socket authenticated on the ACCESS JWT
- * signature ALONE — no `isUserDisabled`, no `user_sessions` check — so a disabled identity (or one whose
- * session was revoked) could keep opening NEW tree/comment sockets with the lingering `__Host-authToken`
- * cookie for the full token lifetime, leaking live page titles / tree moves / renames / comment events.
- * Account disable now sets `deactivatedAt` + revokes `user_sessions` on the shadow user, and this gate
- * makes the notifications plane honor it, closing the residual to the next (re)connection.
+ * Why (#455): a notifications socket authenticated on the ACCESS JWT signature ALONE — no `isUserDisabled`, no
+ * `user_sessions` check — lets a disabled identity (or one whose session was revoked) keep opening NEW tree/comment
+ * sockets with the lingering `__Host-authToken` cookie for the full token lifetime, leaking live page titles / tree
+ * moves / renames / comment events. Account disable sets `deactivatedAt` + revokes `user_sessions` on the shadow
+ * user, and this gate makes the notifications plane honor it at the next (re)connection.
  *
  * The collab (Hocuspocus) connect gate uses it too (#537): `AuthenticationExtension.onAuthenticate` passes the
  * COLLAB token's payload, whose `sessionId` is the session of the access token it was minted from
@@ -24,8 +23,8 @@ import { JwtPayload } from '../../core/auth/dto/jwt-payload';
  * documents at the next connect, instead of riding the collab token's 24h life.
  *
  * Returns `true` iff the connection may proceed. As in `jwt.strategy` (#133), every token must carry a
- * `sessionId` (the only access mint, `SessionService.createSessionAndToken`, always sets one, and since #537 the
- * collab mint refuses without one): a token without one is rejected, and a missing/expired/revoked or mismatched
+ * `sessionId` (the only access mint, `SessionService.createSessionAndToken`, always sets one, and the collab mint
+ * refuses without one, #537): a token without one is rejected, and a missing/expired/revoked or mismatched
  * session row is rejected. A failed read throws (the caller refuses), never allows. `liveness-parity.spec.ts`
  * pins the three planes in lockstep.
  *

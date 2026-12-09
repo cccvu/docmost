@@ -3,7 +3,7 @@
 // client id by its first struct only when the sender's connection announced that id in its own awareness (or announced
 // nothing), so every honest provider must put its own awareness on the wire before any document update it sends: its
 // Step2, a queued offline edit, or a y-indexeddb remount echo. A provider bump that reorders these frames would
-// silently drop the server back to the old rule (a relay of a co-editor's lost structs would take the co-editor's id);
+// silently defeat that rule (a relay of a co-editor's lost structs would take the co-editor's id);
 // this file turns that into a red test.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

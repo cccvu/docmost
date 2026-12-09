@@ -4,9 +4,9 @@ import classes from "./brand-logo.module.css";
 import { useBrandConfig } from "./brand-hooks";
 
 /**
- * Institution brand mark, rendered from the runtime brand bundle (issue #30 follow-up).
+ * Institution brand mark, rendered from the runtime brand bundle (#30).
  *
- * The public AGPL fork ships NO brand artwork — `assets/` was removed. When `/brand/manifest.json` is
+ * The public AGPL fork ships NO brand artwork. When `/brand/manifest.json` is
  * served (by the proprietary platform, same-origin) the mark renders that institution's lockup: the icon,
  * the wordmark as inline vector art (fetched as text so its `currentColor` fill themes with the surrounding
  * ink), and the college line. Without a bundle the lockup falls back to the app name as plain text (the

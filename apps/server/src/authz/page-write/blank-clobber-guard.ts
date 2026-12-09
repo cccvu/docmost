@@ -1,16 +1,15 @@
 /**
  * #390 — the null-ydoc defensive guard, extracted from the persistence hook so the upstream seam stays a
- * call-through and the decision is unit-testable (review: architecture asymmetry — its ydoc-present sibling
- * `reconcileRowIntoDoc` was already extracted).
+ * call-through and the decision is unit-testable (like its ydoc-present sibling `reconcileRowIntoDoc`).
  *
  * When a row has content but NO `ydoc` (a legacy row predating the column — verified absent from every live
  * content-write path, which all co-write `ydoc`), there is no shared CRDT lineage to reconcile against. The
  * one clobber shape still worth refusing is the #390 one: overwriting a row that holds real content with a
  * BLANK resident document. A genuine (non-blank) edit still proceeds.
  *
- * "Blank" is a STRUCTURAL predicate over ProseMirror JSON, not a text check: an image-only / table-only /
- * drawio page has no text but is NOT blank (review: correctness — a `jsonToText` check mis-read those in both
- * directions). Pure JSON inspection, no tiptap import, so it stays trivially testable.
+ * "Blank" is a STRUCTURAL predicate over ProseMirror JSON, not a text check: an image-only / table-only / drawio page
+ * has no text but is NOT blank (a `jsonToText` check mis-reads those in both directions). Pure JSON inspection, no
+ * tiptap import, so it stays trivially testable.
  */
 function isEmptyNode(node: unknown): boolean {
   if (!node || typeof node !== 'object') return true;

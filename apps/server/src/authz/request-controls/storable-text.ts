@@ -5,9 +5,9 @@ import { BadRequestException, PayloadTooLargeException } from '@nestjs/common';
  *
  * Postgres refuses two code points a JS string can hold: U+0000 (jsonb 22P05, text 22021) and a lone UTF-16 surrogate
  * (jsonb 22P02; a text column silently gets U+FFFD from the driver's UTF-8 encoding). A request string carrying either
- * used to reach the database and fail there as a 500, after whatever the same request had already applied: the `/v1`
- * conditional update writes the content to the live document and only then the title. `findUnstorableText` finds one
- * anywhere in a parsed request value — string values and object keys, at any depth — so the request can be refused
+ * would otherwise reach the database and fail there as a 500, after whatever the same request had already applied: the
+ * `/v1` conditional update writes the content to the live document and only then the title. `findUnstorableText` finds
+ * one anywhere in a parsed request value — string values and object keys, at any depth — so the request can be refused
  * before its handler runs, with nothing applied. Every other character (an emoji's surrogate PAIR, other control
  * characters) is storable and passes.
  *

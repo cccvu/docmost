@@ -8,8 +8,8 @@ type Props = {
   fallback: string;
 };
 
-// #384: the list pages' error line, now saying whether it was a rate limit, the network, or an HTTP status.
-// Same bare <Text> the call sites rendered before, so the layout does not move.
+// #384: the list pages' error line, saying whether it was a rate limit, the network, or an HTTP status.
+// A bare <Text>, like upstream's call sites, so the layout does not move.
 export function RequestErrorText({ error, fallback }: Props) {
   const { t } = useTranslation();
   return <Text>{requestErrorMessage(error, t, fallback)}</Text>;

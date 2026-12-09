@@ -1,8 +1,7 @@
 /**
  * wiki-v2 #967, #968: regression test for `@tiptap/core` advisory GHSA-j95f-988m-3j2f (quadratic ReDoS in tiptap's
  * Markdown attribute parsers, `createAtomBlockMarkdownSpec` / `createBlockMarkdownSpec` and `createInlineMarkdownSpec`;
- * fixed in 3.30.5). #967 accepted it on 3.27.1 with this spec as runtime evidence; #968 upgraded past the fix
- * (3.31.3) and turned the evidence into a regression test.
+ * fixed in 3.30.5). This spec was #967's runtime evidence on 3.27.1 and pins the fix since #968's upgrade (3.31.3).
  *
  * 1. The fix holds: the advisory's own proofs, run against the installed @tiptap/core's real tokenizers at n and 8n,
  *    grow near-linearly (the median time ratio stays far below the 64x a quadratic parser gives) and the largest one

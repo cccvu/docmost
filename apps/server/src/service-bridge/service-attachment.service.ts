@@ -80,7 +80,7 @@ export class ServiceAttachmentService {
    * `page.limit` the fork walks `(created_at, id)` ascending and returns up to limit+1 (so the platform can
    * detect hasMore + build the next cursor from the last kept row); without it the read is unpaged (all file
    * attachments). This gives a heavily-attached page a bounded read instead of an unbounded array, and keeps
-   * attachments consistent with the other sub-collection reads. The default (unpaged) shape is unchanged.
+   * attachments consistent with the other sub-collection reads.
    */
   async listByPage(
     pageId: string,

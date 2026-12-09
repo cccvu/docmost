@@ -20,8 +20,9 @@ import { SHARE_NOT_PERMITTED_MESSAGE, SHARE_PUBLISH_PERMISSION, SharePublishGate
  * Remote mode: share create / update need `page#share` (asked with `page#edit`) on the page the HANDLER would act on,
  * resolved the way the handler resolves it; a raw body the DTO would refuse is a 400 with no PDP call; an unresolved
  * target is the handler's own 404 thrown here (never a pass-through to an ungated handler); an unknown answer is a
- * 503; edit without share (on the page, or on the space its row is in now) is a 403 `share_not_permitted`; everything else reaches the handler unchanged. Native mode,
- * other routes (share delete among them) and non-HTTP contexts are untouched. The expiry route's call is in
+ * 503; edit without share (on the page, or on the space its row is in now) is a 403 `share_not_permitted`; everything
+ * else reaches the handler unchanged. Native mode, other routes (share delete among them) and non-HTTP contexts are
+ * untouched. The expiry route's call is in
  * share-lifecycle.pg.spec.ts.
  */
 class ShareController {

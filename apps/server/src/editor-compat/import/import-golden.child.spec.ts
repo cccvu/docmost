@@ -3,7 +3,7 @@
  * (`prepassImportHtml`, `formatImportPage`, `planImportAttachments` with the `import-refs` and `import-attachments`
  * runners) → `runImportOp` → IPC → content-parse.child.ts
  * (loaded through ts-node from `src`, as `dist` loads the compiled file) → the lazily required import-prepass ops —
- * compared with the golden files captured before the refactor (import-golden.spec.ts runs the whole corpus with the
+ * compared with the golden files captured before #1032 (import-golden.spec.ts runs the whole corpus with the
  * same op handlers in process). Also: an attachment-cap refusal in the child is the engine's 422 that names the limit.
  */
 import { readFileSync } from 'fs';

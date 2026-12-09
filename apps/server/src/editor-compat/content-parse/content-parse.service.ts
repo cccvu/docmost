@@ -2,71 +2,69 @@
  * #626 — convert untrusted HTML/Markdown to ProseMirror JSON OFF the event loop, inside fixed bounds.
  *
  * Fork-owned. Every write that carries HTML or Markdown (`/api/pages/*` content writes, the `/v1` and MCP page tools
- * relayed to them, validate-content, and both importers) converts it here. The conversion itself is unchanged
- * (`content-parse.worker.ts` runs `markdownToHtml` → `htmlToJson`), but it runs in ONE warm converter CHILD PROCESS
- * (wiki-v2 issue 1032; a worker thread before), because on the main thread its cost is unbounded: happy-dom spends
- * ~0.1–0.3 ms and ~5–8 KB of heap per element, so 1 MiB of plain block markup kept the event loop busy for 8–130 s, or
- * reached its heap limit (see ADR 0031).
+ * relayed to them, validate-content, and both importers) converts it here. The conversion itself is
+ * `content-parse.worker.ts` (`markdownToHtml` → `htmlToJson`), run in ONE warm converter CHILD PROCESS (#1032), because
+ * on the main thread its cost is unbounded: happy-dom spends ~0.1–0.3 ms and ~5–8 KB of heap per element, so 1 MiB of
+ * plain block markup kept the event loop busy for 8–130 s, or reached its heap limit. Rationale: ADR 0031 (Decision,
+ * and the #642, #716, #731, #1032 and #1094 amendments).
  *
  * Bounds (CONTENT_PARSE_LIMITS), all fail-closed; nothing ever falls back to a parse on the main thread:
- *   - admission: one conversion at a time (`slot`), and at most ONE per principal queued or running (`principals`),
- *     so a principal's concurrent writes wait for each other and can never fill the queue ahead of everyone else.
- *     No slot within `waitMs` → 503 `engine_busy` (retryable; the content was not applied). A principal is a HUMAN
+ *   - admission: one conversion at a time (`slot`), and at most ONE per principal queued or running (`principals`), so
+ *     a principal's concurrent writes wait for each other and can never fill the queue ahead of everyone else. No slot
+ *     within `waitMs` → 503 `engine_busy` (retryable; the content was not applied). A principal is a HUMAN
  *     (`user:<id>`) wherever one is known: their requests, the zip imports they start (`batchConversion`, which may
  *     wait `batchWaitMs`) and the platform's validate-content on their behalf all share that one key (#642).
  *   - fairness (#642): `waitMs` > `deadlineMs`, and a principal whose conversion killed the converter keeps its own
- *     turn until the replacement is ready, so one principal can delay another by at most one conversion, never past
- *     its wait.
- *   - the process is the boundary (wiki-v2 issue 1032): the child runs under a kernel data cap (`dataCapMb`, RLIMIT_DATA via
- *     `ulimit -d`: the V8 heap AND native memory, refused at allocation time) with its own `memoryMb` old space below
- *     it, and `oom_score_adj` 1000. `deadlineMs` from dispatch is enforced with SIGKILL (it stops a synchronous parse;
- *     a Promise race cannot). A memory death or a deadline kill → 422 `content_too_complex` (not retryable
- *     unchanged), as are `maxNodes` nodes / `maxChars` characters in the result; any other abnormal exit, or a child that
- *     cannot start → 503 `engine_busy`, logged as an error. Every abnormal exit is logged `CONVERTER_CHILD_EXIT`.
- *   - hot spare (wiki-v2 issue 1032): `spareChildren` idle, loaded children wait beside the active one. When the active one
- *     dies or is killed, a ready spare takes over at once (no reload gap for the next request) and a new spare loads in
- *     the background. Only one child ever converts. Without a ready spare, the #716 reload rules below apply.
- *   - exit attribution (wiki-v2 issue 1032), IMPORT class only: an abnormal exit the input caused (a memory death, a
- *     deadline kill, any other exit of the child) while an import-class op was in flight is a strike on its principal.
- *     The `exitStrikes`-th strike within `exitCooldownMs` puts that principal's IMPORT work in a cooldown: refused 429
- *     `conversion_budget_exhausted` + Retry-After for `exitCooldownMs`. The strikes before that answer exactly what a
- *     conversion answered before wiki-v2 issue 1032 (422 / 503). A batch (zip import) whose op caused one is refused at once on its
- *     next conversion, so the import stops at that page. Edits are never struck or cooled down: an edit-class exit is
- *     bounded by the budget (its time and the reload are charged), and editing is never refused for a past exit. Two
- *     endings are not the input's doing and are never attributed (503, no strike, no breaker): a SIGKILL the engine did
- *     not send with no memory-limit signature (`killed`: the kernel under the task's memory pressure, an operator), and
- *     a request that never reached the child (`unsent`: the IPC send failed).
- *   - the import class (wiki-v2 issue 1032): a request is `edit` (default) or `import` (the zip import's `batchConversion`
- *     queue, and the import pre-pass ops). Once import-class exits within `importBreakerWindowMs` come from
+ *     turn until the replacement is ready, so one principal can delay another by at most one conversion, never past its
+ *     wait.
+ *   - the process is the boundary (#1032): the child runs under a kernel data cap (`dataCapMb`, RLIMIT_DATA via `ulimit
+ *     -d`: the V8 heap AND native memory, refused at allocation time) with its own `memoryMb` old space below it, and
+ *     `oom_score_adj` 1000. `deadlineMs` from dispatch is enforced with SIGKILL (it stops a synchronous parse; a
+ *     Promise race cannot). A memory death or a deadline kill → 422 `content_too_complex` (not retryable unchanged), as
+ *     are `maxNodes` nodes / `maxChars` characters in the result; any other abnormal exit, or a child that cannot start
+ *     → 503 `engine_busy`, logged as an error. Every abnormal exit is logged `CONVERTER_CHILD_EXIT`.
+ *   - hot spare (#1032): `spareChildren` idle, loaded children wait beside the active one. When the active one dies or
+ *     is killed, a ready spare takes over at once (no reload gap for the next request) and a new spare loads in the
+ *     background. Only one child ever converts. Without a ready spare, the #716 reload rules below apply.
+ *   - exit attribution (#1032), IMPORT class only: an abnormal exit the input caused (a memory death, a deadline kill,
+ *     any other exit of the child) while an import-class op was in flight is a strike on its principal. The
+ *     `exitStrikes`-th strike within `exitCooldownMs` puts that principal's IMPORT work in a cooldown: refused 429
+ *     `conversion_budget_exhausted` + Retry-After for `exitCooldownMs`. The strikes before that get a conversion's
+ *     plain answer (422 / 503). A batch (zip import) whose op caused one is refused at once on its next conversion, so
+ *     the import stops at that page. Edits are never struck or cooled down: an edit-class exit is bounded by the budget
+ *     (its time and the reload are charged), and editing is never refused for a past exit. Two endings are not the
+ *     input's doing and are never attributed (503, no strike, no breaker): a SIGKILL the engine did not send with no
+ *     memory-limit signature (`killed`: the kernel under the task's memory pressure, an operator), and a request that
+ *     never reached the child (`unsent`: the IPC send failed).
+ *   - the import class (#1032): a request is `edit` (default) or `import` (the zip import's `batchConversion` queue,
+ *     and the import pre-pass ops). Once import-class exits within `importBreakerWindowMs` come from
  *     `importBreakerPrincipals` DISTINCT principals, the import breaker trips (one principal ending the child again and
- *     again meets its own strikes, never this breaker). wiki-v2 issue 1094: a tripped breaker FENCES the offenders, it
- *     refuses nobody else: every principal with an exit in the window (bar `background`) gets the exit cooldown at once,
- *     and while it stays tripped any principal's next import-class exit fences that principal on the spot (a strike
- *     limit of one). Before, it refused every principal's imports 503 until the window cleared, so three accounts that
- *     each ended the child once per window held imports down for everyone. The fence is a cooldown, so it outlives the
- *     breaker. While the active child's boot canary says its data cap is missing (Linux), import-class requests are
- *     refused 503 (CONVERTER_RLIMIT_MISSING). Edit-class requests are never gated by either. Import-class work is never
- *     small.
- *   - the import lane (wiki-v2 issue 1094): every import-class conversion reaches the converter through a lane of ONE
- *     (the #716 serialize lane's pattern), so a write waits behind at most one import op however many imports run.
+ *     again meets its own strikes, never this breaker). A tripped breaker FENCES the offenders and refuses nobody else
+ *     (#1094): every principal with an exit in the window (bar `background`) gets the exit cooldown at once, and while
+ *     it stays tripped any principal's next import-class exit fences that principal on the spot (a strike limit of
+ *     one). The fence is a cooldown, so it outlives the breaker. While the active child's boot canary says its data cap
+ *     is missing (Linux), import-class requests are refused 503 (CONVERTER_RLIMIT_MISSING). Edit-class requests are
+ *     never gated by either. Import-class work is never small.
+ *   - the import lane (#1094): every import-class conversion reaches the converter through a lane of ONE (the #716
+ *     serialize lane's pattern), so a write waits behind at most one import op however many imports run.
  *   - budget (#642): each human's key has a token bucket of CONVERTER time (`budgetCapacityMs`, refilled at
- *     `budgetRefillMsPerMinute`), charged on settle with the conversion's wall time — a killed one up to its kill — plus
- *     the reload it caused. A key whose bucket is empty (≤ 0) is refused at admission, before it queues: 429
- *     `conversion_budget_exhausted` with the seconds until it is positive again. A batch caller (`batchConversion`)
- *     is admitted ONCE, on its first conversion, where it waits for the refill within its batch wait instead; its
- *     later conversions are charged but never gated: a budget wait per page would stretch a large import past its
- *     30-minute deadline (wiki-v2 issue 1035), and since wiki-v2 #1051 the zip import converts with no transaction
- *     open, so the budget's other bounds (the overdraft refusal, one turn at a time) are what limit it.
- *     Actorless keys (`background`, `batch:<id>`) are exempt. The bucket itself is `ConversionBudget`
- *     (conversion-budget.ts, #716 M7); an admitted batch is refused 429 once it overdraws past `batchOverdraftMs`
- *     (#716 I3). A human with no Docmost user converts under `identity:<platform id>` (#716 I6), never `background`.
+ *     `budgetRefillMsPerMinute`), charged on settle with the conversion's wall time — a killed one up to its kill —
+ *     plus the reload it caused. A key whose bucket is empty (≤ 0) is refused at admission, before it queues: 429
+ *     `conversion_budget_exhausted` with the seconds until it is positive again. A batch caller (`batchConversion`) is
+ *     admitted ONCE, on its first conversion, where it waits for the refill within its batch wait instead; its later
+ *     conversions are charged but never gated: a budget wait per page would stretch a large import past its 30-minute
+ *     deadline (#1035), and the zip import converts with no transaction open (#1051), so the budget's other bounds (the
+ *     overdraft refusal, one turn at a time) are what limit it. Actorless keys (`background`, `batch:<id>`) are exempt.
+ *     The bucket itself is `ConversionBudget` (conversion-budget.ts, #716 M7); an admitted batch is refused 429 once it
+ *     overdraws past `batchOverdraftMs` (#716 I3). A human with no Docmost user converts under `identity:<platform id>`
+ *     (#716 I6), never `background`.
  *   - small interactive inputs (#716): a non-batch edit-class conversion of at most `smallInputBytes` takes the
  *     converter ahead of larger waiters (an urgent turn, aged after `smallAgingMs` so a large waiter is never starved,
- *     but never ahead of a small one that has already waited out a large conversion, #731). That priority is
- *     all it gets: the same `deadlineMs` and `waitMs` as every other conversion (#716 load run: a 3 s deadline of its
- *     own killed a 17 KB page that took 3.3 s on a contended CPU, a non-retryable 422 for an ordinary edit). A killed
- *     conversion with no ready spare holds the converter until its replacement is ready, and the
- *     waiters' clocks stop for that reload (credited up to `reloadCreditMs` each), so it is bounded and counted once.
+ *     but never ahead of a small one that has already waited out a large conversion, #731). That priority is all it
+ *     gets: the same `deadlineMs` and `waitMs` as every other conversion (a shorter deadline of its own answered an
+ *     ordinary edit on a contended CPU 422). A killed conversion with no ready spare holds the converter until its
+ *     replacement is ready, and the waiters' clocks stop for that reload (credited up to `reloadCreditMs` each), so it
+ *     is bounded and counted once.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ChildProcess } from 'node:child_process';
@@ -98,7 +96,7 @@ import type { ImportPageOptions } from '../import/import-page';
 
 export type { ParseFormat } from './content-parse.worker';
 export type { ChildOpName } from './converter-protocol';
-// #716 M7: the budget moved to conversion-budget.ts; re-exported so every existing import keeps working.
+// The budget lives in conversion-budget.ts (#716 M7); re-exported for this module's importers.
 export { ConversionBudget, ConversionBudgetExhaustedException, isBudgetExempt };
 export type { BatchBudgetTurn, ConversionBudgetLimits };
 
@@ -165,83 +163,55 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
 }
 
 /**
- * Measured on a dev laptop; production (Graviton ARM64) is estimated ~2–2.5× slower single-threaded (ADR 0031):
- *   - deadline 7 s: ~1 MiB of real Markdown (1.28 Mi characters of HTML, 42k nodes) converts in ~0.56 s here with
- *     happy-dom 21 (it was ~2.0 s on 20.8.9, which re-parsed every CSS selector on every match), so ≤~1.4 s in
- *     production at idle. Past it is 422 `content_too_complex`.
- *   - wait 8 s, longer than the deadline plus lag (#642): a principal is admitted behind at most one conversion of each
- *     principal ahead of it, a killed conversion's principal waits out the converter's reload (`convert`), and (#716)
- *     the converter is not handed on until that reload is done — but the reload is nobody's conversion, so it stops the
- *     waiters' clocks (`reloadCreditMs`, 3.5 s at most per waiter): one principal looping deadline-length conversions
- *     can never make another wait past 7 s + its lag of its own wait time. Worst case, with a reload: 8 + 3.5 + 7 =
- *     18.5 s; without one: 8 + 7 = 15 s (#716 review: folding the reload into an 11.5 s wait had raised the no-reload
- *     worst case to 18.5 s too). wiki-v2 issue 1032: with a ready hot spare a kill costs no reload at all. That is only the
- *     CONVERSION's share of the platform's 20 s content-write relay timeout: the same relay call also reads the page,
- *     runs the edit check and applies + stores the result (the settle and pageInfo are separate calls, before it).
- *     Under load those took the rest and more (#716: 1 write in 12 crossed 20 s), so the margin comes from cutting
- *     their main-thread work, not from this budget.
- *   - small inputs (#716), ≤ 32 KiB, non-batch: served ahead of larger waiters, and otherwise like any conversion:
- *     deadline 7 s, wait 8 s (a 32 KiB page converts in ~0.25 s here, ≤~1.2 s at Graviton × CFS contention; the #716
- *     load run saw a 17 KB page take 3.3 s on a contended CPU, which a 3 s small deadline answered 422). Worst case,
- *     the same as a large write's: wait 8 + reload ≤ 3.5 + deadline 7 = 18.5 s < the 20 s relay. A small write waits
- *     out at most ONE large conversion (≤ 7 s + lag ≤ 8 s, its reload credited), plus the small conversions of the
- *     small principals queued ahead of it; past the wait is 503 as before. Aging 3 s (`smallAgingMs`, a queue bound,
- *     not a deadline): a large waiter that has waited that long goes before a small one, so it waits at most 3 + one
- *     small conversion + lag (≤ 1 s) past the running one: within its own 8 s for every small conversion up to 4 s
- *     (~3× the contended measurement), reloads credited. A pathological small input that runs longer can push that
- *     one large waiter to a retryable 503; the budget bounds how often one principal can do that.
- *     #731: except a small write that has already waited out a large conversion, which goes first. Before, aging
- *     granted the next aged large conversion ahead of it too, so whenever large conversions ran past 3 s (always, at
- *     the A1 load) a small write waited the running one AND an aged one, past its 8 s (2.7% of A1's small writes were
- *     503). Now a large waiter behind a large conversion also waits out the small writes queued behind that one (at
- *     most one per small principal, each a small conversion), then goes; the small stream's rate never delays it
- *     more, so it still never starves (op-semaphore.ts `agingMs`).
- *   - heap 1 GiB, data cap 1.5 GiB (wiki-v2 issue 1032 Step-0 spike, the arm64 docmost image): that page needs ~384 MB;
- *     dense 1 MiB markup (99k nodes) 768 MB; the honest worst case (4 MiB import page, export) peaked at ≤ 1,048 MB of
+ * The limits. Measured on a dev laptop; production (Graviton ARM64) is estimated ~2–2.5× slower single-threaded.
+ * Rationale and measurements: ADR 0031 (Decision, "How the limits were chosen", and the #642, #716, #731, #1032 and
+ * #1094 amendments).
+ *   - deadline 7 s: ~1 MiB of real Markdown (42k nodes) converts in ~0.56 s here, ≤~1.4 s in production at idle. Past
+ *     it is 422 `content_too_complex`.
+ *   - wait 8 s, longer than the deadline plus lag (#642): one principal looping deadline-length conversions can never
+ *     make another wait past 7 s + its lag of its own wait time. A reload is nobody's conversion, so it stops the
+ *     waiters' clocks (`reloadCreditMs`, 3.5 s at most per waiter) instead of lengthening the wait: worst case 8 + 3.5
+ *     + 7 = 18.5 s with a reload, 8 + 7 = 15 s without (folding the reload into the wait would raise the no-reload case
+ *     to 18.5 s too, #716). With a ready hot spare a kill costs no reload. That is only the CONVERSION's share of the
+ *     platform's 20 s content-write relay timeout: the same relay call also reads the page, runs the edit check and
+ *     applies + stores the result, so the margin comes from cutting their main-thread work, not from this budget.
+ *   - small inputs ≤ 32 KiB, non-batch (#716): served ahead of larger waiters, otherwise like any conversion (deadline
+ *     7 s, wait 8 s; a shorter small deadline answered an ordinary edit on a contended CPU 422). A small write waits
+ *     out at most ONE large conversion, plus the small conversions of the small principals queued ahead of it (#731).
+ *     Aging 3 s (`smallAgingMs`, a queue bound, not a deadline): a large waiter that has waited that long goes before
+ *     small writes that have not yet waited out a large conversion, so the small stream's rate never starves it
+ *     (op-semaphore.ts `agingMs`). A pathological small input past 4 s can push that one large waiter to a retryable
+ *     503; the budget bounds how often one principal can do that.
+ *   - heap 1 GiB, data cap 1.5 GiB (#1032): the honest worst case (a 4 MiB import page, export) peaked at ≤ 1,048 MB of
  *     data. Oversized inputs still die on V8's 1024 MiB heap limit first; the 1536 MiB data cap bounds what the heap
  *     cap does not see (ArrayBuffers, malloc, thread stacks). RLIMIT_AS is unusable (Wasm reserves ~10 GB). The child
  *     idles at ~165 MB, so one hot spare costs that much. check-infra-config §27 reads memoryMb, dataCapMb and
  *     spareChildren from here: keep each a plain integer literal on its own line.
- *   - nodes 100k: dense 1 MiB markup is 99k nodes, the real 1.25 MiB page 61k. It bounds what the main thread does
- *     with the result (clone, validation, Yjs: ~3 µs a node), independently of how fast the parser is.
+ *   - nodes 100k: dense 1 MiB markup is 99k nodes. It bounds what the main thread does with the result (clone,
+ *     validation, Yjs: ~3 µs a node), independently of how fast the parser is.
  *   - characters 8 Mi: what the node cap cannot bound, one long string repeated in many nodes (a Markdown reference
- *     definition, an `<a href>` around many blocks), which ~200 KiB of input expanded to a 286 MiB result and 1–5 GB
- *     on the main thread. Real content carries ~1.3–1.7 characters of strings per input character (the repo's own
- *     docs: 1.31 MiB of Markdown → 1.68 Mi), so a 1 MiB body stays ≤~2 Mi; input that would reach 8 Mi does not
- *     convert within the deadline anyway.
- *   - batch wait 60 s: a zip import converts every page with no retry (before its insert transaction, wiki-v2 #1051),
- *     so one busy answer fails the whole import. Nobody waits on a response for it, and the converter is ~one job per
- *     principal away. The wait also ends at the import's deadline (wiki-v2 issue 1035, the queue's `signal`).
- *   - budget 30 s, refilled 15 s a minute (#642): the fairness rerun after the echo fix had one abuser looping
- *     deadline-length conversions on the single converter (7 s + kill + reload > the 8 s wait), and 35% of a second
- *     person's small writes were refused busy. 15 s a minute is a quarter of the converter per human, sustained; the
- *     30 s burst is four deadline-length conversions with their reloads. A legitimate heavy writer — a ~1 MiB page
- *     every 20 s at ~1.4–4 s a conversion — uses 4–12 s a minute and is never refused. A caller that has spent its budget gets ~one
- *     deadline-length conversion every 40 s, so the converter is free for everyone else most of the time.
- *   - batch overdraft 480 s (#716 I3, `CONTENT_PARSE_BATCH_OVERDRAFT_MS`, clamped 30 s–10 min): an admitted zip import
- *     is refused 429 (and rolls back) once it has been charged this much past the -capacity floor, so one import gets
- *     at most ~2 × 30 s + 480 s + the refill of converter time (~9 min of conversions), not unbounded. wiki-v2 issue 1032
- *     raised it from 120 s: the import pre-pass now runs in the converter too (charged), so an honest zip page costs
- *     ~2.4× the converter time (a large synthetic Notion-style export: 24.4 ms a page against 10.0 before), and the
- *     pages one import could convert before the refusal fell from ~30.6k to ~9.7k at 120 s; 480 s gives ~29.1k back
- *     (the same records replayed). One import still holds the converter for at most ~10 min, one turn at a time.
- *   - exit strikes 3 in 10 min, then a 10 min cooldown, import class only (wiki-v2 issue 1032, `CONTENT_PARSE_EXIT_STRIKES`
- *     clamped 1–20, `CONTENT_PARSE_EXIT_COOLDOWN_MS` clamped 1 min–1 h, the window and the cooldown alike): an honest
- *     input that is simply too big ends the same way any over-limit input does (the heap cap, the deadline), and must
- *     keep getting the plain 422 it always got, so a first offence or two is no penalty. With a ready hot spare one
- *     kill costs everyone else nothing (no reload), so a few are cheap; what has to be bounded is REPEATED killing by
- *     imports, which the strikes catch: one account's imports can end the converter at most `exitStrikes` times per
- *     window, then are refused for the cooldown. Its edits are never refused for it (an editor is never locked out by
- *     an exit; the budget bounds edit-class exits). The shared `background` key is never struck. The batch stop
- *     (above) does not wait for strikes.
- *   - import breaker at 3 distinct principals per 10 min (wiki-v2 issue 1032, `CONTENT_PARSE_IMPORT_BREAKER_PRINCIPALS`
- *     clamped 1–50, `CONTENT_PARSE_IMPORT_BREAKER_WINDOW_MS` clamped 1 min–1 h): against several accounts; once
- *     import-class abnormal exits within the window come from a third principal, the breaker trips. Distinct principals,
- *     not exits: one account repeating meets its own strikes and cooldown. wiki-v2 issue 1094: tripped, it puts the
- *     principals in the window (and each later one that ends the child while it stays tripped) in the exit cooldown
- *     (429 for their imports, `exitCooldownMs`); everyone else keeps importing. So M accounts cost at most one kill
- *     each per cooldown while it is tripped, and the import lane keeps every write's wait to one import op. Editing is
- *     never gated by it.
+ *     definition, an `<a href>` around many blocks: ~200 KiB of input expanded to a 286 MiB result). Real content
+ *     carries ~1.3–1.7 characters of strings per input character, so a 1 MiB body stays ≤~2 Mi; input that would
+ *     reach 8 Mi does not convert within the deadline anyway.
+ *   - batch wait 60 s: a zip import converts every page with no retry, so one busy answer fails the whole import.
+ *     Nobody waits on a response for it. The wait also ends at the import's deadline (#1035, the queue's `signal`).
+ *   - budget 30 s, refilled 15 s a minute (#642): a quarter of the converter per human, sustained; the 30 s burst is
+ *     four deadline-length conversions with their reloads. A legitimate heavy writer (a ~1 MiB page every 20 s) uses
+ *     4–12 s a minute and is never refused; a spent caller gets ~one deadline-length conversion every 40 s.
+ *   - batch overdraft 480 s (#716 I3, raised from 120 s by #1032 because the import pre-pass is charged too;
+ *     `CONTENT_PARSE_BATCH_OVERDRAFT_MS`, clamped 30 s–10 min): an admitted zip import is refused 429 (and rolls back)
+ *     once charged this much past the -capacity floor, so one import holds the converter for at most ~10 min, one turn
+ *     at a time.
+ *   - exit strikes 3 in 10 min, then a 10 min cooldown, import class only (#1032, `CONTENT_PARSE_EXIT_STRIKES` clamped
+ *     1–20, `CONTENT_PARSE_EXIT_COOLDOWN_MS` clamped 1 min–1 h, the window and the cooldown alike): an honest input
+ *     that is simply too big must keep getting the plain 422, so a first offence or two is no penalty; what is bounded
+ *     is REPEATED killing by imports. Edits are never refused for an exit (the budget bounds edit-class exits). The
+ *     shared `background` key is never struck. The batch stop does not wait for strikes.
+ *   - import breaker at 3 distinct principals per 10 min (#1032, #1094, `CONTENT_PARSE_IMPORT_BREAKER_PRINCIPALS`
+ *     clamped 1–50, `CONTENT_PARSE_IMPORT_BREAKER_WINDOW_MS` clamped 1 min–1 h): distinct principals, not exits (one
+ *     account repeating meets its own strikes). Tripped, it fences the principals in the window, and each later one
+ *     that ends the child while it stays tripped, with the exit cooldown; everyone else keeps importing. So M accounts
+ *     cost at most one kill each per cooldown, and the import lane keeps every write's wait to one import op.
  */
 /** A whole-number env knob, clamped to [min, max]; unset or junk is `fallback`. */
 export function clampedIntFromEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
@@ -325,9 +295,8 @@ export class ContentParseBusyException extends ServiceUnavailableException {
 
 /**
  * wiki-v2 issue 1032: 503 for import-class work only — the converter's data cap is missing. Edits are still served.
- * `retryAfterSeconds` is when it may pass again: the engine's RetryAfterFilter sends it as the Retry-After. wiki-v2
- * issue 1094: the import breaker no longer refuses with it (it fences the offenders with the 429 exit cooldown), so the
- * data cap is its one cause.
+ * `retryAfterSeconds` is when it may pass again: the engine's RetryAfterFilter sends it as the Retry-After. The missing
+ * data cap is its one cause: the import breaker fences with the 429 exit cooldown instead (#1094).
  */
 export class ConverterImportsUnavailableException extends ContentParseBusyException {
   constructor(
@@ -600,8 +569,8 @@ export class ContentParsePool {
   /**
    * wiki-v2 issue 1032: ms until the import breaker closes again (0: closed). It is tripped while
    * `importBreakerPrincipals` distinct principals have an import-class abnormal exit within the window, until the N-th
-   * most recent of them leaves it. wiki-v2 issue 1094: tripped, it refuses nobody (`attribute` fences the offenders), so
-   * the map is bounded by `importExitsMax` instead.
+   * most recent of them leaves it. Tripped, it refuses nobody (`attribute` fences the offenders, #1094), so the map is
+   * bounded by `importExitsMax`.
    */
   importBreakerWaitMs(now = performance.now()): number {
     const { importBreakerPrincipals: n, importBreakerWindowMs: windowMs } = this.limits;
@@ -1198,9 +1167,9 @@ export class ContentParsePool {
   }
 
   /**
-   * Drop a child a job killed or lost, and put its replacement in place now: a loaded hot spare at once (wiki-v2
-   * wiki-v2 issue 1032: returns null, no reload), else a child loading — the promise settles once it is ready or has failed to
-   * start, bounded by `startupMs` (never rejects), so the next caller does not pay the load (~0.5–3.5 s) after its wait.
+   * Drop a child a job killed or lost, and put its replacement in place now: a loaded hot spare at once (#1032:
+   * returns null, no reload), else a child loading — the promise settles once it is ready or has failed to start,
+   * bounded by `startupMs` (never rejects), so the next caller does not pay the load (~0.5–3.5 s) after its wait.
    */
   private replace(child: ConverterChild): Promise<void> | null {
     this.discard(child);

@@ -41,7 +41,7 @@ import {
  */
 describe('ConditionalPageController.conditionalUpdate', () => {
   // `id` deliberately DIFFERS from the `pageId` callers send (see the slug test below): a fixture where
-  // they are equal cannot tell `dto.pageId` and `page.id` apart, and that blindness hid a real defect.
+  // they are equal cannot tell `dto.pageId` and `page.id` apart.
   const PAGE = { id: 'page-uuid-1', spaceId: 'space-1', title: 'Current title' };
   const USER = { id: 'user-1' } as never;
   const DIGEST = 'a'.repeat(64);
@@ -246,7 +246,7 @@ describe('ConditionalPageController.conditionalUpdate', () => {
     expect(pageService.update).not.toHaveBeenCalled();
   });
 
-  // wiki-v2 #919 (PR 921 review): while collab is quiesced the write is refused before it opens (`reason: 'error'`); say
+  // wiki-v2 #919: while collab is quiesced the write is refused before it opens (`reason: 'error'`); say
   // so with the engine's retryable code, so /v1 answers `503 engine_busy` with Retry-After, never a bare 503.
   it('503 engine_busy when the refusal was the collab quiesce; still nothing written', async () => {
     const { controller, gateway, pageService } = build({ apply: { applied: false, reason: 'error' } });
@@ -335,7 +335,7 @@ describe('ConditionalPageController.conditionalUpdate', () => {
     expect(calls.filter((c) => c === 'findById')).toHaveLength(2);
   });
 
-  // #429 architecture review (F1): a duplicate content write that ALSO carried metadata must still (re)apply
+  // #429: a duplicate content write that ALSO carried metadata must still (re)apply
   // the metadata. The content dedup only guards the non-idempotent append/prepend; the metadata is applied
   // by a SEPARATE PageService.update, and if that step failed on the first attempt (content committed + key
   // recorded, metadata not), a blanket no-op here would SILENTLY DROP the title/icon/parent change on every
@@ -490,8 +490,8 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       icon: '\u2b50',
       parentPageId: 'parent-1',
     });
-    // idempotencyKey is a transport concern, not a page column \u2014 it must NOT leak into PageService.update
-    // (correctness review), alongside the content/CAS fields.
+    // idempotencyKey is a transport concern, not a page column \u2014 it must NOT leak into PageService.update,
+    // alongside the content/CAS fields.
     for (const stripped of [
       'content',
       'operation',
@@ -547,7 +547,7 @@ describe('ConditionalPageController.conditionalUpdate', () => {
         }),
       ),
     ).not.toHaveLength(0);
-    // #429 security review (S2): the key is bounded (@MaxLength 255) so an over-long value cannot bloat the
+    // #429: the key is bounded (@MaxLength 255) so an over-long value cannot bloat the
     // on-doc ledger. 255 chars validate; 256 do not.
     expect(
       await validate(

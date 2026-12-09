@@ -9,10 +9,10 @@ jest.mock('../utils/import-formatter', () => ({}));
 import { ImportService } from './import.service';
 
 /**
- * CCC #308 (import sibling): the zip-import path had the same silent-truncation bug as attachment
- * upload — `createByteCountingStream` + `getBytesRead()` recorded the post-truncation byte count and
- * a `fileTasks` row was created for a truncated archive. The fix fails CLOSED: on `.truncated` it
- * deletes the partial object and throws 413 before the row insert or the import job is queued.
+ * CCC #308 (import sibling): the zip-import path shares attachment upload's silent-truncation risk —
+ * `createByteCountingStream` + `getBytesRead()` would record the post-truncation byte count and create
+ * a `fileTasks` row for a truncated archive. It fails CLOSED: on `.truncated` it deletes the partial
+ * object and throws 413 before the row insert or the import job is queued.
  */
 describe('ImportService — #308 oversize import fails closed (413), never truncate-and-succeed', () => {
   function truncatedZip() {

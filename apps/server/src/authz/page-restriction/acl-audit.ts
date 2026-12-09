@@ -80,9 +80,9 @@ export function aclAuditPayload(
  * (A1, `self_grant`), lifting a restriction from a page the actor cannot edit (A3, `actor_cannot_edit`), or granting
  * more than the actor holds on the page (INV-4 / A4, `grant_exceeds_actor`, #797). Those are the refusals worth a
  * reviewer's attention: an admin reaching for content they cannot see. INV-6's group refusal is a policy answer to a
- * request shape (the picker offers groups), not a reach for content, so it stays unaudited like the state conflicts. Every other refusal (the
- * page is not restricted, a sub-page would be exposed, a stale version, no such grant) is a state conflict and stays
- * unaudited, as an applied no-op does.
+ * request shape (the picker offers groups), not a reach for content, so it stays unaudited like the state conflicts.
+ * Every other refusal (the page is not restricted, a sub-page would be exposed, a stale version, no such grant) is a
+ * state conflict and stays unaudited, as an applied no-op does.
  */
 export const AUDITED_ACL_REFUSALS: ReadonlySet<string> = new Set(['self_grant', 'actor_cannot_edit', 'grant_exceeds_actor']);
 

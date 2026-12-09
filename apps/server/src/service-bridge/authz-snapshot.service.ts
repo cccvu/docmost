@@ -42,10 +42,9 @@ export interface SnapshotResult {
  * concurrent membership/page/restriction change can never cause a false orphan-DELETE (fail-open): a row
  * present throughout is never skipped by immutable-key keyset; a row added mid-pagination is fresher than the
  * pinned SpiceDB `actual`, so a miss is not an orphan; a row deleted mid-pagination is correctly absent. Worst
- * case the system simply converges on the next reconcile pass. Behavior-preserving: this is a faithful port
- * of the reconciler's six direct SELECTs (single-tenant, non-deleted), which never scoped by workspace — EXCEPT
- * the `spaces` phase, which since #193 emits archived spaces too (with deleted:true) so the platform can keep
- * their access-severing `#archived` marker fail-closed.
+ * case the system simply converges on the next reconcile pass. Six SELECTs (single-tenant, non-deleted), none
+ * scoped by workspace — EXCEPT that the `spaces` phase emits archived spaces too (with deleted:true, #193) so the
+ * platform can keep their access-severing `#archived` marker fail-closed.
  *
  * One concern-phase is paged per request; the opaque cursor is `<phaseIndex>.<lastId>`.
  */

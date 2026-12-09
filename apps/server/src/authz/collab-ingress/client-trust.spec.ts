@@ -13,7 +13,7 @@ import { SocketLimitLog } from './socket-limit-log';
 
 /**
  * #810: the fork's trusted-proxy list comes from the platform (`GET /authz/edge-trust`, client-trust.ts): unknown until
- * the platform answers (the share off, as before #810), active once it has, the last good answer kept through a failed
+ * the platform answers (the share off), active once it has, the last good answer kept through a failed
  * refresh, and never a guessed key.
  */
 const PROXY = '107.22.62.237';
