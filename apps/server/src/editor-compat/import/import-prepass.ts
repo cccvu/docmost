@@ -82,8 +82,8 @@ function normalizeStage(html: string, maxChars: number): string {
  * `content_too_complex`) past a bound; `importHtmlBoundDetail` reads it.
  *
  * A zip page's formatted HTML is held to the tag bound before it is loaded again (`IMPORT_LIMITS.maxHtmlTags`, a
- * `nodes` refusal): the same check `assertImportHtmlWithinBounds` makes in `processHTML`, on exactly this string, so
- * the bound matches the main-thread stage's.
+ * `nodes` refusal): the bound `assertImportHtmlWithinBounds` applies to a single-file import in `processHTML`, which
+ * a zip page never reaches, so both kinds of import are held to the same tag bound.
  */
 export async function runImportFormat(req: ImportFormatRequest): Promise<ImportFormatResult> {
   if (!req.zip) return { html: normalizeStage(req.html, req.maxChars) };

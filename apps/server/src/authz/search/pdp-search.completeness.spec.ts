@@ -35,7 +35,7 @@ const mkRows = (ids: string[]): SearchRow[] =>
   }));
 
 /** The candidate statement and the hydrate over a fixed rank-ordered stream (search-db.testkit.ts). */
-/** Fixed 128-id windows (the shape these cases count; the #716 defaults size windows from the page). */
+/** Fixed 128-id windows: the shape these cases count (at the #716 defaults every window is 32 ids). */
 const FIXED_128: Partial<SearchLimits> = { pdpWindowMin: 128, pdpWindowMax: 128 };
 
 const build = (opts: { pageCandidates: SearchRow[]; denied: Set<string>; limits?: Partial<SearchLimits> }) => {
