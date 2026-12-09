@@ -282,6 +282,17 @@ d('ServiceSpaceService member mutations on real Postgres (#486)', () => {
       await expect(svc.unarchive(S)).resolves.toBeUndefined();
       await expect(svc.unarchive(S)).rejects.toBeInstanceOf(NotFoundException); // no longer archived
     });
+
+    it('stamps updated_at, which restarts the trash retention clock for the restored space', async () => {
+      // The trash retention skips a space changed since its cutoff (remote-trash-retention.service.ts), so a
+      // restored space gives its trashed pages the full retention period again.
+      await pg`update spaces set deleted_at = now(), updated_at = now() - interval '90 days' where id = ${S}`;
+      await svc.unarchive(S);
+      const [row] = await pg<{ deletedAt: Date | null; ageSeconds: number }[]>`
+        select deleted_at as "deletedAt", extract(epoch from (now() - updated_at))::float8 as "ageSeconds" from spaces where id = ${S}`;
+      expect(row.deletedAt).toBeNull();
+      expect(Math.abs(row.ageSeconds)).toBeLessThan(60);
+    });
   });
 
   describe('rule M — no self-raising membership writes', () => {
