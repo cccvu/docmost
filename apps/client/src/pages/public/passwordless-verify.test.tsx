@@ -6,7 +6,7 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 /**
  * THE Safe-Links invariant guard (issue #4). The magic-link landing page must NEVER consume the token
  * on mount — VUIT Defender/Proofpoint executes landing-page JS, so an auto-submit would let a scanner
- * redeem the single-use token before the human (the sister-project's production token-burn incident).
+ * redeem the single-use token before the human.
  * If someone adds a `useEffect` that submits on mount, THIS test fails. Do not weaken it.
  *
  * AND the fragment invariant (issue #319). The token arrives in the URL FRAGMENT, which the browser
@@ -151,9 +151,9 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
   });
 
   it("re-reads the fragment on a SAME-DOCUMENT navigation (a second link opened in the same tab)", async () => {
-    // Regression, found in a real browser: a first-render-only capture kept redeeming the FIRST token, so the
-    // user got "invalid, expired, or already used" on a link that was none of those. A unit test that only
-    // ever mounts the page cannot see this — the component is never remounted by a fragment change.
+    // A first-render-only capture would keep redeeming the FIRST token, so the user would get "invalid,
+    // expired, or already used" on a link that is none of those. A unit test that only ever mounts the
+    // page cannot see this — the component is never remounted by a fragment change.
     renderWithFragmentNav(
       "/login/verify#token=first-token",
       "/login/verify#token=second-token",
@@ -185,8 +185,8 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
   it("drops the fragment from the address bar when the human redeems it", async () => {
     // SEED jsdom's REAL address bar first. Without this it is "/" with no fragment, so an implementation
     // mutated to write `window.location.href` straight back would ALSO produce a token-free, "#"-free
-    // string and this test would pass while the fragment survived. It did exactly that until the seed was
-    // added (#319 review) — the assertions below are only meaningful once the bar actually holds a token.
+    // string and this test would pass while the fragment survived (#319): the assertions below are only
+    // meaningful once the bar actually holds a token.
     window.history.replaceState(null, "", "/login/verify#token=raw-link-token");
     expect(window.location.hash).toBe("#token=raw-link-token");
 
@@ -209,7 +209,7 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
   it("PUTS THE FRAGMENT BACK when the redeem fails — a failed attempt consumes nothing", async () => {
     // A 5xx or a dropped connection leaves the token LIVE. Stripping it at click time and not restoring
     // it would destroy the user's only copy, so a reload after a transient blip would say "Link
-    // incomplete" about a perfectly good link. That worked before this PR; it must keep working.
+    // incomplete" about a perfectly good link.
     window.history.replaceState(null, "", "/login/verify#token=raw-link-token");
     completeSignIn.mockRejectedValueOnce(new Error("network"));
 

@@ -1,6 +1,6 @@
 // wiki-v2 #93: the authed header's home link is named by what it shows (WCAG 2.5.3 Label in Name). An aria-label of
-// "<app> home" overrode the lockup's own name ("<institution> <college>"), which contains none of the visible text.
-// The link now takes its name from its content plus a visually hidden suffix that names the destination.
+// "<app> home" would override the lockup's own name ("<institution> <college>"), which contains none of the visible
+// text. The link takes its name from its content plus a visually hidden suffix that names the destination.
 //
 // The header shows the icon below the md breakpoint and the lockup from md up (Mantine's hiddenFrom/visibleFrom, CSS
 // display:none). jsdom applies no stylesheet, so each breakpoint is checked by removing the other box, as display:none

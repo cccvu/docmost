@@ -2,8 +2,8 @@
 // both read `canRestore` from this hook) is the page's own edit right, sourced exactly as pages/page/page.tsx
 // does (`!deletedAt && permissions.canEdit`). That is the server's edit decision (validateCanEdit, and collab's
 // read-only flag): a space writer is not offered Restore on a restricted page they cannot edit, and a page-only
-// editor (a space reader with an edit grant on a restricted page) is. The space's own rules no longer matter:
-// the mock still serves them so re-adding a space gate turns the reader row red.
+// editor (a space reader with an edit grant on a restricted page) is. The space's own rules do not matter:
+// the mock serves them so adding a space gate turns the reader row red.
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import React from "react";

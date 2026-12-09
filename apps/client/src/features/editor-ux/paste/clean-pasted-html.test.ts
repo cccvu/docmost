@@ -29,8 +29,8 @@ describe("cleanPastedHtml", () => {
     expect(cleanPastedHtml(42)).toBe("");
   });
 
-  // #145: the old `/\s+style="[^"]*"/gi` regex missed Word's single-quoted
-  // markup and unquoted attributes, and deleted literal ` style="…"` TEXT.
+  // #145: a `/\s+style="[^"]*"/gi` regex misses Word's single-quoted
+  // markup and unquoted attributes, and deletes literal ` style="…"` TEXT.
   it("strips single-quoted style attributes (Word clipboard markup)", () => {
     const word =
       "<p><span style='font-size:11.0pt;font-family:\"Calibri\",sans-serif'>x</span></p>";

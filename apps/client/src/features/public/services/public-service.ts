@@ -57,8 +57,9 @@ export interface IPasswordlessRequestResponse {
   message: string;
 }
 
-// Ask the platform to email a magic link + OTP. The response is ALWAYS generic (account-enumeration
-// resistance) — the UI shows the same "check your email" state regardless of whether an account exists.
+// Ask the platform to email a sign-in code (#815; a capped address is mailed a single-use link instead,
+// ADR 0039). The response is ALWAYS generic (account-enumeration resistance) — the UI shows the same
+// "check your email" state regardless of whether an account exists.
 export async function requestPasswordless(data: {
   email: string;
 }): Promise<IPasswordlessRequestResponse> {
@@ -82,7 +83,7 @@ export interface IPasswordlessVerifyResponse {
   provisioned?: boolean;
 }
 
-// Verify EITHER a magic-link token OR an email + OTP. On success the platform sets the session cookie;
+// Verify EITHER an emailed-link token OR an email + code. On success the platform sets the session cookie;
 // the caller must then run openDocmostSession() before navigating (the two-step BFF bridge).
 export async function verifyPasswordless(
   data: { token: string } | { email: string; otp: string },

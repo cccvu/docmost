@@ -48,7 +48,7 @@ export type PostSignInScreen =
 export interface SignInOptions {
   /**
    * Offer the #818 post-sign-in screens. The caller must then render `postSignIn` and call `continueAfterSignIn`.
-   * Off by default, so a page that does not render them (the magic-link page) navigates exactly as before.
+   * Off by default, so a page that does not render them (the link page) navigates straight away.
    */
   screens?: boolean;
   /**
@@ -101,8 +101,9 @@ async function choosePostSignInScreen(
 }
 
 /**
- * Passwordless sign-in orchestration (magic link + OTP, and #818 passkeys through `completeSignInWith`). Reuses the SAME two-step the password login
- * used (see use-auth.ts): a verified passwordless sign-in only sets the PLATFORM session, so we must
+ * Passwordless sign-in orchestration: the emailed code (#815; a capped address is mailed a single-use link instead,
+ * ADR 0039) and passkeys (ADR 0040, through `completeSignInWith`). The same two-step as use-auth.ts: a verified
+ * sign-in only sets the PLATFORM session, so we must
  * openDocmostSession() (the BFF bridge) BEFORE navigating, and roll the platform session back if that
  * bridge fails — otherwise the app mounts with a live platform cookie but 401ing Docmost /api/* calls.
  */
@@ -159,8 +160,8 @@ export function usePasswordless() {
     setIsVerifying(true);
     // On the resume branch we hand off to a FULL-PAGE navigation, which does not tear the page down
     // synchronously — so clearing `isVerifying` in `finally` would re-enable the sign-in button mid-navigation
-    // and invite a double-submit that re-verifies an already-consumed OTP/token (a confusing "invalid code"
-    // flash). Keep the spinner up through the redirect, matching use-auth.ts (#302 review, Frontend).
+    // and invite a double-submit that re-verifies an already-consumed code or link (a confusing "invalid code"
+    // flash). Keep the spinner up through the redirect, matching use-auth.ts (#302).
     let redirecting = false;
     try {
       const res = await verify(); // throws => the credential was refused

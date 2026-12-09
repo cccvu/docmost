@@ -45,8 +45,8 @@ export function reopenCollabSocket(
  * #810: whether page-editor.tsx's visibility effect should open the socket: the tab is visible, the header reads
  * disconnected, and nothing is retrying the socket (`shouldConnect` is false only after `disconnect()`: the effect's
  * own idle close, or the access controller's lost / try-later close). A socket the provider is already retrying is
- * left alone: `connect()` cancels the provider's backoff and dials at once, and an effect that ran on every status
- * render (the unstable `resetIdle` in its deps) turned that into a reconnect per round trip (42 in 15 s).
+ * left alone: `connect()` cancels the provider's backoff and dials at once, and an effect that runs on every status
+ * render (an unstable `resetIdle` in its deps) would turn that into a reconnect per round trip.
  */
 export function reopensOnVisible(
   documentState: string,

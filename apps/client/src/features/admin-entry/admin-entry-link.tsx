@@ -16,8 +16,8 @@ import { usePlatformAdminContext } from "./use-platform-admin-context";
  * it is a full-page navigation.
  *
  * The platform session is SHORTER-lived than Docmost's own session, so it can lapse while the wiki is
- * still logged in. Rather than the console entry point silently disappearing (a 401 from
- * `/admin/context` used to be swallowed to nothing — confusing for an admin who did NOT log out), a
+ * still logged in. Rather than the console entry point silently disappearing (confusing for an admin
+ * who did NOT log out), a
  * recoverable failure for a browser that was previously an admin surfaces a re-authenticate affordance
  * in the same slot. See {@link usePlatformAdminContext} for the three-way state.
  */

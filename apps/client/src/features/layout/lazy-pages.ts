@@ -8,8 +8,8 @@
 // Page / Home / login / Layout (and the other primary cold-load-path routes) stay EAGER on purpose:
 // the page view is the primary cold-load path, and an extra round trip there would cost more than
 // it saves. See lazy-pages.test.ts for the pinned set.
-// wiki-v2 UI cleanup: the EE route pages (/pdf-render, /ai, /templates, /base and the EE /settings
-// pages) are no longer routed in either mode (ADR 0035), so they have no lazy export here; their
+// The EE route pages (/pdf-render, /ai, /templates, /base and the EE /settings
+// pages) are not routed in either mode (ADR 0035), so they have no lazy export here; their
 // ee/ sources stay in the tree. Billing and the cloud/MFA pages stay: App.tsx gates them by constant.
 // Chunk-load failures reload the document once (see lazy-with-reload.ts).
 import { createElement, Suspense, type ComponentProps } from "react";

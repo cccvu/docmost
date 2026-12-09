@@ -4,8 +4,8 @@ import { Provider, createStore } from "jotai";
 import React from "react";
 
 // CCC (wiki-v2 #917): handleLogout clears the stored user first, which unmounts the signed-in tree. In
-// native mode logout() rethrows a failed POST, and the tab used to stay blank with an unhandled
-// rejection. It now reloads: the session is still open, so the reload honestly shows the user signed in.
+// native mode logout() rethrows a failed POST; the tab must not stay blank with an unhandled rejection.
+// It reloads: the session is still open, so the reload honestly shows the user signed in.
 const svc = vi.hoisted(() => ({ logout: vi.fn() }));
 vi.mock("@/features/auth/services/auth-service", () => ({
   logout: svc.logout,

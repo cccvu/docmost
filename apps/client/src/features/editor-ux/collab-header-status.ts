@@ -1,5 +1,5 @@
 /**
- * CCC fork addition (cccvu/wiki-v2#781 lineage, the ledger-echo incident) — what the page header's connection status
+ * CCC fork addition (cccvu/wiki-v2#781, the ledger-echo case) — what the page header's connection status
  * (`yjsConnectionStatusAtom`) reads once the server refused this editor.
  *
  * The header's ConnectionWarning shows "Real-time editor connection lost. Retrying..." 5 s after the atom reads

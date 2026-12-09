@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom.ts";
 import { UserRole } from "@/lib/types.ts";
 
-// The remote-mode role gate (the fix under test, wiki-v2 #636).
+// The remote-mode role gate (the gate under test, wiki-v2 #636).
 const nativeState = vi.hoisted(() => ({ value: false }));
 vi.mock("@/features/auth-native/lib/auth-mode.ts", () => ({
   isNativeAuthEnabled: () => nativeState.value,

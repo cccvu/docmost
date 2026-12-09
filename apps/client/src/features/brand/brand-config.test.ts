@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Loader contract for the runtime brand bundle (issue #30 follow-up). The module memoizes its load and
+ * Loader contract for the runtime brand bundle (#30). The module memoizes its load and
  * holds module-level state, so each case re-imports a fresh copy after `vi.resetModules()`.
  */
 
@@ -81,7 +81,7 @@ describe("loadBrandConfig", () => {
     expect((config.assets as Record<string, string>).injected).toBeUndefined();
 
     // Each request carries its OWN deadline signal — a stale abort from one request can never poison
-    // another (a shared signal let an abort land between a 200 manifest's headers and its body read).
+    // another (a shared signal lets an abort land between a 200 manifest's headers and its body read).
     const manifestCall = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     const wordmarkCall = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
     expect(manifestCall[1].signal).toBeDefined();
@@ -159,7 +159,7 @@ describe("loadBrandConfig", () => {
         manifestCalls += 1;
         signals.push(init?.signal);
         // First attempt: headers arrive (200) but the body read stalls past the deadline and the
-        // abort surfaces as a rejected json() — the CI cold-boot failure signature (run 35550624904).
+        // abort surfaces as a rejected json() — a cold-boot failure signature.
         if (manifestCalls === 1) {
           throw Object.assign(new Error("The operation was aborted."), {
             name: "AbortError",
@@ -176,7 +176,7 @@ describe("loadBrandConfig", () => {
     expect(config.name).toBe("Example Wiki");
     expect(document.title).toBe("Example Wiki");
     // Fresh-clock invariant: the retry must carry a NEW signal, not the (already-fired) attempt-1 one —
-    // hoisting a single signal across both attempts is the exact poisoning that caused the CI red.
+    // hoisting a single signal across both attempts poisons the retry.
     expect(signals).toHaveLength(2);
     expect(signals[1]).toBeDefined();
     expect(signals[1]).not.toBe(signals[0]);

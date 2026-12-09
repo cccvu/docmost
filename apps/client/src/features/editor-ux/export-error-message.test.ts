@@ -7,7 +7,7 @@ import {
 } from "./export-error-message";
 
 /**
- * CCC #716 review: the export modal requests a Blob, so an engine refusal's JSON body arrives as a Blob. The toast must
+ * CCC #716: the export modal requests a Blob, so an engine refusal's JSON body arrives as a Blob. The toast must
  * show the engine's message ("Export it as HTML…"), never "undefined".
  */
 const blobErr = (body: string, type = "application/json") => ({

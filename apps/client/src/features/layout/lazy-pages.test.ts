@@ -44,7 +44,7 @@ const EXPECTED_LAZY_ROUTES = [
   "WorkspaceSettings",
 ];
 
-// wiki-v2 UI cleanup: EE pages that are no longer routed in either mode (ADR 0035). Their ee/ sources
+// EE pages that are not routed in either mode (ADR 0035). Their ee/ sources
 // stay, but a lazy export would be a route nobody can reach; App.tsx's 404 for them is pinned in
 // app-routes.test.tsx.
 const REMOVED_EE_ROUTES = [
@@ -137,7 +137,7 @@ describe("lazy-pages (issue #309)", () => {
   });
 
   // ---- source-level pins ----------------------------------------------------------------------
-  // Every lazy this branch introduced must carry chunk-load recovery (lazy-with-reload.ts): a bare
+  // Every lazy here must carry chunk-load recovery (lazy-with-reload.ts): a bare
   // React.lazy caches a post-deploy chunk rejection for the life of the document and blanks the app.
   const LAZY_SOURCES = [
     "./lazy-pages.ts",

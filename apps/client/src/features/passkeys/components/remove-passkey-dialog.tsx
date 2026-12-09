@@ -132,8 +132,7 @@ function RemoveFlow({
     } catch (thrown) {
       const failure = toPasskeyFailure(thrown);
       const action = passkeyUiAction("remove", failure, t);
-      // Anything but a cancel or a step-up may have come after the server stopped the passkey: re-read the list, so
-      // the row says "Removal not finished" (even when this dialog is already gone).
+      // Re-read the list (see the file header), even when this dialog is already gone.
       if (action.kind !== "none" && action.kind !== "confirm") onChanged();
       if (!mounted.current) return;
       setBusy(false);

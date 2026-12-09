@@ -1,7 +1,7 @@
 // wiki-v2 #999: the editor never normalizes a table it did not change itself (packages/editor-ext
 // `ccc/table/table-sequencing.ts`). Stock prosemirror-tables pads every ragged table on every batch, including
-// y-tiptap's remote ones, and every open editor then wrote its own padding into Yjs: tables grew empty columns
-// geometrically. The collab server is now the only writer of padding for remote raggedness.
+// y-tiptap's remote ones, so every open editor writes its own padding into Yjs and tables grow empty columns
+// geometrically. The collab server is the only writer of padding for remote raggedness.
 import { afterEach, describe, expect, it } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";

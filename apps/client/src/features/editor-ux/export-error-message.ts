@@ -1,7 +1,7 @@
 /**
- * CCC #716 review: an export is requested with `responseType: "blob"`, so axios hands an error body over as a Blob,
- * not parsed JSON. `err.response.data.message` was therefore always `undefined`, and every refusal (a page too large
- * to convert, "export it as HTML", the converter budget, an engine that is busy) read "Export failed:undefined".
+ * CCC #716: an export is requested with `responseType: "blob"`, so axios hands an error body over as a Blob, not
+ * parsed JSON. `err.response.data.message` is always `undefined` there, so every refusal (a page too large to
+ * convert, "export it as HTML", the converter budget, an engine that is busy) would read "Export failed:undefined".
  *
  * This reads the engine's own JSON exception out of the Blob (or a plain object, for a non-blob caller) and returns
  * its `message`. Anything else (no response, a body that is not JSON, an oversized body) falls back to a generic line.

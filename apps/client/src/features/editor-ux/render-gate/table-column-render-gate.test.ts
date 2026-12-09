@@ -1,7 +1,7 @@
-// #145: the same render-gate class as CccColor/CccHighlight. Upstream TableCell/TableHeader interpolated
-// `backgroundColor` into `background-color: …` and Column interpolated `width` into `flex: …`, so a JSON,
-// API or Yjs-authored value (which never passes parseHTML) could open a second CSS declaration. Both now
-// render only a safe value: a single CSS colour token (safeCssColor) and a finite positive number.
+// #145: the same render-gate class as CccColor/CccHighlight. Upstream TableCell/TableHeader interpolate
+// `backgroundColor` into `background-color: …` and Column interpolates `width` into `flex: …`, so a JSON,
+// API or Yjs-authored value (which never passes parseHTML) could open a second CSS declaration. Both gated
+// attributes render only a safe value: a single CSS colour token (safeCssColor) and a finite positive number.
 //
 // jsdom caveat: the mainExtensions barrel throws under jsdom, so this builds a minimal schema. The cell
 // content expression names upstream nodes this schema lacks, so the test narrows it to `paragraph+`; the

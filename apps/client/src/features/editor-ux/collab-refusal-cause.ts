@@ -1,5 +1,5 @@
 /**
- * CCC fork addition (cccvu/wiki-v2#781 lineage, the ledger-echo incident) — which refusal notice copy a refused editor
+ * CCC fork addition (cccvu/wiki-v2#781, the ledger-echo case) — which refusal notice copy a refused editor
  * shows (`collab-refusal-notice.tsx`). The server names the rule it refused a frame on
  * (`ccc:collab-update-refused:<rule>`, `collab-access.ts` keeps it as `refusedRule`); this maps every rule the server
  * guard has (`CollabRule`, apps/server/src/authz/collab-ingress/content-rules.ts) to one cause:

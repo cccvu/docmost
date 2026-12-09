@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// Same #46 bug class: a passwordless call resolving to Docmost's ALB-blocked /api/auth/* instead of the
+// The #46 failure class: a passwordless call resolving to Docmost's ALB-blocked /api/auth/* instead of the
 // platform surface would 403 in prod. Pin request/verify to the platform client (/auth/passwordless/*).
 vi.mock("@/lib/platform-client", () => ({
   default: { post: vi.fn(async () => ({ data: {} })) },

@@ -229,7 +229,7 @@ const keyOf = (call: unknown[]) =>
   (call[2] as { headers: Record<string, string> }).headers["Idempotency-Key"];
 
 describe("avatar menu entry", () => {
-  // wiki-v2 #973: Send feedback and Source code share one group above Logout (the order changed on purpose).
+  // wiki-v2 #973: Send feedback and Source code share one group above Logout (a deliberate order).
   it("labels the trigger and puts Send feedback, then Source code, in one group above Logout", async () => {
     renderMenu();
     openAccountMenu();

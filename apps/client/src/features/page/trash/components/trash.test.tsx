@@ -55,7 +55,7 @@ const ROW = {
   deletedAt: "2026-11-01T00:00:00Z",
 };
 // wiki-v2 #870: the handlers call `.mutate` (the mutations toast their own errors); `mutateAsync` stays a rejecting
-// stub so a handler that went back to it would leave an unhandled rejection and fail the run.
+// stub so a handler that used it would leave an unhandled rejection and fail the run.
 const listState = vi.hoisted(() => ({
   items: [] as unknown[],
   deleteMutate: vi.fn(),

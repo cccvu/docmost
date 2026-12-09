@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 
 /**
  * wiki-v2 #939: at 320 px (a phone, or 400% zoom) the strip's fixed parts (icon, "Scheduled maintenance", Details,
- * Dismiss) were wider than the screen. The message shrank to nothing and the strip's `overflow: hidden` then clipped
- * the Dismiss button. The texts must be the only things that shrink. #946: below `sm` the strip shows the downtime's
+ * Dismiss) can be wider than the screen; if the message shrinks to nothing, the strip's `overflow: hidden` clips the
+ * Dismiss button. The texts must be the only things that shrink. #946: below `sm` the strip shows the downtime's
  * short time instead of the message, and the label gives way before the time.
  *
  * jsdom applies no stylesheet, so this reads the CSS. It compares parsed values (the `flex` shorthand expanded into

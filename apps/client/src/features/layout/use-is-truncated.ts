@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 
 /**
- * CCC (issue: UI polish) — shared fork-owned hook.
+ * CCC — shared fork-owned hook.
  *
  * Reports whether a single-line, ellipsis-truncated element is ACTUALLY overflowing
  * (`scrollWidth > clientWidth`), measured on demand when the consumer calls it (today on mouse

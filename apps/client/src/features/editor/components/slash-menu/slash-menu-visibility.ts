@@ -7,7 +7,7 @@ import type {
  * CCC (UI consistency): decide which slash-menu commands are VISIBLE and derive the
  * flat, keyboard-navigable order from exactly what will render.
  *
- * Upstream showed unavailable (bases-requiring) commands DISABLED with an "Upgrade"
+ * Upstream shows unavailable (bases-requiring) commands DISABLED with an "Upgrade"
  * badge; CCC HIDES them instead. Filtering the grouped items — and dropping any
  * category that becomes empty — keeps the flat index used for ArrowUp/ArrowDown/Enter
  * and `aria-activedescendant` in lockstep with the rendered list, so selection can

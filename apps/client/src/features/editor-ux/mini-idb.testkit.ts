@@ -1,4 +1,4 @@
-// cccvu/wiki-v2#867 (PR 972 review ARCH1/T4) — a small, generic in-memory IndexedDB for tests that run the REAL
+// cccvu/wiki-v2#867 — a small, generic in-memory IndexedDB for tests that run the REAL
 // y-indexeddb (through lib0/indexeddb) and the at-rest reader (collab-local-copy.ts) on the same databases. It models
 // only what those two call: IDBFactory.open / deleteDatabase / databases, object stores with keys or autoIncrement,
 // get / put / add / delete / count / getAll / openCursor / openKeyCursor over IDBKeyRange bounds, versionchange on a

@@ -1,6 +1,6 @@
 // wiki-v2 UI cleanup: the route table in App.tsx (upstream seam #6), rendered for real through a
 // MemoryRouter with every page stubbed to a marker. Pins that the native directory screens (members,
-// groups, invite sign-up) are registered in native mode only, that the platform's public pages (magic-link
+// groups, invite sign-up) are registered in native mode only, that the platform's public pages (emailed-link
 // landing, request access) are registered in remote mode only, and that the never-entitled EE routes
 // (ADR 0035) fall to Error404 in both modes. Hiding a route is UX: the server refuses these APIs itself.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";

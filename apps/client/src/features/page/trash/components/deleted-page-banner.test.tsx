@@ -1,6 +1,6 @@
 // wiki-v2 #870: the deleted-page banner's permanent delete confirms through `.mutate` and navigates to the space only
-// on success. A refused delete is toasted by the mutation's onError; with `mutateAsync` it also left an unhandled
-// rejection (the confirm modal drops onConfirm's promise) and never navigated, which this pins.
+// on success. A refused delete is toasted by the mutation's onError; with `mutateAsync` it would also leave an
+// unhandled rejection (the confirm modal drops onConfirm's promise) and never navigate. This pins both.
 import {
   afterEach,
   beforeAll,

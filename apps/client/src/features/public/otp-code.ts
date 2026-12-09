@@ -4,8 +4,8 @@ import {
 } from "@/features/request-errors/request-error.ts";
 
 // wiki-v2 #815 — NOT upstream Docmost code. The one rule for the emailed sign-in code on this client. The platform
-// is moving the code from 6 to 8 digits (one release AFTER this one), so the field takes any code from 6 to 12
-// digits: both lengths work across the rollout and a rollback, and no length is hard-coded in the UI. The console
+// sets the code length (8 digits by default), so the field takes any code from 6 to 12 digits: a length change
+// works across a rollout and a rollback, and no length is hard-coded in the UI. The console
 // (services/admin-ui) keeps its own copy of this rule; the fork cannot import super-repo code.
 
 export const OTP_MIN_DIGITS = 6;

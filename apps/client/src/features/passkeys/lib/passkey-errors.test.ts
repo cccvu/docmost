@@ -410,7 +410,7 @@ describe("the §7 table", () => {
   });
 });
 
-// #818 owner decision: the platform limits passkey ADDS per user (a few per 24 h) and answers the over-budget add
+// #818 (ADR 0040): the platform limits passkey ADDS per user (a few per 24 h) and answers the over-budget add
 // with `429 rate_limited` + `limit: passkey_add` + a Retry-After of up to a day. "Try again in a moment" would be
 // wrong for that long. The pk-register burst throttle on the same routes answers `rate_limited` without `limit`.
 describe("the add budget (429 rate_limited, limit passkey_add)", () => {

@@ -1,6 +1,6 @@
 // CCC (issue #407): the highlight.js grammars, reached ONLY through the dynamic import in lowlight.ts so
 // they land in one lazy chunk. vite.config.ts `mustStayLazy` fails the build if any of them reaches the
-// initial set. The set is exactly what extensions.ts registered eagerly before #407.
+// initial set. The set is exactly what upstream's extensions.ts registers eagerly.
 import { common, type createLowlight } from "lowlight";
 import plaintext from "highlight.js/lib/languages/plaintext";
 import powershell from "highlight.js/lib/languages/powershell";

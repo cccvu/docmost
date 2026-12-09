@@ -1,7 +1,7 @@
 /**
  * CCC #649/#1080/#1055: the reason an import toast shows. The engine's refusals and a failed import task's stored
- * message end in a period, and the toast templates add their own ("…: {{reason}}."), which read "..". This returns
- * the reason without its trailing period.
+ * message end in a period, and the toast templates add their own ("…: {{reason}}."), which would read "..". This
+ * returns the reason without its trailing period.
  *
  * It takes a stored task message (a string) or a request error (`err.response.data.message`, a string or a list).
  * When there is no usable message (no response, an edge's HTML body, an empty message) it falls back by status: a

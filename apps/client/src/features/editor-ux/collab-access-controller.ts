@@ -52,13 +52,14 @@ import { watchCollabCopyHealth } from "./collab-copy-health";
  *
  * #845: it keeps the provider's awareness on the document's client id. Yjs (13.6.30) gives the document a new random
  * `clientID` when a remote update writes at its current one, inside that transaction's cleanup; y-protocols' (1.0.6)
- * Awareness keeps the id it was built with, so the new id was never announced (the server bound it by its first struct,
- * applied unbound as a relay), the provider's onClose removed the local state (it keeps only `document.clientID`), and
- * no reconnect sent any awareness. On `afterTransactionCleanup` (after the regeneration, before that transaction's
- * `update`, so a document write made by an awareness `change` listener is deferred behind the frames below) and once at
- * bind, when the ids differ: the old id is removed with a null state at its next clock (frame 1), then the awareness
- * takes the new id with the old id's clock, so its state goes out at that clock + 1 (frame 2): never 0, which every
- * receiver drops for an id it has never seen. With no local state (after a page hide) it only moves the id and clock.
+ * Awareness keeps the id it was built with. Unfollowed, the new id is never announced (the server binds it by its first
+ * struct, applied unbound as a relay), the provider's onClose removes the local state (it keeps only
+ * `document.clientID`), and no reconnect sends any awareness. On `afterTransactionCleanup` (after the regeneration,
+ * before that transaction's `update`, so a document write made by an awareness `change` listener is deferred behind the
+ * frames below) and once at bind, when the ids differ: the old id is removed with a null state at its next clock
+ * (frame 1), then the awareness takes the new id with the old id's clock, so its state goes out at that clock + 1
+ * (frame 2): never 0, which every receiver drops for an id it has never seen. With no local state (after a page hide)
+ * it only moves the id and clock.
  */
 
 /** The slice of `HocuspocusProviderWebsocket` the controller drives. */

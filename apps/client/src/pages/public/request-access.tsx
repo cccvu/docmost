@@ -18,7 +18,7 @@ import { requestAccess } from "@/features/public/services/public-service.ts";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { getAppName } from "@/lib/config.ts";
 
-// Passwordless: request access captures only an email. Sign-in is via magic link + OTP once approved.
+// Passwordless: request access captures only an email. Sign-in is by emailed code or passkey once approved.
 const formSchema = z.object({
   email: z.email().min(1, { message: "Email is required" }),
 });

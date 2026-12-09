@@ -123,7 +123,7 @@ export function useRovingToolbar(
       target.focus();
       // focus() scrolls only as far as the control's border box and ignores the
       // scroll container's `scroll-padding-inline`, so a control landing just
-      // inside the edge (e.g. at 375px) kept its 2px+2px focus ring clipped.
+      // inside the edge (e.g. at 375px) keeps its 2px+2px focus ring clipped.
       // scrollIntoView honours scroll-padding. Guarded: jsdom lacks it.
       target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     };

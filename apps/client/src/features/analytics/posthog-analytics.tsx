@@ -1,9 +1,9 @@
 // Fork-owned (issue #406): keep posthog-js off the eager import graph.
 //
 // posthog-js is downloaded/evaluated only on a cloud deployment with telemetry configured (isCloud() &&
-// isPostHogEnabled()); a self-hosted visitor never pays for it. Upstream imported posthog-js + PostHogProvider
-// statically in main.tsx and rendered PosthogUser from an eager layout import, so ~209 KB (~48 KB brotli) sat
-// on every visitor's first paint. This module owns the two dynamic seams that replace those eager paths.
+// isPostHogEnabled()); a self-hosted visitor never pays for it. Upstream imports posthog-js + PostHogProvider
+// statically in main.tsx and renders PosthogUser from an eager layout import (~209 KB, ~48 KB brotli, on every
+// visitor's first paint). This module owns the two dynamic seams that replace those eager paths.
 import { Suspense, useEffect, type ReactNode } from "react";
 import { isCloud, isPostHogEnabled } from "@/lib/config.ts";
 import { lazyWithReload } from "@/features/layout/lazy-with-reload.ts";

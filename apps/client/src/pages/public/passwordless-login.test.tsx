@@ -18,14 +18,10 @@ import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
 
 /**
- * THE OTP-RECOVERY invariant (issue #319 review).
+ * THE CODE-RECOVERY invariant (#319; rationale: ADR 0018). The code field is also the email-independent
+ * leg of the `admin:login-link` break-glass, which prints a code instead of mailing it.
  *
- * Every magic-link email also carries a one-time code, and that code is the documented recovery path
- * (ADR 0018) for a link whose fragment a mail rewriter dropped — it is the entire reason the cutover
- * to a fragment-only link was judged safe, and it is the email-independent leg of the
- * `admin:login-link` break-glass.
- *
- * It only works if the code field is reachable WITHOUT issuing a new token: issuing supersedes every
+ * Recovery only works if the code field is reachable WITHOUT issuing a new token: issuing supersedes every
  * prior live token for the address (`issuePasswordlessToken` → `invalidateOutstanding`), so a UI whose
  * only route to the field is "request an email" destroys the code the user was told to type. This file
  * pins the reachable route. If someone deletes "I already have a code", these tests fail.
@@ -52,8 +48,8 @@ const completeSignInWith = vi.fn(
 const continueAfterSignIn = vi.fn();
 const showNotification = vi.fn();
 
-// #818 passkey seams. Passkeys are OFF unless a test turns them on (jsdom has no WebAuthn either), so every pre-#818
-// test above sees the page exactly as before.
+// #818 passkey seams. Passkeys are OFF unless a test turns them on (jsdom has no WebAuthn either), so every
+// email-only test sees the page without them.
 const pk = vi.hoisted(() => ({
   supported: false,
   postSignIn: null as
@@ -253,9 +249,9 @@ describe("PasswordlessLogin — the OTP is reachable without destroying it", () 
   });
 
   it("offers the shortcut even with no address typed, and collects it on the code step", async () => {
-    // It used to be `disabled` until an address was entered. Mantine's Anchor has NO `:disabled` styling,
-    // so that rendered as a live link that silently swallowed the click — and the user's next move is the
-    // button that supersedes the code they came to redeem. The address is collected on the next step now.
+    // The shortcut is never `disabled` before an address is entered: Mantine's Anchor has NO `:disabled`
+    // styling, so that renders as a live link that silently swallows the click — and the user's next move
+    // is the button that supersedes the code they came to redeem. The address is collected on the next step.
     renderLogin();
     const shortcut = screen.getByRole("button", {
       name: /i already have a code/i,
@@ -271,11 +267,8 @@ describe("PasswordlessLogin — the OTP is reachable without destroying it", () 
     expect(requestEmail).not.toHaveBeenCalled();
   });
 
-  // The previous version of this test asserted only that nothing happened, and was satisfied by the HTML
-  // `required` attribute rather than by either guard it named: deleting `!email.trim()` from the button's
-  // `disabled`, from the `onVerify` guard, or from BOTH left it green. A "did not happen" assertion with
-  // no positive control on the same path is exactly how that drifts. These two pin each guard directly and
-  // each carries its own positive control.
+  // Each test pins one `!email.trim()` guard (the button's `disabled`, the `onVerify` guard) with its own
+  // positive control: a bare "did not happen" assertion is satisfied by the HTML `required` attribute alone.
 
   it("DISABLES the submit button until both an address and a full code are present", async () => {
     renderLogin();
@@ -406,8 +399,7 @@ describe("PasswordlessLogin — the OTP is reachable without destroying it", () 
     fireEvent.click(screen.getByRole("button", { name: /resend email/i }));
     await waitFor(() => expect(requestEmail).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(otpField().value).toBe(""));
-    // ...and the copy flips to the sent wording, which is the other half of `setSent(true)`. Without
-    // this the success branch was unasserted in either direction: dropping it left the suite green.
+    // ...and the copy flips to the sent wording, which is the other half of `setSent(true)`.
     await waitFor(() =>
       expect(screen.getByText(/Check your email/i)).toBeTruthy(),
     );
@@ -415,8 +407,7 @@ describe("PasswordlessLogin — the OTP is reachable without destroying it", () 
 
   it("does NOT claim an email was sent when the resend FAILS", async () => {
     // `requestEmail` resolves false rather than throwing, so an optimistic `setSent(true)` would flip the
-    // copy to "Check your email" for a message that never went — the untruthful copy this page was fixed
-    // to stop showing, reintroduced on the failure path.
+    // copy to "Check your email" for a message that never went.
     requestEmail.mockResolvedValueOnce(false);
     renderLogin();
     typeEmail();
@@ -445,7 +436,7 @@ describe("PasswordlessLogin — the OTP is reachable without destroying it", () 
 });
 
 /**
- * #815 — ONE code field for a 6- or 8-digit code (the platform moves to 8 one release after this ships). It takes 6 to
+ * #815 — ONE code field for a 6- or 8-digit code (the platform's length is configurable). It takes 6 to
  * 12 digits with spaces and hyphens ignored; a paste or autofill of a whole code submits it once; typing never does.
  */
 describe("PasswordlessLogin — the code field takes 6 to 12 digits (#815)", () => {

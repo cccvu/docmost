@@ -4,10 +4,9 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * wiki-v2 #906: default inputs showed no focus. a11y-overrides.css pinned `border-color` on
- * `.mantine-Input-input`, and Mantine 9 shows focus (and the red error border) only by changing `--input-bd`, which
- * the pin cut out. jsdom applies no stylesheet, so this reads the CSS as text; the browser proof is
- * e2e/tests/wiki/focus-visible.spec.ts.
+ * wiki-v2 #906: Mantine 9 shows input focus (and the red error border) only by changing `--input-bd`, so pinning
+ * `border-color` on `.mantine-Input-input` (as a11y-overrides.css must not) hides focus on default inputs. jsdom
+ * applies no stylesheet, so this reads the CSS as text; the browser proof is e2e/tests/wiki/focus-visible.spec.ts.
  */
 const SRC = resolve(__dirname, "../..");
 const overrides = readFileSync(
@@ -174,7 +173,7 @@ describe("a11y-overrides.css: input borders and focus (#906)", () => {
   });
 });
 
-// The fix leans on how Mantine 9 draws inputs. An upgrade that changes it must fail here, not silently in a browser.
+// This leans on how Mantine 9 draws inputs. An upgrade that changes it must fail here, not silently in a browser.
 describe("Mantine's Input.css still works the way the fix assumes", () => {
   const mantine = rules(mantineInputCss);
 

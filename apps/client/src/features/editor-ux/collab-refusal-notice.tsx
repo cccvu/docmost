@@ -26,18 +26,18 @@ import { collabRefusalCause, type CollabRefusalCause } from "./collab-refusal-ca
  *     its size limit), and `compacted` (the page was rebuilt under a new epoch while this copy held unsaved changes:
  *     its Discard opens the current version, `reload` being the epoch switch, so nothing of the old copy merges).
  *
- * The ledger-echo incident (#781 lineage): one red "Your latest changes were not saved" for every rule told a writer
- * who had typed nothing that their work was lost. A `generic` refusal's copy now follows the rule's cause
- * (`collab-refusal-cause.ts`): only `change` says a change was not saved, in red; `copy` and `other` say editing is
- * paused, in blue (yellow's light-alert title fails WCAG 1.4.3 contrast). Every Discard-first kind is about a change
- * this browser holds, so it is red. Every cause keeps Reload and Discard.
+ * A `generic` refusal's copy follows the rule's cause (`collab-refusal-cause.ts`, the ledger-echo case, #781): only
+ * `change` says a change was not saved, in red; `copy` and `other` say editing is paused, in blue (yellow's light-alert
+ * title fails WCAG 1.4.3 contrast). One red "Your latest changes were not saved" for every rule would tell a writer who
+ * typed nothing that their work was lost. Every Discard-first kind is about a change this browser holds, so it is red.
+ * Every cause keeps Reload and Discard.
  *
  *   - `passive` (Read mode, or no edit permission: the editor was never editable under the cursor): role="status" and
  *     no focus move, the same text. Switching to Edit makes it an alert and focuses it once; switching back never
  *     moves focus.
  *   - #845: `canEdit` false (no edit permission: a reader) titles a paused notice "Live updates are paused on this
- *     page": a reader never edits, so "Editing is paused" named the wrong loss. The body already says other people's
- *     edits no longer appear here.
+ *     page": a reader never edits, so "Editing is paused" would name the wrong loss. The body already says other
+ *     people's edits no longer appear here.
  *   - `showsLocalCopy` false (the page still shows the server's saved version: the refusal came before the first sync,
  *     so this browser's copy was never rendered): the Discard confirm cannot ask the user to copy what they need from
  *     the page, so it says unsent changes are not shown and cannot be recovered after discarding. The `compacted`
