@@ -2,24 +2,24 @@
  * CCC collab integration — NOT upstream Docmost code (#793, ADR 0036 #793 amendment).
  *
  * The update guard binds each Yjs client id to its user in memory, per document lifetime (update-guard.ts). A reload
- * (a deploy drain, the last user leaving) used to start with none, so an editor who saw a co-editor V's id could write
- * at V's next clocks before V reconnected, and V's offline edits at those clocks were dropped. This module carries the
+ * (a deploy drain, the last user leaving) that started with none would let an editor who saw a co-editor V's id write
+ * at V's next clocks before V reconnected, dropping V's offline edits at those clocks. This module carries the
  * bindings across a CLEAN unload only, in the server-only table `ccc_collab_binding_seal` (heal-image.installer.ts),
  * never in a Y root (a root reaches every viewer and every IndexedDB copy):
  *
  *   - Claim at load (`claimAtLoad`, the end of `loadStableYdoc`): one transaction locks the page's row, returns it, and
  *     overwrites it with a new `lifetime_id` and no seal. So every seal is consumed by the next load, and a lifetime
  *     that then ends unclean (a crash, a kill past the stop timeout, a failed final store, a wedge) leaves only that
- *     claim behind: the load after it restores nothing, which is the behaviour before #793. A failed claim is
+ *     claim behind: the load after it restores nothing (ADR 0036's crash residual). A failed claim is
  *     try-later (`pageCompactingRefusal`), the row read's own failure domain.
  *   - Restore: only on the plain row branch (a heal or a swap moves the epoch), and per entry only when the seal names
  *     exactly this row (`row_sha`: the bytes live last covered, so live held every struct in them), the same lineage
  *     epoch, the loaded clock at that id equals the sealed clock (live's clock there at the unload), and the id is not
  *     the new server id. Equal clocks over bytes live covered mean the row holds every struct live ever accepted at
  *     that id, so nobody can honestly hold a newer one; an id live advanced past the row (a net-zero tail, which an
- *     unchanged-JSON store never writes; a final store that failed) is left unbound, as before. The guard adopts what is restored AWARENESS-ONLY, in
- *     every mode (collab-update-guard.extension.ts `afterLoadDocument`): a peer's relay there stays `unresolved` until
- *     its owner's claim covers it (#842), and only the owner's own struct proves the id again.
+ *     unchanged-JSON store never writes; a final store that failed) is left unbound. The guard adopts what is restored
+ *     AWARENESS-ONLY, in every mode (collab-update-guard.extension.ts `afterLoadDocument`): a peer's relay there stays
+ *     `unresolved` until its owner's claim covers it (#842), and only the owner's own struct proves the id again.
  *   - Seal at a committed unload: the guard snapshots its bindings in the live document's `destroy` handler (Hocuspocus
  *     4.7.1 destroys a document only after its last `shouldUnloadDocument` check, so an unload a join aborted seals
  *     nothing), naming the row bytes live last covered (`coveredRowDigest`; none, or a wedged live: no seal) and each id
@@ -175,7 +175,7 @@ export function noteSealStore(document: object, db: KyselyDB | BindingSealStore)
   try {
     documentSealStores.set(document, bindingSealStoreOf(db));
   } catch {
-    // no store noted: that lifetime then seals nothing (the next load is unclean), as before #793
+    // no store noted: that lifetime then seals nothing (the next load is unclean)
   }
 }
 

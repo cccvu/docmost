@@ -10,7 +10,7 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 /**
  * In-process CSRF check for the engine's HTTP routes — NOT upstream Docmost code (wiki-v2 #655).
  *
- * Before #655 the only thing between a same-site page and a cookie-authenticated `/api` write was the edge WAF
+ * Without this, the only thing between a same-site page and a cookie-authenticated `/api` write is the edge WAF
  * (`SameSite=lax` is no backstop: on a public suffix such as `.edu`, every sibling host is same-SITE and its form
  * POSTs carry the cookie). This guard applies the platform's #510 decision ({@link originCheckAllows}) inside the
  * engine, so a request the WAF misses, or a deployment with no WAF (local, compose, standalone), is still refused.

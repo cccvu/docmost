@@ -55,7 +55,7 @@ class ProbeController {
   }
 }
 
-/** A trust that never fetches: `unknown`, so the guard keys as before #810 (X-Real-IP). */
+/** A trust that never fetches: `unknown`, so the guard falls back to X-Real-IP (#810). */
 const unknownTrust = () => new CollabClientTrust({ fetchTrust: null, limitLog: new SocketLimitLog({ warn: () => undefined }) });
 
 async function boot(

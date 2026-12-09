@@ -12,8 +12,8 @@ import { CollabServiceSecretGuard } from './service-secret.guard';
 import { CollabQuiesceController } from './collab-quiesce.controller';
 
 /**
- * wiki-v2 #919: the east-west quiesce routes the platform's maintenance route relays to. The contract (fixed across
- * the tracks): `POST /api/collab/quiesce` → 200 `{ draining: true, resident, failed }`; `POST /api/collab/quiesce/abort`
+ * wiki-v2 #919: the east-west quiesce routes the platform's maintenance route relays to. The contract:
+ * `POST /api/collab/quiesce` → 200 `{ draining: true, resident, failed }`; `POST /api/collab/quiesce/abort`
  * → 200 `{ draining: false }`; service-secret auth and remote mode only, like flush-page-content; bare bodies.
  */
 describe('CollabQuiesceController', () => {

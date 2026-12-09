@@ -35,12 +35,12 @@ export class FlushPageContentDto {
  * destroy a human's unsaved edits, or (b) wrongly FAIL once the row catches up. This endpoint forces the
  * pending store to run before the platform reads the anchor.
  *
- * NOT an authorization decision, so no PDP re-check (unlike the sibling force-disconnect route, which
- * DENIES a user and therefore re-checks): it denies nobody, returns only a boolean, and persists only
+ * NOT an authorization decision, so no PDP re-check (unlike the sibling `revalidate` route, which
+ * narrows access and therefore re-checks): it denies nobody, returns only a boolean, and persists only
  * content the collaboration server has already accepted. The platform has already made the page decision
  * before calling. Responds 503 when the settle could not be established — the caller cannot be allowed to
- * read that as "nothing was live". `RemoteOnlyGuard` 404s this route unless AUTHZ_MODE=remote (the surface is meaningless
- * without the platform); `CollabServiceSecretGuard` verifies the shared service secret.
+ * read that as "nothing was live". `RemoteOnlyGuard` 404s this route unless AUTHZ_MODE=remote (the surface is
+ * meaningless without the platform); `CollabServiceSecretGuard` verifies the shared service secret.
  */
 @UseGuards(RemoteOnlyGuard, CollabServiceSecretGuard)
 @Controller('collab')

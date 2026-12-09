@@ -8,7 +8,7 @@ import {
 } from './bounded-read';
 
 /**
- * CCC authorization integration test (wiki-v2 #751, PR 972 review ARCH6) — the live-access sweep's bounded read,
+ * CCC authorization integration test (wiki-v2 #751) — the live-access sweep's bounded read,
  * directly: the per-read timeout and plane deadline, and the per-kind circuit breaker over abandoned reads (the cap,
  * the canary and the reads that wait for it, a success clearing only its own kind, the generation guard, the forget).
  * `live-access.revalidator.spec.ts` covers the same rules through whole passes.

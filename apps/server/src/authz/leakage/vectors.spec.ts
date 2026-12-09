@@ -129,14 +129,14 @@ describe('Indirect-leakage vectors — §8 coverage matrix (every vector maps to
     // Both CASL (SpaceAbilityFactory) and the collab connect derive the space role from getUserSpaceRoles. #542: the
     // role needs space#view (no view → no role → CASL 404 / collab Unauthorized), and admin needs edit + view.
     { vector: 'CASL / collab space role',              repo: 'space', primitive: 'getUserSpaceRoles' },
-    // #615: the native label lists paginate over PDP-viewable pages (upstream scoped them to space membership
-    // only, so a label on a restricted page was listed by name). Each gates its windows through
+    // #615: the native label lists paginate over PDP-viewable pages (upstream scopes them to space membership
+    // only, so a label on a restricted page is listed by name). Each gates its windows through
     // page.filterAccessiblePageIds.
     { vector: 'label names (native vocabulary / picker)', repo: 'label', primitive: 'findLabels' },
     { vector: 'pages by label (+ its paging meta)',       repo: 'label', primitive: 'findPagesByLabelId' },
     { vector: 'label usage count (/labels/info)',         repo: 'label', primitive: 'getLabelPageCountForUser' },
-    // #660: the shares list took its spaces from the local mirror with no page check, so it listed the title of a
-    // page restricted after it was shared. Spaces now come from the PDP and each window is gated by page view.
+    // #660: upstream's shares list takes its spaces from the local mirror with no page check, so it lists the title
+    // of a page restricted after it was shared. Here spaces come from the PDP and each window is gated by page view.
     { vector: 'shares list (POST /api/shares)',            repo: 'share', primitive: 'getShares' },
     // #335: expiry is enforced at READ time by the repo (the sweeper is cleanup only). Every public share read
     // resolves through one of these two: by id/key directly, or via getShareForPage's re-read of the resolved share.

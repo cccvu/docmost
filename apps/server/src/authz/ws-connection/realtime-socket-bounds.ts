@@ -2,15 +2,15 @@
  * CCC realtime integration — NOT upstream Docmost code (wiki-v2 #830, ADR 0036).
  *
  * The bounds on the /socket.io server (socket.io 4.8.3 → engine.io 6.6.13 → ws 8.23.1), the notifications and tree-event
- * socket. Before #830 it ran with ws's and socket.io's defaults, so:
- * - ws answered every client ping (`autoPong`), and a client that pings without reading queued about 214 B of heap per
- *   6-byte ping (node:22, measured), the same gap #810 closed on /collab (socket-pong.ts);
- * - ws accepted 131k fragments and 1M buffered chunks per message, its defaults before 8.21.1 (16,384 and 262,144
- *   since; collab capped both in #790, limits.ts);
- * - anyone could open a socket: the gateway authenticated only after the namespace CONNECT;
- * - a failed auth (`client.emit('Unauthorized'); client.disconnect()` in ws.gateway.ts) left the engine.io connection
+ * socket. With ws's and socket.io's defaults alone (#830):
+ * - ws answers every client ping (`autoPong`), and a client that pings without reading queues about 214 B of heap per
+ *   6-byte ping (node:22, measured), the same gap socket-pong.ts closes on /collab (#810);
+ * - ws accepts 16,384 fragments per message, its default (engine.io 6.6.13 passes its own 10,000 buffered-chunk bound,
+ *   see REALTIME_MAX_BUFFERED_CHUNKS; collab caps both, limits.ts, #790);
+ * - anyone can open a socket: the gateway authenticates only after the namespace CONNECT;
+ * - a failed auth (`client.emit('Unauthorized'); client.disconnect()` in ws.gateway.ts) leaves the engine.io connection
  *   open with no time limit, because a bare `disconnect()` leaves only the namespace. A client that then writes `'3'`
- *   (an unsolicited pong refreshes engine.io's ping timer) and never reads stayed up indefinitely, and could re-send
+ *   (an unsolicited pong refreshes engine.io's ping timer) and never reads stays up indefinitely, and can re-send
  *   CONNECT to rerun the gateway's DB liveness check at will (200 CONNECTs in one write = 200 checks, measured).
  *
  * Everything here goes through documented socket.io / engine.io / ws APIs only. Nothing replaces engine.io's ws server
@@ -36,17 +36,17 @@ import { answerCollabPings } from '../collab-ingress/socket-pong';
 import { type AuthCookieEnv, readDocmostAuthCookie } from '../session-cookie/docmost-auth-cookie';
 
 /**
- * /socket.io's ws chunk bound (wiki-v2 #996): equal to engine.io 6.6.13's own `maxBufferedChunks` default, which engine.io
- * now passes to its ws server. It counts the TCP reads ws holds for one unfinished frame, not WebSocket fragments
+ * /socket.io's ws chunk bound (wiki-v2 #996): equal to engine.io 6.6.13's own `maxBufferedChunks` default, which
+ * engine.io passes to its ws server. It counts the TCP reads ws holds for one unfinished frame, not WebSocket fragments
  * (`maxFragments`, 1024, stays). engine.io's `maxPayload` (1e6) arriving in 128-byte reads is about 7,813 reads, so an
  * honest message fits. REALTIME_WS_OPTIONS is spread last in RealtimeWsServer, so without this value /socket.io would
- * take collab's 65,536 (sized for collab's 8 MiB payload) and loosen upstream's new bound 6.5x.
+ * take collab's 65,536 (sized for collab's 8 MiB payload) and loosen engine.io's bound 6.5x.
  */
 export const REALTIME_MAX_BUFFERED_CHUNKS = 10_000;
 
 /**
  * The ws options /socket.io takes from /collab (limits.ts): no automatic pong (the one-in-flight pong below answers
- * instead), 1024 fragments per message (ws's default is 16,384 since 8.21.1, 131k before), and deflate pinned off. Not
+ * instead), 1024 fragments per message (ws's default is 16,384), and deflate pinned off. Not
  * `maxPayload`: engine.io passes its own (`maxHttpBufferSize`, 1e6), which stays. The chunk bound is /socket.io's own
  * (REALTIME_MAX_BUFFERED_CHUNKS, above), not collab's 65,536.
  */

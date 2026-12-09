@@ -1,11 +1,11 @@
 // #790: the settle must wait for a store QUEUED behind the one in flight, on the REAL Hocuspocus 4.7.1 debouncer.
 //
-// Hocuspocus 4.x's debouncer deletes a store's timer BEFORE it waits for the store already running (3.4.4 deleted it
-// after). While the second store waits, `isDebounced` is false and it holds no lock, so a settle that ran a pending
-// store via `executeNow` and drained `saveMutex` once returned `flushed: true` as soon as the FIRST store finished:
-// before the row held the queued store's content, and with the queued store's failure not yet recorded. A guarded
-// `/v1` write then pre-checks its `If-Match` against that stale row while its CAS digest is the live document's, so
-// an edit only the queued store carried could be replaced unseen (the #282 lost update, ADR 0019).
+// Hocuspocus 4.x's debouncer deletes a store's timer BEFORE it waits for the store already running. While the second
+// store waits, `isDebounced` is false and it holds no lock, so a settle that ran a pending store via `executeNow` and
+// drained `saveMutex` once would return `flushed: true` as soon as the FIRST store finished: before the row held the
+// queued store's content, and with the queued store's failure not yet recorded. A guarded `/v1` write then pre-checks
+// its `If-Match` against that stale row while its CAS digest is the live document's, so an edit only the queued store
+// carried could be replaced unseen (the #282 lost update, ADR 0019).
 //
 // Real: Hocuspocus 4.7.1 (debouncer, `storeDocumentHooks`, `saveMutex`), the real CollaborationHandler. The only fake
 // is the store hook itself, held open per call so the test controls when each store finishes.

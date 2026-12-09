@@ -37,10 +37,10 @@ import { isSessionLive } from '../ws-connection/ws-connection-live';
  * CCC authorization integration — NOT upstream Docmost code (#501).
  *
  * Re-checks every LIVE realtime connection on this node against the PDP and narrows the ones that lost access.
- * Upstream authorizes a collab socket and a notifications socket once, at connect; before this, a narrowing
- * change (restrict, member removal or demotion, space archive, group-grant removal, a role-binding revoke) left
- * an open editor syncing and an open notifications socket receiving the space's tree titles and comment bodies
- * until it happened to reconnect.
+ * Upstream authorizes a collab socket and a notifications socket once, at connect; without this, a narrowing
+ * change (restrict, member removal or demotion, space archive, group-grant removal, a role-binding revoke) would
+ * leave an open editor syncing and an open notifications socket receiving the space's tree titles and comment
+ * bodies until it happened to reconnect.
  *
  * Two triggers, one pass:
  *   - the fast path: the platform signals `POST /api/collab/revalidate` right after it projects a narrowing
@@ -51,10 +51,10 @@ import { isSessionLive } from '../ws-connection/ws-connection-live';
  *     node's documents, a native deactivate that emits no event).
  *
  * What it does, per connection:
- *   - collab: `decideOpenCollabAccess` over `decideCollabAccess` (a mirror of `onAuthenticate`, including the #524 lineage read for a page the
- *     PDP has not placed — read only for those pages, once per pass). `deny`, or `read` on a writable
- *     connection, closes it (`connection.close()`, the #455 pattern). Closing rather than flipping `readOnly`
- *     is deliberate: the client re-authenticates on reconnect, so a transient decision (e.g. between the
+ *   - collab: `decideOpenCollabAccess` over `decideCollabAccess` (a mirror of `onAuthenticate`, including the #524
+ *     lineage read for a page the PDP has not placed — read only for those pages, once per pass). `deny`, or `read`
+ *     on a writable connection, closes it (`connection.close()`, the #455 pattern). Closing rather than flipping
+ *     `readOnly` is deliberate: the client re-authenticates on reconnect, so a transient decision (e.g. between the
  *     delete and the insert of a non-atomic re-grant) heals itself instead of silently dropping the user's
  *     edits for the rest of the session.
  *   - socket.io: every joined `space-<id>` room is re-checked for space `view`; `false` leaves the room. A
@@ -78,16 +78,17 @@ import { isSessionLive } from '../ws-connection/ws-connection-live';
  *     `boundedRead`. A read answers 'error' (unknown) after READ_TIMEOUT_MS, and once a PLANE of the pass (collab,
  *     then socket.io: each has its own budget, so a slow collab plane never starves the sockets) is
  *     PASS_DEADLINE_MS old, every read it still makes answers 'error' at once. postgres.js sets no query timeout,
- *     and the sweep re-arms only when a pass ends, so before this one hung (not erroring) query stalled that pass
- *     and every later sweep, with no bound at all. A timeout is unknown, never a deny. PDP calls are bounded by
- *     their own client (1.5 s). A read that failed is not cached, so the other plane asks again.
+ *     and the sweep re-arms only when a pass ends, so without this one hung (not erroring) query would stall that
+ *     pass and every later sweep, unbounded. A timeout is unknown, never a deny. PDP calls are bounded by their own
+ *     client (1.5 s). A read that failed is not cached, so the other plane asks again.
  *   - wiki-v2 #751, round-robin under the deadline: each plane walks its users in a fixed order (by userId) starting
  *     at a per-plane cursor, the first user the previous pass's deadline cut into (never the pass's own first user:
  *     see `nextCursor`), and wrapping. A pass that finishes inside its budget resets the cursor. Each user costs
- *     three reads (user, its sessions, its pages) however many connections it holds. So on a merely SLOW but healthy DB the cut-off tail is not the
- *     same users every pass: each user is answered at least every ceil(1/coverage) passes, and that known answer
- *     ends its unknown run, so the cap and grace never close a healthy connection while a pass covers at least about
- *     a third of its users. A hung or failing DB still answers unknown for everyone, so the cap-and-grace close holds.
+ *     three reads (user, its sessions, its pages) however many connections it holds. So on a merely SLOW but healthy
+ *     DB the cut-off tail is not the same users every pass: each user is answered at least every ceil(1/coverage)
+ *     passes, and that known answer ends its unknown run, so the cap and grace never close a healthy connection while
+ *     a pass covers at least about a third of its users. A hung or failing DB still answers unknown for everyone, so
+ *     the cap-and-grace close holds.
  *
  * It NEVER widens: it never sets `readOnly = false`, never joins a room (a static spec pins both). Only the
  * decision API that reports failure (`tryCheckBulk`) is used; the fail-closed repos would read a PDP error as
@@ -134,7 +135,7 @@ export interface LiveCollabDocument {
 
 /** A local socket.io socket, structurally. */
 export interface LiveSocket {
-  /** Set by `ws.gateway` `handleConnection` once the connect is live (`sessionId` since wiki-v2 #751). */
+  /** Set by `ws.gateway` `handleConnection` once the connect is live (`sessionId`: wiki-v2 #751). */
   readonly data: { userId?: string; workspaceId?: string; sessionId?: string };
   readonly rooms: Set<string>;
   leave(room: string): unknown;
@@ -162,9 +163,9 @@ export {
 
 /**
  * wiki-v2 #736: the pass spacing, the unknown-run grace and the log throttle are in-process durations on the MONOTONIC
- * clock (never logged as instants, stored or compared with a timestamp). On the wall clock a step back stalled the next
- * pass by the step (a revocation reaching open sessions an hour late) and delayed the unknown-run narrowing; a step
- * forward narrowed early. The global `performance` is read, so jest's fake timers and spies drive it.
+ * clock (never logged as instants, stored or compared with a timestamp). On the wall clock a step back would stall the
+ * next pass by the step (a revocation reaching open sessions an hour late) and delay the unknown-run narrowing; a step
+ * forward would narrow early. The global `performance` is read, so jest's fake timers and spies drive it.
  */
 const monotonicNow = (): number => performance.now();
 /** The trailing pass after a signal: covers a connection that authenticated before the projection landed. */
@@ -199,13 +200,13 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(LiveAccessRevalidator.name);
   private current: Promise<LiveAccessSummary> | null = null;
   private queued: Promise<LiveAccessSummary> | null = null;
-  /** -Infinity, never 0: the monotonic clock starts near 0 at process start (wiki-v2 #736 review). */
+  /** -Infinity, never 0: the monotonic clock starts near 0 at process start (wiki-v2 #736). */
   private lastPassEndedAt = Number.NEGATIVE_INFINITY;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
   private trailingTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
-  /** -Infinity, never 0: `performance.now()` starts near 0, so a 0 here silenced every LIVE_ACCESS_REVALIDATE_FAILED
-   *  (an alarmed token) in a process's first FAILED_LOG_THROTTLE_MS (wiki-v2 #736 review). */
+  /** -Infinity, never 0: `performance.now()` starts near 0, so a 0 here would silence every
+   *  LIVE_ACCESS_REVALIDATE_FAILED (an alarmed token) in a process's first FAILED_LOG_THROTTLE_MS (wiki-v2 #736). */
   private lastFailedLogAt = Number.NEGATIVE_INFINITY;
   /** Consecutive unknown decisions (and when the run began), per collab connection / per socket+room. Weak: a
    *  closed connection frees it. */

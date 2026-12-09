@@ -1,7 +1,7 @@
 /**
- * wiki-v2 #970 (was #967's GHSA-9c5c-9qcx-q35q evidence): the authorization regression matrix for request-target
+ * wiki-v2 #970 (#967's GHSA-9c5c-9qcx-q35q evidence): the authorization regression matrix for request-target
  * forms. Nest ≤ 11.2.7 skipped path-scoped middleware for an absolute-form target (`POST http://host/api/... HTTP/1.1`)
- * and @fastify/middie < 9.3.10 had its own path-matching bypasses; this fork now runs Nest 11.2.12 with middie pinned
+ * and @fastify/middie < 9.3.10 had its own path-matching bypasses; this fork runs Nest 11.2.12 with middie pinned
  * to 9.3.10. This spec proves, on the wire, that every target form reaches exactly the decision origin form reaches.
  *
  * Forms: O `/api/x`, A `http://HOST/api/x`, A′ `http://attacker.example/api/x`, A″ `https://HOST:3000/api/x?q=1`,

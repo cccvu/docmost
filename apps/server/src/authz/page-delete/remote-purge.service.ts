@@ -108,9 +108,10 @@ const sameSet = (a: readonly string[], b: ReadonlySet<string>) => a.length === b
  *    the purge; a page insert or move only takes `FOR KEY SHARE` on the space, which it does not block.
  * 4. A page the PDP has not placed (a create in flight) has no `edit`, so it is refused — #524's rule. A PDP failure is
  *    distinguished from a deny (`tryCheckBulk`) and is a 503, never a 403 and never a pass. A subtree can span spaces
- *    (a move-to-space leaves a page it skipped behind), so space admin is decided on EVERY space it touches (#618), by
- *    the PDP — not CASL, which turns a PDP outage into a 404. The service leg (#670, `acting-service.ts`) only narrows:
- *    it runs after every human check passed, so it is never consulted for a human the PDP denied.
+ *    (a legacy strand an older move-to-space left behind, #1072, or the #527 create race), so space admin is decided
+ *    on EVERY space it touches (#618), by the PDP — not CASL, which turns a PDP outage into a 404. The service leg
+ *    (#670, `acting-service.ts`) only narrows: it runs after every human check passed, so it is never consulted for a
+ *    human the PDP denied.
  *
  * Upstream's space-admin check is kept, never replaced. Native mode never reaches this class: the native handler and
  * the conditional delete keep their upstream behaviour there. Entry points (`remote-purge.fitness.spec.ts` pins them):

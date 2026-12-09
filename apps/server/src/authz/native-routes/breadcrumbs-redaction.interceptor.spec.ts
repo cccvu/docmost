@@ -9,8 +9,9 @@ import { BreadcrumbsRedactionInterceptor, PAGE_BREADCRUMBS_ROUTES } from './brea
  *
  * Remote mode: the breadcrumb chain is cut at the first ancestor the caller cannot view (walking `parentPageId` from
  * the requested page, never array order), the topmost kept row's `parentPageId` is nulled when cut, a PDP that could
- * not answer is a 503 (#716; an empty answer is a real deny and answers `[self]`), a fully viewable chain is returned untouched, `data: []` passes, and any body this cannot fully
- * understand is a 500 rather than an unredacted pass-through. Native mode and other routes are untouched.
+ * not answer is a 503 (#716; an empty answer is a real deny and answers `[self]`), a fully viewable chain is
+ * returned untouched, `data: []` passes, and any body this cannot fully understand is a 500 rather than an
+ * unredacted pass-through. Native mode and other routes are untouched.
  */
 class PageController {
   getPageBreadcrumbs() {}

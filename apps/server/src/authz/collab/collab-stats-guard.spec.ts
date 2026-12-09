@@ -29,7 +29,7 @@ import { CollabServiceSecretGuard } from './service-secret.guard';
  * GET /collab/stats runs ONLY in the separate CollabAppModule process (collab-main.ts), which the main
  * app's fail-closed PlatformAuthorizationGuard cannot reach. It must instead carry the service-secret
  * primitive (parity with authz/collab/collab-disconnect). This spec proves, through the real Nest HTTP
- * layer, that the route now:
+ * layer, that the route:
  *   - DENIES unauthenticated / wrong-secret callers (401),
  *   - ALLOWS the correct `x-authz-service-secret` and returns the gateway counts (200),
  *   - fails CLOSED (503) when the shared secret is unconfigured (CLAUDE.md deny-by-default).

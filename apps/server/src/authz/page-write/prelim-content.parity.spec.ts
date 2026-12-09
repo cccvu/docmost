@@ -1,5 +1,5 @@
 // #731 gate: a content write built as Yjs preliminary types (prelim-content.ts) is the SAME Yjs content as the
-// `TiptapTransformer.toYdoc` build it replaced — over the real server schema, the real conversion, the repo's own
+// `TiptapTransformer.toYdoc` build — over the real server schema, the real conversion, the repo's own
 // Markdown at page scale, every node and mark type, and seeded fuzz. No mocks: real yjs, real y-prosemirror, real
 // tiptap schema. A y-prosemirror, tiptap or yjs bump that changes either side turns this red.
 import { readdirSync, readFileSync, statSync } from 'fs';
@@ -20,7 +20,7 @@ import { stableHash } from './stable-hash';
 type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
 type YNode = Y.XmlElement | Y.XmlText;
 
-/** The reference: the pre-#731 replace build, exactly (toYdoc + encode). */
+/** The reference: the separate-document replace build (toYdoc + encode), exactly. */
 const referenceUpdate = (json: unknown) => {
   const built = TiptapTransformer.toYdoc(json as never, 'default', tiptapExtensions);
   return { update: Y.encodeStateAsUpdate(built), clientID: built.clientID };
@@ -85,7 +85,7 @@ function parityFailures(json: unknown): string[] {
   insertInto(fresh, elements);
   if (!Buffer.from(Y.encodeStateAsUpdate(fresh)).equals(Buffer.from(ref.update))) fails.push('update bytes');
 
-  // 2. A LIVE replace (delete + one insert vs delete + applyUpdate, as before #731) over existing content: the
+  // 2. A LIVE replace (delete + one insert vs the reference's delete + applyUpdate) over existing content: the
   //    same tree, JSON and digest — and the new document reloads (encode → decode) to the same JSON and digest.
   const seed = TiptapTransformer.toYdoc(
     { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'before' }] }] } as never,
@@ -351,7 +351,7 @@ describe('#731 a content write built as preliminary Yjs types equals the toYdoc 
 
   it('a lone surrogate (half an emoji) is stored as U+FFFD, as a decoded document holds it — never raw', () => {
     // A raw lone surrogate in the LIVE document puts one in its `fromYdoc` JSON, which Postgres jsonb refuses on every
-    // store until the page unloads (#731 review). Yjs's encoder writes U+FFFD for text and attribute values, so the
+    // store until the page unloads (#731). Yjs's encoder writes U+FFFD for text and attribute values, so the
     // reference build never held one there; compare against it exactly. Byte-level parity alone cannot see this: the
     // encoder repairs the string on the way out. `parityFailures`' live comparison (in-memory vs decoded) does.
     const lone = ['\ud83d', 'a\ude00b', 'x\ud83d', '\ude00\ud83d'];

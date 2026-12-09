@@ -25,7 +25,7 @@ const liveSessions = {
  * #524 on the collab websocket. The Hocuspocus connect check calls `canUserEditPage` itself and, like
  * PageAccessService, falls back to the SPACE role when the answer is "unrestricted". For a page the PDP has not
  * placed (no view, not locked) in a restricted section that fallback would let any space member open the page's
- * document. Since ADR 0027 Release B (#493) trashing KEEPS a page's #space/#parent edges, so in production such a
+ * document. Trashing KEEPS a page's #space/#parent edges (ADR 0027 Release B, #493), so in production such a
  * page is new or re-parented and not projected yet; the trashed fixture below is the defensive case. This drives
  * the REAL extension over the REAL PDP repo (PDP and rows stubbed).
  */
@@ -101,7 +101,7 @@ describe('#524 — the collab connect refuses a page the PDP has not placed in a
 
 /**
  * #542 on the collab websocket: the connect takes the space role from `PdpSpaceMemberRepo.getUserSpaceRoles`, which
- * now needs space#view (and admin needs edit too). Drives the REAL extension over BOTH real PDP repos.
+ * needs space#view (and admin needs edit too). Drives the REAL extension over BOTH real PDP repos.
  */
 describe('#542 — the collab connect takes the strict PDP space role', () => {
   const PAGE = 'p1';
@@ -161,8 +161,8 @@ describe('#542 — the collab connect takes the strict PDP space role', () => {
 
 /**
  * #537 — the collab token names the access token's session, and the connect re-checks that session row with the
- * SAME rule as /api and the notifications socket (`isWsConnectionLive`). Before this, a signed-out or revoked
- * session kept opening collab documents for the collab token's 24h life.
+ * SAME rule as /api and the notifications socket (`isWsConnectionLive`). Without it, a signed-out or revoked
+ * session would keep opening collab documents for the collab token's 24h life.
  */
 describe('#537 — the collab connect refuses a token whose session is not live', () => {
   const SID = 'sid-537';

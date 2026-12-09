@@ -1,5 +1,5 @@
 /**
- * wiki-v2 #967: what `trustProxy: true` means on the fastify the fork now runs (the root override moved 5.8.5 → 5.12.8),
+ * wiki-v2 #967: what `trustProxy: true` means on the fastify the fork runs (the root override pins 5.12.8, from 5.8.5),
  * over a real socket, with main.ts's adapter options and its `fastify-ip` + `request.ip` → `raw.ip` wiring.
  *
  * `true` is "trust every hop" on both versions (only a NUMERIC trustProxy changed meaning between them, see the
@@ -7,8 +7,8 @@
  * client-supplied X-Forwarded-* headers. That is only safe while no fork code reads them: the fork's consumers read the
  * raw `Host` header instead (origin check, DomainMiddleware's cloud branch, share SEO, the collab adapter), and the
  * client address comes from the platform's trust list (`collab-ingress/client-address.ts`). The scan below pins that.
- * The one difference measured between 5.8.5 and 5.12.8 on these inputs: `request.port` now follows a port in
- * X-Forwarded-Host (5.8.5 answered null). Nothing reads it.
+ * The one difference measured between 5.8.5 and 5.12.8 on these inputs: `request.port` follows a port in
+ * X-Forwarded-Host on 5.12.8 (5.8.5 answered null). Nothing reads it.
  */
 import { Controller, Get, Req } from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';

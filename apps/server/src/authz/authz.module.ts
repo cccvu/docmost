@@ -23,19 +23,23 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
  * PagePermissionRepo tokens in database.module.ts (the single upstream DI seam — see
  * UPSTREAM_MODIFICATIONS.md); they resolve this client + the global repo deps.
  *
- * Also mounts the page-restriction write feature and the anonymous public-content discovery feature
- * (their deps are all @Global, so no upstream edit is needed to register the routes — AuthzModule is
- * already in the graph via database.module), and the remote-mode breadcrumb redaction on a native upstream route
- * (NativeRouteAuthzModule, #574), and the public-share expiry feature (ShareLifecycleModule, #335), and the native
- * export admission (ExportAdmissionModule, #699: a resource bound, in both modes), the zip import upload admission
- * (ImportAdmissionModule, wiki-v2 #1035: likewise), and the engine-wide `Retry-After` on
- * every 503 (RetryAfterModule, #696), and the remote-mode refusal of a non-json `format` on the native page routes
- * (NativeFormatModule, #716: their echo converts a whole page on the event loop), and the refusal of a NUL or lone
- * surrogate in any request before its handler, with its Postgres backstop (StorableTextModule, #781), the
- * request-receipt bounds on the HTTP server (RequestTimeoutModule, #763: Fastify's default disabled Node's), a periodic
- * report of requests that have not settled (InflightRequestsModule), the
- * /socket.io connection bounds installed through socket.io's documented hooks (RealtimeSocketBoundsModule, #830),
- * and the in-process Fetch-Metadata/Origin CSRF check on every unsafe HTTP request (OriginCheckModule, wiki-v2 #655).
+ * Also mounts (their deps are all @Global, so no upstream edit is needed to register the routes — AuthzModule is
+ * already in the graph via database.module):
+ *  - the page-restriction write feature and the anonymous public-content discovery feature;
+ *  - the remote-mode breadcrumb redaction on a native upstream route (NativeRouteAuthzModule, #574);
+ *  - the public-share expiry feature (ShareLifecycleModule, #335);
+ *  - the native export admission (ExportAdmissionModule, #699: a resource bound, in both modes) and the zip import
+ *    upload admission (ImportAdmissionModule, wiki-v2 #1035: likewise);
+ *  - the engine-wide `Retry-After` on every 503 (RetryAfterModule, #696);
+ *  - the remote-mode refusal of a non-json `format` on the native page routes (NativeFormatModule, #716: their echo
+ *    converts a whole page on the event loop);
+ *  - the refusal of a NUL or lone surrogate in any request before its handler, with its Postgres backstop
+ *    (StorableTextModule, #781);
+ *  - the request-receipt bounds on the HTTP server (RequestTimeoutModule, #763: Fastify's default disables Node's);
+ *  - a periodic report of requests that have not settled (InflightRequestsModule);
+ *  - the /socket.io connection bounds installed through socket.io's documented hooks (RealtimeSocketBoundsModule,
+ *    #830);
+ *  - the in-process Fetch-Metadata/Origin CSRF check on every unsafe HTTP request (OriginCheckModule, wiki-v2 #655).
  */
 @Module({
   imports: [

@@ -196,7 +196,7 @@ describe('CollabDisconnectController.forceDisconnectUser (#455 — account-disab
     return { controller, forceDisconnectUser, wsForceDisconnectUser, signal };
   };
 
-  // Unlike the per-page force-disconnect, this is a whole-identity signal (the platform already deactivated
+  // Unlike `revalidate`, this is a whole-identity signal (the platform already deactivated
   // the shadow user), so it closes UNCONDITIONALLY — no page-access re-check, no pageId — across BOTH the
   // collab editor sockets AND the notifications/tree sockets (the #455 residual the ws gate alone can't cut,
   // since it only refuses NEW connections).

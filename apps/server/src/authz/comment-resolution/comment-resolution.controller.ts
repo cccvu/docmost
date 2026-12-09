@@ -21,8 +21,8 @@ import { ResolveCommentDto } from './dto';
  * A NORMAL relayed route under `JwtAuthGuard`, like the conditional page write: it runs as the caller's own
  * (shadow) user and re-runs Docmost's `validateCanComment`, so the fork's independent re-check still applies.
  * It shares the `comments` prefix with upstream's CommentController on purpose (the SPA's licence-gated resolve
- * button targets this path). Should an upstream bump ever ship its own `comments/resolve`, the duplicate route fails the boot
- * loudly rather than one silently shadowing the other.
+ * button targets this path). Should an upstream bump ever ship its own `comments/resolve`, the duplicate route fails
+ * the boot loudly rather than one silently shadowing the other.
  *
  * Keeps the upstream `{ data, success }` envelope (no `@SkipTransform`): the SPA's api client and the platform
  * relay both unwrap it.

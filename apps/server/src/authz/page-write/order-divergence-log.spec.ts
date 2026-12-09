@@ -15,7 +15,7 @@ import {
 } from './order-divergence-log';
 
 /**
- * #840 review item 5: the load's COLLAB_ORDER_DIVERGENCE lines are rate-limited per page and outcome (one a minute, the
+ * #840: the load's COLLAB_ORDER_DIVERGENCE lines are rate-limited per page and outcome (one a minute, the
  * rest counted into one `log_suppressed` line), through the update guard's RateLimitedWarn window.
  */
 const PAGE_A = '00000000-0000-4000-8000-0000000000a1';

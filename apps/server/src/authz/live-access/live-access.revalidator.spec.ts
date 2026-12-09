@@ -206,8 +206,8 @@ const writer = (pageId: string) => ({
 });
 
 /**
- * A space writer on a page the PDP has not placed: no page view, not locked. Since ADR 0027 Release B (#493) a trashed
- * page keeps its #space/#parent edges, so in production this is a new or re-parented page not projected yet; the
+ * A space writer on a page the PDP has not placed: no page view, not locked. A trashed page keeps its #space/#parent
+ * edges (ADR 0027 Release B, #493), so in production this is a new or re-parented page not projected yet; the
  * trashed fixture below still models the defensive case (an unplaced page that is also trashed).
  */
 const unplacedWriter = {
@@ -944,7 +944,7 @@ describe('LiveAccessRevalidator — wiki-v2 #751 pass deadline (fake timers)', (
       : [];
     const grants: Record<string, boolean> = {};
     editors.forEach((_, i) => Object.assign(grants, writer(`p${pad(i)}`)));
-    // C3: one user (`a00`, first in the walk order) holding `heavy` connections, each on its own page.
+    // One user (`a00`, first in the walk order) holding `heavy` connections, each on its own page.
     const heavyConns = Array.from({ length: opts.heavy ?? 0 }, () => conn(false, 'a00'));
     heavyConns.forEach((_, i) => Object.assign(grants, writer(`h${pad(i)}`)));
     const t = build({

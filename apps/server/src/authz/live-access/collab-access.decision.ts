@@ -4,8 +4,8 @@ import { isUserDisabled } from '../../common/helpers';
  * CCC authorization integration — NOT upstream Docmost code (#501).
  *
  * The collab access decision for an ALREADY-OPEN connection. Upstream decides access only once, in
- * `AuthenticationExtension.onAuthenticate`, when the socket connects; a narrowing change (restrict, member
- * removal or demotion, archive, group-grant removal) never reached a live editor. The revalidator re-runs THIS
+ * `AuthenticationExtension.onAuthenticate`, when the socket connects, so on its own a narrowing change (restrict,
+ * member removal or demotion, archive, group-grant removal) never reaches a live editor. The revalidator re-runs THIS
  * function for every resident connection and closes the ones that lost access.
  *
  * It MIRRORS `onAuthenticate` step for step, pinned by `collab-access-parity.spec.ts` against the real
@@ -85,8 +85,8 @@ export function decideCollabAccess(f: CollabAccessFacts): CollabAccess {
     : null;
   if (!role) return 'deny';
 
-  // #524: "no view, not locked" is never evidence of "unrestricted". Since ADR 0027 Release B (#493) a trashed page
-  // keeps its #space/#parent edges, so this is a page the PDP has not placed yet (new or re-parented, not projected)
+  // #524: "no view, not locked" is never evidence of "unrestricted". A trashed page keeps its #space/#parent edges
+  // (ADR 0027 Release B, #493), so this is a page the PDP has not placed yet (new or re-parented, not projected)
   // or a subject without space view. Mirrors PdpPagePermissionRepo.canUserEditPage: only a lineage the fork walked to
   // its root with no restriction on it may fall back to the space role.
   let restricted = f.pagePerms.locked;
@@ -113,12 +113,11 @@ export function decideCollabAccess(f: CollabAccessFacts): CollabAccess {
 }
 
 /**
- * wiki-v2 #751 (PR 972 review): the decision for one OPEN connection, the one the revalidator acts on. It is
- * `decideCollabAccess` except when the session read failed (`sessionLive: null` makes that `unknown`) on a WRITABLE
- * connection that the other facts, with a live session, make read-only: then it is `read`, exactly what a live
- * session would decide, so a failed session read never delays a permission narrowing (an edit revoked, a page
- * trashed). Every other unknown stays unknown, under the revalidator's cap and grace; a read-only connection is not
- * narrowed by it either way.
+ * wiki-v2 #751: the decision for one OPEN connection, the one the revalidator acts on. It is `decideCollabAccess`
+ * except when the session read failed (`sessionLive: null` makes that `unknown`) on a WRITABLE connection that the
+ * other facts, with a live session, make read-only: then it is `read`, exactly what a live session would decide, so a
+ * failed session read never delays a permission narrowing (an edit revoked, a page trashed). Every other unknown stays
+ * unknown, under the revalidator's cap and grace; a read-only connection is not narrowed by it either way.
  */
 export function decideOpenCollabAccess(
   f: CollabAccessFacts,

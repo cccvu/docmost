@@ -89,7 +89,7 @@ describe('write-idem (#429 bounded idempotency ledger)', () => {
 });
 
 /**
- * #429 security review (S1) — the ledger key is NAMESPACED by the acting user, so a caller-chosen key can
+ * #429 — the ledger key is NAMESPACED by the acting user, so a caller-chosen key can
  * only ever dedup a retry from the SAME identity, never suppress a different user's genuine write.
  */
 describe('scopedWriteKey (#429 per-user ledger scoping, S1)', () => {
@@ -132,7 +132,7 @@ describe('scopedWriteKey — ledger entries disclose neither the writer nor the 
   const UID = '0193a000-0000-7000-8000-000000000001';
   const KEY = 'attachment-embed:0193b000-0000-7000-8000-0000000000aa';
   const legacy = (u: string, k: string) => `${u}\u0000${k}`;
-  // Seeds an entry exactly as a pre-fix replica's recordWriteKey left it (production can no longer record a string).
+  // Seeds an entry exactly as a pre-v0.12.4 replica's recordWriteKey left it (production never records a raw string).
   const seedRaw = (doc: Y.Doc, entry: string, ts: number) => doc.getMap<number>(WRITE_IDEM_MAP).set(entry, ts);
   const bytes = (doc: Y.Doc) => Buffer.from(Y.encodeStateAsUpdate(doc));
 
@@ -187,8 +187,8 @@ describe('scopedWriteKey — ledger entries disclose neither the writer nor the 
     expect([...doc.getMap(WRITE_IDEM_MAP).keys()]).toEqual([scopedWriteKey(UID, KEY).entry]);
   });
 
-  // #845: the one-release legacy dual read is removed (v0.12.4 shipped the digest; every rollback target below it also
-  // crosses #827). A raw entry is only an aging tombstone now: it never dedups, for any user.
+  // #845: a raw entry is only an aging tombstone: it never dedups, for any user (every rollback target below v0.12.4,
+  // which shipped the digest, also crosses #827).
   it('a raw entry a pre-v0.12.4 replica recorded no longer dedups (the dual read is removed)', () => {
     const doc = new Y.Doc();
     seedRaw(doc, legacy('user-a', 'K'), NOW); // seeded exactly as an old replica wrote it
@@ -202,7 +202,7 @@ describe('scopedWriteKey — ledger entries disclose neither the writer nor the 
 
   // Type pins, checked by scripts/ci/docmost-server-typecheck.mjs (the only type gate for fork specs; never run):
   // a string, `.entry` included, can neither be checked (it would skip the user scope) nor recorded (a raw or
-  // unscoped entry would bring back the exposure and the S1 hole).
+  // unscoped entry would bring back the exposure and the cross-user hole, #429).
   it('the ledger functions accept a ScopedWriteKey only, never a string (compile-time)', () => {
     const typePins = (doc: Y.Doc) => {
       // @ts-expect-error `.entry` alone skips the user scope
@@ -241,7 +241,7 @@ describe('scopedWriteKey — ledger entries disclose neither the writer nor the 
     seedRaw(doc, legacy('user-a', 'OLD'), NOW);
     recordWriteKey(doc, scopedWriteKey('user-a', 'OLD-H1'), NOW, retentionMs, maxEntries);
     seedRaw(doc, legacy('user-a', 'R1'), NOW + retentionMs + 1); // an old replica's write, still in the window
-    // Raw entries are no longer read (#845), so they are checked on the map itself.
+    // Raw entries are never read (#845), so they are checked on the map itself.
     const holdsRaw = (k: string) => doc.getMap(WRITE_IDEM_MAP).has(legacy('user-a', k));
     // Past the window: the next record ages out both old forms together, and keeps the in-window raw R1.
     recordWriteKey(doc, scopedWriteKey('user-a', 'H1'), NOW + retentionMs + 2, retentionMs, maxEntries);

@@ -22,7 +22,7 @@ import { isSessionLive, isWsConnectionLive } from './ws-connection-live';
  * SAME liveness scenarios through BOTH implementations and asserts they agree in lockstep, so changing the
  * liveness rule on one side without the other reds CI.
  *
- * #537 adds the third plane: the collab (Hocuspocus) connect, `AuthenticationExtension.onAuthenticate`, whose
+ * The third plane (#537): the collab (Hocuspocus) connect, `AuthenticationExtension.onAuthenticate`, whose
  * collab token carries the access token's `sessionId`. It is driven for real with the page and permission
  * checks stubbed to allow, so only the liveness branch decides.
  *
@@ -90,7 +90,7 @@ const collabLive = async (userRepo: unknown, userSessionRepo: unknown, p: JwtPay
   } catch (e) {
     if (e instanceof UnauthorizedException) return false;
     // #810: a token naming no session is refused before any read, as an invalid token (the quiet `{ reason }` refusal);
-    // since #755 a session that is no longer live gets the same refusal (`sessionNotLive()`, logged with its cause)
+    // a session that is not live gets the same refusal (`sessionNotLive()`, logged with its cause, #755)
     if (JSON.stringify(e) === JSON.stringify({ reason: COLLAB_INVALID_TOKEN_REASON })) return false;
     throw e;
   }

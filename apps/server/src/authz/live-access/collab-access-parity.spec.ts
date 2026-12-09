@@ -205,7 +205,7 @@ for (const [role, space] of roles) {
   for (const locked of [false, true]) {
     for (const pageView of [false, true]) {
       for (const pageEdit of [false, true]) {
-        // Edit implies view in the schema since #542: `role_binding.can_edit` requires `grants_view` too, so no
+        // Edit implies view in the schema (#542): `role_binding.can_edit` requires `grants_view` too, so no
         // binding (space or page scope) yields page#edit without page#view.
         if (pageEdit && !pageView) continue;
         for (const lineage of ['open', 'restricted'] as const) {
@@ -236,8 +236,8 @@ cases.push(
     page: { ...livePage, deletedAt: new Date() },
     grants: { edit: true, view: true, pageView: true, pageEdit: true },
   },
-  // #524: "no view, not locked" — a page the PDP has not placed. Since ADR 0027 Release B (#493) trashing KEEPS the
-  // #space/#parent edges, so in production this is a new or re-parented page not projected yet (or a subject without
+  // #524: "no view, not locked" — a page the PDP has not placed. Trashing KEEPS the #space/#parent edges (ADR 0027
+  // Release B, #493), so in production this is a new or re-parented page not projected yet (or a subject without
   // space view); the trashed variant stays as the defensive case.
   {
     name: 'writer on a TRASHED page the PDP no longer places, restricted lineage',
@@ -321,8 +321,8 @@ describe('collab access parity: decideCollabAccess ⇔ AuthenticationExtension.o
   );
 
   it('wiki-v2 #751 (was the #537 accepted asymmetry): a revoked session is DENY on BOTH paths', async () => {
-    // The connect re-checks the collab token's session row (#537); since #751 decideCollabAccess takes the same fact,
-    // so an already-open collab socket no longer outlives a sign-out, a revoke or an expiry.
+    // The connect re-checks the collab token's session row (#537); decideCollabAccess takes the same fact (#751),
+    // so an already-open collab socket never outlives a sign-out, a revoke or an expiry.
     const c: Case = {
       name: 'revoked session',
       grants: { edit: true, view: true, pageView: true, pageEdit: true },
@@ -424,7 +424,7 @@ describe('collab access parity: decideCollabAccess ⇔ AuthenticationExtension.o
   });
 });
 
-// wiki-v2 #751 (PR 972 review): the open-connection decision the revalidator acts on. A failed session read decides
+// wiki-v2 #751: the open-connection decision the revalidator acts on. A failed session read decides
 // nothing, but it never delays what the permissions alone decide on a WRITABLE connection.
 describe('decideOpenCollabAccess: a failed session read never delays a permission narrowing (#751)', () => {
   const user = { deactivatedAt: null, deletedAt: null };

@@ -95,7 +95,7 @@ describe('reconcileRowIntoDoc (#390 stale-doc clobber guard)', () => {
     const { merged } = reconcileRowIntoDoc(nodeB, rowBytesOf(nodeA));
 
     // Different lineage ⇒ the row's ops look "missing" to B ⇒ it folds them in. Content is DUPLICATED, NOT
-    // lost — strictly better than the pre-#390 clobber; alarmed via COLLAB_STALE_RECONCILE. The routing fix
+    // lost — better than a clobber; alarmed via COLLAB_STALE_RECONCILE. The routing fix
     // (#395) is the real cure.
     expect(merged).toBe(true);
     expect(len(nodeB)).toBe(before * 2);

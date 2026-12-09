@@ -2,9 +2,9 @@
  * CCC integration — NOT upstream Docmost code (#731, UPSTREAM_MODIFICATIONS.md §2, ADR 0031 amendment).
  *
  * Build a content write's new nodes as Yjs PRELIMINARY types, before the live document is touched; the insert inside
- * the write's one transaction integrates them. A replace used to build a whole second Y.Doc (`TiptapTransformer.toYdoc`),
- * encode it and apply the update to the live document: a page-sized encode on the event loop before the connection
- * opened, and a page-sized decode + integrate inside the transaction. Building the types directly drops both.
+ * the write's one transaction integrates them. Building a whole second Y.Doc (`TiptapTransformer.toYdoc`), encoding it
+ * and applying the update to the live document would cost a page-sized encode on the event loop before the connection
+ * opens, and a page-sized decode + integrate inside the transaction. Building the types directly drops both.
  *
  * It is a port of what `toYdoc` itself does, so the result is the same Yjs content:
  *   - `Node.fromJSON` over the server schema (`prosemirrorJSONToYDoc`'s first step, which fills in the schema's default
@@ -125,7 +125,7 @@ export function buildPrelimContent(prosemirrorJson: unknown): Array<Y.XmlElement
     // `toYdoc`'s own refusal of an empty document.
     throw new Error('empty or invalid document');
   }
-  // #781: the content rules every collab frame is held to (ADR 0036) run first, then `Node.fromJSON` exactly as before
+  // #781: the content rules every collab frame is held to (ADR 0036) run first, then `Node.fromJSON`
   // (strict: an unknown node or mark type throws its RangeError, as `toYdoc` does), then `.check()`.
   const root = assertCollabSafeContent(prosemirrorJson, { strict: true });
   return normalizedContent(root).map(toYType);

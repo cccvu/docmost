@@ -63,7 +63,7 @@ export const RESPONSE_SECURITY_HEADERS: ReadonlyArray<
  * The document cache policy for an HTML response that set none of its own (wiki-v2 #715). Every SPA document
  * is `no-store` (#409, `client-static.ts`): the static `/` and `/index.html` and upstream's `*` fallback set it
  * themselves, but the public share document (`ShareSeoController`, upstream) sends `text/html` with no
- * `Cache-Control`, which left it bfcache-eligible after an unpublish or expiry. Pure so a test can assert the
+ * `Cache-Control`, which would leave it bfcache-eligible after an unpublish or expiry. Pure so a test can assert the
  * rule without HTTP; returns the value to set, or `undefined` to leave the response alone. A route that sets
  * its own `Cache-Control` keeps it.
  */

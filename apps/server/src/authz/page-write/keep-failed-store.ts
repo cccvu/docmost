@@ -6,10 +6,10 @@
  * The persistence extension swallows a failed store on purpose (#390: a rejected store on the debounce path is an
  * unhandled rejection) and records it (store-failure-registry.ts). Hocuspocus 4.7.1 then still unloads the document:
  * after a store hook resolves it schedules `unloadDocument`, and `shouldUnloadDocument` reads only the debouncer, the
- * save mutex and the connection count, never the failure. So the edits the store failed to persist, already
- * acknowledged to their editors, left memory with the document, and so did the failure flag (ADR 0019): a later settle
- * read "not resident, the row is authoritative". Every deploy drain could do this, and a quiesce reading "nothing
- * resident" could not tell a saved document from a dropped one.
+ * save mutex and the connection count, never the failure. Unkept, the edits the store failed to persist, already
+ * acknowledged to their editors, would leave memory with the document, and so would the failure flag (ADR 0019): a
+ * later settle would read "not resident, the row is authoritative", on any deploy drain, and a quiesce reading
+ * "nothing resident" could not tell a saved document from a dropped one.
  *
  * Hocuspocus keeps a document when a `beforeUnloadDocument` hook throws (`unloadDocument` catches it and returns,
  * Hocuspocus.ts:622-627 in 4.7.1). So the persistence seam (#122) calls `keepFailedDocumentResident` first in that
@@ -44,7 +44,10 @@ export const KEPT_RETRY_MS = 10_000;
 /** Documents with a retry timer pending (at most one each). */
 const retryPending = new WeakSet<object>();
 
-/** True when the document holds content its stores failed to persist: its last store failed, and no own compaction covers it. */
+/**
+ * True when the document holds content its stores failed to persist: its last store failed, and no own compaction
+ * covers it.
+ */
 export function storeFailedForGood(document: object): boolean {
   return hasStoreFailure(document) && !supersededByCompaction(document);
 }
@@ -108,7 +111,7 @@ function releaseProcessHold(document: Document): void {
 /**
  * #919, after the quiesce abort lifted the drain (collab-quiesce.ts `liftCollabQuiesce`): the kept documents' retries
  * are this module's again. The drain owned them while it ran, and a timer that fired during it stood down, so without
- * this a kept document would wait for an unload attempt that, with no connection left, never comes (PR 921 review):
+ * this a kept document would wait for an unload attempt that, with no connection left, never comes:
  * schedule each one. Never throws.
  */
 export function rearmFailedStoreRetries(

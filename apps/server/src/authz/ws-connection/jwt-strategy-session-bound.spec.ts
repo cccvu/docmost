@@ -6,7 +6,8 @@ import { JwtPayload } from '../../core/auth/dto/jwt-payload';
  * CCC authorization integration test — NOT upstream Docmost code (wiki-v2 #133, seam #160).
  *
  * The `/api/*` access-token verifier: every access token must name a live session of the same user and
- * workspace. A signed token without `sessionId` used to skip the revocable-session check. Repos are fakes.
+ * workspace; a signed token without `sessionId` is refused, never let past the revocable-session check. Repos are
+ * fakes.
  */
 const SUB = '11111111-1111-4111-8111-111111111111';
 const WS = '22222222-2222-4222-8222-222222222222';

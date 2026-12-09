@@ -5,9 +5,8 @@ import { HttpAuthzClient } from './http-authz.client';
  *
  * Distinct from http-authz.client.spec.ts: this file pins two transport-level
  * invariants the client OWES the wiki request path, derived from intended behavior —
- * NOT from what the current implementation happens to do. Both are currently
- * unimplemented, so these tests are expected to FAIL (fail-bug-exposing) until the
- * client is fixed. Do not weaken or skip them to go green.
+ * NOT from what the current implementation happens to do (the client implements both:
+ * DEFAULT_TIMEOUT_MS, FILTER_CHUNK). Do not weaken or skip them to go green.
  *
  *   (#10) A call to the platform must abort after a bounded request timeout so a
  *         slow/hung platform cannot hang the wiki request; it must resolve fail-closed.

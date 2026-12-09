@@ -54,11 +54,11 @@ const sameSet = (a: readonly string[], b: readonly string[]) => {
  * CCC authorization integration — NOT upstream Docmost code (#661, #634; ADR 0026).
  *
  * The ONE trash routine in `AUTHZ_MODE=remote`. Upstream checks edit on the ROOT only, and `PageRepo.removePage` then
- * trashes every live descendant — restricted ones the caller cannot even view, ones left in another space by an
- * older move-to-space (before #1072 a move left trashed sub-pages behind; now it carries them, so these are legacy or
- * the #527 create race), ones a delegated service account cannot edit — and the retention job later purges them with no
- * decision at all. Here a trash needs an affirmative PDP `page#edit` on EVERY page it trashes, for the human and for a
- * delegated service account the platform named (`acting-service.ts`, #670), and trashes exactly the pages decided:
+ * trashes every live descendant — restricted ones the caller cannot even view, ones left in another space (legacy
+ * strands of an older move-to-space, #1072, or the #527 create race), ones a delegated service account cannot edit —
+ * and the retention job later purges them with no decision at all. Here a trash needs an affirmative PDP `page#edit` on
+ * EVERY page it trashes, for the human and for a delegated service account the platform named (`acting-service.ts`,
+ * #670), and trashes exactly the pages decided:
  *
  *   pre-check (404; upstream's `validateCanEdit` on the root: a fast refusal that takes no lock) → BEGIN → SET LOCAL
  *   lock_timeout/statement_timeout → 1. lock the full subtree (trashed rows included) `FOR NO KEY UPDATE` → 2. the

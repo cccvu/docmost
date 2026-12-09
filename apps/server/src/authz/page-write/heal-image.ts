@@ -2,16 +2,15 @@
  * CCC collab integration — NOT upstream Docmost code (#840, ADR 0036, UPSTREAM_MODIFICATIONS.md #122).
  *
  * Never serve a reload-unstable page, and keep every persisted one recoverable without loss. Yjs integrates some frames
- * into one order live and another after a reload (order-parity.ts), and a reload is not even idempotent: the stored
- * bytes of such a page show every joiner and every restart another order than the editors saw, and can flip on each
- * load. So the persistence seam (#122) checks order where it encodes and where it loads:
+ * into one order live and another after a reload (order-parity.ts), and a reload is not even idempotent. Rationale:
+ * ADR 0036 (#840 amendment). So the persistence seam (#122) checks order where it encodes and where it loads:
  *
  *   - Store. Before the row lock (`prepareStore`): the snapshot and its order check in one synchronous run, then an
  *     unstable store's heal image; under the lock (`storeSnapshotUnderLock`) that snapshot is written only while it
  *     holds the locked row (#390), else it is taken again there. In the store's transaction (`persistOrderState`):
- *     Stable: store as before and delete any heal row (one naming the row's bytes while `content` is unchanged: also
+ *     Stable: store normally and delete any heal row (one naming the row's bytes while `content` is unchanged: also
  *     write the stable bytes, which the unchanged-content return would skip, or the named bytes stay unhealed).
- *     Unstable, or unknown (the reload threw: `reload_failed`): store the raw bytes and live-order `content` as before
+ *     Unstable, or unknown (the reload threw: `reload_failed`): store the raw bytes and live-order `content` normally
  *     (no item is lost; live's lineage stays continuous for the #390 reconcile; the bytes are written even when
  *     `content` is unchanged, so `row_sha` names them), and in the SAME transaction upsert the page's heal row: a
  *     compacted copy of live (#827's tree copy at the next epoch), verified (its ADR 0019 digest is live's once text
@@ -28,18 +27,19 @@
  *         store) and used only if it verifies losslessly (`healImageFromContent`); else try-later + alert.
  *     (c) a heal row naming other bytes (stale: only a pre-#840 task in a rolling overlap or after a rollback writes
  *         ydoc without one, and it served the reload order): the stale row is dropped and the row is (d).
- *     (d) no heal row: served as before; an unstable (legacy, pre-#840) row requests compaction from the loaded tree,
- *         which is the order users already see today, and from then on the only one. A reload that ran out of bounds
+ *     (d) no heal row: served as stored; an unstable (legacy, pre-#840) row requests compaction from the loaded tree,
+ *         the order users already see, which then becomes the only one. A reload that ran out of bounds
  *         (`reload_failed`) is no evidence: logged as such and compacted at unload under the memo (reason
  *         `reload_failed`, #851).
  *   Every branch hands the exact bytes it applied to the guard's replica log (`attachReplicaLog`), and ends with #793's
  *   claim of the page's binding seal (binding-seal.ts `claimAtLoad`: restored only on (c)/(d)). The load's
  *   `COLLAB_ORDER_DIVERGENCE` lines are rate-limited per page and outcome (order-divergence-log.ts).
  *
- * Invariants (the plan's crash table): I1 `pages.ydoc` always holds every item live had at the last committed store;
- * I2 an unstable row is never served unhealed; I3 a heal uses live itself or a verified image (from live's tree, or
- * from `content` only when it is exactly what live showed at the store), never unverified JSON or a reload; I4 every
- * write is one transaction or one compare-and-swap. Pinned on real Postgres by heal-image.pg.spec.ts (T9).
+ * Invariants (ADR 0036 #840 amendment, "Crash safety"): I1 `pages.ydoc` always holds every item live had at the
+ * last committed store; I2 an unstable row is never served unhealed; I3 a heal uses live itself or a verified image
+ * (from live's tree, or from `content` only when it is exactly what live showed at the store), never unverified JSON
+ * or a reload; I4 every write is one transaction or one compare-and-swap. Pinned on real Postgres by
+ * heal-image.pg.spec.ts (T9).
  *
  * Reloads run under the #816 meter with a deadline innermost (the load's budget). Images are built under
  * COMPACTION_DEADLINE_MS from documents they made (the live tree is read with the snapshot, outside any deadline).
@@ -90,13 +90,13 @@ const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes)
 let meterInstance: ConflictScanMeter | null = null;
 const meter = (): ConflictScanMeter => (meterInstance ??= installConflictScanMeter());
 
+const RELOAD_FAILED = 'reload_failed' satisfies CompactionReason;
+
 /**
  * Whether `live` and a reload of `encoded` (an encode of live, taken in the same synchronous run) are strict-equal: null
  * when they are, else the first difference's kind, or `reload_failed` when the reload threw (a trip of the walk budget
  * or the deadline, a malformed state). Only the reload runs under the meter and the deadline; live is read outside.
  */
-const RELOAD_FAILED = 'reload_failed' satisfies CompactionReason;
-
 function reloadDiff(live: Y.Doc, encoded: Uint8Array, bounds: LoadBounds): string | null {
   const reload = new Y.Doc({ gc: live.gc, gcFilter: live.gcFilter });
   try {
@@ -121,7 +121,7 @@ export interface HealSource {
   /**
    * The same projection with adjacent equal-marked text joined (#827's `textRunsDigest`): what the image is checked
    * against. A rebuild never keeps a run Yjs left split (the #781 load repair leaves one), so the exact digest would
-   * refuse every image of such a page, as it refused its compaction before #827 joined runs.
+   * refuse every image of such a page.
    */
   runs: string;
 }
@@ -249,7 +249,7 @@ export async function prepareStore(document: Y.Doc, pageId: string): Promise<Pre
  * Seam #122, under the row lock after the #390 reconcile: the prepared store when its snapshot holds the locked row
  * (`snapshotHoldsRow`: the row is the bytes the document covered at the snapshot, so the write stays a superset of it;
  * an edit made since is newer than the recorded generation and the next store persists it), else a snapshot, order
- * check and image taken now, under the lock, as before #840 (another node's or an out-of-band write moved the row).
+ * check and image taken again, under the lock (another node's or an out-of-band write moved the row).
  */
 export async function storeSnapshotUnderLock(
   document: Y.Doc,
@@ -296,9 +296,9 @@ export function resetStoreNormalizedLogForTests(): void {
 /**
  * `COLLAB_STORE_NORMALIZED {"pageId"}` (warn) when the store's snapshot is not `fromYdoc`'s own output: `storeSafeJson`
  * wrote U+FFFD for a lone surrogate or NUL that Postgres refuses, or reshaped a value `JSON.stringify` writes otherwise
- * (#773). The page stores and nothing is lost; before #773 the same page wedged its store (`COLLAB_STORE_FAILED`). The
- * collab ingress does not refuse these strings, so a burst across pages points at a crafted client. At most once per
- * document lifetime and STORE_NORMALIZED_LOGS_PER_MINUTE a minute; the page id only, never content. Never throws.
+ * (#773). The page stores and nothing is lost. The collab ingress does not refuse these strings, so a burst across
+ * pages points at a crafted client. At most once per document lifetime and STORE_NORMALIZED_LOGS_PER_MINUTE a minute;
+ * the page id only, never content. Never throws.
  */
 function noteStoreNormalized(document: Y.Doc, pageId: string, snapshot: StoreSnapshot): void {
   if (!snapshot.normalized || storeNormalizedDocs.has(document)) return;
@@ -528,7 +528,7 @@ interface ContentImage {
  *     strict-equal to itself.
  * The conversion goes through the server schema, so a tree it normalizes otherwise (elements without their default
  * attributes: raw or crafted writes) cannot match and stays try-later.
- * Anything else is null (try-later and an alert, as before), logged `COLLAB_COMPACTION_FAILED` `heal_from_content` once:
+ * Anything else is null (try-later and an alert), logged `COLLAB_COMPACTION_FAILED` `heal_from_content` once:
  * the refusal is remembered for the same row and content (CONTENT_HEAL_RETRY_MS), so a client retrying try-later does
  * not rerun a page-sized conversion per attempt. The swap then also checks `content` is unchanged.
  */
@@ -639,9 +639,14 @@ export interface HealImageStore {
   readContent(pageId: string): Promise<{ content: unknown; contentHash: string | null; currentSha: string | null } | null>;
   /** Delete the heal row iff it still names `rowSha` and the row's ydoc no longer has that digest. */
   dropStale(pageId: string, rowSha: string): Promise<void>;
-  /** In the store's transaction: delete the page's heal row; when there was one and `ydoc` is given, write `ydoc` alone. True: written. */
+  /**
+   * In the store's transaction: delete the page's heal row; when there was one and `ydoc` is given, write `ydoc` alone.
+   * True: written.
+   */
   clear(trx: KyselyTransaction, pageId: string, ydoc: Uint8Array | null): Promise<boolean>;
-  /** In the store's transaction: write `ydoc` alone when given (no `updated_at`, no `content`), and upsert the heal row. */
+  /**
+   * In the store's transaction: write `ydoc` alone when given (no `updated_at`, no `content`), and upsert the heal row.
+   */
   put(
     trx: KyselyTransaction,
     pageId: string,

@@ -1,7 +1,7 @@
 /**
  * #390 — a tiny cross-hook signal for a FAILED page store.
  *
- * ADR 0019 flagged that `onStoreDocument` swallows DB errors, so a failed store can let the settle
+ * `onStoreDocument` swallows DB errors (flagged in ADR 0019), so a failed store can let the settle
  * (`flushPageContent`, which runs the store via `debouncer.executeNow`) report SUCCESS over a row that was
  * never written — and a guarded `/v1` write then trusts a version the row does not hold.
  *
@@ -50,12 +50,11 @@ export function hasStoreFailure(document: object): boolean {
 /**
  * #731 — one store per write instead of two (ADR 0031 amendment).
  *
- * A content write runs a store right after its transaction (direct-store.ts; Hocuspocus 3.4.4's `transact()` ran it
- * itself) and then `disconnect()`'s, and both serialize, read the
- * locked row and reconcile the whole page. The second one has nothing new to persist when no transaction ran on the
- * document since the first one SUCCEEDED, so it is skipped: the persistence extension records the document's mutation
- * generation (doc-version.ts) at each successful store, and `isStoreCurrent` is true only while that generation is
- * unchanged and no failure is recorded.
+ * A content write runs a store right after its transaction (direct-store.ts) and then `disconnect()`'s, and both
+ * serialize, read the locked row and reconcile the whole page. The second one has nothing new to persist when no
+ * transaction ran on the document since the first one SUCCEEDED, so it is skipped: the persistence extension records
+ * the document's mutation generation (doc-version.ts) at each successful store, and `isStoreCurrent` is true only while
+ * that generation is unchanged and no failure is recorded.
  *
  * Why this loses nothing:
  *   - every change to a Y.Doc (a local edit, a delete-only or remote update, a reconcile merge) runs in a transaction,
@@ -82,7 +81,9 @@ export function markStoredAt(document: object, generation: number | undefined): 
   else storedAt.set(document, generation);
 }
 
-/** True when the last successful store covered the document's current state and no failure is recorded. Never throws. */
+/**
+ * True when the last successful store covered the document's current state and no failure is recorded. Never throws.
+ */
 export function isStoreCurrent(document: object): boolean {
   try {
     if (hasStoreFailure(document)) return false;

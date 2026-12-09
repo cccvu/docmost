@@ -3,15 +3,15 @@
  *
  * Build a content operation BEFORE the live document is touched. It is a pure function of the request, so building it
  * outside the direct connection's transaction changes no concurrency semantics, and:
- *   - it keeps the conversion out of the one synchronous chunk that holds the CAS and the mutation (the longest
- *     event-loop block a content write had, #716 M1); the caller yields a loop turn after it (`yieldToEventLoop`), so
- *     the build and that chunk are separate blocks, with an I/O poll between them;
+ *   - it keeps the conversion out of the one synchronous chunk that holds the CAS and the mutation (otherwise the
+ *     longest event-loop block of a content write, #716); the caller yields a loop turn after it
+ *     (`yieldToEventLoop`), so the build and that chunk are separate blocks, with an I/O poll between them;
  *   - BUILD-BEFORE-DELETE (#342) gets stronger: content the schema rejects fails before any direct connection is
  *     opened, so no store runs and nothing is reattributed, rather than after the open.
  *
  * #731: a replace is built like an append, as Yjs preliminary types (prelim-content.ts) that the insert integrates,
- * rather than as a second Y.Doc that was encoded here and decoded and applied inside the transaction. Both operations
- * now use the same builder, the same port of `TiptapTransformer.toYdoc`.
+ * never as a second Y.Doc encoded here and decoded and applied inside the transaction. Both operations use the same
+ * builder, the same port of `TiptapTransformer.toYdoc`.
  */
 import { randomInt } from 'node:crypto';
 import type * as Y from 'yjs';
@@ -33,14 +33,14 @@ export function prepareContentOperation(prosemirrorJson: unknown, operation: str
   return {
     kind: 'insert',
     atStart: operation === 'prepend',
-    // An append/prepend of no document inserts nothing (the pre-#731 behaviour).
+    // An append/prepend of no document inserts nothing.
     elements: prosemirrorJson ? buildPrelimContent(prosemirrorJson) : [],
   };
 }
 
 /**
- * Insert a REPLACE's content (into the fragment the caller just emptied) the way the pre-#731 update from `toYdoc`
- * landed, so the live document and its stored ydoc stay as they were, minus the second document:
+ * Insert a REPLACE's content (into the fragment the caller just emptied) the way an update from a separate `toYdoc`
+ * document would land, so the live document and its stored ydoc match that build, minus the second document:
  *   - under a client id of its own (the update came from a fresh Y.Doc). Under the live document's own id, every
  *     replace's structs and the previous replaces' tombstones pile into ONE client's struct array, and the
  *     transaction's cleanup (merging and garbage-collecting the deleted structs, which splices that array) then grows

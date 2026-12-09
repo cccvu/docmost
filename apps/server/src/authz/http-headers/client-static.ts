@@ -5,9 +5,9 @@ import type { FastifyReply } from 'fastify';
 /**
  * CCC SPA asset delivery — NOT upstream Docmost code (issue #309).
  *
- * Upstream registers `@fastify/static` bare (`{ root, wildcard: false }`), so every SPA asset went out
+ * Upstream registers `@fastify/static` bare (`{ root, wildcard: false }`), so every SPA asset goes out
  * uncompressed with @fastify/send's default `Cache-Control: public, max-age=0`: a full re-download of the
- * multi-MB hashed bundle on every navigation, and no way for the ALB/browser to skip it. This is the one
+ * multi-MB hashed bundle on every navigation. This is the one
  * fork-owned place the client build's delivery policy lives; upstream's `static.module.ts` calls it at the
  * documented seam (#86) and keeps its own `window.CONFIG` injection and SPA fallback untouched.
  *
@@ -19,15 +19,10 @@ import type { FastifyReply } from 'fastify';
  * The HTML document is the exception to "stable name = revalidate" (#409): every route that renders the
  * SPA — `/`, `/index.html` here, and every deep route through upstream's `*` fallback — sends the same
  * `no-store` policy, because the document is what the back/forward cache (bfcache) restores, and a
- * signed-in page holds authenticated content. `no-store` is the only cross-browser control for that:
- * Firefox and Safari never bfcache a no-store document, and Chrome restores one only under its safe
- * no-store rules (evicted on any cookie change for the URL, e.g. a logout in another tab; never if the
- * page used a WebSocket, which every editor page does; a 3-minute cap). A `pageshow` revalidation cannot
- * hide the content in time (a restore may paint the cached frame before any script runs), and
- * `Clear-Site-Data` reaches bfcache only in some browsers, only if the logout response arrives, and never
- * for a server-side revocation. Before #409 `/` and `/index.html` were `no-cache` only, so the landing
- * page was bfcache-eligible while deep routes were not. An HTML response that sets no `Cache-Control` of
- * its own (the public share document) gets the same policy from `response-headers.module.ts` (#715).
+ * signed-in page holds authenticated content. `no-store` is the only cross-browser control for that (a
+ * `pageshow` revalidation and `Clear-Site-Data` are not). Rationale: ADR 0020 (#409 amendment). An HTML
+ * response that sets no `Cache-Control` of its own (the public share document) gets the same policy from
+ * `response-headers.module.ts` (#715).
  */
 
 /** A year, immutable: the browser never revalidates a content-hashed asset (RFC 8246). */
@@ -35,9 +30,9 @@ export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 /** Stable-name files: cacheable, but ALWAYS revalidated via the ETag @fastify/send emits (304 when fresh). */
 export const REVALIDATE_CACHE_CONTROL = 'no-cache';
 /**
- * HTML documents (#409): never stored, so never bfcache-restored outside Chrome's safe no-store rules (see
- * above). Byte-identical to what upstream's `*` SPA fallback in `static.module.ts` sends — the spec pins
- * the two together so `/` and a deep route can never drift apart again.
+ * HTML documents (#409): never stored, so never bfcache-restored outside Chrome's safe no-store rules (ADR 0020's
+ * #409 amendment). Byte-identical to what upstream's `*` SPA fallback in `static.module.ts` sends — the spec pins the
+ * two together so `/` and a deep route never drift apart.
  */
 export const DOCUMENT_CACHE_CONTROL = 'no-cache, no-store, must-revalidate';
 
@@ -94,18 +89,15 @@ export function mergeVary(
  * - `globIgnore` — the siblings and `index-template.html` (upstream's pristine copy of index.html, used to
  *   re-inject `window.CONFIG` on boot) are not routes of their own: `/x.js.br` must not be fetchable as a
  *   nameless octet stream, and the template must never be served in place of the injected index.
- * - `cacheControl: false` — kept, though no longer load-bearing. Up to @fastify/static 9.x `setHeaders` ran
- *   on the RAW response BEFORE send's headers were applied through the reply, so send's own
- *   `public, max-age=0` won and turning it off was mandatory. Since 10.0.0 `setHeaders` receives the
- *   FastifyReply and runs AFTER `reply.headers(sendHeaders)`, so the policy below would win either way;
- *   keeping send's Cache-Control off means there is never a second value to win against. ETag,
- *   Last-Modified and Content-Length stay with send.
+ * - `cacheControl: false` — belt-and-braces: `setHeaders` runs AFTER `reply.headers(sendHeaders)`, so the
+ *   policy below wins either way, but with send's Cache-Control off there is never a second value to win
+ *   against (ADR 0020). ETag, Last-Modified and Content-Length stay with send.
  * - `setHeaders(reply, filePath)` — receives the FastifyReply and the RESOLVED file path (the sibling when
  *   one was picked) and sets ONLY the Cache-Control from `cacheControlFor`, through the reply store. It runs
  *   only for a real file, so a missing asset keeps the fallback's document policy rather than caching a 200
  *   HTML shell for a year.
  *
- * `Vary: Accept-Encoding`: since 10.1.0 the plugin itself appends a lower-case `vary: accept-encoding` to
+ * `Vary: Accept-Encoding`: the plugin (≥ 10.1.0) itself appends a lower-case `vary: accept-encoding` to
  * every precompressed-route response, through the reply store, keeping any token already there (a
  * `Vary: Origin` from `@fastify/cors`, say). The `onSend` hook below stays as an idempotent backstop that
  * does not depend on that plugin behaviour: it append-merges (`mergeVary`) only when the token is missing,

@@ -3,7 +3,7 @@ import { authzUnavailable } from '../authz-unavailable';
 import { pageEventRecipients } from './ws-event-recipients';
 
 /**
- * #716: a realtime page event's recipients. The comment paths emit fire-and-forget, so a PDP outage (now a 503 from the
+ * #716: a realtime page event's recipients. The comment paths emit fire-and-forget, so a PDP outage (a 503 from the
  * repo) must send the event to no one and log it, not escape as an UnhandledRejection. Nothing else degrades.
  */
 const PAGE = '0198c2a1-0000-7000-8000-0000000000aa';

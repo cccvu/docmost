@@ -448,7 +448,7 @@ describe('PersistenceExtension.onStoreDocument post-store side-effect isolation 
     expect(logPostStoreFailure.mock.calls[0][1]).toBe('broadcast');
   });
 
-  // #429 review: pin the three effects the original isolation block did not cover per-effect.
+  // #429: the remaining three post-store effects, pinned one by one.
 
   it('a throwing history enqueue is isolated and alarmed (label "history")', async () => {
     const { ext, historyQueue } = build();

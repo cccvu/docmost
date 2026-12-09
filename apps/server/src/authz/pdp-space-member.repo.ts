@@ -46,14 +46,14 @@ export class PdpSpaceMemberRepo extends SpaceMemberRepo {
    *
    * Why: every native content path takes its decision from this role — CASL (`SpaceAbilityFactory`) and the collab
    * connect (`AuthenticationExtension`) both read it. CASL `admin` holds `Manage` on Page, i.e. full read/write on
-   * every unrestricted page, so it must need edit AND view; `writer` needs both too. A binding that grants
-   * administer without view (a `manage_members`-only role, ADR 0025) or edit without view used to map to admin or
-   * writer and so reached content the PDP refuses. With no view there is now no role at all: `SpaceAbilityFactory`
-   * answers 404 and the collab connect Unauthorized. That one rule closes page info (by id or slug), update, trash,
-   * restore, move, create, import, the sidebar, comments, shares, uploads and permanent delete (CASL Manage
-   * Settings) for a view-less space admin. Space administration itself (members, settings, page ACLs) does not
-   * depend on this role: the console and `/v1` decide it on `space#administer` (and the ACL write service in remote
-   * mode, see `PageRestrictionService.authorize`).
+   * every unrestricted page, so it must need edit AND view; `writer` needs both too. A binding that grants administer
+   * without view (a `manage_members`-only role, ADR 0025) or edit without view must never map to admin or writer: it
+   * would reach content the PDP refuses (#542). With no view there is no role at all: `SpaceAbilityFactory` answers 404
+   * and the collab connect Unauthorized. That one rule closes page info (by id or slug), update, trash, restore, move,
+   * create, import, the sidebar, comments, shares, uploads and permanent delete (CASL Manage Settings) for a view-less
+   * space admin. Space administration itself (members, settings, page ACLs) does not depend on this role: the console
+   * and `/v1` decide it on `space#administer` (and the ACL write service in remote mode, see
+   * `PageRestrictionService.authorize`).
    *
    * Accepted loss (ADR 0025 amendment): an administer + view holder without edit becomes a native READER, so the
    * native-only space settings (space update, icon, comment moderation, native space export) are gone for them.

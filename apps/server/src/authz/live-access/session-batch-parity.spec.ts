@@ -3,7 +3,7 @@ import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
 
 /**
- * CCC authorization integration test (wiki-v2 #751, PR 972 review C3).
+ * CCC authorization integration test (wiki-v2 #751).
  *
  * The live-access sweep answers `isSessionLive`'s `findActiveById(id)` from ONE `findActiveByUser(user, workspace)`
  * per user, and a user's pages from ONE `findManyByIds(ids)`, so a user costs three reads however many connections

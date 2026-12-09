@@ -14,7 +14,7 @@
  *
  * The load's lines (heal-image.ts) are rate-limited per page and outcome (`loadDivergenceLog`): one line per minute,
  * the rest counted into one `log_suppressed` line (`of` the outcome, `count`) when the window ends, through the update
- * guard's `RateLimitedWarn` window. A client retrying a page that answers try-later otherwise wrote a line per attempt.
+ * guard's `RateLimitedWarn` window, or a client retrying a page that answers try-later would write a line per attempt.
  * Per outcome, so a `healed` after a run of `not_armed` is never the line held back.
  */
 import { Logger } from '@nestjs/common';

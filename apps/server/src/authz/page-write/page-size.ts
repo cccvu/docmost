@@ -6,7 +6,7 @@
  * Why only append/prepend: every single write is already bounded (1 MiB body; the converter's 100k nodes / 8 Mi
  * characters), so a replace or a create can never exceed the cap by itself — but appends accumulate without limit,
  * and every later write, load and store walks the WHOLE document on the event loop. A page grown by repeated small
- * appends to ~500k nodes made every subsequent write a multi-second block (#716 red review).
+ * appends to ~500k nodes makes every subsequent write a multi-second block (#716).
  *
  * The check: refuse an append/prepend when the page's stored Yjs state is already at or over the cap, measured with
  * `coalesce(octet_length(ydoc), 0)`. `octet_length` on a bytea reads the TOAST header's raw size (no detoast, no
@@ -24,15 +24,15 @@
  * Default 3 MiB (`PAGE_MAX_YDOC_BYTES`, clamped to [1, 8] MiB): ~6× the largest real page measured (0.52 MB),
  * ~1.4× a Google-Docs-maximum page (`legit-990k`, 2.26 MB). Comparable products cap at ~1.5–5 MB of equivalent.
  *
- * #827 (ADR 0036 amendment): editor growth is now bounded too, but not here. The collab guard refuses a Step2/Update
+ * #827 (ADR 0036 amendment): editor growth is bounded too, but not here. The collab guard refuses a Step2/Update
  * frame larger than this cap before decoding it (`frame-too-large`), and counts per-page structure caps (structs,
  * client ids, children of one element, load walk steps: collab-ingress/doc-bounds.ts). A page past a cap is compacted
  * (page-write/compaction.ts): rebuilt from its visible content, which sheds the history these bytes also count. A page
  * past a cap compaction cannot fix (its visible content) is `page-full` (the cap rule, collab-ingress/live-structure.ts
  * `capVerdict`): the guard refuses editor growth past it, and once an exact measure found the page there (a load, a
  * rebuild, a probe, a mirrored write) the collab handler refuses an API append/prepend with this file's
- * `page_too_large` (`refusesGrowth`, seam #2); a replace still works. So the bytes
- * measured here can also shrink now, when a compaction rewrites the row's ydoc.
+ * `page_too_large` (`refusesGrowth`, seam #2); a replace still works. So the bytes measured here can also shrink, when
+ * a compaction rewrites the row's ydoc.
  */
 import { Logger, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { sql } from 'kysely';

@@ -8,9 +8,9 @@ import {
  * CCC authorization integration test (#455). The enforcement core of the account-disable collab
  * force-disconnect: it MUST close every live socket belonging to the target user across ALL resident
  * documents, and MUST NOT touch any other user's sockets. Flipping the match predicate (e.g. `!==` for
- * `===`, or dropping the id compare) has to red a test — before this spec it red nothing (the controller
- * spec mocks the gateway; the gateway method itself was untested because loading it pulls the lib0 ESM
- * graph, which is exactly why the predicate now lives in this importless helper).
+ * `===`, or dropping the id compare) has to red a test. The controller spec mocks the gateway, and the
+ * gateway method cannot load under jest (it pulls the lib0 ESM graph), which is why the predicate lives in
+ * this importless helper.
  */
 
 const TARGET = 'target-user';

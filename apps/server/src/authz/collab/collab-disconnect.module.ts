@@ -14,10 +14,9 @@ import { NarrowingSettleInterceptor } from '../live-access/narrowing-settle.inte
  *
  * Mounts the inbound collab-mediated endpoints the platform calls: live-connection revalidation (#501) and
  * account-disable force-disconnect (#455), flush-page-content (content settle, issue 282), and the collab quiesce and
- * its abort (wiki-v2 #919). Imports
- * CollaborationModule for the gateway; UserRepo/PageRepo come from the @Global DatabaseModule and WsGateway
- * from the @Global WsModule. The revalidator (and its periodic sweep) lives here because it needs the collab
- * gateway; the PDP client is provided locally (stateless, env-configured — the same pattern as
+ * its abort (wiki-v2 #919). Imports CollaborationModule for the gateway; UserRepo/PageRepo come from the @Global
+ * DatabaseModule and WsGateway from the @Global WsModule. The revalidator (and its periodic sweep) lives here because
+ * it needs the collab gateway; the PDP client is provided locally (stateless, env-configured — the same pattern as
  * PageRestrictionModule). Mounted at the app root (app.module.ts — a documented composition seam) rather than via
  * AuthzModule, to avoid pulling CollaborationModule's heavy graph into the database-module init chain.
  *

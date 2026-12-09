@@ -118,18 +118,16 @@ describe('audit client-IP wiring (#320)', () => {
   });
 
   /**
-   * The two preconditions that make `CLS_REQ` readable at all (#320 review round 1).
+   * The two preconditions that make `CLS_REQ` readable at all (#320).
    *
    * Reading the request from CLS is what lets the fix live entirely in CCC-owned code and keeps
    * `common/middlewares/audit-context.middleware.ts` byte-identical to upstream. The trade is that the
-   * fix now depends on upstream *configuration* (`app.module.ts` mounting `ClsModule`) and on a
+   * fix depends on upstream *configuration* (`app.module.ts` mounting `ClsModule`) and on a
    * third-party *default* (`saveReq`), neither of which the forwarder controls.
    *
-   * Both were previously asserted only by a code comment, and every other test here injects a FAKE
-   * `ClsService`. So if either lapsed, `clientEvidence()` would return `undefined` on every event, the
-   * sink would record no client address at all (it no longer reads the legacy `ipAddress`, wiki-v2 #327), and
-   * the whole suite would stay green — the exact silent-regression shape this change exists to remove.
-   * Pinned here instead.
+   * Every other test here injects a FAKE `ClsService`. So if either lapsed, `clientEvidence()` would return
+   * `undefined` on every event, the sink would record no client address at all (it never reads the legacy
+   * `ipAddress`, wiki-v2 #327), and the rest of the suite would stay green. Pinned here.
    */
   describe('the preconditions that make CLS_REQ readable', () => {
     it('app.module.ts still mounts ClsModule as middleware', () => {

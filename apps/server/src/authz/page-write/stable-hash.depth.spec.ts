@@ -8,8 +8,8 @@ import { STORE_SAFE_MAX_DEPTH, storeSafeJson } from './store-safe-json';
  * the conditional write's snapshot (`stableHash` over the row and the newest version), the page ETag every conditional
  * page operation compares (`pageEtagOpaque`), and the live digest. `stableStringify` bounds its own recursion at the
  * store's depth bound, projecting deeper values as `null` exactly as `storeSafeJson` does, so a hash of a row and a
- * hash of what the store would write agree, and everything inside the bound hashes byte-for-byte as before (the golden
- * vectors beside this file are unchanged).
+ * hash of what the store would write agree, and everything inside the bound hashes byte-for-byte as the unbounded
+ * algorithm does (the golden vectors beside this file pin it).
  */
 const deep = (depth: number): unknown => JSON.parse('{"a":'.repeat(depth) + '"leaf"' + '}'.repeat(depth));
 const row = (depth: number) => ({
@@ -17,7 +17,7 @@ const row = (depth: number) => ({
   content: [{ type: 'paragraph', attrs: { textAlign: deep(depth) }, content: [{ type: 'text', text: 'x' }] }],
 });
 
-/** The pre-#781 algorithm (and the platform's), unbounded: the control arm. */
+/** The unbounded algorithm (the platform's): the control arm. */
 function unboundedStableStringify(value: unknown): string {
   const seen = new WeakSet<object>();
   const norm = (v: unknown): unknown => {

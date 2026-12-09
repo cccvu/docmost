@@ -9,10 +9,10 @@
  * changes through the service bridge.
  *
  * Deliberately NOT here (ADR 0026 §4, "eventual, bounded"): trash / permanent delete (native and the #616
- * `conditionalDelete`), the metadata-only update (`conditionalUpdateMeta` — title/icon change no access), space and group delete
- * (the service-bridge group delete refuses a group that still grants anything, #797),
- * workspace-member delete and deactivate, and the purely widening routes (native add member, add group member).
- * Those still reach live sessions through the relay signal and the sweep.
+ * `conditionalDelete`), the metadata-only update (`conditionalUpdateMeta` — title/icon change no access), space and
+ * group delete (the service-bridge group delete refuses a group that still grants anything, #797), workspace-member
+ * delete and deactivate, and the purely widening routes (native add member, add group member). Those still reach live
+ * sessions through the relay signal and the sweep.
  *
  * The three native membership entries are dead in `AUTHZ_MODE=remote`: the remote refusal table
  * (`authz/remote-refusal/remote-refusal.table.ts`, #636) 404s those routes before the handler, and the settle runs

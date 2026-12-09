@@ -24,7 +24,7 @@ import { ActivityAuditContext, ActivityAuditWriter } from './activity-audit.writ
  * See activity-audit.writer.ts for the exact row shape and skip rules.
  *
  * Neither path ever throws into a request, and persistence never delays or alters the forward: the forward is
- * issued first, with exactly the events it carried before the local copy existed.
+ * issued first and carries every event, unchanged by the local copy.
  */
 type ForwardContext = {
   workspaceId?: string;

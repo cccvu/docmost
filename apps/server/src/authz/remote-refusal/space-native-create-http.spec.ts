@@ -35,8 +35,8 @@ import { RemoteNativeRefusalInterceptor } from './remote-refusal.interceptor';
  *
  * Boots the REAL upstream SpaceController on Fastify with the REAL RemoteNativeRefusalInterceptor registered the way
  * app.module.ts registers it (a global APP_INTERCEPTOR) and main.ts's ValidationPipe. The caller
- * is an engine OWNER — workspace CASL ALLOWS the create — which is exactly the session remote mode used to rely on
- * never existing. It proves:
+ * is an engine OWNER — workspace CASL ALLOWS the create — exactly a native-phase session that survives the switch
+ * to remote. It proves:
  *  - remote: `POST /spaces/create` is a 404 for a valid body, an empty body, a null body and no body — so the refusal
  *    runs before the pipe — and neither CASL nor the service create is ever reached; one refusal row is forwarded.
  *    The #502 delete refusal, another family of the same table, still gives its own row;

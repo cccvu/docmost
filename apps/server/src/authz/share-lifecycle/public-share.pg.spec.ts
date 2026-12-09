@@ -67,13 +67,13 @@ import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../
  * reach are stubs.
  *
  * The seams proved here:
- *  - `ShareService.getShareForPage` tail: sharing allowed (incl. the new archived-space arm), the REQUESTED page
+ *  - `ShareService.getShareForPage` tail: sharing allowed (incl. the archived-space arm), the REQUESTED page
  *    (resolved from a slug) not under a restriction, and the `ShareRepo.findById` re-read (the repo veto point the
  *    remote PdpShareRepo uses for expiry).
  *  - `POST /shares/info`: workspace match + restricted-ancestor check.
  *  - `GET /files/public`: the use-time share check and `Cache-Control: private, no-cache`.
  *  - `PdpSearchService` anonymous share-search: `isSharingAllowed` first.
- * Each deny case that the stock code would have served carries a "control" that neutralizes the new predicate and
+ * Each deny case that the stock code would have served carries a "control" that neutralizes the CCC predicate and
  * shows the same request would have answered, so no row here is vacuous. Self-skips without AUTHZ_TEST_PG_URL.
  */
 const d = PG_URL ? describe : describe.skip;
@@ -203,8 +203,8 @@ d('public share reads over real rows (#660/#334)', () => {
        select id, workspace_id, space_id, 'restricted', ${USER} from pages where id = ${pageId}`;
 
   /**
-   * Control: run `fn` with the new tail predicates neutralized (sharing always allowed, never restricted) — what the
-   * stock `getShareForPage` decided. A deny row whose control answers proves the deny comes from the new seam.
+   * Control: run `fn` with the CCC tail predicates neutralized (sharing always allowed, never restricted) — what the
+   * stock `getShareForPage` decides. A deny row whose control answers proves the deny comes from the CCC seam.
    */
   const withStockPredicates = async <T>(fn: () => Promise<T>): Promise<T> => {
     const a = jest.spyOn(shareService, 'isSharingAllowed').mockResolvedValue(true);
@@ -446,7 +446,7 @@ d('public share reads over real rows (#660/#334)', () => {
     it.each(deny)('denies $name', async ({ ref, setup, stockLeaks, ws }) => {
       await setup?.();
       expect(await shareService.getShareForPage(ref, ws ?? WS)).toBeUndefined();
-      // Control: the stock predicates — would the pre-fix code have answered?
+      // Control: the stock predicates — would the stock code have answered?
       const stock = await withStockPredicates(() => shareService.getShareForPage(ref, ws ?? WS));
       if (stockLeaks) expect(stock).toBeTruthy();
       else expect(stock).toBeUndefined();

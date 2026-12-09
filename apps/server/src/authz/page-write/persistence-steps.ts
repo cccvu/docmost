@@ -1,8 +1,8 @@
 /**
  * CCC integration — NOT upstream Docmost code (#731, UPSTREAM_MODIFICATIONS.md #122, ADR 0031 #731 amendment).
  *
- * Steps of the persistence extension's load and store that the seam (`collaboration/extensions/persistence.extension.ts`)
- * calls out to, so the upstream file keeps one call per step.
+ * Steps of the persistence extension's load and store that the seam
+ * (`collaboration/extensions/persistence.extension.ts`) calls out to, so the upstream file keeps one call per step.
  */
 import { createHash } from 'node:crypto';
 import * as Y from 'yjs';
@@ -24,12 +24,12 @@ type FindPageById<P> = (
 /**
  * The row `onLoadDocument` builds the document from, read without the `content` column whenever it is not needed.
  *
- * The load uses `content` only for a legacy row with no `ydoc` (it converts the JSON). Reading it anyway made every load
- * parse the page's jsonb and walk it once more (Kysely's CamelCasePlugin maps nested object keys): a page-sized pass
- * on the event loop, for a value that was thrown away. So the ydoc is read first, and only a row without one is read
- * again with its content. The second read is the one the load uses in full, so the branches see what a single read at
- * that moment would have returned: a row that gained a ydoc in between loads from it, and a row deleted in between is
- * "page not found".
+ * The load uses `content` only for a legacy row with no `ydoc` (it converts the JSON). Reading it anyway would make
+ * every load parse the page's jsonb and walk it once more (Kysely's CamelCasePlugin maps nested object keys): a
+ * page-sized pass on the event loop, for a value thrown away. So the ydoc is read first, and only a row without one is
+ * read again with its content. The second read is the one the load uses in full, so the branches see what a single read
+ * at that moment would have returned: a row that gained a ydoc in between loads from it, and a row deleted in between
+ * is "page not found".
  *
  * #827: first, it waits for a compaction of the page that is in flight (one started by a failed load, or at an unload
  * on this node). That one rewrites the row's ydoc; a load that read the row before it lands would serve the old

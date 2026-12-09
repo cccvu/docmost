@@ -41,8 +41,8 @@ type AuthedRequest = FastifyRequest & {
  * In `AUTHZ_MODE=remote` every route in `remote-refusal.table.ts` is refused with a 404 for every authenticated
  * caller, whatever its engine role. The table says why per family. In short: each of these routes is either gated by
  * workspace CASL on `users.role`, which is not PDP-backed, or writes state that SpiceDB projects (space and group
- * membership, spaces) with no self-dealing check, or destroys what the platform's archive keeps. Before this, remote
- * mode relied on no privileged fork session existing, and a native-phase session survives the switch to remote. The
+ * membership, spaces) with no self-dealing check, or destroys what the platform's archive keeps. Without this, remote
+ * mode would rely on no privileged fork session existing, yet a native-phase session survives the switch to remote. The
  * governed path for each is the platform's (`/v1`, the console, MCP, through `/api/service/*`). Native (standalone)
  * mode keeps every upstream route.
  *
@@ -119,8 +119,7 @@ export class RemoteNativeRefusalInterceptor implements NestInterceptor {
       },
     };
     void this.audit.forward([row]).catch(() => undefined);
-    // #667. Only where the table says so (`privilegedSignal`): directoryRead's routes are still called by the SPA, so a
-    // privileged account browsing is no signal (audit-only). `family.id` is a table constant and `role` an enum value.
+    // #667: only where the table says so (`privilegedSignal`, see the class doc).
     if (role && PRIVILEGED_ROLES.has(role) && family.privilegedSignal) {
       this.logger.warn(`${PRIVILEGED_REFUSAL_LOG} family=${family.id} role=${role}`);
     }

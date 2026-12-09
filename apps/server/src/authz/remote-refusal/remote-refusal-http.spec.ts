@@ -67,8 +67,8 @@ import { REMOTE_REFUSED_ROUTES } from './remote-refusal.table';
  * Boots the REAL upstream Workspace, Group, Space and User controllers on Fastify with the REAL
  * RemoteNativeRefusalInterceptor registered as app.module.ts registers it (a global APP_INTERCEPTOR) and main.ts's
  * ValidationPipe, and sends EVERY table key a request the upstream handler would accept. The caller is an engine
- * OWNER whom workspace and space CASL both ALLOW — the native-phase session remote mode used to rely on never
- * existing. (Workspace CASL is a stub on purpose: this proves the refusal alone, whatever the remote
+ * OWNER whom workspace and space CASL both ALLOW — a native-phase session that survives the switch to remote.
+ * (Workspace CASL is a stub on purpose: this proves the refusal alone, whatever the remote
  * WorkspaceAbilityFactory rebind decides.) For each key:
  *  - remote: 404, the handler's service is never called, and exactly one refusal row of the family's event;
  *  - remote WITHOUT the interceptor: 200 and the service runs (anti-vacuity: the 404 is the interceptor's, not CASL's

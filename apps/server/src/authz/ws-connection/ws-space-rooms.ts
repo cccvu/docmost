@@ -7,11 +7,11 @@ const logger = new Logger('WsSpaceRooms');
  * CCC authorization integration — NOT upstream Docmost code.
  *
  * The space ids whose socket.io rooms a new notifications/tree connection joins (`ws.gateway.ts` `handleConnection`,
- * seam #161). In remote mode `getUserSpaceIds` is the PDP's reverse index, and since #716 a PDP that could not answer
- * is a 503 (`authzUnavailable`) instead of `[]`. Every request path wants that 503, but the connect is the one place
+ * seam #161). In remote mode `getUserSpaceIds` is the PDP's reverse index, and a PDP that could not answer is a 503
+ * (`authzUnavailable`, #716), never `[]`. Every request path wants that 503, but the connect is the one place
  * that must not throw: the gateway's catch emits `Unauthorized` and disconnects, and the client never reconnects on
- * its own, so realtime would stay dead for the session. So a 503 here degrades to no space rooms (today's answer
- * during an outage: the socket still joins its user and workspace rooms) and logs `WS_SPACE_ROOMS_DEGRADED`.
+ * its own, so realtime would stay dead for the session. So a 503 here degrades to no space rooms (the socket still
+ * joins its user and workspace rooms) and logs `WS_SPACE_ROOMS_DEGRADED`.
  * The degrade still grants nothing: fewer rooms is less fan-out, never more.
  *
  * Only a `ServiceUnavailableException` degrades. Anything else (a bug, a database error in native mode) is rethrown

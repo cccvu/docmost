@@ -315,9 +315,9 @@ describe('PDP repo primitives — deny propagation (leakage backbone)', () => {
 
     it('#716 P1: validateCanComment on a FLAPPING PDP — the edit check 503s, the view check answers — is a 503, never a 403', async () => {
       // The brown-out shape: the edit-side call (canUserEditPage) times out, the next call (canUserAccessPage, inside
-      // validateCanView) answers. Upstream's bare catch read the 503 as "cannot edit" and fell through to the
-      // viewer-comment rule, so an editor in a space with viewer comments off got a deny-shaped 403. A PDP that is
-      // simply down would fail validateCanView as well, so only a flapping one reaches the bug.
+      // validateCanView) answers. Upstream's bare catch reads the 503 as "cannot edit" and falls through to the
+      // viewer-comment rule, so an editor in a space with viewer comments off would get a deny-shaped 403. A PDP that
+      // is simply down would fail validateCanView as well, so only a flapping one reaches the bug.
       const flapping = {
         tryCheckBulk: jest
           .fn()
@@ -393,11 +393,11 @@ describe('PDP repo primitives — deny propagation (leakage backbone)', () => {
   });
 
   describe('#524 — a page the PDP has not placed denies when its own rows show a restricted section', () => {
-    // A page that is new or re-parented has no #space/#parent edges until the relay projects it (since ADR 0027
-    // Release B, #493, trashing KEEPS them). For such a page the PDP answers view=false AND locked=false: `locked` cannot see
+    // A page that is new or re-parented has no #space/#parent edges until the relay projects it (trashing KEEPS them:
+    // ADR 0027 Release B, #493). For such a page the PDP answers view=false AND locked=false: `locked` cannot see
     // a restriction the page only INHERITS through a missing #parent. Upstream reads locked=false as "unrestricted"
     // and falls back to the space role — so every space member could read the page and every writer edit, restore
-    // or move it. The repo now asks the fork's own rows before that fallback is allowed.
+    // or move it. The repo asks the fork's own rows before that fallback is allowed.
     const spaceWriter = { createForUser: jest.fn(async () => ({ can: () => true, cannot: () => false })) };
     const unplaced = { tryCheckBulk: jest.fn(async (_s: any, checks: any[]) => checks.map(() => false)) };
     // One row of the lineage walk as the query returns it (snake_case; the CamelCasePlugin maps it).
