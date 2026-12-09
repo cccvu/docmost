@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdefff5693bc 100644
+index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..e9d24cb724268c2bcb43b9e2daef007546fde9f3 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -760,19 +760,9 @@ const createTextNodesFromYText = (text, schema, meta, snapshot, prevSnapshot, co
@@ -78,7 +78,7 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
  	const yChildren = ytype.toArray();
  	const pChildren = normalizePNodeContent(pnode);
  	const pChildCnt = pChildren.length;
-@@ -1119,6 +1132,279 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+@@ -1119,6 +1132,285 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
  	};
  };
  //#endregion
@@ -116,9 +116,8 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
 +const cccHigh = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\ud800" && slot.ch <= "\udbff";
 +const cccLow = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\udc00" && slot.ch <= "\udfff";
 +/** Delete the flat range [from, to): characters inside their own containers, elements whole; never a container. */
-+const cccDeleteRange = (yEl, from, to, meta) => {
++const cccDeleteRange = (yEl, from, to, meta, spans = cccSpans(yEl)) => {
 +	if (to <= from) return;
-+	const spans = cccSpans(yEl);
 +	for (let i = spans.length - 1; i >= 0; i--) {
 +		const s = spans[i];
 +		const a = Math.max(from, s.start);
@@ -133,11 +132,11 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
 +};
 +/**
 + * Insert text at flat offset k into the container that holds k (the left one at a boundary, as tiptap PR #8823 does).
-+ * A new container is created only where no container touches k (between elements, or a textblock without one).
++ * A new container is created only where no container touches k (between elements, or a textblock without one), before
++ * the first child at or after k, else at `end` (`spans` may be a run of the children, `end` the index after it).
 + */
-+const cccInsertText = (yEl, k, str) => {
++const cccInsertText = (yEl, k, str, spans = cccSpans(yEl), end = spans.length) => {
 +	if (str.length === 0) return;
-+	const spans = cccSpans(yEl);
 +	const target = spans.find((s) => s.isText && s.start <= k && k <= s.start + s.len);
 +	if (target) {
 +		target.child.insert(k - target.start, str);
@@ -145,7 +144,7 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
 +	}
 +	const at = spans.find((s) => s.start >= k);
 +	const text = new yjs.XmlText();
-+	yEl.insert(at ? at.index : spans.length, [text]);
++	yEl.insert(at ? at.index : end, [text]);
 +	text.insert(0, str);
 +};
 +const cccNewText = (str) => {
@@ -320,7 +319,11 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
 +		const pEls = pMid.flatMap((s, i) => s.node ? [i] : []);
 +		const lineUp = yEls.length === pEls.length && yEls.every((yi, n) => yMid[yi].el.nodeName === pMid[pEls[n]].node.type.name);
 +		if (lineUp) {
-+			// From the last segment back, so earlier offsets stay valid.
++			// From the last segment back, so earlier offsets stay valid: a segment's edits change only what lies at or after
++			// its own offset, so the spans read once above still describe every segment not yet edited (one pass over the
++			// paragraph in all). Within a segment the insert lands at the delete's start k and reads only spans that start
++			// at or before k, which the delete left as they were.
++			const indexOf = new Map(spans.map((s) => [s.child, s.index]));
 +			for (let seg = yEls.length; seg >= 0; seg--) {
 +				const ya = seg === 0 ? 0 : yEls[seg - 1] + 1;
 +				const yb = seg === yEls.length ? yMid.length : yEls[seg];
@@ -330,8 +333,11 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
 +				const pStr = pMid.slice(pa, pb).map((s) => s.ch).join("");
 +				if (yStr !== pStr) {
 +					const { insert, remove, index } = (0, lib0_diff.simpleDiff)(yStr, pStr);
-+					cccDeleteRange(yEl, pre + ya + index, pre + ya + index + remove, meta);
-+					cccInsertText(yEl, pre + ya + index, insert);
++					const lo = seg === 0 ? 0 : indexOf.get(yMid[yEls[seg - 1]].el) + 1;
++					const hi = seg === yEls.length ? spans.length : indexOf.get(yMid[yEls[seg]].el);
++					const run = spans.slice(lo, hi);
++					cccDeleteRange(yEl, pre + ya + index, pre + ya + index + remove, meta, run);
++					cccInsertText(yEl, pre + ya + index, insert, run, hi);
 +				}
 +				if (seg > 0) {
 +					const ys = yMid[yEls[seg - 1]];
@@ -358,7 +364,7 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
  //#region src/lib/utils/reconciliation/updateYFragment.ts
  /** Updates a Yjs XML fragment to match a ProseMirror node while preserving mapped children. */
  const updateYFragment = (y, yDomFragment, pNode, meta) => {
-@@ -1136,6 +1422,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1136,6 +1428,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
  		}
  		for (const key in yDomAttrs) if (pAttrs[key] === void 0) yDomFragment.removeAttribute(key);
  	}
@@ -368,7 +374,7 @@ index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..7d40590c693dbcbdcae21921447abdef
  	const pChildCnt = pChildren.length;
  	const yChildren = yDomFragment.toArray();
 diff --git a/dist/index.js b/dist/index.js
-index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b704384514bfc 100644
+index 186b363b7d87eb2e935882ca3b72919378df1041..f8e925f0460a6207daab856434844bca6f68de02 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -727,19 +727,9 @@ const createTextNodesFromYText = (text, schema, meta, snapshot, prevSnapshot, co
@@ -447,7 +453,7 @@ index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b7043
  	const yChildren = ytype.toArray();
  	const pChildren = normalizePNodeContent(pnode);
  	const pChildCnt = pChildren.length;
-@@ -1086,6 +1099,279 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
+@@ -1086,6 +1099,285 @@ const computeChildEqualityFactor = (ytype, pnode, meta) => {
  	};
  };
  //#endregion
@@ -485,9 +491,8 @@ index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b7043
 +const cccHigh = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\ud800" && slot.ch <= "\udbff";
 +const cccLow = (slot) => slot !== void 0 && slot.ch !== void 0 && slot.ch >= "\udc00" && slot.ch <= "\udfff";
 +/** Delete the flat range [from, to): characters inside their own containers, elements whole; never a container. */
-+const cccDeleteRange = (yEl, from, to, meta) => {
++const cccDeleteRange = (yEl, from, to, meta, spans = cccSpans(yEl)) => {
 +	if (to <= from) return;
-+	const spans = cccSpans(yEl);
 +	for (let i = spans.length - 1; i >= 0; i--) {
 +		const s = spans[i];
 +		const a = Math.max(from, s.start);
@@ -502,11 +507,11 @@ index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b7043
 +};
 +/**
 + * Insert text at flat offset k into the container that holds k (the left one at a boundary, as tiptap PR #8823 does).
-+ * A new container is created only where no container touches k (between elements, or a textblock without one).
++ * A new container is created only where no container touches k (between elements, or a textblock without one), before
++ * the first child at or after k, else at `end` (`spans` may be a run of the children, `end` the index after it).
 + */
-+const cccInsertText = (yEl, k, str) => {
++const cccInsertText = (yEl, k, str, spans = cccSpans(yEl), end = spans.length) => {
 +	if (str.length === 0) return;
-+	const spans = cccSpans(yEl);
 +	const target = spans.find((s) => s.isText && s.start <= k && k <= s.start + s.len);
 +	if (target) {
 +		target.child.insert(k - target.start, str);
@@ -514,7 +519,7 @@ index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b7043
 +	}
 +	const at = spans.find((s) => s.start >= k);
 +	const text = new Y.XmlText();
-+	yEl.insert(at ? at.index : spans.length, [text]);
++	yEl.insert(at ? at.index : end, [text]);
 +	text.insert(0, str);
 +};
 +const cccNewText = (str) => {
@@ -689,7 +694,11 @@ index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b7043
 +		const pEls = pMid.flatMap((s, i) => s.node ? [i] : []);
 +		const lineUp = yEls.length === pEls.length && yEls.every((yi, n) => yMid[yi].el.nodeName === pMid[pEls[n]].node.type.name);
 +		if (lineUp) {
-+			// From the last segment back, so earlier offsets stay valid.
++			// From the last segment back, so earlier offsets stay valid: a segment's edits change only what lies at or after
++			// its own offset, so the spans read once above still describe every segment not yet edited (one pass over the
++			// paragraph in all). Within a segment the insert lands at the delete's start k and reads only spans that start
++			// at or before k, which the delete left as they were.
++			const indexOf = new Map(spans.map((s) => [s.child, s.index]));
 +			for (let seg = yEls.length; seg >= 0; seg--) {
 +				const ya = seg === 0 ? 0 : yEls[seg - 1] + 1;
 +				const yb = seg === yEls.length ? yMid.length : yEls[seg];
@@ -699,8 +708,11 @@ index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b7043
 +				const pStr = pMid.slice(pa, pb).map((s) => s.ch).join("");
 +				if (yStr !== pStr) {
 +					const { insert, remove, index } = simpleDiff(yStr, pStr);
-+					cccDeleteRange(yEl, pre + ya + index, pre + ya + index + remove, meta);
-+					cccInsertText(yEl, pre + ya + index, insert);
++					const lo = seg === 0 ? 0 : indexOf.get(yMid[yEls[seg - 1]].el) + 1;
++					const hi = seg === yEls.length ? spans.length : indexOf.get(yMid[yEls[seg]].el);
++					const run = spans.slice(lo, hi);
++					cccDeleteRange(yEl, pre + ya + index, pre + ya + index + remove, meta, run);
++					cccInsertText(yEl, pre + ya + index, insert, run, hi);
 +				}
 +				if (seg > 0) {
 +					const ys = yMid[yEls[seg - 1]];
@@ -727,7 +739,7 @@ index 186b363b7d87eb2e935882ca3b72919378df1041..acff8653bea70a243401dfd5646b7043
  //#region src/lib/utils/reconciliation/updateYFragment.ts
  /** Updates a Yjs XML fragment to match a ProseMirror node while preserving mapped children. */
  const updateYFragment = (y, yDomFragment, pNode, meta) => {
-@@ -1103,6 +1389,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+@@ -1103,6 +1395,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
  		}
  		for (const key in yDomAttrs) if (pAttrs[key] === void 0) yDomFragment.removeAttribute(key);
  	}

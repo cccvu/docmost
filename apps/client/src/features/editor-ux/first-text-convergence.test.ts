@@ -18,8 +18,8 @@
 //
 // A row that fails is listed in BASELINE_KNOWN_FAILING (run as `it.fails`, with the reason). On stock y-tiptap 3.3.1, 53
 // rows fail (every trace, S3a, S4–S9, K1–K3, K5, R2 and all of tiptap PR #8823's tests); with the patch, none. U, I, K4,
-// R1 and R3 also pass on stock: they pin what the patch must not break (surrogate pairs, inline attributes, container
-// reuse). The fuzzes assert 0 in-scope findings per seed (the BMP one also its recorded info totals, FUZZ_TOTALS); the
+// R1, R3 and S13 also pass on stock: they pin what the patch must not break (surrogate pairs, inline attributes,
+// container reuse, text between two inline elements). The fuzzes assert 0 in-scope findings per seed (the BMP one also its recorded info totals, FUZZ_TOTALS); the
 // out-of-scope shapes assert their measured values (SHAPE_PATCHED) and that none is worse than stock (SHAPE_UNPATCHED).
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { Editor, getSchema, Node as TiptapNode, type JSONContent } from "@tiptap/core";
@@ -632,6 +632,19 @@ describe("#1017 first text: exact outcomes per shape (A = client 1, B = client 2
     expectDoc(net, doc(BASE, para("aXb", BR, "cZd", BR, "efY")), "after sync");
   });
 
+  row("S13", "one transaction edits both ends and types between two adjacent hardBreaks while the peer types at the start", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, para("ab", BR, BR, "cd"))));
+    act(A, "type", () => {
+      const s = A.ed.state;
+      const base = P1(s.doc) + 1;
+      A.ed.view.dispatch(s.tr.insertText("Z", base + 6).insertText("x", base + 3).insertText("Y", base + 1)); // "a|b", "⏎|⏎", "cd|"
+    });
+    typeAt(B, P1, 0, "Q");
+    net.sync();
+    // The text between the breaks has no container yet: it gets one there, between the two breaks.
+    expectDoc(net, doc(BASE, para("QaYb", BR, "x", BR, "cdZ")), "after sync");
+  });
+
   row("S12", "a stored paragraph holding only a hardBreak: removing it leaves one empty container, then both type", async () => {
     const { net, P: [A, B] } = await world(seed(doc(BASE, para(BR))));
     del(A, P1, 0, 1, "removeBreak");
@@ -729,7 +742,19 @@ describe("#1017 first text: exact outcomes per shape (A = client 1, B = client 2
       const base = P1(s.doc) + 1;
       A.ed.view.dispatch(s.tr.replaceWith(base, base + 5, s.schema.text("😁😀")));
     }), ["😁😀"]],
+    // Characters 0x400 apart share their LOW surrogate (U+20000 D840 DC00, U+20400 D841 DC00): the suffix guard.
+    ["U11", "replace a character with one sharing its low surrogate", ["𠀀"], (A) => replaceAll(A, "𠐀"), ["𠐀"]],
+    ["U12", "replace an emoji after text with one sharing its low surrogate", ["x😀"], (A) => replaceAll(A, "x🨀"), ["x🨀"]],
+    ["U13", "replace a character before text with one sharing its low surrogate", ["𠀀y"], (A) => replaceAll(A, "𠐀y"), ["𠐀y"]],
   ];
+  /** Replace the paragraph's whole text in one transaction. */
+  function replaceAll(p: Peer, text: string): void {
+    act(p, "type", () => {
+      const s = p.ed.state;
+      const base = P1(s.doc) + 1;
+      p.ed.view.dispatch(s.tr.replaceWith(base, base + paraOf(p, P1).content.size, s.schema.text(text)));
+    });
+  }
   for (const [id, what, stored, op, want] of UNICODE_ROWS) {
     row(id, `astral characters: ${what}`, async () => {
       const { net, P: [A] } = await world(seed(doc(BASE, para(...stored))));
@@ -1115,10 +1140,11 @@ const addV = (a: Verdict, b: Verdict): Verdict => Object.fromEntries(Object.keys
 
 const tokText = (n: number, name: string) => String.fromCharCode(0x4e00 + n) + name + String.fromCharCode(0x8000 + n);
 /**
- * The same tokens with astral first and last characters (surrogate pairs that share their high half with every other
- * token: U+1F300… and U+20000…): a diff that ends between a pair's halves corrupts both, which the oracle sees as loss.
+ * The same tokens with astral first and last characters: the first shares its HIGH surrogate with every other token's
+ * (U+1F300 + n), the last its LOW surrogate (U+20000 + 0x400·n, all DC00), so a diff that ends between a pair's halves on
+ * either side corrupts both, which the oracle sees as loss.
  */
-const tokTextAstral = (n: number, name: string) => String.fromCodePoint(0x1f300 + n) + name + String.fromCodePoint(0x20000 + n);
+const tokTextAstral = (n: number, name: string) => String.fromCodePoint(0x1f300 + n) + name + String.fromCodePoint(0x20000 + 0x400 * n);
 type TokText = (n: number, name: string) => string;
 /** A lone surrogate (half of a pair) anywhere in the text. */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
@@ -1639,7 +1665,15 @@ const FUZZ_ASTRAL_SEEDS = Array.from({ length: Number(process.env.FUZZ_ASTRAL_N 
 describe("#1017 paragraph fuzz, astral tokens (surrogate pairs at every token edge)", () => {
   it("the alphabet is astral", () => {
     const t = tokTextAstral(1, "A1");
-    expect([t.length, t.codePointAt(0)! > 0xffff, t.codePointAt(t.length - 2)! > 0xffff, tokTextAstral(2, "A2").charCodeAt(0)]).toEqual([6, true, true, t.charCodeAt(0)]);
+    const u = tokTextAstral(2, "A2");
+    expect([t.length, t.codePointAt(0)! > 0xffff, t.codePointAt(t.length - 2)! > 0xffff, u.charCodeAt(0), u.charCodeAt(u.length - 1)]).toEqual([
+      6,
+      true,
+      true,
+      t.charCodeAt(0),
+      t.charCodeAt(t.length - 1),
+    ]);
+    expect(tokTextAstral(900, "A900").codePointAt(6)).toBe(0x20000 + 0x400 * 900);
   });
   for (const s of FUZZ_ASTRAL_SEEDS) {
     it(`seed ${s}`, async () => {

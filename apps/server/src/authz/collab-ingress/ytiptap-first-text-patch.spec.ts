@@ -48,7 +48,7 @@ const PINS: Record<'index.js' | 'index.cjs', Record<string, string>> = {
     reconcileUnanchoredChildren: '14d43bc6ced4d7285f392d1cb3facf3787a98c049f9b111c7a9bd81935e71d7b',
     computeChildEqualityFactor: '05664121a08150c89948596ebad574f48424a4c1272981221decd85c01b0e539',
     updateYFragment: 'ef3bead340bb62bfdc439603b4abf8020d22d4d5da94b6df49e3060761d7c673',
-    region: 'c14acd852919473756ce288e55708f1cf31fed3d2534a6c4fccbd2b88e1eaeca',
+    region: 'aca54b838a73d28cb098961df1de047cc5a5591493d5cfa88a18fa1520c2f990',
   },
   'index.cjs': {
     mergeNextYText: 'd13953bdf5897afa7e00baddf532c15d6111249b8db05903f8fe1b5ed3115b1f',
@@ -57,7 +57,7 @@ const PINS: Record<'index.js' | 'index.cjs', Record<string, string>> = {
     reconcileUnanchoredChildren: 'ee472a76b3459a1a5bf65fdc2c1564b3640141e8dbc6741025d5968f689e75e2',
     computeChildEqualityFactor: 'e433ed6dba8262a3816a286b4cface24b4a0544cfd537387adefb7ede97a33e6',
     updateYFragment: 'a8ed622a1199d0a1341fd8bb4470f3ae664562a518772313901df641d0323e19',
-    region: 'ca567441484a7501dab32d997f32ddbf070b7bbd9cdd7e670d2d852d8937c232',
+    region: '4cb2633ec10c5508bad5b2c3427378d2b44cd922f4654b21412c0e0b79964318',
   },
 };
 const RE_VALIDATE =
