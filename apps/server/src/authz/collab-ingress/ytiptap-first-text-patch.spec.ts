@@ -18,9 +18,13 @@ import { renderLikeABrowser } from './collab-ingress.testkit';
  *   P1  `mergeNextYText` is a no-op (no merge at render);
  *   P5  `createTypeFromElementNode` gives a new empty textblock one empty Y.XmlText;
  *   P2–P4 the `[ccc #1017]` region (cccUpdateTextblock and helpers), called first from `updateYFragment`: one diff over
- *       the textblock's flat content; deletes only characters and inline elements; inserts into the container that holds
- *       the position (the left one at a boundary); an inline element goes before the text that starts where it lands;
- *       each container gets the marks of the text it holds (#8823's applyRunMarks).
+ *       the textblock's flat content, never ending between a surrogate pair's halves; deletes only characters and inline
+ *       elements; inserts into the container that holds the position (the left one at a boundary); inline elements go
+ *       between containers, the text around them joining the containers they touch; each container gets the marks of
+ *       the text it holds (#8823's applyRunMarks);
+ *   P6  a textblock equals its node by flat content, however many containers hold it (`equalYTypePNode`,
+ *       `computeChildEqualityFactor`, and `reconcileUnanchoredChildren`'s pairing), so an Enter never updates it into the
+ *       new paragraph and copies its text into another.
  * The behaviour is pinned by the SPA suite (apps/client/src/features/editor-ux/first-text-convergence.test.ts, and the
  * #999 harness table-convergence.test.ts). This spec pins the bytes every consumer loads, and that the server's ingress
  * rules accept the shapes the patched editors now leave (sibling, empty and seeded containers).
@@ -28,21 +32,32 @@ import { renderLikeABrowser } from './collab-ingress.testkit';
 
 const PINNED_VERSION = '3.3.1';
 const MARKER = '[ccc #1017]';
-/** Markers per dist file: P1 (1), P5 (1), the region header (1), cccInsertElement (P4, 1), cccUpdateTextblock (1), the call (1). */
-const MARKERS_PER_FILE = 6;
+/**
+ * Markers per dist file: P1, P5, the region header, cccInsertSlots (P4), cccEqualTextblock (P6), cccUpdateTextblock, the
+ * call in updateYFragment, and P6 in equalYTypePNode, computeChildEqualityFactor and reconcileUnanchoredChildren.
+ */
+const MARKERS_PER_FILE = 10;
+/** The patched functions outside the region, each pinned by its sha256. */
+const PATCHED_DECLS = ['mergeNextYText', 'createTypeFromElementNode', 'equalYTypePNode', 'reconcileUnanchoredChildren', 'computeChildEqualityFactor', 'updateYFragment'] as const;
 /** sha256 of each patched function (and of the whole region) in each dist file; ESM and CJS differ (`Y.` vs `yjs.`). */
 const PINS: Record<'index.js' | 'index.cjs', Record<string, string>> = {
   'index.js': {
     mergeNextYText: 'd13953bdf5897afa7e00baddf532c15d6111249b8db05903f8fe1b5ed3115b1f',
     createTypeFromElementNode: '01279bf7f40c34ac6bbda055e5b44f9b6483af9429741e9d2dcf2c215e6d79ec',
+    equalYTypePNode: 'f107797a27e7761f8469eb45598e87c7ae8d96f4a904e7a3631dc904e1006be5',
+    reconcileUnanchoredChildren: '14d43bc6ced4d7285f392d1cb3facf3787a98c049f9b111c7a9bd81935e71d7b',
+    computeChildEqualityFactor: '05664121a08150c89948596ebad574f48424a4c1272981221decd85c01b0e539',
     updateYFragment: 'ef3bead340bb62bfdc439603b4abf8020d22d4d5da94b6df49e3060761d7c673',
-    region: '376cbad2428b5ad7df95de1294b56a240d5e0b1d101df97b4c9ce834bad57bfd',
+    region: 'c14acd852919473756ce288e55708f1cf31fed3d2534a6c4fccbd2b88e1eaeca',
   },
   'index.cjs': {
     mergeNextYText: 'd13953bdf5897afa7e00baddf532c15d6111249b8db05903f8fe1b5ed3115b1f',
     createTypeFromElementNode: '9b4e049982c4852a6749e710ad3e1096530ad23b05a79aeed46247bd2be83b69',
+    equalYTypePNode: '10f7cb42c26bddd863b590c8f5e112689596e324b93056acbc9c28a0fb370432',
+    reconcileUnanchoredChildren: 'ee472a76b3459a1a5bf65fdc2c1564b3640141e8dbc6741025d5968f689e75e2',
+    computeChildEqualityFactor: 'e433ed6dba8262a3816a286b4cface24b4a0544cfd537387adefb7ede97a33e6',
     updateYFragment: 'a8ed622a1199d0a1341fd8bb4470f3ae664562a518772313901df641d0323e19',
-    region: '236285ad492730f9968a98905c0fe8d79178415629796edf3cb89767f6e2708c',
+    region: 'ca567441484a7501dab32d997f32ddbf070b7bbd9cdd7e670d2d852d8937c232',
   },
 };
 const RE_VALIDATE =
@@ -89,11 +104,15 @@ function regionOf(src: string): string {
   return src.slice(start, src.indexOf('//#endregion', start) + '//#endregion'.length);
 }
 const pinsOf = (src: string): Record<string, string> => ({
-  mergeNextYText: sha256(declOf(src, 'mergeNextYText')),
-  createTypeFromElementNode: sha256(declOf(src, 'createTypeFromElementNode')),
-  updateYFragment: sha256(declOf(src, 'updateYFragment')),
+  ...Object.fromEntries(PATCHED_DECLS.map((name) => [name, sha256(declOf(src, name))])),
   region: sha256(regionOf(src)),
 });
+/** The CJS build's spelling of the ESM build's imports (`yjs.X` for `Y.X`, `lib0_math.min` for `math.min`, `simpleDiff`). */
+const cjsAsEsm = (text: string) =>
+  text
+    .replace(/\byjs\./g, 'Y.')
+    .replace(/\(0, lib0_diff\.simpleDiff\)/g, 'simpleDiff')
+    .replace(/\blib0_([a-z]+)\./g, '$1.');
 
 /** A page whose second block is a paragraph built directly on Yjs (`children` = what its element holds). */
 function page(children: () => Array<Y.XmlText | Y.XmlElement>, fill?: (el: Y.XmlElement) => void): Y.Doc {
@@ -161,6 +180,12 @@ describe('#1017 y-tiptap first-text patch', () => {
     }
   });
 
+  it('the CJS build carries the same patched code as the ESM build (only the import spelling differs)', () => {
+    const [esm, cjs] = [dist('index.js'), dist('index.cjs')];
+    expect(cjsAsEsm(regionOf(cjs))).toBe(regionOf(esm));
+    for (const name of PATCHED_DECLS) expect({ name, code: cjsAsEsm(declOf(cjs, name)) }).toEqual({ name, code: declOf(esm, name) });
+  });
+
   it('pins the patched functions and the region in both dist files', () => {
     for (const name of ['index.js', 'index.cjs'] as const) {
       const got = pinsOf(dist(name));
@@ -177,7 +202,9 @@ describe('#1017 y-tiptap first-text patch', () => {
   });
 
   for (const [name, make] of Object.entries(SHAPES)) {
-    it(`the ingress accepts it, legacy repair leaves it, a browser renders it without a delete: ${name}`, () => {
+    // `renderLikeABrowser` loads this (patched) copy: a tab still on an older bundle merges and deletes its own sibling
+    // containers on render (ADR 0036, the #1017 amendment's mixed-bundle residual).
+    it(`the ingress accepts it, legacy repair leaves it, a patched browser renders it without a delete: ${name}`, () => {
       const doc = make();
       const p = doc.getXmlFragment('default').get(1) as Y.XmlElement;
       expect(checkElement(p)).toEqual({ ok: true });

@@ -16,17 +16,18 @@
 // origin; text is only ever inserted into the container that holds its position, the left one at a boundary), marks as
 // typed or formatted. Nothing here snapshots what y-tiptap does today.
 //
-// A row that fails is listed in BASELINE_KNOWN_FAILING (run as `it.fails`, with the reason). On stock y-tiptap 3.3.1, 47
-// rows were (every trace, S4–S9 and all of tiptap PR #8823's tests); with the patch, none. The fuzz asserts 0 in-scope
-// findings per seed and recorded info totals (FUZZ_TOTALS); the out-of-scope shapes assert their measured values
-// (SHAPE_PATCHED) and that none is worse than stock (SHAPE_UNPATCHED).
+// A row that fails is listed in BASELINE_KNOWN_FAILING (run as `it.fails`, with the reason). On stock y-tiptap 3.3.1, 53
+// rows fail (every trace, S3a, S4–S9, K1–K3, K5, R2 and all of tiptap PR #8823's tests); with the patch, none. U, I, K4,
+// R1 and R3 also pass on stock: they pin what the patch must not break (surrogate pairs, inline attributes, container
+// reuse). The fuzzes assert 0 in-scope findings per seed (the BMP one also its recorded info totals, FUZZ_TOTALS); the
+// out-of-scope shapes assert their measured values (SHAPE_PATCHED) and that none is worse than stock (SHAPE_UNPATCHED).
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { Editor, getSchema, type JSONContent } from "@tiptap/core";
+import { Editor, getSchema, Node as TiptapNode, type JSONContent } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Collaboration, isChangeOrigin } from "@tiptap/extension-collaboration";
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
-import { yXmlFragmentToProsemirrorJSON } from "@tiptap/y-tiptap";
+import { yXmlFragmentToProsemirrorJSON, ySyncPluginKey } from "@tiptap/y-tiptap";
 // The stored page as the server-side builders write it (TiptapTransformer → y-prosemirror): an empty textblock has no
 // Y.XmlText. (The client's y-tiptap seeds one since #1017, so it cannot build the legacy shapes.)
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
@@ -49,9 +50,20 @@ const itRow = (id: string) => (BASELINE_KNOWN_FAILING.has(id) ? it.fails : it);
 
 const TABLE_OPTIONS = { resizable: true, lastColumnResizable: true, allowTableNodeSelection: true, cellMinWidth: 49, View: TableView };
 const starter = () => StarterKit.configure({ undoRedo: false, trailingNode: false });
-const schema = getSchema([starter(), CustomTable.configure(TABLE_OPTIONS), ...cellExtensions()]);
+/** An inline atom with an attribute (a stand-in for mention, inline math, status): its attribute edits go in place. */
+const Chip = TiptapNode.create({
+  name: "chip",
+  group: "inline",
+  inline: true,
+  atom: true,
+  addAttributes: () => ({ label: { default: null } }),
+  parseHTML: () => [{ tag: "span[data-chip]" }],
+  renderHTML: ({ HTMLAttributes }) => ["span", { "data-chip": "", ...HTMLAttributes }],
+});
+const schema = getSchema([starter(), Chip, CustomTable.configure(TABLE_OPTIONS), ...cellExtensions()]);
 const extensionsFor = (doc: Y.Doc) => [
   starter(),
+  Chip,
   Collaboration.configure({ document: doc, field: "default" }),
   CustomTable.configure({ ...TABLE_OPTIONS, isRemoteTransaction: isChangeOrigin }),
   ...cellExtensions(),
@@ -341,6 +353,14 @@ function enter(p: Peer, loc: Locate): void {
   act(p, "enter", () => {
     const d = p.ed.state.doc;
     p.ed.commands.setTextSelection(loc(d) + 1 + d.nodeAt(loc(d))!.content.size);
+    p.ed.commands.splitBlock();
+  });
+}
+
+/** Enter (splitBlock) at content offset `off` of the paragraph. */
+function enterAt(p: Peer, loc: Locate, off: number): void {
+  act(p, "enter", () => {
+    p.ed.commands.setTextSelection(loc(p.ed.state.doc) + 1 + off);
     p.ed.commands.splitBlock();
   });
 }
@@ -686,6 +706,161 @@ describe("#1017 first text: exact outcomes per shape (A = client 1, B = client 2
     expect(Math.max(...counts)).toBeLessThanOrEqual(3);
     expect(counts[19]).toBeLessThanOrEqual(counts[1]);
   });
+
+  // U: characters outside the Basic Multilingual Plane are two UTF-16 code units (a surrogate pair). The reconciler's
+  // diff compares code units, so its common prefix and suffix must never end between a pair's halves: Yjs would store
+  // U+FFFD for each half it cuts, and that corruption syncs to every peer and into the stored page. Most emoji share
+  // their high surrogate (😀 U+1F600 and 😁 U+1F601 are D83D DE00 and D83D DE01), so ordinary edits hit it.
+  const UNICODE_ROWS: [string, string, Run[], (A: Peer) => void, Run[]][] = [
+    ["U1", "Backspace the first of two emoji", ["😀😁"], (A) => del(A, P1, 0, 2), ["😁"]],
+    ["U2", "delete the middle emoji", ["x😀😁y"], (A) => del(A, P1, 1, 3), ["x😁y"]],
+    ["U3", "replace an emoji with another (one transaction)", ["a😀"], (A) => act(A, "type", () => {
+      const s = A.ed.state;
+      const base = P1(s.doc) + 1;
+      A.ed.view.dispatch(s.tr.replaceWith(base + 1, base + 3, s.schema.text("😁")));
+    }), ["a😁"]],
+    ["U4", "type an emoji before an emoji", ["😁"], (A) => typeAt(A, P1, 0, "😀"), ["😀😁"]],
+    ["U5", "delete the last of two emoji", ["😀😁"], (A) => del(A, P1, 2, 4), ["😀"]],
+    ["U6", "CJK Extension B: delete the first of two", ["𠀀𠀁"], (A) => del(A, P1, 0, 2), ["𠀁"]],
+    ["U7", "after a hardBreak (the per-segment diff): delete the first of two emoji", ["x", BR, "😀😁"], (A) => del(A, P1, 2, 4), ["x", BR, "😁"]],
+    ["U8", "a hardBreak between two emoji (the delete-and-insert path)", ["😀😁"], (A) => breakAt(A, P1, 2), ["😀", BR, "😁"]],
+    ["U9", "replace emoji across a hardBreak in one transaction", ["😀", BR, "😁"], (A) => act(A, "type", () => {
+      const s = A.ed.state;
+      const base = P1(s.doc) + 1;
+      A.ed.view.dispatch(s.tr.replaceWith(base, base + 5, s.schema.text("😁😀")));
+    }), ["😁😀"]],
+  ];
+  for (const [id, what, stored, op, want] of UNICODE_ROWS) {
+    row(id, `astral characters: ${what}`, async () => {
+      const { net, P: [A] } = await world(seed(doc(BASE, para(...stored))));
+      op(A);
+      net.sync();
+      expectDoc(net, doc(BASE, para(...want)), "after sync");
+    });
+  }
+  row("U10", "astral characters: one editor deletes the first emoji while the other types an emoji at the end", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, para("😀😁"))));
+    del(A, P1, 0, 2);
+    typeAt(B, P1, 4, "😂");
+    net.sync();
+    expectDoc(net, doc(BASE, para("😁😂")), "after sync");
+  });
+
+  // K: Enter in a paragraph whose text sits in several containers (the patch never merges them). The parent's matching
+  // must pair the paragraph with its node by content (P6); otherwise y-tiptap updates the paragraph into the new empty
+  // one and writes its text into a new paragraph: a copy that a peer's concurrent delete cannot reach, while the peer's
+  // concurrent insert stays behind in the emptied original.
+  const FOO_BAR = (...after: JSONContent[]) =>
+    seed(doc(BASE, para("foo"), ...after), { client: 101, edit: (f) => yEl(f, 1).insert(1, [new Y.XmlText("bar")]) });
+
+  row("K1", "Enter at the start of [foo|bar] while the peer types at its end", async () => {
+    const { net, P: [A, B] } = await world(FOO_BAR());
+    enterAt(A, P1, 0);
+    typeAt(B, P1, 6, "X");
+    net.sync();
+    expectDoc(net, doc(BASE, para(), para("foobarX")), "after sync");
+    expect(textContainers(net, 2)).toBe(2); // the original paragraph, its containers untouched
+  });
+  row("K2", "Enter at the start of [foo|bar] (a paragraph follows) while the peer types at the boundary and deletes", async () => {
+    const { net, P: [A, B] } = await world(FOO_BAR(para("zz")));
+    enterAt(A, P1, 0);
+    typeAt(B, P1, 3, "X");
+    del(B, P1, 0, 1);
+    net.sync();
+    expectDoc(net, doc(BASE, para(), para("ooXbar"), para("zz")), "after sync");
+  });
+  row("K3", "Enter at the end of [foo|bar] (a paragraph follows) while the peer types at its start", async () => {
+    const { net, P: [A, B] } = await world(FOO_BAR(para("zz")));
+    enterAt(A, P1, 6);
+    typeAt(B, P1, 0, "X");
+    net.sync();
+    expectDoc(net, doc(BASE, para("Xfoobar"), para(), para("zz")), "after sync");
+  });
+  row("K4", "Enter at the start of [foo|bar], then both type the new paragraph's first text and in the old one", async () => {
+    const { net, P: [A, B] } = await world(FOO_BAR(para("zz")));
+    enterAt(A, P1, 0);
+    net.sync();
+    expectDoc(net, doc(BASE, para(), para("foobar"), para("zz")), "Enter");
+    typeAt(A, P1, 0, "a");
+    typeAt(B, P1, 0, "b");
+    typeAt(B, top(2), 6, "Y");
+    net.sync();
+    expectDoc(net, doc(BASE, para("ab"), para("foobarY"), para("zz")), "after sync");
+  });
+  row("K5", "Enter at the start of a paragraph editors split into containers (a removed hardBreak), marks across", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, para())));
+    typeAt(A, P1, 0, "ab");
+    breakAt(A, P1, 2);
+    typeAt(A, P1, 3, "cd");
+    net.sync();
+    del(B, P1, 2, 3, "removeBreak");
+    format(B, P1, 1, 3, "bold");
+    net.sync();
+    expectDoc(net, doc(BASE, para("a", ["bc", "bold"], "d")), "split by the removed break");
+    expect(textContainers(net, 1)).toBe(2);
+    enterAt(A, P1, 0);
+    typeAt(B, P1, 4, "X");
+    net.sync();
+    expectDoc(net, doc(BASE, para(), para("a", ["bc", "bold"], "dX")), "after sync");
+  });
+
+  // R: text pasted together with an inline element joins the container it touches (P4), never a new one beside it.
+  function paste(p: Peer, off: number, ...items: string[]): void {
+    act(p, "paste", () => {
+      const s = p.ed.state;
+      const nodes = items.map((x) => (x === BR ? s.schema.nodes.hardBreak.create() : s.schema.text(x)));
+      p.ed.view.dispatch(s.tr.insert(P1(s.doc) + 1 + off, nodes));
+    });
+  }
+  row("R1", "[text, hardBreak] pasted at a container's end while the peer types there: the text joins that container", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, para("ab"))));
+    paste(A, 2, "x", BR);
+    typeAt(B, P1, 2, "Y");
+    net.sync();
+    expectDoc(net, doc(BASE, para("abxY", BR)), "after sync");
+    expect(textContainers(net, 1)).toBe(1);
+  });
+  row("R2", "[hardBreak, text] pasted at a container's start while the peer types inside it: the text joins that container", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, para("cd"))));
+    paste(A, 0, BR, "x");
+    typeAt(B, P1, 1, "Y");
+    net.sync();
+    expectDoc(net, doc(BASE, para(BR, "xcYd")), "after sync");
+    expect(textContainers(net, 1)).toBe(1);
+  });
+  row("R3", "[text, hardBreak, text] pasted between two containers: each end joins the container it touches", async () => {
+    const { net, P: [A] } = await world(FOO_BAR());
+    paste(A, 3, "x", BR, "y");
+    net.sync();
+    expectDoc(net, doc(BASE, para("foox", BR, "ybar")), "after sync");
+    expect(textContainers(net, 1)).toBe(2);
+  });
+
+  // I: an inline element whose attribute changes while its neighbours stay: the reconciler updates it in place.
+  const chipPara = (label: string, before: string, after: string): JSONContent => ({
+    type: "paragraph",
+    content: [{ type: "text", text: before }, { type: "chip", attrs: { label } }, { type: "text", text: after }],
+  });
+  function setChip(p: Peer, off: number, label: string): void {
+    act(p, "chip", () => {
+      const s = p.ed.state;
+      p.ed.view.dispatch(s.tr.setNodeMarkup(P1(s.doc) + 1 + off, undefined, { label }));
+    });
+  }
+  row("I1", "an inline element's attribute changes while the peer types after it", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, chipPara("1", "ab", "cd"))));
+    setChip(A, 2, "2");
+    typeAt(B, P1, 5, "X");
+    net.sync();
+    expectDoc(net, doc(BASE, chipPara("2", "ab", "cdX")), "after sync");
+  });
+  row("I2", "an inline element's attribute changes while the peer types before it", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, chipPara("1", "ab", "cd"))));
+    setChip(A, 2, "2");
+    typeAt(B, P1, 1, "X");
+    net.sync();
+    expectDoc(net, doc(BASE, chipPara("2", "aXb", "cd")), "after sync");
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -890,13 +1065,19 @@ describe("tiptap PR #8823's duplicate-text tests, ported (two editors, one share
 //                reorders items, so this is text moved by copy+delete), plus `split` (intact items, text not contiguous);
 //   mark         a token whose marks are not uniform, or differ from what its typing op set — unless format ops covered
 //                it, then from the value of the latest of those (any, if they were concurrent); `markRace` counts the
-//                differences on a token whose own items are intact that a concurrent write to its formatting explains
-//                (a format op of any mark on it or a neighbour that the token's typing or its latest format op of that
-//                mark had not seen, a token typed concurrently with the other value next to it (or since deleted),
-//                or a neighbour it was typed
-//                next to deleted by an op that had not seen it, which drops that format span): Yjs's format markers race
-//                there, as every write re-asserts a container's formatting. A token whose items were moved never
-//                gets this exemption;
+//                differences on a token whose own items are intact that a concurrent write of THAT mark explains, each
+//                clause one traced Yjs format-marker mechanism: (1) a format op of that mark the token's typing or its
+//                latest format op had not seen, on the token writing the value found, or on a neighbour (live next to
+//                it, next to it in some editor's view, or reached through tokens the op had not seen), which writes both
+//                values; (2) a token typed concurrently with the token, with the value found, next to it or next to the
+//                same token; (3) a neighbour typed concurrently with its latest format op, carrying the value found or
+//                restoring at its edge the value its editor still showed on the token; (4) a neighbour whose span
+//                carried the value found, that it was typed into, deleted by an op that had not seen it (Yjs drops the
+//                span's markers); (5) the mirror: a neighbour whose span carried the token's own value, deleted
+//                concurrently while another writer merged the two spans; (6) its latest format op against a concurrent
+//                delete of a neighbour whose deleter merged the spans across it. A token whose items were moved never
+//                gets this exemption. Whether the patch's own mark writes are right is not judged here but by `viewY`:
+//                a re-assert that wrote a mark its editor did not show breaks view = Y on that write;
 //   moved        a token whose original items are deleted but whose text survives as a copy (info: text moved);
 //   resurrected  a token a delete op covered that is still there (info: a copy survived the delete);
 //   movedInScope a moved token that no mid-text inline insertion moved (reconciliation copied it);
@@ -905,6 +1086,8 @@ describe("tiptap PR #8823's duplicate-text tests, ported (two editors, one share
 //                fuzz tags a break that lands strictly inside a text container "hardBreak:split": a container cannot
 //                hold an element, so its tail is re-inserted after it — tracked out of #1017 scope, not in the three);
 //   diverged     the run did not converge (every editor = relay = view, byte-equal) — must be 0.
+//   viewY        observations (after every local write and every relayed frame) where an editor's view was not its own
+//                Yjs document — must be 0: every write the reconciler makes is exactly what its editor shows.
 
 interface Verdict {
   loss: number;
@@ -922,11 +1105,21 @@ interface Verdict {
   /** dup / order / mark findings that involve a token moved by a mid-text inline insertion (out of #1017 scope). */
   oos: number;
   diverged: number;
+  /** Observations (after each local write and each remote frame) where an editor's view was not its own Y document. */
+  viewY: number;
 }
-const ZERO: Verdict = { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0 };
+const ZERO: Verdict = { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0, viewY: 0 };
 const addV = (a: Verdict, b: Verdict): Verdict => Object.fromEntries(Object.keys(a).map((k) => [k, a[k as keyof Verdict] + b[k as keyof Verdict]])) as unknown as Verdict;
 
 const tokText = (n: number, name: string) => String.fromCharCode(0x4e00 + n) + name + String.fromCharCode(0x8000 + n);
+/**
+ * The same tokens with astral first and last characters (surrogate pairs that share their high half with every other
+ * token: U+1F300… and U+20000…): a diff that ends between a pair's halves corrupts both, which the oracle sees as loss.
+ */
+const tokTextAstral = (n: number, name: string) => String.fromCodePoint(0x1f300 + n) + name + String.fromCodePoint(0x20000 + n);
+type TokText = (n: number, name: string) => string;
+/** A lone surrogate (half of a pair) anywhere in the text. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 interface Tok {
   name: string;
   text: string;
@@ -992,23 +1185,28 @@ function findToken(doc: Y.Doc, client: number, from: number, text: string): { cl
 class Rec {
   readonly toks = new Map<string, Tok>();
   readonly obs: string[][] = [];
+  /** Pairs of tokens some editor showed directly next to each other (same textblock, nothing between), as "a|b". */
+  readonly adjacent = new Set<string>();
+  /** Observations where an editor's view differed from its own Y document. */
+  viewY = 0;
   readonly intents = new Set<string>();
   readonly formats: FormatOp[] = [];
-  /** Delete ops: the tokens each removed and the tokens its editor showed. */
-  readonly deletes: { intent: Set<string>; visible: Set<string> }[] = [];
+  /** Delete ops: the tokens each removed, the tokens its editor showed and the format ops it had seen. */
+  readonly deletes: { intent: Set<string>; visible: Set<string>; seen: Set<number> }[] = [];
   /** Every op and delivery, for diagnosing a seed. */
   readonly log: string[] = [];
   private n = 0;
   constructor(
     readonly net: Net,
     readonly loc: Locate,
+    readonly tok: TokText = tokText,
   ) {
     net.rec = this;
   }
 
   /** A token already in the stored page (written by `client`). */
   seedTok(name: string, n: number, client = SEED_CLIENT): void {
-    const text = tokText(n, name);
+    const text = this.tok(n, name);
     this.toks.set(name, { name, text, id: findToken(this.net.sdoc, client, 0, text), marks: [], seenFormats: new Set(), visible: null });
   }
 
@@ -1040,14 +1238,17 @@ class Rec {
     return Array.from({ length: s.length + 1 }, (_, k) => k).filter((k) => !inside.has(k));
   }
   observe(p: Peer): void {
+    // The binding's own invariant, after every local write and every remote render: the editor shows its Y document.
+    if (JSON.stringify(p.ed.state.doc.toJSON()) !== JSON.stringify(norm(yJSON(p.doc)))) this.viewY++;
     const { occ } = this.view(p);
+    for (let i = 1; i < occ.length; i++) if (occ[i - 1].to === occ[i].from) this.adjacent.add(`${occ[i - 1].name}|${occ[i].name}`).add(`${occ[i].name}|${occ[i - 1].name}`);
     const once = occ.filter((o) => occ.filter((q) => q.name === o.name).length === 1);
     this.obs.push(once.map((o) => o.name));
   }
 
   type(p: Peer, off: number, marks: MarkName[] = []): string {
     const name = `${p.name}${++this.n}`;
-    const text = tokText(this.n, name);
+    const text = this.tok(this.n, name);
     const seenFormats = seenOps(p.doc);
     const occ = this.view(p).occ;
     const neighbors = occ.filter((o) => o.to === off || o.from === off).map((o) => o.name);
@@ -1067,14 +1268,14 @@ class Rec {
     const occ = this.view(p).occ;
     const intent = new Set(occ.filter((o) => o.from >= from && o.to <= to).map((o) => o.name));
     for (const n of intent) this.intents.add(n);
-    this.deletes.push({ intent, visible: new Set(occ.map((o) => o.name)) });
+    this.deletes.push({ intent, visible: new Set(occ.map((o) => o.name)), seen: seenOps(p.doc) });
     del(p, this.loc, from, to);
   }
   empty(p: Peer): void {
     this.log.push(`${p.name} empty in ${this.show(p)}`);
     const occ = this.view(p).occ;
     for (const o of occ) this.intents.add(o.name);
-    this.deletes.push({ intent: new Set(occ.map((o) => o.name)), visible: new Set(occ.map((o) => o.name)) });
+    this.deletes.push({ intent: new Set(occ.map((o) => o.name)), visible: new Set(occ.map((o) => o.name)), seen: seenOps(p.doc) });
     empty(p, this.loc);
   }
   toggle(p: Peer, name: string, m: MarkName): void {
@@ -1143,9 +1344,32 @@ class Rec {
     return first.deleted && this.tagsOf(first.id).split("|").includes("hardBreak:split");
   }
 
+  /**
+   * The tokens `t` was really next to, including ones deleted since: shown directly beside it by some editor at some
+   * moment, or with an item in the gap between `t` and its live neighbours in the relay's final Yjs list (deleted text and
+   * format markers only; format spans are per container, so the walk stays inside `t`'s container).
+   */
+  private gapNeighbors(t: Tok): Set<string> {
+    const out = new Set<string>([...this.toks.keys()].filter((u) => this.adjacent.has(`${t.name}|${u}`)));
+    if (!t.id) return out;
+    const store = this.net.sdoc.store;
+    const at = (clock: number) => Y.getItem(store, Y.createID(t.id!.client, clock)) as Y.Item;
+    const owners = (item: Y.Item) => {
+      for (const u of this.toks.values())
+        if (u !== t && u.id && u.id.client === item.id.client && u.id.clock < item.id.clock + item.length && item.id.clock < u.id.clock + u.text.length) out.add(u.name);
+    };
+    const first = at(t.id.clock);
+    const last = at(t.id.clock + t.text.length - 1);
+    // Text before or after t in its own item is live (t is intact), so that side's gap is empty.
+    if (first.id.clock === t.id.clock) for (let it = first.left; it && (it.deleted || !it.countable); it = it.left) owners(it);
+    if (last.id.clock + last.length === t.id.clock + t.text.length) for (let it = last.right; it && (it.deleted || !it.countable); it = it.right) owners(it);
+    return out;
+  }
+
   /** Judge the converged run. `details` collects one line per finding. */
   judge(details: string[] = []): Verdict {
-    const v = { ...ZERO, diverged: this.converged() ? 0 : 1 };
+    const v = { ...ZERO, diverged: this.converged() ? 0 : 1, viewY: this.viewY };
+    if (this.viewY) details.push(`viewY ${this.viewY}`);
     const { para, occ } = this.view(this.net.peers[0]);
     const count = (name: string) => occ.filter((o) => o.name === name).length;
     const oos = new Set([...this.toks.values()].filter((t) => this.splitMoved(t)).map((t) => t.name));
@@ -1206,15 +1430,56 @@ class Rec {
         const near = [occ[k - 1], occ[k + 1]].filter((q) => q && (q.to === o.from || q.from === o.to)).map((q) => q.name);
         const concurrentTok = (u: Tok) => u.visible !== null && t.visible !== null && !u.visible.has(t.name) && !t.visible.has(u.name);
         const unseen = (g: FormatOp, f: FormatOp) => !g.seen.has(f.i) && !f.seen.has(g.i);
+        // Only tokens the format op had not seen lie between it and the token (no break): its markers may land among them.
+        const reaches = (g: FormatOp) => {
+          const x = occ.findIndex((q) => q.name === g.tok);
+          if (x < 0) return false;
+          const [a, b] = x < k ? [occ[x], o] : [o, occ[x]];
+          const between = occ.filter((q) => q.from >= a.to && q.to <= b.from);
+          return !flat(para).slice(a.to, b.from).includes("\n") && between.every((q) => !g.visible.has(q.name));
+        };
+        // Each clause is about THIS mark and gives the value it found: a race can only leave a value someone wrote.
+        const gap = this.gapNeighbors(t);
+        const carriedValue = (u: string, val: boolean) => this.toks.get(u)!.marks.includes(m) === val || this.formats.some((f) => f.tok === u && f.mark === m && f.on === val);
+        const carried = (u: string) => carriedValue(u, fv);
         const race =
           intact &&
           (this.formats.some(
-            (g) => (g.tok === t.name || near.includes(g.tok)) && ((!t.seenFormats.has(g.i) && !g.visible.has(t.name)) || latest.some((f) => f !== g && unseen(g, f))),
+            (g) =>
+              g.mark === m &&
+              // On the token itself it wrote the value found; on a neighbour it writes both (one inside, the other at
+              // its edge, next to the token).
+              ((g.tok === t.name && g.on === fv) || (g.tok !== t.name && (near.includes(g.tok) || gap.has(g.tok) || reaches(g)))) &&
+              ((!t.seenFormats.has(g.i) && !g.visible.has(t.name)) || latest.some((f) => f !== g && unseen(g, f))),
           ) ||
-            // A neighbour typed concurrently with the other value (one gone by now may have been the neighbour).
-            [...this.toks.values()].some((u) => (near.includes(u.name) || count(u.name) === 0) && concurrentTok(u) && u.marks.includes(m) === fv) ||
-            // A neighbour whose format span it was typed into, deleted concurrently: Yjs drops the span's markers.
-            (t.neighbors ?? []).some((nm) => this.deletes.some((d) => d.intent.has(nm) && !d.visible.has(t.name))));
+            // A token typed concurrently with that value next to it (live next to it now, next to it in some view, or
+            // typed next to the same token: concurrent inserts at one spot share the format span they land in).
+            [...this.toks.values()].some(
+              (u) =>
+                (near.includes(u.name) || gap.has(u.name) || (u.neighbors ?? []).some((x) => (t.neighbors ?? []).includes(x))) &&
+                concurrentTok(u) &&
+                u.marks.includes(m) === fv,
+            ) ||
+            // ... or concurrently with its latest format op of this mark (the op had not seen it, it had not seen the op):
+            // its insert carries its own value, and restores at its edge the value its editor still showed on the token.
+            latest.some(
+              (f) =>
+                f.on !== fv &&
+                [...this.toks.values()].some(
+                  (u) => (near.includes(u.name) || gap.has(u.name)) && !f.visible.has(u.name) && !u.seenFormats.has(f.i) && (u.marks.includes(m) === fv || (u.visible?.has(t.name) ?? false)),
+                ),
+            ) ||
+            // A neighbour whose format span (carrying that value) it was typed into, deleted concurrently: Yjs drops the
+            // span's markers.
+            (t.neighbors ?? []).some((nm) => carried(nm) && this.deletes.some((d) => d.intent.has(nm) && !d.visible.has(t.name))) ||
+            // The mirror: a neighbour in the gap beside it whose span carried the token's own value, deleted by an op
+            // that had not seen it. A writer that saw both merges the two equal spans (Yjs deletes the markers between
+            // them as redundant) while the deleter drops the neighbour's markers, so the merged span loses an end.
+            [...gap].some((nm) => count(nm) === 0 && carriedValue(nm, !fv) && this.deletes.some((d) => d.intent.has(nm) && !d.visible.has(t.name))) ||
+            // Its latest format op of this mark against a concurrent delete of a neighbour: the deleter, not having seen
+            // the op, still showed the value found on both sides of the neighbour and merged the spans across it (Yjs
+            // deletes the markers between as redundant) while the format op deleted the marker that restarted it.
+            latest.some((f) => f.on !== fv && this.deletes.some((d) => !d.seen.has(f.i) && d.visible.has(t.name) && [...d.intent].some((nm) => gap.has(nm)))));
         if (race) v.markRace++;
         else if (oos.has(t.name) || (t.neighbors ?? []).some((nm) => oos.has(nm))) (v.oos++, details.push(`oos mark ${t.name}.${m}=${fv}`));
         else (v.mark++, details.push(`mark ${t.name}.${m}=${fv}`));
@@ -1243,15 +1508,15 @@ type Kind = "new" | "legacy" | "seeded";
 const FUZZ_SEEDS = Array.from({ length: Number(process.env.FUZZ_N ?? 100) }, (_, i) => i + 1);
 const FUZZ_OPS = 60;
 /** What must be 0 in every seed: no loss, duplicate, order or mark finding, no text moved by reconciliation. */
-const IN_SCOPE = ["loss", "dup", "order", "mark", "movedInScope", "diverged"] as const;
+const IN_SCOPE = ["loss", "dup", "order", "mark", "movedInScope", "diverged", "viewY"] as const;
 /**
  * The 100-seed totals with the #1017 patch (the in-scope fields are 0 by the per-seed check; the rest are info:
  * format-marker races, copies made by mid-text inline insertions, and their effects). Re-record on a deliberate change.
  * Unpatched y-tiptap 3.3.1, same seeds and oracle: see the PR (#1017).
  */
-const FUZZ_TOTALS: Verdict = { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 40, moved: 107, resurrected: 30, movedInScope: 0, oos: 50, diverged: 0 };
+const FUZZ_TOTALS: Verdict = { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 38, moved: 107, resurrected: 30, movedInScope: 0, oos: 52, diverged: 0, viewY: 0 };
 
-async function fuzz(seed: number): Promise<{ v: Verdict; kind: Kind; n: number; details: string[]; containers: number }> {
+async function fuzz(seed: number, tok: TokText = tokText): Promise<{ v: Verdict; kind: Kind; n: number; details: string[]; containers: number; lone: boolean }> {
   const r = rng(seed * 7919 + 17);
   const kind = (["new", "legacy", "seeded"] as const)[seed % 3];
   const n = 2 + (seed % 2);
@@ -1266,7 +1531,7 @@ async function fuzz(seed: number): Promise<{ v: Verdict; kind: Kind; n: number; 
     enter(P[0], top(0));
     net.sync();
   }
-  const rec = new Rec(net, P1);
+  const rec = new Rec(net, P1, tok);
   const pick = <T,>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
   for (let k = 0; k < FUZZ_OPS; k++) {
     const p = pick(P);
@@ -1288,7 +1553,8 @@ async function fuzz(seed: number): Promise<{ v: Verdict; kind: Kind; n: number; 
       breakAt(p, P1, at, inside ? "hardBreak:split" : "hardBreak");
     }
     else if (x < 0.58) {
-      const breaks = [...s].flatMap((ch, i) => (ch === "\n" ? [i] : []));
+      // UTF-16 offsets (as ProseMirror counts), never code-point indexes.
+      const breaks = Array.from({ length: s.length }, (_, i) => i).filter((i) => s[i] === "\n");
       if (breaks.length) {
         const b = pick(breaks);
         rec.log.push(`${p.name} removeBreak@${b} in ${rec.show(p)}`);
@@ -1315,7 +1581,8 @@ async function fuzz(seed: number): Promise<{ v: Verdict; kind: Kind; n: number; 
   const details: string[] = [];
   const v = rec.judge(details);
   if (process.env.FUZZ_DEBUG === String(seed)) console.log([...rec.log, `final ${rec.show(P[0])}`, ...details].join("\n"));
-  return { v, kind, n, details, containers: textContainers(net, 1) };
+  const lone = [net.sdoc, ...net.peers.map((p) => p.doc)].some((d) => /\ufffd/.test(plain(yJSON(d))) || LONE_SURROGATE.test(plain(yJSON(d))));
+  return { v, kind, n, details, containers: textContainers(net, 1), lone };
 }
 const seed1017 = seed;
 
@@ -1343,6 +1610,23 @@ describe("#1017 paragraph fuzz (seeded; 2–3 editors; held/batched delivery; ne
   });
 });
 
+// The same fuzz with astral tokens (FUZZ_ASTRAL_N seeds, default 40): every diff boundary falls next to a surrogate pair
+// that shares its high half with its neighbours. In-scope findings 0 per seed, and no lone surrogate anywhere.
+const FUZZ_ASTRAL_SEEDS = Array.from({ length: Number(process.env.FUZZ_ASTRAL_N ?? 40) }, (_, i) => i + 1);
+describe("#1017 paragraph fuzz, astral tokens (surrogate pairs at every token edge)", () => {
+  it("the alphabet is astral", () => {
+    const t = tokTextAstral(1, "A1");
+    expect([t.length, t.codePointAt(0)! > 0xffff, t.codePointAt(t.length - 2)! > 0xffff, tokTextAstral(2, "A2").charCodeAt(0)]).toEqual([6, true, true, t.charCodeAt(0)]);
+  });
+  for (const s of FUZZ_ASTRAL_SEEDS) {
+    it(`seed ${s}`, async () => {
+      const { v, details, lone } = await fuzz(s, tokTextAstral);
+      expect({ lone, details: lone ? details : [] }).toEqual({ lone: false, details: [] });
+      expect(Object.fromEntries(IN_SCOPE.map((k) => [k, v[k]]))).toEqual(Object.fromEntries(IN_SCOPE.map((k) => [k, 0])));
+    }, 30_000);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // Anti-vacuity: the oracle's detectors fire; the trace and the tracked out-of-scope shapes, measured
 // ---------------------------------------------------------------------------------------------------------------
@@ -1353,20 +1637,20 @@ describe("#1017 paragraph fuzz (seeded; 2–3 editors; held/batched delivery; ne
  * #1017 patch. The patch must clean the trace and leave every out-of-scope metric ≤ the unpatched one.
  */
 const SHAPE_UNPATCHED: Record<string, Verdict> = {
-  "trace-per-frame": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 1, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "trace-batched": { loss: 1, lossFirstText: 1, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "oos-midtext-tail": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "oos-midtext-at-split": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "oos-anchor-mid": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "oos-anchor-prepend": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 2, resurrected: 0, movedInScope: 2, oos: 0, diverged: 0 },
+  "trace-per-frame": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 1, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "trace-batched": { loss: 1, lossFirstText: 1, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "oos-midtext-tail": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "oos-midtext-at-split": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "oos-anchor-mid": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "oos-anchor-prepend": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 2, resurrected: 0, movedInScope: 2, oos: 0, diverged: 0, viewY: 0 },
 };
 const SHAPE_PATCHED: Record<string, Verdict> = {
-  "trace-per-frame": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0 },
-  "trace-batched": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0 },
-  "oos-midtext-tail": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "oos-midtext-at-split": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "oos-anchor-mid": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0 },
-  "oos-anchor-prepend": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0 },
+  "trace-per-frame": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0, viewY: 0 },
+  "trace-batched": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0, viewY: 0 },
+  "oos-midtext-tail": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "oos-midtext-at-split": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "oos-anchor-mid": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 1, split: 0, mark: 0, markRace: 0, moved: 1, resurrected: 0, movedInScope: 1, oos: 0, diverged: 0, viewY: 0 },
+  "oos-anchor-prepend": { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 0, moved: 0, resurrected: 0, movedInScope: 0, oos: 0, diverged: 0, viewY: 0 },
 };
 
 describe("#1017 anti-vacuity", () => {
@@ -1417,6 +1701,15 @@ describe("#1017 anti-vacuity", () => {
       net.sync();
       const v = rec.judge();
       expect([v.loss, v.dup, v.order, v.moved]).toEqual([0, 0, 1, 1]);
+    }
+    // View ≠ Y: A's editor changes inside the binding's own mutex, so the binding writes nothing to Yjs.
+    {
+      const { P: [A], rec } = await siblingsWorld();
+      act(A, "synthetic", () => {
+        const s = A.ed.state;
+        ySyncPluginKey.getState(s).binding.mux(() => A.ed.view.dispatch(s.tr.insertText("Z", P1(s.doc) + 1)));
+      });
+      expect(rec.judge().viewY).toBe(1);
     }
     // Mark: A bolds s2 with no format op.
     {
