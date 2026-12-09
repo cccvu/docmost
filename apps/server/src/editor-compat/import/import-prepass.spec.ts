@@ -64,7 +64,7 @@ const catchErr = async (fn: () => Promise<unknown>): Promise<unknown> => {
   return undefined;
 };
 
-/** Today's single-file pre-pass with plain cheerio (`ImportService.processHTML`'s first step; its anchors since #1053). */
+/** The single-file pre-pass with plain cheerio (`ImportService.processHTML`'s first step, with its #1053 anchors). */
 function plainPrepass(html: string): string {
   const $ = load(html);
   normalizeImportHtml($, $.root());

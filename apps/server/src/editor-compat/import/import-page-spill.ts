@@ -1,11 +1,11 @@
 /**
  * CCC integration — NOT upstream Docmost code (wiki-v2 #1051, seam #176).
  *
- * WHY. The zip import used to convert and insert every page inside ONE transaction, so it held a transaction id for the
- * whole conversion (minutes for a large export). The authz change feed serves a row only once every older transaction
- * has settled (`xact_id < pg_snapshot_xmin`), so every access change committed during the import, revocations
- * included, waited for the import and then sorted behind its rows. Now the import runs in two phases:
- *   1. In NO transaction: each page is converted as before and appended to this spill, a temporary file of its own.
+ * WHY. Converting inside the insert transaction would hold a transaction id for the whole conversion (minutes for a
+ * large export). The authz change feed serves a row only once every older transaction has settled (`xact_id <
+ * pg_snapshot_xmin`), so every access change committed during the import, revocations included, would wait for the
+ * import and then sort behind its rows. So the import runs in two phases:
+ *   1. In NO transaction: each page is converted and appended to this spill, a temporary file of its own.
  *   2. One short transaction: the rows are read back and inserted (`insertSpilledImportPages`), with the backlinks.
  * The import stays all-or-nothing (only phase 2 writes pages), and the transaction lasts only as long as the inserts.
  *

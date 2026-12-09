@@ -1,11 +1,11 @@
 /**
  * #699 — the bounds of one native export (`POST /api/pages/export`, `POST /api/spaces/export`). Fork-owned.
  *
- * An export used to read every attachment whole into off-heap Buffers that JSZip kept until the response ended, so
- * ~1.5–2 GiB of attachments OOM-killed the 4 GB task, and a big space's page content could exhaust the 1 GiB main heap.
- * Both are full outages at desired_count=1. Attachments now stream (export-stream.ts), so their bytes no longer
- * reach the heap, and what is left is bounded here. Every bound is decided BEFORE the first byte is sent, except the
- * two that cannot be: the streamed-bytes backstop (rows with a NULL `file_size`) and the wall-clock cap.
+ * Holding attachments whole in off-heap Buffers until the response ends can OOM-kill the task, and a big space's page
+ * content can exhaust the 1 GiB main heap: both full outages at desired_count=1 (#699). Attachments stream
+ * (export-stream.ts), so their bytes never reach the heap, and what is left is bounded here. Every bound is decided
+ * BEFORE the first byte is sent, except the two that cannot be: the streamed-bytes backstop (rows with a NULL
+ * `file_size`) and the wall-clock cap.
  *
  *   - attachmentBytes (EXPORT_ATTACHMENTS_MAX_BYTES, default 2 GiB): the sum of `attachments.file_size` over the
  *     attachments the export writes, counted once per archive path. JSZip 3.10.1 writes no ZIP64 (4-byte sizes and
@@ -20,12 +20,12 @@
  *     export converts it with the jsdom window released (html-to-markdown.ts): Turndown otherwise kept every page's
  *     DOM, ~150× its HTML, until the whole export had converted. `pg_column_size` alone is not a heap bound:
  *     pglz stores realistic pages at ~2.7× and repetitive ones at ~60× smaller (measured, PG 18), so it is only the
- *     cheap first refusal (export-content.ts). #716: the ceiling was 64 MiB, ~243 MiB of heap per export and ~1.9 GiB
- *     for the 8 the admission allows, against a 1 GiB heap; 16 MiB keeps that sum under ~0.5 GiB. The default is set
- *     by what the conversion worker can serialize inside `buildMs`: Markdown, the slower format, runs at ~2.8 MiB of
- *     stored JSON a second on a laptop (WS5 step 0: 2.69 MB in ~0.95 s), ~1.1 MiB/s on Graviton and ~0.55 MiB/s under
- *     CFS contention, so 45 s × 0.55 MiB/s × 0.5 (half the window, for queueing behind writes and the attachment
- *     prechecks) ≈ 12 MiB. Past it is the cheap 422 before any content loads, not a 503 after 45 s of work.
+ *     cheap first refusal (export-content.ts). The 16 MiB ceiling keeps the 8 admitted exports under ~0.5 GiB of heap
+ *     (64 MiB would be ~1.9 GiB, #716). The default is set by what the conversion worker can serialize inside
+ *     `buildMs`: Markdown, the slower format, runs at ~2.8 MiB of stored JSON a second on a laptop (WS5 step 0: 2.69 MB
+ *     in ~0.95 s), ~1.1 MiB/s on Graviton and ~0.55 MiB/s under CFS contention, so 45 s × 0.55 MiB/s × 0.5 (half the
+ *     window, for queueing behind writes and the attachment prechecks) ≈ 12 MiB. Past it is the cheap 422 before any
+ *     content loads, not a 503 after 45 s of work.
  *   - buildMs 45 s (#716): from the start of the export (the top of `exportPages`/`exportSpace`, so the subtree read,
  *     the PDP filter and the content load count too) to the end of `seal()`, everything before the first byte (the
  *     page serializations and the attachment prechecks), under the platform's 50 s time-to-first-byte and the ALB's
@@ -36,7 +36,7 @@
  *     started runs to at most its 7 s deadline (+ a 3.5 s reload credit), so the engine answers within ~19.5 s.
  *   - existsGlobal 16 (#716): storage HEADs in flight across ALL exports in the process (each export still runs at most
  *     `existsConcurrency`). A HEAD's slot is taken BEFORE its storage timeout starts, so a queued HEAD is never a
- *     spurious 503: 8 admitted exports × 8 used to be 64 HEADs against the S3 client's 50 sockets.
+ *     spurious 503, and 8 admitted exports × 8 can never put 64 HEADs on the S3 client's 50 sockets.
  *   - maxDurationMs (EXPORT_MAX_DURATION_MS, default 30 min): from the start of the export to the end of the archive.
  *     A client that reads slowly holds its admission slot and one storage socket; past this the export is aborted.
  *   - storageTimeoutMs (EXPORT_STORAGE_TIMEOUT_MS, default 10 s): the most one storage call may take to answer, an
@@ -158,8 +158,10 @@ export class ExportTooLargeException extends UnprocessableEntityException {
     }
   }
 
-  /** #716: one page past the conversion worker's bounds (the totals are not meaningful for it). */
-  /** `format`: the export's format; only a Markdown export is told to try HTML instead. */
+  /**
+   * #716: one page past the conversion worker's bounds (the totals are not meaningful for it). `format`: the export's
+   * format; only a Markdown export is told to try HTML instead.
+   */
   static page(format?: string): ExportTooLargeException {
     return new ExportTooLargeException('page', 0, format === 'markdown' ? 1 : 0);
   }

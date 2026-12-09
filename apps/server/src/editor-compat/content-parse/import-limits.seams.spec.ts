@@ -664,7 +664,7 @@ describe('#643 zip import (seam #176)', () => {
   // Three Markdown pages; the failure is at the SECOND page in processing order (or after all three). Each row asserts
   // the EXACT pages queued for DELETE_PAGE_ATTACHMENTS (those whose attachment pass began: `attempted`, seam #176),
   // in processing order, that nothing committed (the callback never finished: `outcome=rolled_back`, no event), and the
-  // message the task stores. (Replaces the earlier single budget-refusal and parse-failure cases, kept as rows.)
+  // message the task stores.
   describe('wiki-v2 #1035 failure points: what a rolled-back import queues for deletion', () => {
     type T = ReturnType<typeof setup>;
     /** 'first': the first page only (the second never reached its attachment pass); 'two': the first two; 'all': every page. */

@@ -10,8 +10,8 @@ import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
  * wiki-v2 #1051 on real Postgres: the zip import holds a transaction id only for its insert phase (seam #176).
  *
  * WHY. The authz change feed serves a row only once every older transaction has settled (`xact_id <
- * pg_snapshot_xmin`). The import used to convert every page inside its one transaction, so every access change
- * committed during a large import (revocations included) was withheld for minutes. These cases run the REAL
+ * pg_snapshot_xmin`). Converting every page inside the insert transaction would withhold every access change
+ * committed during a large import (revocations included) for minutes. These cases run the REAL
  * `FileImportTaskService.processGenericImport`, the real page spill, the real `executeTx`, the real outbox installer
  * and the real `AuthzChangeFeedService` against a real engine; only the converter (the child process) and the PDP are
  * doubles. The converter double runs probes at each page:

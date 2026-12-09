@@ -5,12 +5,13 @@
  * --max-old-space-size=<memoryMb> --stack-size=<KiB> content-parse.child.js'` with an IPC channel ('advanced'
  * serialization), so every conversion of untrusted content runs in a process of its own, inside a kernel-enforced
  * data cap (RLIMIT_DATA: since Linux 4.7 every private writable mapping — the V8 heap, malloc arenas, ArrayBuffers,
- * thread stacks — so native memory is bounded too, at allocation time). A V8 heap-limit exit, a refused allocation that aborts, or
- * the deadline's SIGKILL ends this process only; the engine answers the request and promotes its hot spare.
+ * thread stacks — so native memory is bounded too, at allocation time). A V8 heap-limit exit, a refused allocation
+ * that aborts, or the deadline's SIGKILL ends this process only; the engine answers the request and promotes its hot
+ * spare.
  *
  * On start it:
- *   - offers itself to the kernel killing it under memory pressure first (`oom_score_adj` 1000, best effort, Linux only), so under cgroup
- *     pressure the kernel kills a converter, never the engine;
+ *   - offers itself to the kernel killing it under memory pressure first (`oom_score_adj` 1000, best effort, Linux
+ *     only), so under cgroup pressure the kernel kills a converter, never the engine;
  *   - exits when the engine goes away (IPC `disconnect`), so it never outlives it;
  *   - runs the boot canary (Linux only): `/proc/self/limits` must show `Max data size` equal to the configured cap,
  *     and allocating that cap must fail. The result rides on the ready message; the engine refuses import-class work

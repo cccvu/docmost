@@ -22,8 +22,8 @@
  * that passed the deadline fails before COMMIT, nothing is imported, and the run's rollback queues the deletion of the
  * attachments it uploaded (import-rollback.ts). Work after COMMIT (events, audit) is not interrupted.
  *
- * Why no `transaction_timeout` (or `idle_in_transaction_session_timeout`), which the plan named: Postgres enforces both
- * by ENDING THE SESSION, and postgres.js (3.4.8, under kysely-postgres-js's reserved transaction connection) then writes
+ * Why no `transaction_timeout` (or `idle_in_transaction_session_timeout`): Postgres enforces both by ENDING THE
+ * SESSION, and postgres.js (3.4.8, under kysely-postgres-js's reserved transaction connection) then writes
  * the next statement (the ROLLBACK) to the closed socket from a `setImmediate`: an uncaught `TypeError: Cannot read
  * properties of null (reading 'write')`, which ends the engine process (reproduced on Postgres 18). A cancel, a
  * `statement_timeout` and a `lock_timeout` end the statement and keep the session, so the ROLLBACK runs.

@@ -1,7 +1,7 @@
 /**
  * wiki-v2 issue 1035 — what a zip import does with an attachment upload that failed (import-attachment.service.ts,
- * UPSTREAM_MODIFICATIONS §330). Upstream logged it and imported the page with a link to a file that was never stored;
- * now the import fails, naming the files, and its rollback deletes what its pages uploaded.
+ * UPSTREAM_MODIFICATIONS §330). Upstream logs it and imports the page with a link to a file that was never stored;
+ * here the import fails, naming the files, and its rollback deletes what its pages uploaded.
  *
  * Fork-owned; engine side only. The deletion job the rollback queues is row-driven (it finds a page's attachments by
  * their rows), so an object without a row would never be deleted. After an upload's last attempt failed:

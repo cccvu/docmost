@@ -2,10 +2,10 @@
  * wiki-v2 issue 1032 — a Docmost export's `docmost-metadata.json`, read in the converter child process (the
  * `import-metadata` op).
  *
- * Fork-owned; loaded only by the child (import-prepass.ts). Upstream's `readDocmostMetadata` (import.utils.ts) read and
- * `JSON.parse`d the whole file on the engine's main thread: up to 16 MiB (the pre-flight cap), about 0.7 s of parsing
- * for contrived content, and a reply of every entry. Here the child parses it and returns only what the zip import
- * reads: for each page path it can look up, the entry's `icon` and `position`.
+ * Fork-owned; loaded only by the child (import-prepass.ts). Upstream's `readDocmostMetadata` (import.utils.ts) reads
+ * and `JSON.parse`s the whole file on the engine's main thread: up to 16 MiB (the pre-flight cap), about 0.7 s of
+ * parsing for contrived content, and a reply of every entry. Here the child parses it and returns only what the zip
+ * import reads: for each page path it can look up, the entry's `icon` and `position`.
  *
  * Which keys the import looks up (file-import-task.service.ts): `encodeFilePath(path)` of every page file, and of
  * `<folder>.md` for every folder that holds a page file (a placeholder page, or the page a Notion folder claims). So an

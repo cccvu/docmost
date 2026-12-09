@@ -5,7 +5,7 @@
  * Two rules:
  *   - compare-and-set: a failed job sets the task `failed` ONLY while it is still `processing`. BullMQ can fail a job
  *     whose import already committed and stored `success` (a stalled job's lock expired while it ran; a second
- *     `failed` event); upstream's unconditional update then overwrote the success with a failure the user would act
+ *     `failed` event); upstream's unconditional update would overwrite the success with a failure the user would act
  *     on, re-importing pages that already exist.
  *   - the stored message is one we wrote: BullMQ's own stall reason ("job stalled more than allowable limit") is
  *     stored as a sentence for the user. Every other reason is the import's own `ImportTaskFailure` message (the
@@ -23,30 +23,26 @@
  * (`deferStallOfRunningImport`, logged `IMPORT_STALL_DEFERRED`): no compare-and-set, no archive delete. The run's own
  * outcome is the only status written (its success, or its failure through `recordImportRunFailure`), and the run's end
  * deletes the archive (`deleteImportArchive`, best-effort). A stall reported after the run ended goes through the
- * compare-and-set and the delete as before. (The #1032 bracket was removed by #1055 because at concurrency 1 a stall
- * could only be fetched after the run ended; concurrency 2 makes it reachable again.)
+ * compare-and-set and the delete.
  *
  * wiki-v2 issue 1055: a run that throws after losing its lock cannot move its own job to failed (the lock is gone), so
  * no `failed` event carries its reason. So the run records its own failure (`recordImportRunFailure`, the same
  * compare-and-set and message) before it rethrows; the later stall failure then changes nothing and only deletes the
  * archive.
  *
- * A deferral is made durable: the deferred `failed` event was the job's last trace (the file-task queue removes a failed
- * job, `removeOnFail`), so a process that dies before the run ends (a deploy's SIGKILL, an out-of-memory kill) would
- * otherwise leave the task `processing` for good (its user locked out of imports until the admission backstop) and its
- * archive stored. So the deferral also queues a delayed reconcile job on the same queue (`IMPORT_STALL_RECONCILE_JOB`,
- * after `IMPORT_STALL_RECONCILE_DELAY_MS`), which any engine process runs (`reconcileDeferredImportStall`): the same
- * compare-and-set with `IMPORT_INTERRUPTED_MESSAGE`, and the archive delete only when it changed the row (logged
- * `IMPORT_STALL_RECONCILED`). The delay is past the end of any run of the task: the run started before the deferral
- * (it is in the bracket) and stops itself at `IMPORT_DEADLINE_MS` from its start (import-deadline.ts). A run that
- * ended on its own has stored its success or failure, so the reconcile then changes nothing. A reconcile that could
- * not be queued is logged (`IMPORT_STALL_RECONCILE_UNQUEUED`) and the deferral stands.
+ * A deferral is made durable: the deferred `failed` event is the job's last trace (`removeOnFail`), so a process that
+ * dies before the run ends would leave the task `processing` and its archive stored. So the deferral also queues a
+ * delayed reconcile job (`IMPORT_STALL_RECONCILE_JOB`, after `IMPORT_STALL_RECONCILE_DELAY_MS`), which any engine
+ * process runs (`reconcileDeferredImportStall`): the same compare-and-set with `IMPORT_INTERRUPTED_MESSAGE`, and the
+ * archive delete only when it changed the row. The delay is past the end of any run of the task: the run started
+ * before the deferral and stops itself at `IMPORT_DEADLINE_MS` from its start (import-deadline.ts). A reconcile that
+ * could not be queued is logged and the deferral stands. Rationale: ADR 0031 (#1094 amendment, decisions 5 and 6).
  *
  * Shutdown (wiki-v2 issue 1094): the processor starts its worker's close in `onModuleDestroy` (no new job is fetched,
  * and CollaborationModule's collab drain, a later destroy hook, is not held behind a running import) and awaits that
  * same close in `beforeApplicationShutdown`, which Nest runs after every destroy hook and before any
  * `onApplicationShutdown` (where Kysely destroys its pool). A running import so keeps its database and its job lock
- * until it ends or the SIGKILL; after a SIGKILL its lock lapses and another process's stall check fails it as before.
+ * until it ends or the SIGKILL; after a SIGKILL its lock lapses and another process's stall check fails it.
  *
  * Residual. Another engine process may fetch the stalled job while this run continues (for example after a Redis
  * interruption longer than the lock, during a rolling deploy): it marks the task failed with
@@ -101,7 +97,7 @@ export const IMPORT_JOB_LOCK_MS = 120_000;
 /**
  * wiki-v2 issue 1094: how many zip imports the file-task worker runs at once. With FIFO order and the admission caps
  * (one queued-or-running import per user, ten per workspace: import-admission.ts), one slow or hostile archive (up to
- * the 30 min `IMPORT_DEADLINE_MS`) no longer holds up every other user's import. Two, not more: each import's native
+ * the 30 min `IMPORT_DEADLINE_MS`) cannot hold up every other user's import. Two, not more: each import's native
  * memory and heap must fit the task's unassigned memory budget (ADR 0031).
  */
 export const IMPORT_WORKER_CONCURRENCY = 2;
@@ -145,7 +141,7 @@ export function endImportRun(fileTaskId: string): boolean {
 /**
  * wiki-v2 issue 1094: whether the failed job's handling is deferred: true only for BullMQ's stall reason on a task
  * this process is still running. Its failure handler then neither marks the task failed nor deletes the archive; the
- * run's end does that (`endImportRun`). Any other reason, or a run that has ended, is handled as before. A deferral
+ * run's end does that (`endImportRun`). Any other reason, or a run that has ended, is handled normally. A deferral
  * also queues the delayed reconcile (`IMPORT_STALL_RECONCILE_JOB`) on `queue`; a reconcile that cannot be queued is
  * logged and never undoes the deferral.
  */

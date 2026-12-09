@@ -1,6 +1,6 @@
 /**
  * #716 M7/I3/I8: the conversion worker-time budget on its own, against an injected clock. Fully deterministic: no
- * worker, no real timers, exact values (the flaky pool case ran real 200 ms deadlines under CI timer stalls).
+ * worker, no real timers, exact values (real 200 ms deadlines flake under CI timer stalls).
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */

@@ -296,7 +296,7 @@ const CASES: Case[] = [
   notionFolders(5_000),
   // 16,666 × 3 = 49,998 archive entries, just under the extractor's 50,000-entry cap: refused at the page cap
   notionFolders(16_666),
-  // what the engine used to read on its main thread (wiki-v2 issue 1032 fix pass): a page's references, the metadata
+  // reads that run in the converter child, never the engine's main thread (#1032): a page's references, the metadata
   {
     name: 'zip: <svg> + 500k nested <g> (the old reference read’s foreign-content model)',
     kind: 'zip',
@@ -394,7 +394,7 @@ function makeDoubles(stopAtTransaction = false) {
   };
   const attachmentQueue = { add: async () => undefined };
   // wiki-v2 #1051: a tree-build-only case stops where the pages' conversion begins (the spill is made right before the
-  // first page is converted into it), the point the transaction used to open
+  // first page is converted into it)
   const stopAtSpill = stopAtTransaction
     ? async (): Promise<never> => {
         counts.stopped = true;

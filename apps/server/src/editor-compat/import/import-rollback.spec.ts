@@ -2,7 +2,7 @@ import { QueueJob } from '../../integrations/queue/constants';
 import { queueRolledBackImportAttachmentDeletion } from './import-rollback';
 
 /**
- * CCC #716 I2 (review): a failed zip import's attachments are deleted only when the rollback is certain. A failure at
+ * CCC #716 I2: a failed zip import's attachments are deleted only when the rollback is certain. A failure at
  * or after COMMIT may have committed, so it deletes nothing: a leak is recoverable, a committed page's lost
  * attachments are not.
  */

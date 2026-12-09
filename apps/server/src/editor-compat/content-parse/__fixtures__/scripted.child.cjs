@@ -1,4 +1,4 @@
-// #626 test fixture: a converter CHILD PROCESS (wiki-v2 issue 1032; a worker thread before) that speaks
+// #626 test fixture: a converter CHILD PROCESS (wiki-v2 issue 1032) that speaks
 // content-parse.child.ts's protocol, with behavior chosen by the request's content, so the pool's bounds can be tested
 // without loading the real parsers. Started through the real launcher (bash + ulimit + exec, an IPC channel), with
 // `FIXTURE_MODE` in its env:
@@ -17,7 +17,7 @@ process.on('disconnect', () => process.exit(0));
 /**
  * #734: call `done` once at least `ms` have passed on the monotonic clock (`performance.now()`), the clock the pool
  * charges with. A bare setTimeout(ms) can fire about 1 ms early (libuv starts the timer from its cached, ms-truncated
- * loop time), so a 60 ms sleep was sometimes charged 59 and the "charged at least <ms>" specs flaked. The pool's own
+ * loop time), so a 60 ms sleep could be charged 59 and fail the "charged at least <ms>" specs. The pool's own
  * clock starts before it sends the request, so ending at or after `until` makes the conversion it measures ≥ `ms`.
  */
 function sleepAtLeast(ms, done) {
@@ -49,7 +49,7 @@ process.on('message', (req) => {
     process.stderr.write('\n#\n# Fatal error in , line 0\n# Check failed: (result.ptr) != nullptr.\n#\n');
     process.abort();
   }
-  // wiki-v2 issue 1032: a SIGKILL the engine did not send (the kernel memory-pressure kill): classified `memory`.
+  // wiki-v2 issue 1032: a SIGKILL the engine did not send, with no memory signature (an outside kill): `killed`.
   if (content === 'sigkill-self' || content.startsWith('sigkill-self:')) process.kill(process.pid, 'SIGKILL');
   if (content === 'exit' || content.startsWith('exit:')) process.exit(3);
   if (content === 'invalid') return reply({ ok: false, reason: 'invalid' });

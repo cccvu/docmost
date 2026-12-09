@@ -8,8 +8,8 @@ import { ImportSlicer } from './import-slices';
 /**
  * wiki-v2 issue 1032: the zip pre-flight's walks over the archive (upstream's `collectMarkdownAndHtmlFiles` and
  * `buildAttachmentCandidates`, UPSTREAM_MODIFICATIONS §335, and `assertZipArchiveWithinBounds`) pause once a slice's
- * budget is spent, with the same results: an archive may hold 50,000 entries (250,000 before wiki-v2 issue 1035), and
- * a flat folder of 250,000 was one synchronous loop of ~0.1–0.25 s on a laptop.
+ * budget is spent, with the same results: an archive may hold 50,000 entries (wiki-v2 issue 1035), and an unsliced
+ * walk over a flat folder of 250,000 is one synchronous loop of ~0.1–0.25 s on a laptop.
  */
 let dir: string;
 beforeAll(async () => {

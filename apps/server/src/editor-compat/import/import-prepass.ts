@@ -10,9 +10,9 @@
  * `ImportBoundError` (import-bounds.ts), which `opReply` turns into a `too_complex` reply carrying its `detail` (and
  * `limit`); the engine answers it 422 `content_too_complex` (import-prepass.child-safety.spec.ts pins the graph).
  *
- * `runImportFormat` reproduces, exactly, the stages the engine used to run on its main thread:
- *   - single-file import (`ImportService.processHTML`): load → `normalizeImportHtml` → `$.html()` (since wiki-v2
- *     issue 1053, `applyImportAnchors` runs before the `$.html()`);
+ * `runImportFormat` reproduces, exactly, the stages the engine would otherwise run on its main thread:
+ *   - single-file import (`ImportService.processHTML`): load → `normalizeImportHtml` → `applyImportAnchors` (#1053) →
+ *     `$.html()`;
  *   - zip page (`FileImportTaskService`, after the attachment pass): `formatImportHtml` (page icon, normalize, internal
  *     links to mentions, backlinks) → `.html()`, then the same single-file stage on its output.
  * It calls the real upstream functions (import-formatter.ts); only the loader and the link map's transport differ.
@@ -82,8 +82,8 @@ function normalizeStage(html: string, maxChars: number): string {
  * `content_too_complex`) past a bound; `importHtmlBoundDetail` reads it.
  *
  * A zip page's formatted HTML is held to the tag bound before it is loaded again (`IMPORT_LIMITS.maxHtmlTags`, a
- * `nodes` refusal): the engine's `processHTML` checked exactly this string with `assertImportHtmlWithinBounds` when
- * the stage ran on its main thread.
+ * `nodes` refusal): the same check `assertImportHtmlWithinBounds` makes in `processHTML`, on exactly this string, so
+ * the bound matches the main-thread stage's.
  */
 export async function runImportFormat(req: ImportFormatRequest): Promise<ImportFormatResult> {
   if (!req.zip) return { html: normalizeStage(req.html, req.maxChars) };

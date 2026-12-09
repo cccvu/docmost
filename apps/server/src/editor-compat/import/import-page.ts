@@ -1,11 +1,11 @@
 /**
  * wiki-v2 issue 1032 — an imported page's stored forms, built in the converter child process.
  *
- * Fork-owned. A Markdown or HTML import converts the page to ProseMirror JSON in the child (`to-json`); the engine then
- * took the title from it, and built its plain text (`jsonToText`) and its Yjs state (`ImportService.createYdoc`) on its
- * MAIN thread: for an honest 4 MiB page about 0.8 s (laptop) with nothing else served. With the `page` option the
+ * Fork-owned. A Markdown or HTML import converts the page to ProseMirror JSON in the child (`to-json`); upstream then
+ * takes the title from it, and builds its plain text (`jsonToText`) and its Yjs state (`ImportService.createYdoc`) on
+ * the MAIN thread: for an honest 4 MiB page about 0.8 s (laptop) with nothing else served. With the `page` option the
  * `to-json` op does that work too (`importPageFromJson`, child side) and returns all four; the engine only copies the
- * Yjs bytes into a Buffer (content-parse.service.ts `parseImportPage`, which checks the reply first).
+ * Yjs bytes into a Buffer (import-format-engine.ts `parseImportPage`, which checks the reply first).
  *
  * `splitImportTitle` is upstream's `ImportService.extractTitleAndRemoveHeading`, copied unchanged so the child can run
  * it without loading the service (Nest), and `pageContentOrDefault` is upstream's `getProsemirrorContent` (whose module
