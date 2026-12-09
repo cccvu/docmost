@@ -6,121 +6,65 @@
  * each Yjs client id to the user who announced it or first wrote it as their own (an id first seen in another client's
  * relay of a lost lifetime's structs stays unbound until its author's awareness claims it); and keeps clients out of
  * every root but `'default'` (the `/v1` idempotency ledger, `__ccc_write_idem`, is server-only) and out of Stateless
- * broadcasts.
+ * broadcasts. One paragraph per rule family below; the rationale of each is ADR 0036 and the named amendment.
  *
- * Bindings across a reload (#793, page-write/binding-seal.ts). The bindings a lifetime proved are sealed only at a
- * committed clean unload (this guard's live `destroy` handler, naming the row bytes live last covered, unless live is
- * wedged), claimed by the next load, and restored there awareness-only (`adoptSealed`, every mode) when the row is
- * those bytes and each id's clock is exactly what was sealed. A lifetime that ends any other way (a crash) seals nothing: the next load restores
- * none, as before #793.
+ * Shadow (ADR 0036 §1, #841 amendment). Each live Document gets a SHADOW replica (a second Y.Doc kept equal to live by
+ * a mirror listener). A frame is applied to the shadow inside `Y.transact(shadow, …, origin, local=false)`, what
+ * y-protocols does to live, and inspected inside that transaction, before Yjs's cleanup garbage-collects or merges
+ * anything, so Yjs itself resolves parents, origins, splits and pending structs. A refused frame leaves the shadow
+ * ahead of live, so the next frame rebuilds it from live plus the frames accepted but not yet applied (`inflight`). A
+ * struct live already holds in full is a no-op in Yjs and is never refused for its content (`heldByLive`); an item
+ * linked after a neighbour of another list is refused `cross-list` (`checkStruct`).
  *
- * How: each live Document gets a SHADOW replica (a second Y.Doc kept equal to live by a mirror listener). A frame is
- * applied to the shadow inside `Y.transact(shadow, …, origin, local=false)` — what y-protocols does to live — and
- * inspected inside that transaction, before Yjs's cleanup garbage-collects or merges anything: every struct from the
- * transaction's `beforeState` to the store's end, plus `tr.deleteSet`. So Yjs itself resolves parents, origins, splits
- * and pending structs. A refused frame leaves the shadow ahead of live, so the next frame rebuilds it from live plus the
- * frames accepted but not yet applied (`inflight`), keeping it an exact image of live's future. Both the stateless
- * pre-pass and the shadow judge only what Yjs will integrate: a struct live already holds in full (a y-indexeddb
- * remount resends the whole local copy, the server's own `/v1` ledger entries and pre-#781 content included) is a
- * no-op in Yjs and is not refused for its content (see `heldByLive`). The shadow also reads where Yjs LINKED each new
- * item, not only the parent it names: an item linked after a neighbour of another list is refused `cross-list`.
+ * Ordering (ADR 0036 §7, #790 amendment §1). One connection's frames are sequential, but frames of different
+ * connections interleave, and they apply in the order this guard checked them only while every frame's path from check
+ * to apply has the same length and waits on nothing but microtasks. Hence this guard is synchronous (returns undefined
+ * or throws, never a promise), runs first, and is the only `beforeHandleMessage`, and the server defines no
+ * `beforeSync` or `beforeHandleAwareness` hook (collab-update-guard.wiring.spec.ts). Accepted frames have applied by
+ * the next macrotask: `setImmediate` clears the in-flight list. Hocuspocus drops the frames a refused connection had
+ * queued (#1123); the guard still remembers the refusal and refuses any that arrive, as defense.
  *
- * Ordering (Hocuspocus 4.7.1, `Connection.processMessages` and `MessageReceiver.apply`): each document connection
- * queues its frames and handles one at a time: it awaits the `beforeHandleMessage` hooks (one promise chain), then the
- * apply, which first awaits the `beforeSync` hooks (Sync frames) or the `beforeHandleAwareness` hooks (awareness
- * frames). So one connection's frames are strictly sequential, but frames of DIFFERENT connections interleave, and they
- * apply in the order this guard checked them only while every frame's path from check to apply has the same length and
- * waits on nothing but microtasks. Hence this guard is synchronous (returns undefined or throws, never a promise), runs
- * first, and is the only `beforeHandleMessage`, and the server defines no `beforeSync` or `beforeHandleAwareness` hook
- * (collab-update-guard.wiring.spec.ts). The in-flight list is still needed for that cross-connection interleaving.
- * Accepted frames have applied by the next macrotask: `setImmediate` clears the in-flight list. When a hook throws,
- * 4.x drops the frames that connection had queued (#1123), so a refused connection's later frames never reach here;
- * the guard still remembers the refusal and refuses any that do, as defense.
+ * Frame bounds (#790). Sync budgets per (user, document) and per user; awareness bounds for every connection, readers
+ * too (`checkAwareness`); Auth on an established session and message types 4.7.1 does not handle are refused. The
+ * awareness RATE is the gateway's (frame-admission.ts, admitCollabFrame): a refusal here would end an honest editor's
+ * session.
  *
- * Frame bounds (#790), in the same synchronous check, where Hocuspocus 4.7.1 leaves a gap: a SYNC BUDGET per (user,
- * document) and per user (a SyncStep1, and a reader's Step2, each make 4.7.1 encode or snapshot the whole document);
- * AWARENESS bounds for every connection, readers too (each state's size before anything parses it; a budget per (user, document) of
- * client ids new to the document; and no newer state for a client id bound to another user, so nobody can move
- * another user's cursor or selection; the name and colour in a state are the client's own say, never checked); and Auth
- * on an established
- * session or a message type 4.7.1's MessageReceiver does not handle (each one is otherwise handled without a limit, an
- * unhandled type with one unrate-limited console.error). The awareness RATE is not here: over-rate awareness frames are
- * dropped at the gateway (frame-admission.ts, admitCollabFrame), since a refusal here would end an honest editor's session.
+ * CPU bounds (#816). The shadow apply runs inside the conflict-scan meter (conflict-scan.ts), refused `conflict-scan`
+ * past its step caps before Yjs pays the walk; `delete-order` and `attr-kind` close the shapes the meter does not
+ * count; client ids live has never seen are capped per frame (`client-ids`); and each user's collab CPU is a debt
+ * (USER_COLLAB_CPU_*): a writer frame arriving in debt closes the socket 1013 before any work.
  *
- * CPU bounds (#816), in the same check. The shadow apply runs inside the conflict-scan meter (conflict-scan.ts), which
- * replays Yjs's integrate walks before Yjs makes them and refuses the frame `conflict-scan` past a per-item or per-frame
- * step cap, before Yjs pays the walk; live never runs it. Two wire rules close the shapes the meter does not count: a
- * delete set whose ranges are not ascending (`delete-order`: each out-of-order range splits a struct near the front of
- * its client's array) and a keyed item with a rightOrigin (`attr-kind`: Yjs never writes one). Client ids live has
- * never seen are capped per frame (`client-ids`) and charged to the (user, document) id budget the awareness ids use:
- * every later transaction pays for every id a page holds. And a per-USER CPU budget, as a debt: each writer frame's
- * shadow step is timed and charged, and (#840) so is live's own apply of it, and a frame that arrives while that
- * user's balance is negative closes the socket 1013 before any work. A rebuild a refusal made necessary is charged to
- * the refused user.
+ * Yjs bounds (#827, doc-bounds.ts). What the meter cannot count runs under a wall-clock deadline (deadline.ts),
+ * innermost inside the meter. Per-page structure caps request compaction past a soft cap and drain or refuse
+ * `page-full` past a hard one (`checkCaps`); a probe catches the load-order inversions no cap sees (`scheduleProbe`);
+ * a connection's first frame is checked against the page's lineage epoch (`checkEpoch`). QueryAwareness is refused
+ * `message-type` (`HANDLED`).
  *
- * Yjs bounds (#827, doc-bounds.ts). What the meter cannot count (formatting cleanup after a delete, struct splits,
- * load-order inversion) runs under a wall-clock deadline (deadline.ts), innermost inside the meter: a frame's shadow
- * apply (T_FRAME_MS; a timeout discards the shadow, and the first one for a (user, document) is a 1013 `frame_deadline`,
- * a repeat with nothing accepted in between the 4422 `apply-deadline`, so a GC pause passes and a deterministic frame
- * does not), every rebuild (a load, under the step budget W_MAX too), a server-local update mirrored into the shadow,
- * and the probe. A Step2/Update payload over PAGE_MAX_YDOC_BYTES is refused `frame-too-large` before it is decoded.
- * Per-page structure caps (structs, client ids, live children of one element, load walk steps) are counted on what each
- * frame touched: past a soft cap compaction is requested for the next unload; a frame that grows the page past a hard
- * cap closes 1013 `ccc:collab-page-compacting` and the page drains (every socket closed 1013) so it can compact, but
- * only when compaction (which keeps every live struct and child, measured at each rebuild, mirror and probe) would
- * bring the page and that frame under the soft caps; otherwise, or when it is over again within the compaction
- * interval, the frame is `page-full` (growth refused 4422, deletes pass) and nothing drains. The probe, a few seconds after
- * accepted growth, loads the shadow's encoding into a scratch document under the step budget (never swapped in), so an
- * inversion no cap can see is caught within one probe interval. A connection's FIRST frame is checked against the
- * page's lineage epoch (`?cccEpoch`, compaction-registry.ts): a copy of another lineage is refused 4422
- * `epoch-stale:<N>` before the server answers anything, readers and report mode included. Joins to, and frames for, a
- * document that is compacting, draining or superseded get the 1013 compacting close. QueryAwareness is refused
- * `message-type`: no 4.7.1 provider sends it, and 4.7.1 encodes every awareness state for it and discards the result.
+ * Exact shadow (#840). A reload of live is NOT live (order-parity.ts), so a rebuild keeps a reload only when it
+ * strict-equals live, and otherwise replays live's own inputs (exact-replica-registry.ts), which must strict-equal live
+ * (`rebuild`). A page that cannot be rebuilt exactly closes its writers' frames 1013 and drains to heal (compaction
+ * from live). A joiner's SyncStep1 is answered only for a reload-stable page (`checkJoin`). Blame for an instability is
+ * a heuristic, never a refusal (`contradictsOrigins`, `unstable`).
  *
- * Exact shadow (#840). A reload of live is NOT live: Yjs integrates some frames into one order incrementally and another
- * after `applyUpdate(new Y.Doc(), encodeStateAsUpdate(live))` (order-parity.ts), so a shadow rebuilt by reload could
- * accept a frame that leaves live schema-invalid, and meter a frame cheap that walks millions of steps on live. So a
- * rebuild keeps a reload only when it strict-equals live (it then becomes the replay log's new checkpoint); otherwise it
- * replays live's own inputs (exact-replica-registry.ts: the checkpoint, each accepted frame's raw bytes and each
- * server-local update, in live's order) and the replay must strict-equal live (the tripwire) before the in-flight frames
- * go on top. A page that cannot be rebuilt exactly (no trusted log, the tripwire, the replay's bounds) closes its
- * writers' frames 1013 and drains to heal (compaction from live). Two rules a replay's exactness needs, both 4422 and
- * never written by an honest client: `parent-split` (a new item beside a neighbour of another parent or key) and
- * `keyed-split` (a live keyed item that is not one standalone value, #847). Live's own apply of each accepted frame is
- * timed and charged to its sender (the shadow's apply once, live's once); live far slower than the shadow marks the
- * shadow for a verified rebuild. A joiner's SyncStep1 (its Step2 answer, and every reload, is in reload order) is
- * answered only for a page whose shadow (live plus the frames in flight) is reload-stable, and with frames in flight
- * live too, checked once per change of what a joiner can get and charged to the joiner; an unstable page answers 1013
- * and heals. Senders whose items contradict their own origins (an origin not to the item's left, a rightOrigin not to
- * its right, or one of their own earlier items between) are suspects (with none, the senders whose walks reached no
- * verdict stand in: padding past the walk cap buys no way out); an instability found strikes them, once per
- * episode (until a stable verdict or a heal), and two strikes on a page within an hour hold that user's writer frames
- * there at 1013 for an hour. Never a refusal: blame is a heuristic. The replay logs are native memory: capped per page
- * and in total (exact-replica-registry.ts); a log dropped for either, or for frames live applied out of the guard's
- * order, makes the next frame or join rebuild and re-verify the page.
+ * Owner claims (#842, relay-claims.ts). New clocks at an id whose owner has only announced it, from another user, land
+ * only when they match what that owner sent in its own refused frame, clock for clock (`attestRelays`); a forgery is
+ * never applied. Every answer the claim decided that does not land the relay burns the relayer on that claim; only an
+ * `unresolved` for another unproven id is free. `zero-length` and `client-blocks` keep the decoded frame equal to what
+ * Yjs integrates (`prePass`).
  *
- * Owner claims (#842, relay-claims.ts). New clocks at an id whose owner has only announced it (`awarenessOnly`) from
- * another user are a relay of the owner's lost structs or a forgery, and only content identity tells them apart. So
- * an owner's frame refused that way (`unproven-owner`) leaves a claim: its own structs and delete set, bounded per user
- * and per process, for CLAIM_TTL_MS. A peer's relay there is compared with the claim before the shadow step (R0–R6:
- * every struct, position and content, piece by piece); attested clocks bind nothing, prove nothing, and pass through
- * every rule below, and the apply must leave them as compared (deleted, or GC with evidence). Any answer the claim
- * decided that does not land the relay (a failed comparison, missing claim coverage, or a matched relay refused with
- * its frame for another rule) spends that relayer's one guess on that claim; only an `unresolved` for another unproven
- * id, which a mismatch answers too, spends nothing. So co-editors whose frames each carry another's unproven id (a crash
- * that lost both their tails) no longer block each other; a forgery is still never applied. Two pre-pass shape rules
- * keep the decoded frame equal to what Yjs integrates: no zero-length struct of any kind, one block per client
- * (`client-blocks`).
+ * Bindings across a reload (#793, page-write/binding-seal.ts). Sealed only at a committed clean unload
+ * (`sealAtUnload`), restored awareness-only by the next load (`adoptSealed`). A lifetime that ends any other way (a
+ * crash) seals nothing, and the next load restores none.
  *
  * Refusal = a throw of `{ code: 4422, reason }`: Hocuspocus closes that ONE document session and sends the reason (the
  * websocket stays up). Reasons the client acts on (apps/client features/editor-ux): `ccc:collab-update-refused:<rule>`
  * (stop sending, read-only, notice) and `ccc:collab-update-unresolved` (retry: a missing dependency, or new clocks at
  * an id whose owner has only announced it so far that no owner claim attests, logged `foreign-client` at stage
- * `unproven-owner` with the claim word). A
- * socket whose sessions are refused SOCKET_REFUSAL_BUDGET times is closed outright. An exhausted (user, document) budget is NOT a refusal: the
- * socket is closed 1013 (`tryLater`), which the editor retries (its try-later backoff paces it). `COLLAB_UPDATE_GUARD=report` logs instead of either,
- * except for the rules no honest client ever trips (`ALWAYS_ENFORCED`, most of whose apply would outlive the kill switch),
- * #847's throw inside Yjs (`internal`, stage `yjs`), and a malformed lineage root (`internal`, stage `lineage`).
+ * `unproven-owner` with the claim word). A socket whose sessions are refused SOCKET_REFUSAL_BUDGET times is closed
+ * outright. An exhausted (user, document) budget is NOT a refusal: the socket is closed 1013 (`tryLater`), which the
+ * editor retries (its try-later backoff paces it). `COLLAB_UPDATE_GUARD=report` logs instead of either, except for the
+ * rules no honest client ever trips (`ALWAYS_ENFORCED`, most of whose apply would outlive the kill switch), #847's
+ * throw inside Yjs (`internal`, stage `yjs`), and a malformed lineage root (`internal`, stage `lineage`).
  *
  * Refusal lines (#888). Each `COLLAB_UPDATE_REFUSED` line carries `outcome`, the guard's answer to that frame (`blocked`,
  * `retry` or `applied`; see `RefusalOutcome`). The lines the page alarm counts (`pagesOn`) are rate-limited in their own
@@ -624,7 +568,7 @@ type Bucket = { tokens: number; at: number };
 type DocBudget = { sync: Bucket; ids: Bucket; deadline: number; strikes: number[]; heldUntil: number };
 /** Per user, across documents (`userKey`): sync frames (#790) and collab CPU in milliseconds, as a debt (#816). */
 type UserBudget = { sync: Bucket; cpu: Bucket };
-/** #832: the budgets map's keys, in one place (the same strings as before the split, so nothing that reads one moves). */
+/** #832: the budgets map's keys, in one place. */
 const userKey = (user: string): string => `${user}\u0001`;
 /** Exported for the specs that read a (user, document) budget. */
 export const docKey = (user: string, docName: string): string => `${user}\u0000${docName}`;
@@ -798,7 +742,7 @@ export class CollabUpdateGuard {
         doc.sealable.add(client);
       }
     } catch {
-      // never out of the load: the page then restores nothing, as before #793
+      // never out of the load: the page then restores nothing
     }
   }
 
@@ -948,7 +892,6 @@ export class CollabUpdateGuard {
     return this.userBudget(String(frame.context?.user?.id ?? ''));
   }
 
-  /** The budget of (`user`, `docName`). */
   private docBudget(user: string, docName: string): DocBudget {
     return this.touchBudget(docKey(user, docName), (at) => ({
       sync: { tokens: SYNC_BURST, at },
@@ -959,7 +902,6 @@ export class CollabUpdateGuard {
     }));
   }
 
-  /** The whole user's budget. */
   private userBudget(user: string): UserBudget {
     return this.touchBudget(userKey(user), (at) => ({
       sync: { tokens: USER_SYNC_BURST, at },
@@ -1779,7 +1721,7 @@ export class CollabUpdateGuard {
             // (`adoptSealed`); any id it did not restore (a crash, a net-zero tail) is unbound, and a claim on it after a
             // reload is undetectable (ADR 0036).
             // And only to a sender whose connection announced it, or announced nothing (a pagehide-nulled awareness, a
-            // promoted reader: the rule before this evidence existed). Any other never-seen id is another client's
+            // promoted reader). Any other never-seen id is another client's
             // structs relayed from a lifetime that lost them: it stays unbound, so its author's awareness claims it.
             if (!tr.beforeState.has(client) && own(client)) binds.set(client, userId);
           } else if (owner !== userId) {
@@ -1787,7 +1729,7 @@ export class CollabUpdateGuard {
             // The owner has only announced the id so far: its own Step2 may still be on the way while a peer relays its
             // lost structs (the mirror race after a lost lifetime). #842: such a relay lands only where it equals what
             // the owner itself sent in a frame refused here (its claim, compared before this step: `attested`), so
-            // co-editors whose frames each carry another's unproven id no longer block each other. An attested clock
+            // co-editors whose frames each carry another's unproven id do not block each other. An attested clock
             // binds nothing and proves nothing, and falls through to every rule below (never `continue`). Any other
             // new clock here is never applied: `unresolved` makes the sender retry.
             const att = attested.get(client);
@@ -1965,7 +1907,7 @@ export class CollabUpdateGuard {
       }
       noteSeal(live, live.name, { epoch, rowSha, entries });
     } catch {
-      // a malformed lineage, or anything else: no seal, so the next load is unclean (the behaviour before #793)
+      // a malformed lineage, or anything else: no seal, so the next load is unclean and restores nothing
     }
   }
 
@@ -2093,10 +2035,6 @@ export class CollabUpdateGuard {
   }
 
   /**
-   * #840: no exact shadow can be built for this document. Its writers wait (1013) and its joiners too; the page drains
-   * to heal (a compaction from live) as soon as one can start. Logged, and the suspects struck.
-   */
-  /**
    * #847: live is wedged (`liveWedged`), found by a frame, a join or the watch after a live transaction. Once per
    * document: the store its missing update events never scheduled is scheduled now (BEFORE the drain closes anyone, so
    * Hocuspocus runs it at the last close, or at its debounce, and unloads only after it), so every frame acknowledged
@@ -2115,6 +2053,10 @@ export class CollabUpdateGuard {
     return this.diverge(doc, 'live_wedged', this.cpuNow(), where, false);
   }
 
+  /**
+   * #840: no exact shadow can be built for this document. Its writers wait (1013) and its joiners too; the page drains
+   * to heal (a compaction from live) as soon as one can start. Logged, and the suspects struck.
+   */
   private diverge(doc: DocGuard, outcome: string, started: number, where: OrderDivergenceWhere = 'rebuild', strike = true): ShadowState {
     doc.shadow = null;
     doc.dirty = true;
@@ -2512,10 +2454,9 @@ export class CollabUpdateGuard {
    *
    * #889: a refusal line must name its `outcome` (the first overload), because the budget is picked from it: a
    * `COLLAB_UPDATE_REFUSED` line without one would share `logLines` with lines that do not page, and could be
-   * suppressed under them (#888 again). The second overload takes every other token; its `T extends typeof
-   * REFUSED_TOKEN ? never` makes a refusal line without `outcome` a type error instead of a match, and its `string
-   * extends T ? never` refuses a token widened to `string` (which could hold the refusal token), so every call site
-   * names a literal. Types only: the runtime routing below is unchanged.
+   * suppressed under them. The second overload takes every other token; its `T extends typeof REFUSED_TOKEN ? never`
+   * makes a refusal line without `outcome` a type error instead of a match, and its `string extends T ? never` refuses
+   * a token widened to `string` (which could hold the refusal token), so every call site names a literal. Types only.
    */
   private log(token: typeof REFUSED_TOKEN, live: Y.Doc & { name?: string }, fields: Record<string, unknown> & { outcome: RefusalOutcome }): void;
   private log<T extends string>(token: T & (string extends T ? never : T extends typeof REFUSED_TOKEN ? never : unknown), live: Y.Doc & { name?: string }, fields: Record<string, unknown>): void;
@@ -2529,25 +2470,20 @@ export class CollabUpdateGuard {
 
 /**
  * May a struct at a never-seen id bind it to this connection's user? Yes when its own awareness announced that id, or
- * announced none (the rule before this evidence: a sender that sends no awareness still gets it, ADR 0036 §4). An honest
+ * announced none (a sender that sends no awareness still gets it, ADR 0036 §4). An honest
  * 4.7.1 provider sends its own awareness right after Auth and Step1, before its Step2 or any queued Update (with Docmost's
  * static token; pinned by the client's collab-provider-order.test.ts), so a sender that announced ids and writes another
  * never-seen one is relaying a peer's structs.
  *
  * #845, a regenerated id. Yjs gives a doc a new id on a remote write at its current one, and y-protocols' Awareness keeps
  * the id it was built with. A client that does not re-announce writes at a never-seen id its connection did not
- * announce: unbound here and forgeable (relay-binding.spec.ts pins it). Before the editor's fix, 4.7.1's provider then
- * removed every awareness state but the doc's new id at its next socket close, the local one included: presence was
- * lost for the rest of the mount, and the reconnect announced nothing, so the new id bound by its first struct again.
- * The editor now retires the old id (null at its clock c + 1) and announces the new one at c + 2, before any struct at
- * it (collab-access-controller.ts), so the new id binds at its announce, before its first struct, for one new awareness
- * id (relay-binding.spec.ts, through a real Hocuspocus); a reconnect announces it after Step1. What remains: an
- * announce dropped by the gateway's awareness rate limit, or answered 1013 by the awareness new-id budget, leaves the
- * new id unbound until the next renewal (15 s) or reconnect; a stale or custom client still binds it by its first
- * struct on a connection that announced nothing. The guard refuses a remote write at every bound
- * id, so on an honest page a regeneration follows only an id collision, or an editor forcing one across a reload where
- * #793 restored nothing (a crash, or an id the seal did not cover): it writes at the victim's id before the victim
- * reconnects. After a clean unload the victim's id is restored awareness-only, so that write is `unresolved` and nothing
+ * announce: unbound here and forgeable (relay-binding.spec.ts pins it). The editor retires the old id (null at its
+ * clock c + 1) and announces the new one at c + 2, before any struct at it (collab-access-controller.ts), so the new id
+ * binds at its announce (relay-binding.spec.ts, through a real Hocuspocus); a reconnect announces it after Step1. The
+ * residuals (an announce dropped or answered 1013, a stale or custom client): ADR 0036 (#841 amendment, "A regenerated
+ * id"). The guard refuses a remote write at every bound id, so on an honest page a regeneration follows only an id
+ * collision, or an editor forcing one across a reload where #793 restored nothing (a crash, or an id the seal did not
+ * cover). After a clean unload the victim's id is restored awareness-only, so that write is `unresolved` and nothing
  * regenerates.
  */
 const ownedBy =
@@ -2595,8 +2531,8 @@ const tryRead = (read: () => Uint8Array): Uint8Array | null => {
  *
  * #842: two shape rules on the WHOLE frame, held structs included, never written by an honest encoder (0 of either in
  * a fuzz of 19,990 honest updates):
- * - `zero-length`: a struct of any kind (GC and Skip too) that takes no clock. A zero-length GC was accepted before:
- *   after it `Y.encodeStateAsUpdate` throws (the page can no longer be stored or answered), and a frame of them is
+ * - `zero-length`: a struct of any kind (GC and Skip too) that takes no clock. After an applied zero-length GC
+ *   `Y.encodeStateAsUpdate` throws (the page can never be stored or answered again), and a frame of them is
  *   hundreds of MiB of heap (update-guard.spec.ts).
  * - `client-blocks`: a struct section whose block count is not its number of distinct clients. Yjs's apply keeps only
  *   the LAST block of a repeated client while `Y.decodeUpdate` returns them all, so a reader of the decoded frame (the
@@ -2665,12 +2601,13 @@ function prePass(payload: Uint8Array, live: Y.Doc): PrePass {
  *
  * Sound because a Y.Doc's state only grows during its lifetime: held when checked means never integrated by any later
  * apply of this frame. A shadow ahead of live changes nothing here (live is what is read): a struct live lacks is simply
- * not held, and is judged as before. Two side effects of a held struct remain, both the shadow's as for any struct:
+ * not held, and is judged like any other. Two side effects of a held struct remain, both the shadow's as for any
+ * struct:
  * - The decode itself: Yjs's `readClientsStructRefs` calls `doc.get(<root name>)` for a struct whose parent is a root
  *   name, before the clock check, creating that root. So a struct naming a root live does not hold is never held (it
  *   is judged `root`), or a frame of held structs could grow live's `share` without bound.
  * - `getMissing` (splits, a pending park, a throw on a forged parent id): the shadow's `internal` and `unresolved`.
- * Not counted: structs in live's pending store (`getState` excludes them). Those are judged as before.
+ * Not counted: structs in live's pending store (`getState` excludes them). Those are judged like any other.
  */
 function heldByLive(struct: Y.Item | Y.GC, live: Y.Doc, states: Map<number, number>): boolean {
   const { client, clock } = struct.id;

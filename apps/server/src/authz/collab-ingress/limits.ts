@@ -12,8 +12,8 @@ import { PAGE_MAX_YDOC_BYTES, PAGE_MAX_YDOC_BYTES_CEILING } from '../page-write/
 
 /**
  * The largest inbound frame: the API page-size cap's ceiling (8 MiB), ~15x the largest real page (0.52 MB). A transport
- * bound only: since #827 the update guard refuses a Step2/Update payload over PAGE_MAX_YDOC_BYTES (`frame-too-large`,
- * before it is decoded), so the #810 memory model (and outbound initial sync) keeps this 8 MiB.
+ * bound only: the update guard refuses a Step2/Update payload over PAGE_MAX_YDOC_BYTES (`frame-too-large`, before it is
+ * decoded, #827), so the #810 memory model (and outbound initial sync) keeps this 8 MiB.
  */
 export const COLLAB_MAX_PAYLOAD_BYTES = PAGE_MAX_YDOC_BYTES_CEILING;
 
@@ -64,27 +64,24 @@ export const COLLAB_PREAUTH_TOTAL_BYTES = 128 * 1024 * 1024;
  * at most COLLAB_PREAUTH_TOTAL_BYTES of received bytes and per-read heap (their pre-auth queues and partial frames are
  * made of those bytes, and ws holds about 233 B of heap per read of a partial frame, charged 288; #810) plus their
  * objects (ws, Hocuspocus, timers: budgeted at 64 KiB each), so at most 128 MiB + 512 x 64 KiB = 160 MiB, part native
- * (the bytes) and part V8 heap (the reads, the objects). The task is 4096 MiB and its V8 and Go heap caps sum to
- * 3072 MiB (docmost 1024, its conversion worker 1024, platform 512, SpiceDB 512; ecs.tf, check-infra-config §27), so
- * everything outside a heap (Buffers, ws, stacks, code) shares the remaining 1024 MiB: all native, this bound takes
- * under a sixth of it; all heap, under a sixth of docmost's 1 GiB.
+ * (the bytes) and part V8 heap (the reads, the objects). The task is 5120 MiB and its per-runtime caps sum to 3776 MiB
+ * (docmost heap 1024, its converter's data cap 1536 + a 192 MiB idle spare, platform 512, SpiceDB 512; ecs.tf,
+ * check-infra-config §27), so everything outside a cap (Buffers, ws, stacks, code) shares the remaining 1344 MiB: all
+ * native, this bound takes under an eighth of it; all heap, under a sixth of docmost's 1 GiB.
  *
- * Holding the pool: the edge allows each client address 2000 requests per 5 minutes (the WAF's rate rules, on both the
- * proxied and the direct path). The count is per 5-minute window, so one address CAN burst 512 upgrades at once. A socket
- * that sends no Auth frame holds its slot for COLLAB_PREAUTH_AUTH_FRAME_MS, so that address holds the whole pool about
- * four times before its window blocks it (roughly 20 s of refused collab opens per 5 minutes). A complete Auth frame the
- * server refuses, malformed or not verifying, ends in a server close, after which the socket keeps its slot at most
- * COLLAB_PREAUTH_CLOSE_GRACE_MS (bounded-socket.ts); only an authentication still running (its reads, or a relay to a
- * node that does not answer) holds a slot until COLLAB_PREAUTH_DEADLINE_MS. Held continuously, at its average rate, one
- * address holds about 2000 / 300 s x 5 s = 34 silent sockets, under a fifteenth of the pool, so a sustained hold takes
- * about sixteen addresses. An honest socket holds its slot for one token verify and its reads.
+ * Holding the pool: at the WAF's 2000 requests per 5 minutes per address (its rate rules cover both the proxied and the
+ * direct path), one address can burst the whole pool about four times a window (silent sockets hold
+ * COLLAB_PREAUTH_AUTH_FRAME_MS each: roughly 20 s of refused collab opens per 5 minutes), but holds only about
+ * 2000 / 300 s x 5 s = 34 silent sockets continuously, so a sustained hold takes about sixteen addresses. A refused
+ * Auth frame frees its slot within COLLAB_PREAUTH_CLOSE_GRACE_MS (bounded-socket.ts); only an authentication still
+ * running holds one until COLLAB_PREAUTH_DEADLINE_MS. Rationale: ADR 0036 (#810 amendment).
  */
 export const COLLAB_PREAUTH_SOCKETS = 512;
 /**
  * Unauthenticated collab sockets ONE client address may hold (preauth-slots.ts, #810): past it that address's upgrade is
  * refused 429 with `Retry-After`, while other addresses still get the rest of the pool. The address is the platform's
  * trusted-proxy walk (client-address.ts), active once the platform has served its trust list (client-trust.ts); until
- * then there is no share, as before #810.
+ * then there is no share.
  *
  * 128 = COLLAB_PREAUTH_SOCKETS / 4, so emptying the pool takes at least four addresses (a spec pins 512 / S >= 4). The
  * honest need is the collab sockets one NAT has in pre-auth at once, which is about one in steady state (a socket is
@@ -161,8 +158,8 @@ export const COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES = 512;
 /**
  * Heap a TCP read costs on top of its bytes while ws holds it as part of a frame it is still assembling (#810): the
  * Buffer object and ws's chunk list entry. Measured the same way (128-byte reads): 231-233 B on node:22-trixie-slim
- * (ws 8.21.0 on the same image: 233 B), 244 B on Node 24.23; 288 covers it with 24% to spare (18% on Node 24). It was
- * 256 until #996, when the image's 233 B left 256 under its 10% margin. Without it, 65,536 reads of 128 B
+ * (ws 8.21.0 on the same image: 233 B), 244 B on Node 24.23; 288 covers it with 24% to spare (18% on Node 24); 256
+ * would leave the image's 233 B under a 10% margin (#996). Without it, 65,536 reads of 128 B
  * (`maxBufferedChunks`) hold about 15 MB of heap counted as 8 MiB.
  * Both byte budgets charge it: COLLAB_SOCKET_TOTAL_BYTES once a socket is authenticated (socket-bytes.ts), and
  * COLLAB_PREAUTH_TOTAL_BYTES before (preauth-slots.ts), so an unauthenticated socket sending a partial frame in 1-byte
@@ -179,7 +176,7 @@ export const COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288;
  * The per-socket bounds alone let one account's 32 sockets hold 32 x (16 MiB out + an 8 MiB inbound frame) and their
  * per-frame heap, past docmost's 1 GiB heap; this caps every account together. What it counts is partly native (the
  * payloads and reads) and partly V8 heap (the per-frame and per-read overheads): all heap, it is an eighth of the 1 GiB
- * heap; all native, it and COLLAB_PREAUTH_TOTAL_BYTES are a quarter of the 1024 MiB the task leaves outside its heap
+ * heap; all native, it and COLLAB_PREAUTH_TOTAL_BYTES are under a fifth of the 1344 MiB the task leaves outside its
  * caps. An honest socket holds what one reader of its page is owed (a SyncStep2 of at most a few MiB, its share of a
  * broadcast), so it is cut only when it holds more than the sockets of the clients filling the budget.
  */
@@ -196,8 +193,8 @@ export const COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES = 112 * 1024 * 1024;
  * debounce, but every resident page a writer touched keeps one, so without a total they could exhaust the task's
  * native memory (#679). Before a log grows past it, the largest logs stop being trusted and their bytes go
  * (`LOG_OVER_TOTAL`); each such page re-verifies at its next frame (a reload equal to live re-arms it, otherwise it
- * heals). Native memory: with COLLAB_SOCKET_TOTAL_BYTES and COLLAB_PREAUTH_TOTAL_BYTES, three eighths of the 1024 MiB
- * the task leaves outside its heap caps.
+ * heals). Native memory: with COLLAB_SOCKET_TOTAL_BYTES and COLLAB_PREAUTH_TOTAL_BYTES, under three tenths of the
+ * 1344 MiB the task leaves outside its caps.
  */
 export const COLLAB_REPLICA_LOG_TOTAL_BYTES = 128 * 1024 * 1024;
 
@@ -205,7 +202,7 @@ export const COLLAB_REPLICA_LOG_TOTAL_BYTES = 128 * 1024 * 1024;
  * #842 owner claims (relay-claims.ts): the bytes of a writer's own structs from a frame refused `unproven-owner`, kept so
  * a peer's relay of them can be compared clock for clock. One claim per (user, document), the latest replacing the
  * earlier; budgeted BEFORE it is stored, and when either bound is full it is not recorded (logged `claim: 'full'`, the
- * frame keeps today's `unresolved`): no other user's claim is ever evicted, so no user can push out another's (the
+ * frame is still answered `unresolved`): no other user's claim is ever evicted, so no user can push out another's (the
  * owner's own earlier claim is replaced either way). Per user: one largest frame (PAGE_MAX_YDOC_BYTES_CEILING). Per
  * process: 64 MiB of native memory (#679), on top of the three totals above. A claim lives CLAIM_TTL_MS: longer than the
  * editor's bounded `unresolved` retries (about 15.5 s).
@@ -233,8 +230,8 @@ export const CLAIM_DECODE_BYTES_PER_FRAME = PAGE_MAX_YDOC_BYTES;
 export const COLLAB_CONNECTIONS_PER_USER = 32;
 
 /**
- * Awareness and QueryAwareness frames per socket (frame-admission.ts; since #827 the update guard refuses every
- * QueryAwareness `message-type`, so only awareness frames reach a document): a burst of COLLAB_AWARENESS_BURST, then
+ * Awareness and QueryAwareness frames per socket (frame-admission.ts; the update guard refuses every QueryAwareness
+ * `message-type`, #827, so only awareness frames reach a document): a burst of COLLAB_AWARENESS_BURST, then
  * COLLAB_AWARENESS_REFILL_PER_SECOND. Hocuspocus relays each awareness frame to every peer. Past it the frame is DROPPED,
  * never refused: awareness is a lossy last-state channel (every frame carries each client's whole state at a higher
  * clock, so a later frame supersedes a dropped one), and an honest provider can exceed any fixed rate: it sends one
@@ -248,8 +245,7 @@ export const COLLAB_CONNECTIONS_PER_USER = 32;
  * per id, so it is charged the minimum and the frame counts above hold exactly. Charged per frame, one socket could relay
  * 64 own ids at AWARENESS_STATE_MAX_BYTES each, about 512 KiB a frame, 40 times a second, to every peer (about 20 MiB/s
  * each). A frame larger than the whole bucket is never admitted: the guard caps a state at 8 KiB, and the 4.7.1 server
- * never sends QueryAwareness, so no honest client answers one with every state it knows (nor does an honest provider
- * send one: the guard refuses it, #827).
+ * never sends QueryAwareness, so no honest client answers one with every state it knows.
  *
  * `flushDelay` stays at Hocuspocus's 0 (#810): it already coalesces a document's broadcasts within one event-loop turn,
  * and a positive value only adds latency unless several changes land per window (Hocuspocus 4.7.1's own guidance,

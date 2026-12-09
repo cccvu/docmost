@@ -13,11 +13,12 @@ import { CollabSocketBounds, collabClientTrustProvider, collabSocketBoundsProvid
 /**
  * CCC spec (#810, ADR 0036) — NOT upstream Docmost code.
  *
- * The per-address share and the public-surface throttler's key are fail-safe: while the trust is `unknown` both behave
- * exactly as before #810, so a wiring break (a renamed inject token, a lost `onModuleInit`, a guard that no longer
- * receives the bounds' trust) would leave CI green and the share silently off. This spec builds the two production
- * providers and the guard the way Nest does (the real factories, `AUTHZ_MODE` as an injected value, `app.init()` running
- * the lifecycle hooks) against a real HTTP server standing in for the platform, and proves:
+ * The per-address share and the public-surface throttler's key are fail-safe: while the trust is `unknown` the share is
+ * off and the throttler keys on `X-Real-IP` (else `req.ip`), so a wiring break (a renamed inject token, a lost
+ * `onModuleInit`, a guard that no longer receives the bounds' trust) would leave CI green and the share silently off.
+ * This spec builds the two production providers and the guard the way Nest does (the real factories, `AUTHZ_MODE` as an
+ * injected value, `app.init()` running the lifecycle hooks) against a real HTTP server standing in for the platform,
+ * and proves:
  * - remote mode: the bounds fetch `GET /authz/edge-trust` with the service secret at init and turn `active`, and the
  *   APP_GUARD throttler holds that same trust and keys on the walk;
  * - native mode: nothing is fetched and the trust stays `unknown` (the control arm).

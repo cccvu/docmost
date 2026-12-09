@@ -51,7 +51,7 @@
  * #999 (table-sequencer.ts): `afterLoadDocument` installs the table sequencer on the live document, synchronously and
  * before its yield, in every mode (the pad is a server write, not a refusal). And at most ONE old-bundle writer per
  * document: a writable connection whose collab URL lacks `cccTables=1` still pads every remote table change itself, and
- * two of them loop. A second one is refused with COLLAB_LOAD_TRY_LATER_REASON (the editor's try-later, which today's
+ * two of them loop. A second one is refused with COLLAB_LOAD_TRY_LATER_REASON (the editor's try-later, which an old
  * bundle already shows as "Retrying…", editable). Decided synchronously, at whichever comes first of its first frame
  * (the frame hook; Hocuspocus 4.7.1 drains a socket's queued frames before `connected`) and `connected`; read-only
  * connections are exempt. The slot is the holder connection itself, per live document: it frees the moment the holder
@@ -301,14 +301,15 @@ export class CollabUpdateGuardExtension {
       const lifetime = unclaimedLifetime(document, pageIdOfDocumentName(String(documentName ?? '')));
       if (lifetime) this.guard.adoptSealed(document, lifetime.restored);
     } catch {
-      // never out of this hook: the page then seals and restores nothing, as before #793
+      // never out of this hook: the page then seals and restores nothing
     }
   }
 
   /**
    * #999: may `connection` write to `document`? A read-only or `cccTables=1` connection always; otherwise only while no
    * other writable old-bundle connection holds the document's slot (a holder that left the document frees it; a
-   * narrowed holder is closed by the revalidator, so the `readOnly` checks are defensive: `readOnly` never flips live). Synchronous, idempotent per connection; a refusal is logged rate-limited. Never throws.
+   * narrowed holder is closed by the revalidator, so the `readOnly` checks are defensive: `readOnly` never flips live).
+   * Synchronous, idempotent per connection; a refusal is logged rate-limited. Never throws.
    */
   private admitOldWriter(connection: unknown, document: unknown, params: { get(name: string): string | null } | undefined, context: unknown): boolean {
     try {

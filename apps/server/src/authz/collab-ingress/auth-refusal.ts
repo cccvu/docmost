@@ -85,12 +85,12 @@ export interface CollabAuthenticator<P, R> {
 /**
  * The authentication extension's `onAuthenticate`, with its 4xx refusals made quiet (#810 L1). The connect refuses with
  * Nest's HttpExceptions (no such user, a disabled one, no such page, no access; a session no longer live has its own
- * `sessionNotLiveRefusal` since #755), whose
- * `message` Hocuspocus would log once per attempt (`[onAuthenticate] Unauthorized`). Here an HttpException with a status
- * below 500 is logged, rate-limited, as `COLLAB_SOCKET_LIMIT {"limit":"auth_refused","status":…}` and rethrown as
- * `{ reason: COLLAB_INVALID_TOKEN_REASON }`: what Hocuspocus already sent for it (an HttpException has no `reason`), so
- * the wire is unchanged. Everything else is rethrown as it is: a failed read or PDP call and a 5xx keep Hocuspocus's
- * per-attempt line (an outage is worth one), and the `{ reason }` refusals already carry no message.
+ * `sessionNotLiveRefusal`, #755), whose `message` Hocuspocus would log once per attempt
+ * (`[onAuthenticate] Unauthorized`). Here an HttpException with a status below 500 is logged, rate-limited, as
+ * `COLLAB_SOCKET_LIMIT {"limit":"auth_refused","status":…}` and rethrown as `{ reason: COLLAB_INVALID_TOKEN_REASON }`:
+ * what Hocuspocus already sent for it (an HttpException has no `reason`), so the wire is unchanged. Everything else is
+ * rethrown as it is: a failed read or PDP call and a 5xx keep Hocuspocus's per-attempt line (an outage is worth one),
+ * and the `{ reason }` refusals already carry no message.
  *
  * The wrapper has no `priority`, so Hocuspocus's priority sort keeps the extension where the gateway lists it (seam #3),
  * and only the one hook: the authentication extension defines no other.

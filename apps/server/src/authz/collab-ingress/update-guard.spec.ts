@@ -790,10 +790,10 @@ describe('#781 the idempotency ledger, other roots and Stateless frames are not 
 });
 
 /**
- * The v0.12.3 incident (#781 lineage): a writer's second visit to any page that ever had a keyed `/v1` write was refused
- * `root`, because the stateless pre-pass judged structs live already held. y-indexeddb stores every root the server
- * syncs (the `__ccc_write_idem` ledger too) and, on the next mount, applies the stored state in ONE transaction with
- * itself as origin; HocuspocusProvider 4.7.1 drops only its own origin, so it sends that state back as an Update.
+ * #781: a writer's second visit to a page that ever had a keyed `/v1` write must not be refused `root`, so the
+ * stateless pre-pass judges only structs live does not already hold. y-indexeddb stores every root the server syncs
+ * (the `__ccc_write_idem` ledger too) and, on the next mount, applies the stored state in ONE transaction with itself
+ * as origin; HocuspocusProvider 4.7.1 drops only its own origin, so it sends that state back as an Update.
  */
 describe('#781 a remount resending structs live already holds is not refused (the ledger echo)', () => {
   const IDB = Symbol('y-indexeddb');
@@ -1607,7 +1607,7 @@ describe('#810 (A5): every Hocuspocus MessageType is classified, from the librar
 });
 
 describe('#810 (C2): a 3.4.4 tab\'s queued "remove every peer" awareness frame, replayed after the 4.7.1 deploy', () => {
-  // A 3.4.4 provider's onClose removed every peer's awareness state and queued that frame while its socket was closed;
+  // A 3.4.4 provider's onClose removes every peer's awareness state and queues that frame while its socket is closed;
   // 4.7.1 providers never send one. Its removals name ids the freshly loaded document's awareness has never held, so
   // they count against the (user, document) new-ids budget: they must stay counted (y-protocols writes `meta` for an
   // unknown id removed at clock >= 1 and never prunes it), and past the budget the outcome must be recoverable.
@@ -2205,9 +2205,9 @@ describe('#816 conflict scan: a frame whose integrate walks would stall the proc
 
 /**
  * #832 (ADR 0036): report mode lets honest editing through while a content rule misfires, never a rule refused in every
- * mode (ALWAYS_ENFORCED, or a throw inside Yjs). A report-mode conflict-scan trip used to relabel the frame's every-mode
- * refusal `conflict-scan`, which report mode applies. Each row first proves the meter tripped (the unguarded walk, and
- * the trip's own line), so none passes on a frame that never reached the cap.
+ * mode (ALWAYS_ENFORCED, or a throw inside Yjs): a report-mode conflict-scan trip must never relabel the frame's
+ * every-mode refusal `conflict-scan`, which report mode applies. Each row first proves the meter tripped (the unguarded
+ * walk, and the trip's own line), so none passes on a frame that never reached the cap.
  */
 describe('#832 report mode: a conflict-scan trip never hides a rule refused in every mode', () => {
   const K = 9; // a stored multi-value keyed item's client id (#847's G1 head)
@@ -2669,8 +2669,8 @@ describe('#816 the per-user collab CPU budget (a debt)', () => {
   it.each([1_700, 10_000, 15_800])(
     'frames of %i ms each, on one clock for wall and CPU, hold their sender near a tenth of the event loop',
     (ms) => {
-      // A charge clamped to the burst, or a refill earned while the frame itself ran, let frames of 10 s and more run
-      // back to back: the sender held the event loop the whole hour.
+      // A charge clamped to the burst, or a refill earned while the frame itself ran, would let frames of 10 s and more
+      // run back to back: the sender would hold the event loop the whole hour.
       const { s, cpu, edit, advance, wall } = cpuSetup({ shared: true });
       expect(s.send(s.conn('warm'), edit())).toBe('applied'); // the shadow exists
       cpu.apply = ms;

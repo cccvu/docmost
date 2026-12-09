@@ -41,12 +41,12 @@ export function liveStructure(doc: Y.Doc): LiveStructure {
 }
 
 /**
- * Would a compaction bring a page of `live` structure under the soft caps, within what one build may rebuild? Compaction
- * keeps the live structs (at most: the rebuild merges runs), every live child and one client id, so the client-id cap
- * always helps and the structs and children caps decide. A page with more live structs than `compactLive`
+ * Would a compaction bring a page of `live` structure under the soft caps, within what one build may rebuild?
+ * Compaction keeps the live structs (at most: the rebuild merges runs), every live child and one client id, so the
+ * client-id cap always helps and the structs and children caps decide. A page with more live structs than `compactLive`
  * (COMPACT_MAX_LIVE_STRUCTS: what a build fits in COMPACTION_DEADLINE_MS on production hardware) is not compacted for a
- * structure cap: past one it is page-full, and it never drains. (The live-struct cap itself is a hard-only measure of the
- * cap rule, so growth never takes a page past it; the step budget and the probe still compact by order.)
+ * structure cap: past one it is page-full, and it never drains. (The live-struct cap itself is a hard-only measure of
+ * the cap rule, so growth never takes a page past it; the step budget and the probe still compact by order.)
  */
 export function compactionWouldHelp(live: LiveStructure, caps: { structs: number; children: number; compactLive?: number }): boolean {
   const compactLive = caps.compactLive ?? COMPACT_MAX_LIVE_STRUCTS;

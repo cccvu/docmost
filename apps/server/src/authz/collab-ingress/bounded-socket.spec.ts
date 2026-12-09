@@ -110,7 +110,7 @@ describe('#790 BoundedCollabSocket', () => {
     const n = (8 * MiB) / (64 * 1024) + 10;
     for (let i = 0; i < n; i++) socket.send(frame(64 * 1024));
     expect(raw.terminate).toHaveBeenCalledTimes(1);
-    // k frames fit while k x (64 KiB + 512) <= 8 MiB + 64 KiB: exactly 128 (129 before #810 counted the overhead)
+    // k frames fit while k x (64 KiB + 512) <= 8 MiB + 64 KiB: exactly 128 (the per-frame overhead counts, #810)
     expect(sent.length).toBe(Math.floor((8 * MiB + 64 * 1024) / (64 * 1024 + OVH)));
     expect(sent.length).toBe(128);
   });

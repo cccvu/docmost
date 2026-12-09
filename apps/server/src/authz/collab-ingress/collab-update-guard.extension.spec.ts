@@ -197,7 +197,8 @@ describe('#781 races through a real Hocuspocus 4.7.1', () => {
       expect(two.closeReasons()).toEqual([REFUSED('schema')]);
       expect(renderLikeABrowser(live)).toMatchObject({ deleted: false, threw: false });
       expect(renderLikeABrowser(live).text).toContain('code');
-      // #790: a refusal no longer rebuilds the shadow (it still holds D); the next frame rebuilds it from live and passes.
+      // #790: a refusal does not rebuild the shadow (it still holds D); the next frame rebuilds it from live and
+      // passes.
       expect(sameState(s.guard.shadowOf(live)!, live)).toBe(false);
       peerSock.deliver(syncFrame(new RemoteClient(live).edit(live, (f) => textOf(f.get(1) as Y.XmlElement).insert(0, 'peer '))));
       await settle();
@@ -587,7 +588,7 @@ describe('#827 joins and loads through a real Hocuspocus 4.7.1', () => {
   });
 
   it('an UNauthenticated client holding the page id learns nothing of the compaction (control: a pre-auth gate leaks it)', async () => {
-    // control: the shape #827 first shipped, a join gate in onAuthenticate (this extension outranks the auth extension)
+    // control: a join gate in onAuthenticate instead (this extension outranks the auth extension)
     class PreAuthGate extends CollabUpdateGuardExtension {
       onAuthenticate(payload: any): Promise<void> {
         const resident = payload.instance.documents.get(payload.documentName);

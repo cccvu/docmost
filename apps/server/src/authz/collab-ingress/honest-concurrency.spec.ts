@@ -482,15 +482,16 @@ describe('#827 honest work at the caps is never refused', () => {
  * The client's rule is modelled (apps/client features/editor-ux/collab-access.ts, COLLAB_UNRESOLVED_RETRY_MS, pinned
  * below): an `unresolved` close is retried 6 times since the last landing, the first at once and then after 0.5, 1, 2,
  * 4 and 8 s, each jittered to half to all of it (its own RNG); the 7th is final. Each retry is a new Auth one round trip
- * after the close. "Today" is the guard with no owner claims (a ledger with no room: every claim is `full`) and the
- * client's one immediate retry before #842.
+ * after the close. "Today" (the control arm) is the guard with no owner claims (a ledger with no room: every claim is
+ * `full`) and the client's single immediate retry (the pre-#842 schedule).
  *
- * Variants (`CRASH_VARIANTS`): a Y.UndoManager per mount, as every browser has (y-tiptap's yUndoPlugin), which keeps the
- * items its user deletes, so a relayer's copy of an owner's deleted text can differ from the owner's (the corpus without
- * one cannot see that); round trips of 30–400 ms; stress (2–6 editors, deletes of up to 6 characters, paragraph deletes,
- * fewer stores, reconnects within 150 ms); and "+moves", where a quarter of the edits move content in ONE transaction
- * (typing over a selection, a paragraph drag, a cut pasted into another paragraph), so a transaction both deletes and
- * inserts. Moves and jitter draw from their own RNGs: the base corpus is the one #781 measured (today: 49 of 347 blocked).
+ * Variants (`CRASH_VARIANTS`): a Y.UndoManager per mount, as every browser has (y-tiptap's yUndoPlugin), which keeps
+ * the items its user deletes, so a relayer's copy of an owner's deleted text can differ from the owner's (the corpus
+ * without one cannot see that); round trips of 30–400 ms; stress (2–6 editors, deletes of up to 6 characters, paragraph
+ * deletes, fewer stores, reconnects within 150 ms); and "+moves", where a quarter of the edits move content in ONE
+ * transaction (typing over a selection, a paragraph drag, a cut pasted into another paragraph), so a transaction both
+ * deletes and inserts. Moves and jitter draw from their own RNGs: the base corpus is the one #781 measured (control: 49
+ * of 347 blocked).
  *
  * Properties, in every variant: every editor lands or is final; every landed editor's edits (its own and those it was
  * relayed) are in live and it converges; live renders; and the ATOMICITY ORACLE holds: each local transaction of
@@ -507,7 +508,7 @@ describe('#827 honest work at the caps is never refused', () => {
  * kept item what the owner's replica garbage-collected (R6).
  */
 const CRASH_SEEDS = 120;
-/** The client's schedule (collab-access.ts COLLAB_UNRESOLVED_RETRY_MS: parity pinned below), and today's (#781). */
+/** The client's schedule (collab-access.ts COLLAB_UNRESOLVED_RETRY_MS: parity pinned below); the control's (#781). */
 const UNRESOLVED_RETRY_MS: readonly number[] = [0, 500, 1_000, 2_000, 4_000, 8_000];
 const TODAY_RETRY_MS: readonly number[] = [0];
 
@@ -556,10 +557,11 @@ type CrashPeer = {
 
 /**
  * The residual, documented (ADR 0036 #842): final `unresolved` at stage `unproven-owner`, with the claim word
- * `mismatch` / `burned` (its copy was compared with the owner's claim and differs) or `uncovered` (it carries clocks the
- * claim does not), AND its copy of some blocker's structs really is unprovable: at a clock the blocker's own copy holds
- * differently, other than the relay having deleted it (R4), e.g. text the owner deleted still live in the copy (R5), a
- * GC on either side (R6), or a clock the owner does not hold (R2). Never a forgery: it falls back to today's answer.
+ * `mismatch` / `burned` (its copy was compared with the owner's claim and differs) or `uncovered` (it carries clocks
+ * the claim does not), AND its copy of some blocker's structs really is unprovable: at a clock the blocker's own copy
+ * holds differently, other than the relay having deleted it (R4), e.g. text the owner deleted still live in the copy
+ * (R5), a GC on either side (R6), or a clock the owner does not hold (R2). Never a forgery: it falls back to the
+ * control's answer.
  */
 const unprovableResidual = (p: CrashPeer): boolean =>
   p.terminal === `${COLLAB_REFUSAL_CODE} ${UNRESOLVED_REASON} (unproven-owner)` &&

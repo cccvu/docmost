@@ -421,8 +421,8 @@ d('the binding seal across document lifetimes (#793)', () => {
     a.sync(n1.live()); // A holds U's unstored tail
     jest.spyOn(healImage, 'prepareStore').mockRejectedValueOnce(new Error('store down'));
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-    // wiki-v2 #919: a document whose last store failed now stays resident (keep-failed-store.ts) and its store is
-    // retried; this case pins the seal for the unload that used to follow such a store, so it lifts that veto.
+    // wiki-v2 #919: a document whose last store failed stays resident (keep-failed-store.ts) and its store is
+    // retried; this case pins the seal for an unload after such a store, so it lifts that veto.
     jest.spyOn(keepFailedStore, 'keepFailedDocumentResident').mockImplementation(() => undefined);
     await n1.drain();
     const stored = await rowDoc();

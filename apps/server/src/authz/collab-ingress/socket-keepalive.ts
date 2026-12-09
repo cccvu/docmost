@@ -3,26 +3,26 @@
  *
  * Keeps a quiet but healthy collab socket from being reaped by Hocuspocus 4.x's idle timeout.
  *
- * Hocuspocus 3.4.4 pinged every socket itself and closed one that missed a pong. 4.x sends no pings: its
- * `ClientConnection` closes a connection when nothing arrived for `timeout` (60 s), and counts only inbound frames
- * and `touch()` as arrivals. An editor that has nothing to say (a hidden tab whose awareness timer the browser
- * throttles to once a minute) would then be cut off and reconnect. Hocuspocus's own `Server` heartbeats through
- * crossws and forwards each pong to `touch()` (4.7.1, #1179); Docmost runs its own `ws` server, so this does the same:
- * a protocol-level ping every `COLLAB_PING_INTERVAL_MS` (answered by the browser's network stack, never throttled)
- * and every pong is a `touch()`.
+ * Hocuspocus 4.x sends no pings (3.4.4 pinged every socket and closed one that missed a pong): its `ClientConnection`
+ * closes a connection when nothing arrived for `timeout` (60 s), and counts only inbound frames and `touch()` as
+ * arrivals. An editor that has nothing to say (a hidden tab whose awareness timer the browser throttles to once a
+ * minute) would then be cut off and reconnect. Hocuspocus's own `Server` heartbeats through crossws and forwards each
+ * pong to `touch()` (4.7.1, #1179); Docmost runs its own `ws` server, so this does the same: a protocol-level ping
+ * every `COLLAB_PING_INTERVAL_MS` (answered by the browser's network stack, never throttled) and every pong is a
+ * `touch()`.
  *
  * `touch()` refreshes only the idle clock. Before a connection has authenticated, Hocuspocus measures its deadline
  * from when the socket opened, which nothing here (or any inbound frame) moves.
  *
- * A pong proves the client's network stack is there, not that its application reads: 3.4.4 closed a socket that
- * missed a pong, and a client that stops reading still answers pings. So each tick also samples ws's `bufferedAmount`
- * and terminates (logged `COLLAB_SOCKET_LIMIT {"limit":"outbound_stalled"}`) a socket whose non-empty buffer has not
- * gone down across COLLAB_STALL_INTERVALS consecutive intervals: one minute in which it read nothing it was owed (the
- * ping itself adds two bytes a tick, so a stalled buffer grows). A slow client that drains anything at all between two
- * ticks passes; one that falls further behind than it reads for a whole minute is cut off, and it reconnects and
- * re-syncs. The send-time bound (bounded-socket.ts) caps the bytes in between. The stall check sees only what reaches
- * ws's buffer: a client that stops reading its socket altogether first fills the kernel's and any proxy's buffers
- * (megabytes, holding no Node memory), and it stops answering pings too, so Hocuspocus's idle timeout reaps it.
+ * A pong proves the client's network stack is there, not that its application reads: a client that stops reading still
+ * answers pings. So each tick also samples ws's `bufferedAmount` and terminates (logged
+ * `COLLAB_SOCKET_LIMIT {"limit":"outbound_stalled"}`) a socket whose non-empty buffer has not gone down across
+ * COLLAB_STALL_INTERVALS consecutive intervals: one minute in which it read nothing it was owed (the ping itself adds
+ * two bytes a tick, so a stalled buffer grows). A slow client that drains anything at all between two ticks passes; one
+ * that falls further behind than it reads for a whole minute is cut off, and it reconnects and re-syncs. The send-time
+ * bound (bounded-socket.ts) caps the bytes in between. The stall check sees only what reaches ws's buffer: a client
+ * that stops reading its socket altogether first fills the kernel's and any proxy's buffers (megabytes, holding no Node
+ * memory), and it stops answering pings too, so Hocuspocus's idle timeout reaps it.
  *
  * Each tick also terminates (logged `COLLAB_SOCKET_LIMIT {"limit":"socket_empty"}`) a socket that has held a document
  * connection and held none for COLLAB_EMPTY_INTERVALS consecutive ticks (socket-documents.ts says why such a socket

@@ -43,7 +43,7 @@
  *   upgrade is refused `429` with `Retry-After` (a 4xx, so one address stays out of the ALB 5xx alarm; `503` stays the
  *   signal that the whole pool is full). An upgrade with two X-Forwarded-For lines, or whose address is not an IP, is
  *   refused `400`: keying it would hand its sender a second share. While the trust is unknown none of this applies, and
- *   the upgrade is decided exactly as before #810 (two X-Forwarded-For lines included), so a missing platform answer
+ *   the upgrade is decided by the pool alone (two X-Forwarded-For lines included), so a missing platform answer
  *   never collapses proxied users into one key. The key is stashed per request at the decision and taken by `hold`,
  *   so the count cannot drift from the decision; every exit (`release`) gives it back.
  *

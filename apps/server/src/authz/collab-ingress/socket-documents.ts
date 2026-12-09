@@ -19,8 +19,8 @@
  * webSocket and is never looked up; its origin socket is never counted, so a socket whose documents another node owns
  * is never reaped here (a rolling deploy's overlap). WeakMap: an entry goes with its socket.
  *
- * One instance per process, owned by `CollabSocketBounds` (socket-bounds.ts): written by its user-connections extension's
- * `connected` hook, read by the keepalive it starts for every socket.
+ * One instance per process, owned by `CollabSocketBounds` (socket-bounds.ts): written by its user-connections
+ * extension's `connected` hook, read by the keepalive it starts for every socket.
  */
 
 /** The subset of a Hocuspocus 4.7.1 `Connection` read here. */

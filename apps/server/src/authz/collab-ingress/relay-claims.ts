@@ -46,7 +46,7 @@
  * PAGE_MAX_YDOC_BYTES, what the pre-pass already decodes for the frame itself; every claim comes from a frame under that
  * cap, #854); past it an id is not compared (`budget`, nothing burned).
  *
- * Pure: no Hocuspocus, no logger, no clock of its own. Never throws: any exception is "no match" (today's `unresolved`).
+ * Pure: no Hocuspocus, no logger, no clock of its own. Never throws: any exception is "no match" (`unresolved`).
  */
 import * as Y from 'yjs';
 import { CLAIM_BYTES_PER_USER, CLAIM_BYTES_TOTAL, CLAIM_DECODE_BYTES_PER_FRAME, CLAIM_TTL_MS } from './limits';

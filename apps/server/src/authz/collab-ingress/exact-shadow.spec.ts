@@ -27,14 +27,14 @@ import {
 } from './update-guard';
 
 /**
- * #840 (ADR 0036): the guard decides on an EXACT image of live. A shadow rebuilt by reload took the order a reload gives,
- * not live's, so (T1, the harm evidence's own frames) a 6-byte delete passed that left live's listItem invalid by the
- * guard's own rules, and a 16 KB frame was metered at 999 steps while live walked 20,000,999. Rebuilds now keep a reload
- * only when it strict-equals live and otherwise replay live's own inputs, verified by a strict compare (the tripwire).
- * Joiners are answered only when the page is reload-stable; unstable pages heal, and the users whose items contradict
- * their own origins are struck and, at two strikes, held at 1013 (T6). Every attack has a control arm on an unguarded
- * copy, and the reload rebuild's verdict is shown beside the exact one (T7's anti-vacuity: with the rebuild reverted to
- * a reload, the T1 specs fail; checked by mutation).
+ * #840 (ADR 0036): the guard decides on an EXACT image of live. A shadow rebuilt by reload takes the order a reload
+ * gives, not live's, so (T1, the harm evidence's own frames) a 6-byte delete would pass that leaves live's listItem
+ * invalid by the guard's own rules, and a 16 KB frame would be metered at 999 steps while live walks 20,000,999.
+ * Rebuilds keep a reload only when it strict-equals live and otherwise replay live's own inputs, verified by a strict
+ * compare (the tripwire). Joiners are answered only when the page is reload-stable; unstable pages heal, and the users
+ * whose items contradict their own origins are struck and, at two strikes, held at 1013 (T6). Every attack has a
+ * control arm on an unguarded copy, and the reload rebuild's verdict is shown beside the exact one (T7's anti-vacuity:
+ * with the rebuild reverted to a reload, the T1 specs fail; checked by mutation).
  */
 const REFUSED = (rule: string) => `ccc:collab-update-refused:${rule}`;
 const TRY_LATER = 'try-later';

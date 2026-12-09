@@ -59,12 +59,13 @@ export const isKeyedSplit = (item: Y.Item): boolean => item.parentSub !== null &
 
 /**
  * #847: a live keyed piece that is not its key's head. Yjs's integrate deletes a keyed item that lands with a right
- * neighbour, and deletes the old head when a new head lands after it, so no integrate ever leaves one: only a split of an
- * existing keyed item does (a delete of its tail, or an origin inside it). A parent delete then deletes the head (the
- * key's `_map` entry) and never this piece, and Yjs's cleanup of that transaction throws (#847 M2, `Unexpected case`):
- * the document is wedged for good (no update event, broadcast or store again; compaction-registry.ts `liveWedged`). A live piece that IS the head
- * (`right === null`) is harmless whatever its length: a delete of only its first value leaves one, and the parent
- * delete deletes it whole, so the head is not checked for its length here (`isKeyedSplit` does, on new items).
+ * neighbour, and deletes the old head when a new head lands after it, so no integrate ever leaves one: only a split of
+ * an existing keyed item does (a delete of its tail, or an origin inside it). A parent delete then deletes the head
+ * (the key's `_map` entry) and never this piece, and Yjs's cleanup of that transaction throws (#847 M2, `Unexpected
+ * case`): the document is wedged for good (no update event, broadcast or store again; compaction-registry.ts
+ * `liveWedged`). A live piece that IS the head (`right === null`) is harmless whatever its length: a delete of only its
+ * first value leaves one, and the parent delete deletes it whole, so the head is not checked for its length here
+ * (`isKeyedSplit` does, on new items).
  */
 const isStrandedKeyed = (item: Y.Item): boolean => item.parentSub !== null && !item.deleted && item.right !== null;
 
@@ -73,9 +74,9 @@ const isStrandedKeyed = (item: Y.Item): boolean => item.parentSub !== null && !i
  * `splitItem` pushes every right half it makes onto `tr._mergeStructs` (so do a parent delete's already-deleted
  * children, which are never live); for each keyed one, the piece itself and its left half are read. The left half is
  * found by store position (the struct at the same client's previous clock, of the same parent and key), never by
- * `right.left`: a new item can be linked between the two halves. Covers splits of items the stored document already held,
- * which the per-struct `isKeyedSplit` (new clocks only) never sees. O(splits). Called inside the frame's transaction,
- * before Yjs's cleanup merges the halves back.
+ * `right.left`: a new item can be linked between the two halves. Covers splits of items the stored document already
+ * held, which the per-struct `isKeyedSplit` (new clocks only) never sees. O(splits). Called inside the frame's
+ * transaction, before Yjs's cleanup merges the halves back.
  */
 export function keyedSplitProduct(tr: Y.Transaction): Y.Item | null {
   const store = tr.doc.store;
