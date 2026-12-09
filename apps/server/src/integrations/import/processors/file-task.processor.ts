@@ -1,4 +1,4 @@
-import { Logger, OnModuleDestroy } from '@nestjs/common';
+import { BeforeApplicationShutdown, Logger, OnModuleDestroy } from '@nestjs/common';
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job, Queue } from 'bullmq';
 import { QueueJob, QueueName } from 'src/integrations/queue/constants';
@@ -30,7 +30,7 @@ import {
   lockDuration: IMPORT_JOB_LOCK_MS,
   concurrency: IMPORT_WORKER_CONCURRENCY,
 })
-export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
+export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy, BeforeApplicationShutdown {
   private readonly logger = new Logger(FileTaskProcessor.name);
 
   constructor(
@@ -184,9 +184,15 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     if (this.worker) {
       // CCC #1094: start the close, never wait for it here: it waits for running imports (up to 30 min), and this hook
-      // runs before CollaborationModule's collab drain. The worker stops fetching; running imports keep their locks;
-      // @nestjs/bullmq's onApplicationShutdown awaits the same close.
+      // runs before CollaborationModule's collab drain. The worker stops fetching; running imports keep their locks.
       this.worker.close().catch((err) => this.logger.error('FILE_TASK_WORKER_CLOSE_FAILED', err));
     }
+  }
+
+  // CCC #1094: wait for the running imports here, after every onModuleDestroy (the collab drain) and before any
+  // onApplicationShutdown (Kysely's pool), so a running import keeps its database and its lock until it ends or the
+  // SIGKILL. The same close as above (BullMQ returns its `closing`); a failure is logged there, never thrown here.
+  async beforeApplicationShutdown(): Promise<void> {
+    if (this.worker) await this.worker.close().catch(() => undefined);
   }
 }

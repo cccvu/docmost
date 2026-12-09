@@ -42,6 +42,12 @@
  * ended on its own has stored its success or failure, so the reconcile then changes nothing. A reconcile that could
  * not be queued is logged (`IMPORT_STALL_RECONCILE_UNQUEUED`) and the deferral stands.
  *
+ * Shutdown (wiki-v2 issue 1094): the processor starts its worker's close in `onModuleDestroy` (no new job is fetched,
+ * and CollaborationModule's collab drain, a later destroy hook, is not held behind a running import) and awaits that
+ * same close in `beforeApplicationShutdown`, which Nest runs after every destroy hook and before any
+ * `onApplicationShutdown` (where Kysely destroys its pool). A running import so keeps its database and its job lock
+ * until it ends or the SIGKILL; after a SIGKILL its lock lapses and another process's stall check fails it as before.
+ *
  * Residual. Another engine process may fetch the stalled job while this run continues (for example after a Redis
  * interruption longer than the lock, during a rolling deploy): it marks the task failed with
  * `IMPORT_INTERRUPTED_MESSAGE` and deletes the archive. The compare-and-set keeps a success the run has already

@@ -467,9 +467,11 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
 });
 
 // wiki-v2 issue 1094: Nest runs ImportModule's destroy hook before CollaborationModule's (the collab drain); BullMQ's
-// close waits for running jobs (an import runs up to 30 min), so the hook starts the close and never waits for it.
-// @nestjs/bullmq's onApplicationShutdown awaits the same close (bullmq Worker.close returns `this.closing`).
-describe('wiki-v2 issue 1094: FileTaskProcessor.onModuleDestroy never holds the shutdown behind a running import', () => {
+// close waits for running jobs (an import runs up to 30 min), so onModuleDestroy starts the close and never waits for
+// it. Nest 11's close() order is destroy hooks → beforeApplicationShutdown → dispose → onApplicationShutdown (where
+// Kysely destroys its pool), so beforeApplicationShutdown awaits the same close (bullmq Worker.close returns
+// `this.closing`): a running import keeps its database until it ends.
+describe('wiki-v2 issue 1094: FileTaskProcessor never holds the collab drain behind a running import', () => {
   const make = (close: () => Promise<void>) => {
     const p = new FileTaskProcessor({} as any, {} as any, {} as any, {} as any, {} as any);
     const worker = { close: jest.fn(close) };
@@ -489,11 +491,27 @@ describe('wiki-v2 issue 1094: FileTaskProcessor.onModuleDestroy never holds the 
     expect(worker.close).toHaveBeenCalledTimes(1);
   });
 
-  it('a close that fails is logged, never an unhandled rejection', async () => {
-    const { p, logger } = make(async () => {
-      throw new Error('redis down');
-    });
+  it('beforeApplicationShutdown waits for that close (running imports keep the database until they end)', async () => {
+    let finish!: () => void;
+    const closing = new Promise<void>((r) => (finish = r));
+    const { p, worker } = make(() => closing);
     await p.onModuleDestroy();
+    let done = false;
+    const waiting = p.beforeApplicationShutdown().then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(done).toBe(false);
+    finish();
+    await waiting;
+    expect(done).toBe(true);
+    expect(worker.close).toHaveBeenCalledTimes(2); // the same close: BullMQ returns its `closing` promise
+  });
+
+  it('a close that fails is logged, and rejects neither hook', async () => {
+    const failed = Promise.reject(new Error('redis down'));
+    failed.catch(() => undefined);
+    const { p, logger } = make(() => failed);
+    await expect(p.onModuleDestroy()).resolves.toBeUndefined();
+    await expect(p.beforeApplicationShutdown()).resolves.toBeUndefined();
     await new Promise((r) => setImmediate(r));
     expect(logger.error).toHaveBeenCalledWith('FILE_TASK_WORKER_CLOSE_FAILED', expect.any(Error));
   });
