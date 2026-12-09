@@ -20,7 +20,7 @@ import { ACTING_SERVICE_HEADER, parseActingService } from '../page-delete/acting
  *
  * Proof for the caller: once the mention resolution of a response was decided under the service account (including
  * a page with no page mentions, where there was nothing to resolve), the response carries
- * `x-ccc-acting-service-applied: <service account id>` (set by `ActingServiceEchoModule`'s `onSend` hook). An engine
+ * `x-ccc-acting-service-applied: <service account id>` (set by the `onSend` hook `PageExportModule` installs). An engine
  * that predates this rule sends no echo, so a caller that requires it refuses rather than streams.
  */
 export const ACTING_SERVICE_APPLIED_HEADER = 'x-ccc-acting-service-applied';
