@@ -8,8 +8,8 @@
  *
  * Calibrated by the sizing bench (yjs-bounds.sizing.bench.cjs, kept with the super-repo's load kit) on the production
  * image (node:22-slim, yjs 13.6.30), 2026-11-11/12, on three hosts: Graviton2 (c6g.large, Neoverse N1, Node 22.23.5),
- * the PRODUCTION class (Fargate ARM64); Graviton3 (c7g.large) for comparison; x86 (svr-2-dell, Node 22.23.4), the
- * box first used, kept for reference. Graviton2 runs honest Yjs work 3.4-5x slower than that x86 box. Graviton2 figures
+ * the PRODUCTION class (Fargate ARM64); Graviton3 (c7g.large) for comparison; x86 (a reference x86 host, Node 22.23.4),
+ * kept for reference. Graviton2 runs honest Yjs work 3.4-5x slower than that x86 box. Graviton2 figures
  * are the slowest of three runs (they agreed within about 2%); a busy-loop on the other vCPU added 3-30% (loads and
  * probes most). doc-bounds.spec.ts holds these numbers against the constants. Times in ms unless marked.
  *

@@ -17,8 +17,8 @@ import { parseEdgeTrust, platformEdgeTrustFetch } from '../collab-ingress/client
  * NOTHING correctly (or, worse, mis-parsing a response into a grant). This spec pins the consumer
  * half so any such drift breaks a test instead of security.
  *
- * INTENDED behavior asserted (from http-authz.client.ts / platform-audit.client.ts doc-comments
- * + docs/architecture.md "the platform owns policy; this is only a client; FAIL-CLOSED"):
+ * INTENDED behavior asserted (from the http-authz.client.ts / platform-audit.client.ts doc-comments:
+ * "All policy ... lives in the platform; this is only a client. FAIL-CLOSED"):
  *   (a) each method emits the exact canonical request: POST, correct path, x-authz-service-secret
  *       header, and an exact body shape (toEqual — no extra/renamed/missing fields);
  *   (b) given the canonical response, the client returns the correctly parsed result;

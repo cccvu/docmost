@@ -20,7 +20,7 @@ import { Workspace } from '@docmost/db/types/entity.types';
  * Pure unit specs (no DB, no containers), mirroring the direct-construction style of
  * authz/page-restriction/page-restriction.service.spec.ts. The security-critical SQL filter is locked
  * OFFLINE by compiling the query (real Kysely + CamelCasePlugin, no connection) and asserting every
- * gate is present; the runtime round-trip is proven live (see docs/progress.md verification).
+ * gate is present; the runtime round-trip is proven live (#26).
  */
 
 const WS_ID = '33333333-3333-4333-8333-333333333333';
