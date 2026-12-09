@@ -18,7 +18,10 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  *     child;
  *   - a caller transaction (the keyed create) takes the same lock inside that transaction;
  *   - a parent held past the create's own lock bound → 503 `engine_busy`, nothing inserted;
- *   - the creator-watcher job is queued only after the page is committed (visible from another connection).
+ *   - the creator-watcher job is queued only after the page is committed (visible from another connection);
+ *   - the same rule for `PageService.duplicatePage` in the same space: the copy goes under the original's parent, so
+ *     that parent is read `FOR SHARE` in the copy's transaction too (writer first → wait, then 404, nothing copied;
+ *     held past the bound → 503 `engine_busy`).
  *
  * Deterministic: every ordering is a promise handoff, and a wait is observed through a bounded `pg_locks` poll; the
  * pass path never sleeps for a fixed time. Self-skips without AUTHZ_TEST_PG_URL.
@@ -84,7 +87,7 @@ d('PageService.create under a parent that another transaction holds', () => {
     pg = mkReadModelPg(SCHEMA, 4);
     appPg = mkReadModelPg(SCHEMA, 8);
     db = mkReadModelDb(appPg);
-    await pg`create table spaces (id uuid primary key, workspace_id uuid not null, deleted_at timestamptz)`;
+    await pg`create table spaces (id uuid primary key, name varchar, slug varchar, workspace_id uuid not null, deleted_at timestamptz)`;
     await pg`
       create table pages (
         id uuid primary key default gen_random_uuid(), slug_id varchar, title varchar, icon varchar, cover_photo varchar,
@@ -112,7 +115,8 @@ d('PageService.create under a parent that another transaction holds', () => {
     const noQueue = { add: async () => undefined };
     pageService = new PageService(
       pageRepo,
-      {} as never,
+      // Native mode (no copy guard): every page is visible, so the duplicate copies the whole subtree.
+      { filterAccessiblePageIds: async ({ pageIds }: { pageIds: string[] }) => pageIds } as never,
       {} as never,
       db as never,
       {} as never,
@@ -127,7 +131,7 @@ d('PageService.create under a parent that another transaction holds', () => {
       emitter as never,
       {} as never,
       { addPageWatchers: async () => undefined } as never,
-      {} as never,
+      { insertTransclusionsForPages: async () => undefined, insertReferencesForPages: async () => undefined } as never,
     );
   });
 
@@ -241,7 +245,7 @@ d('PageService.create under a parent that another transaction holds', () => {
     }
     expect(await children()).toEqual([]);
     expect(queued).toEqual([]);
-  });
+  }, 15_000);
 
   it('an uncontended create under a parent inserts the child after its last sibling and queues the watcher', async () => {
     const first = await createChild();
@@ -253,5 +257,71 @@ d('PageService.create under a parent that another transaction holds', () => {
       { job: 'add-page-watchers', visible: true },
       { job: 'add-page-watchers', visible: true },
     ]);
+  });
+
+  describe('duplicatePage in the same space (the copy goes under the original\'s parent)', () => {
+    const ORIGINAL = uuid(710);
+    const copies = () =>
+      pg<{ id: string }[]>`select id from pages where parent_page_id = ${PARENT} and id <> ${ORIGINAL}`;
+    const duplicate = async () => {
+      const original = await pageRepo.findById(ORIGINAL);
+      return outcome(pageService.duplicatePage(original as never, undefined, { id: ALICE, workspaceId: WS } as never));
+    };
+    beforeEach(async () => {
+      await pg`insert into pages (id, title, position, parent_page_id, space_id, workspace_id)
+               values (${ORIGINAL}, 'Original', 'a0', ${PARENT}, ${S1}, ${WS})`;
+    });
+
+    it.each([
+      ['moved to another space', (tx: postgres.Sql) => tx`update pages set space_id = ${S2} where id in (${PARENT}, ${ORIGINAL})`],
+      ['moved to the trash', (tx: postgres.Sql) => tx`update pages set deleted_at = now() where id = ${PARENT}`],
+    ])('the parent is being %s first: the copy waits, then answers 404 and copies nothing', async (_name, write) => {
+      const locked = gate();
+      const commit = gate();
+      const writer = pg.begin(async (t) => {
+        const tx = t as unknown as postgres.Sql; // postgres.js types TransactionSql without its call signature
+        await tx`select id from pages where id in (${PARENT}, ${ORIGINAL}) order by id for no key update`;
+        await write(tx);
+        locked.open();
+        await commit.wait;
+      });
+      await locked.wait;
+      const copied = duplicate();
+      try {
+        expect(await Promise.race([copied.then((o) => `settled:${o}`), waitForLockWaiter()])).toBe('waiting');
+      } finally {
+        commit.open();
+        await writer;
+      }
+      expect(await copied).toBe('404:');
+      expect(await copies()).toEqual([]);
+    });
+
+    it('a parent held past the lock bound: 503 engine_busy, nothing copied', async () => {
+      const locked = gate();
+      const commit = gate();
+      const writer = pg.begin(async (t) => {
+        const tx = t as unknown as postgres.Sql;
+        await tx`select id from pages where id = ${PARENT} for update`;
+        locked.open();
+        await commit.wait;
+      });
+      await locked.wait;
+      try {
+        expect(await duplicate()).toBe('503:engine_busy');
+      } finally {
+        commit.open();
+        await writer;
+      }
+      expect(await copies()).toEqual([]);
+    }, 15_000); // bounded by the 2 s lock wait; without the bound the copy would wait for the writer forever
+
+    it('uncontended: the copy lands under the same parent, in the same space', async () => {
+      const result = await duplicate();
+      expect(result).toMatch(/^created:/);
+      const rows = await pg<{ id: string; spaceId: string }[]>`
+        select id, space_id as "spaceId" from pages where parent_page_id = ${PARENT} and id <> ${ORIGINAL}`;
+      expect(rows).toEqual([{ id: result.slice('created:'.length), spaceId: S1 }]);
+    });
   });
 });

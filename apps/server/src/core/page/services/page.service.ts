@@ -60,8 +60,12 @@ import { applyWithinPageCap, assertPageCanGrow } from '../../../authz/page-write
 import { CollabQuiescedException } from '../../../authz/collab-ingress/collab-quiesce'; // CCC seam #121 (wiki-v2 #919)
 // CCC #781 (UPSTREAM_MODIFICATIONS #121): content the collab editor would delete or crash on is refused, 400/422.
 import { assertCollabSafeContent } from '../../../authz/collab-ingress/content-rules';
-// CCC seam #121: a create under a parent locks the parent row in the insert's transaction.
-import { insertUnderLockedParent } from '../../../authz/page-write/create-under-parent';
+// CCC seam #121: a create (and a same-space duplicate) under a parent locks the parent row in its transaction.
+import {
+  busyAsEngineBusy,
+  insertUnderLockedParent,
+  lockParentForInsert,
+} from '../../../authz/page-write/create-under-parent';
 import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
@@ -850,7 +854,17 @@ export class PageService {
     // CCC seam #121 (#573): the insert runs in a transaction that first lets the remote-mode repo refuse a copy
     // that would drop a restriction (authz/page-copy) — on this exact set, under the workspace guard lock. The
     // native repo has no guard: as upstream.
+    // CCC seam #121: a copy in the same space goes under the original's parent, so that parent is read FOR SHARE and
+    // checked first, in this transaction (as a create under a parent does; authz/page-write/create-under-parent), and
+    // a busy SQLSTATE is the retryable 503 engine_busy (it rolled back; nothing was copied).
     await executeTx(this.db, async (trx) => {
+      if (isDuplicateInSameSpace && rootPage.parentPageId) {
+        await lockParentForInsert(trx, {
+          parentPageId: rootPage.parentPageId,
+          spaceId,
+          workspaceId: rootPage.workspaceId,
+        });
+      }
       if (hasCopyRestrictionGuard(this.pagePermissionRepo)) {
         await this.pagePermissionRepo.assertCopyKeepsRestrictions(trx, {
           pageIds: pages.map((p) => p.id),
@@ -859,6 +873,8 @@ export class PageService {
         });
       }
       await trx.insertInto('pages').values(insertablePages).execute();
+    }).catch((err) => {
+      throw busyAsEngineBusy(err);
     });
 
     // Extract transclusions from every duplicated page and persist them in

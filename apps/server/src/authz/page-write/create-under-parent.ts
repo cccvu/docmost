@@ -19,11 +19,42 @@ import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version'
  * so neither is touched here. Without one, the transaction opened here bounds its lock and statement waits, and a busy
  * SQLSTATE (lock_not_available, deadlock_detected, query_canceled) becomes the retryable `503 engine_busy`: it rolled
  * back, so nothing was created.
+ *
+ * `PageService.duplicatePage` in the same space places the copy under the original's parent, so it takes the same
+ * parent lock (`lockParentForInsert`) first in its own copy transaction, and maps busy the same way.
  */
 export interface CreateParent {
   parentPageId: string;
   spaceId: string;
   workspaceId: string;
+}
+
+/**
+ * The parent-row half on its own, for a caller that runs its own transaction (the same-space duplicate): bounds the
+ * transaction's waits, reads the parent `FOR SHARE` and applies the 404 check. Call it before any other lock the
+ * transaction takes (the lock order of a move: page rows first, then the workspace lock its guards take).
+ */
+export async function lockParentForInsert(trx: KyselyTransaction, parent: CreateParent): Promise<void> {
+  await boundWaits(trx);
+  await readParentForShare(trx, parent);
+}
+
+async function readParentForShare(trx: KyselyTransaction, parent: CreateParent): Promise<void> {
+  const row = await trx
+    .selectFrom('pages')
+    .select(['id', 'spaceId', 'deletedAt'])
+    .where('id', '=', parent.parentPageId)
+    .where('workspaceId', '=', parent.workspaceId)
+    .forShare()
+    .executeTakeFirst();
+  if (!row || row.deletedAt || row.spaceId !== parent.spaceId) {
+    throw new NotFoundException('Parent page not found');
+  }
+}
+
+/** A busy SQLSTATE from a transaction that rolled back → the retryable 503 `engine_busy`; anything else unchanged. */
+export function busyAsEngineBusy(err: unknown): unknown {
+  return asEngineBusy(err) ?? err;
 }
 
 export async function insertUnderLockedParent<T>(
@@ -34,16 +65,7 @@ export async function insertUnderLockedParent<T>(
 ): Promise<T> {
   const run = async (trx: KyselyTransaction, ownTransaction: boolean): Promise<T> => {
     if (ownTransaction) await boundWaits(trx);
-    const row = await trx
-      .selectFrom('pages')
-      .select(['id', 'spaceId', 'deletedAt'])
-      .where('id', '=', parent.parentPageId)
-      .where('workspaceId', '=', parent.workspaceId)
-      .forShare()
-      .executeTakeFirst();
-    if (!row || row.deletedAt || row.spaceId !== parent.spaceId) {
-      throw new NotFoundException('Parent page not found');
-    }
+    await readParentForShare(trx, parent);
     return insert(trx);
   };
 
@@ -51,6 +73,6 @@ export async function insertUnderLockedParent<T>(
   try {
     return await db.transaction().execute((trx) => run(trx, true));
   } catch (err) {
-    throw asEngineBusy(err) ?? err;
+    throw busyAsEngineBusy(err);
   }
 }
