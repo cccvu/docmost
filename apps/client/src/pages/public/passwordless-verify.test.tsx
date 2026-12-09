@@ -4,7 +4,7 @@ import { MantineProvider } from "@mantine/core";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
 /**
- * THE Safe-Links invariant guard (issue #4). The magic-link landing page must NEVER consume the token
+ * THE Safe-Links invariant guard (issue #4). The link-fallback landing page (`/login/verify`) must NEVER consume the token
  * on mount — VUIT Defender/Proofpoint executes landing-page JS, so an auto-submit would let a scanner
  * redeem the single-use token before the human.
  * If someone adds a `useEffect` that submits on mount, THIS test fails. Do not weaken it.

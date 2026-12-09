@@ -71,8 +71,9 @@ const iso = (v: unknown): string | null => (v == null ? null : new Date(v as str
  * CCC service-bridge — NOT upstream Docmost code (#485).
  *
  * FACTS about a page's place in the tree that the platform's `/v1` lifecycle routes (move, restore, trash list)
- * need and cannot read from the PDP: restriction lineage through TRASHED ancestors (trashing reaps the SpiceDB
- * edges), descendants that are restricted / trashed / in another space, cycle membership, and the next sibling
+ * need and cannot read from the PDP: restriction lineage through TRASHED ancestors (a trashed page KEEPS its
+ * SpiceDB edges and only a purge reaps them, per the platform's `desiredPageTuples`, ADR 0027; the walk reads the
+ * fork's rows because the PDP does not mark a page trashed), descendants that are restricted / trashed / in another space, cycle membership, and the next sibling
  * position. POLICY stays in the platform — this serves facts only, workspace-scoped, and every walk is cycle-safe
  * and bounded, reporting incompleteness rather than guessing.
  */

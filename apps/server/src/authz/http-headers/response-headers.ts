@@ -26,7 +26,7 @@ import { DOCUMENT_CACHE_CONTROL } from './client-static';
  * already implies.
  *
  * This is defense in depth, not the sign-in fix. Modern browsers already default to this value; the header
- * makes it explicit for clients that do not, and states the intent for the next reader. The magic-link token
+ * makes it explicit for clients that do not, and states the intent for the next reader. The sign-in link token (the #815 `link_fallback` email)
  * is out of the URL entirely (#319) — a fragment is never sent in `Referer` at all.
  *
  * `Content-Security-Policy` — a baseline of two directives, not a full allowlist (wiki-v2 #37).

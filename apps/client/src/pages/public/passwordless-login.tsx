@@ -58,14 +58,15 @@ function sameAddress(a: string | null, b: string | null): boolean {
 }
 
 /**
- * Passwordless sign-in (magic link + OTP). Two steps, reachable two ways:
+ * Passwordless sign-in (emailed code, #815; passkeys, ADR 0040, sign in from the autofill/nudge components). Two steps, reachable two ways:
  *   1. enter email → request a sign-in email (response is always generic — no account disclosure);
- *   2. the code step → click the emailed link OR enter the emailed code here.
+ *   2. the code step → enter the emailed code here (an address over its failure cap is mailed a sign-in
+ *      link instead, `link_fallback`, #815).
  *
  * Step 2 is ALSO reachable WITHOUT requesting anything, via "I already have a code" (#319 review).
  * That path is load-bearing, not a convenience: issuing supersedes every prior live token for the
  * address (`issuePasswordlessToken` → `invalidateOutstanding`), so if the only way to reach this
- * field were `requestEmail`, then a user holding a perfectly good code — the one the magic-link
+ * field were `requestEmail`, then a user holding a perfectly good code — the one the link-fallback
  * page tells them to fall back to, and the one `admin:login-link` break-glass prints — would have
  * to destroy it in order to type it. The OTP is the documented recovery path for a link whose
  * fragment a mail rewriter dropped (ADR 0018); a recovery path that invalidates the credential it
