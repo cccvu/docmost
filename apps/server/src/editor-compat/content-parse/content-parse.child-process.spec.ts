@@ -1,7 +1,9 @@
 /**
  * wiki-v2 issue 1032 — the converter as a child process: the hot spare, exit attribution (import class only: the
- * per-principal cooldown and a stopped batch; never for an outside SIGKILL or an unsent request), the global import exit
- * breaker (distinct principals), the data-cap canary's import fence, and the fairness bound under repeated import exits. Against the scripted fixture child (`__fixtures__/scripted.child.cjs`) started through the
+ * per-principal cooldown and a stopped batch; never for an outside SIGKILL or an unsent request), the import exit
+ * breaker (distinct principals; wiki-v2 issue 1094: it fences the offenders, never everyone), the import lane and the
+ * start backoff (wiki-v2 issue 1094), the data-cap canary's import fence, and the fairness bound under repeated import
+ * exits. Against the scripted fixture child (`__fixtures__/scripted.child.cjs`) started through the
  * real launcher, so each failure mode is deterministic. No hot spare unless a case is about the spare (faster, and no
  * spare's load racing the case). The real child entry has its own spec (content-parse.child-process.real.spec.ts).
  * Gated (src/editor-compat).
@@ -17,12 +19,14 @@ import {
   ContentParseBusyException,
   ContentParsePool,
   ContentTooComplexException,
+  ConversionBudget,
   ConversionBudgetExhaustedException,
   ConverterImportsUnavailableException,
   isContentParseRefusal,
   requestQueue,
   type BatchBudgetTurn,
   type ContentParseLimits,
+  type ContentParsePoolOptions,
   type ConversionQueue,
 } from './content-parse.service';
 import { exitOf, fixtureSpawner } from './content-parse.testkit';
@@ -65,9 +69,14 @@ beforeEach(() => {
   jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
 });
 
-const makePool = (limits: Partial<ContentParseLimits> = {}, mode: string | string[] = 'normal', platform?: NodeJS.Platform) => {
+const makePool = (
+  limits: Partial<ContentParseLimits> = {},
+  mode: string | string[] = 'normal',
+  platform?: NodeJS.Platform,
+  options: ContentParsePoolOptions = {},
+) => {
   const { spawn, spawned } = fixtureSpawner(mode);
-  const pool = new ContentParsePool({ ...LIMITS, ...limits }, spawn, undefined, { platform });
+  const pool = new ContentParsePool({ ...LIMITS, ...limits }, spawn, undefined, { platform, ...options });
   pools.push(pool);
   return { pool, spawned };
 };
@@ -362,15 +371,37 @@ describe('wiki-v2 issue 1032 a batch whose op ended the child stops at that page
   });
 });
 
-describe('wiki-v2 issue 1032 the global import exit breaker (distinct principals)', () => {
+describe('wiki-v2 issue 1094 the import exit breaker fences the offenders, never everyone (distinct principals)', () => {
   /** End the child with an import-class op of each principal named. */
   const importExits = async (pool: ContentParsePool, ...principals: string[]) => {
     for (const principal of principals) {
       await expect(pool.parse('exit', 'html', iq(principal))).rejects.toBeInstanceOf(ContentParseBusyException);
     }
   };
+  /** `principal`'s next import is refused with the exit cooldown (429 + Retry-After, the #1055 words). */
+  const expectFenced = async (pool: ContentParsePool, principal: string, retryAfterAbove = 55) => {
+    const err = await pool.parse('x', 'html', iq(principal)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConversionBudgetExhaustedException);
+    const refusal = err as ConversionBudgetExhaustedException;
+    expect(refusal.getStatus()).toBe(429);
+    expect(refusal.getResponse()).toMatchObject({ code: 'conversion_budget_exhausted' });
+    expect(refusal.retryAfterSeconds).toBeGreaterThan(retryAfterAbove);
+    expect(refusal.retryAfterSeconds).toBeLessThanOrEqual(60);
+    expect((refusal.getResponse() as { message: string }).message).toBe(
+      `an earlier conversion from this account stopped the content converter; retry in ${refusal.retryAfterSeconds} s`,
+    );
+    expect(isContentParseRefusal(err)).toBe(true);
+  };
+  const imports = async (pool: ContentParsePool, principal: string, label = 'ok') => {
+    await expect(pool.parse(label, 'html', iq(principal))).resolves.toEqual({ type: 'doc', label });
+  };
+  /** The principals fenced by the breaker, in order (one CONVERTER_IMPORT_BREAKER_OPEN line each). */
+  const openLines = () =>
+    logs.warn.filter((l) => l.startsWith('CONVERTER_IMPORT_BREAKER_OPEN')).map((l) => /^CONVERTER_IMPORT_BREAKER_OPEN principal=(\S+) cooldownMs=60000:/.exec(l)?.[1]);
+  const tripped = () => logs.error.filter((l) => l.startsWith('CONVERTER_IMPORT_BREAKER_TRIPPED'));
+  const STRICT = { importBreakerWindowMs: 60_000, exitStrikes: 3, exitCooldownMs: 60_000 } as const;
 
-  it('production: 3 distinct principals within 10 min open it; the env knob is clamped to 1–50', () => {
+  it('production: 3 distinct principals within 10 min trip it; the env knob is clamped to 1–50', () => {
     expect(CONTENT_PARSE_LIMITS.importBreakerPrincipals).toBe(3);
     expect(CONTENT_PARSE_LIMITS.importBreakerWindowMs).toBe(600_000);
     expect(importBreakerPrincipalsFromEnv(undefined)).toBe(3);
@@ -379,63 +410,113 @@ describe('wiki-v2 issue 1032 the global import exit breaker (distinct principals
     expect(importBreakerPrincipalsFromEnv('99')).toBe(50);
   });
 
-  it('the N-th distinct principal opens it: import-class work is refused 503 + Retry-After; edits are served', async () => {
-    const { pool } = makePool({ importBreakerPrincipals: 3, importBreakerWindowMs: 60_000, exitStrikes: 100, exitCooldownMs: 60_000 });
-    await importExits(pool, 'user:I0', 'user:I1', 'user:I0', 'user:I1', 'user:I0'); // five exits, two principals
-    expect(pool.importExitPrincipals).toBe(2);
+  it('#1094: three principals each end the child once: they are fenced 429 (one _OPEN line each), a fourth imports, edits are served', async () => {
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 3 });
+    await importExits(pool, 'user:A', 'user:B');
     expect(pool.importBreakerWaitMs()).toBe(0);
-    await expect(pool.parse('ok', 'html', iq('user:N1'))).resolves.toEqual({ type: 'doc', label: 'ok' });
-    await importExits(pool, 'user:I2'); // the third principal opens it
+    await imports(pool, 'user:A', 'a1'); // below the trip, a first strike is no penalty
+    await importExits(pool, 'user:C'); // the third principal trips it
     expect(pool.importBreakerWaitMs()).toBeGreaterThan(0);
-    for (const refused of [
-      pool.parse('x', 'html', iq('user:N2')),
-      pool.toHtml('x', bq('user:N3', { admitted: false, overdraftMs: 0 })),
-      pool.runChildOp('import-format', { script: 'x' }, q('user:N4')), // an import op is import class whatever its queue
-    ]) {
-      const err = (await (refused as Promise<unknown>).catch((e: unknown) => e)) as ConverterImportsUnavailableException;
-      expect(err).toBeInstanceOf(ConverterImportsUnavailableException);
-      expect(err.getStatus()).toBe(503);
-      expect(err.getResponse()).toMatchObject({ code: 'engine_busy' });
-      expect(err.retryAfterSeconds).toBeGreaterThan(50);
-      expect(err.retryAfterSeconds).toBeLessThanOrEqual(60);
-      expect(isContentParseRefusal(err)).toBe(true);
+    expect(tripped()).toEqual([expect.stringMatching(/^CONVERTER_IMPORT_BREAKER_TRIPPED principals=3 windowMs=60000:/)]);
+    expect(openLines()).toEqual(['user:A', 'user:B', 'user:C']);
+    // Everyone else keeps importing, every import kind: a page, a zip batch, an import op.
+    await imports(pool, 'user:D');
+    await expect(pool.toHtml('d', bq('user:D2', { admitted: false, overdraftMs: 0 }))).resolves.toBe('<p>d</p>');
+    await expect(pool.runChildOp('import-format', { script: 'd' }, q('user:D3'))).resolves.toBe('import-format:d');
+    // The three offenders: the exit cooldown, every import kind.
+    for (const who of ['user:A', 'user:B', 'user:C']) await expectFenced(pool, who);
+    await expect(pool.runChildOp('import-format', { script: 'x' }, q('user:A'))).rejects.toBeInstanceOf(ConversionBudgetExhaustedException);
+    // Edits are never gated, the offenders' included.
+    await expect(pool.parse('edit', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'edit' });
+    await expect(pool.serialize({ script: 'sleep:1:exp' }, 'html', q('user:B'))).resolves.toBe('serialized:exp');
+    expect(openLines()).toHaveLength(3); // one per fence, never per refused request
+  });
+
+  it('while it stays tripped, a new principal\'s first import exit fences it (a strike limit of one)', async () => {
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 });
+    await importExits(pool, 'user:A', 'user:B');
+    await imports(pool, 'user:D'); // not fenced before its own exit
+    await importExits(pool, 'user:D'); // its first exit: the plain answer, then fenced
+    await expectFenced(pool, 'user:D');
+    expect(pool.strikesOf('user:D')).toBe(0); // spent by the fence
+    expect(openLines()).toEqual(['user:A', 'user:B', 'user:D']);
+    expect(logs.warn.find((l) => l.startsWith('CONVERTER_EXIT_ATTRIBUTED principal=user:D'))).toMatch(/strikes=1\/3 cooldownMs=60000 /);
+    expect(tripped()).toHaveLength(1); // tripped once, not per exit
+  });
+
+  it('a rotating attack across windows never refuses an honest principal', async () => {
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2, importBreakerWindowMs: 1_000 });
+    for (const round of [['user:A1', 'user:A2'], ['user:B1', 'user:B2'], ['user:C1', 'user:C2']]) {
+      await importExits(pool, ...round);
+      expect(pool.importBreakerWaitMs()).toBeGreaterThan(0); // tripped: this round's attackers are fenced…
+      await imports(pool, 'user:H'); // …and the honest principal imports
+      for (const who of round) await expectFenced(pool, who, 50);
+      await until(() => pool.importBreakerWaitMs() === 0);
+      await imports(pool, 'user:H');
+      // The next round starts in a clear window (sooner, it trips again with this round's last principal: also fenced).
+      await until(() => pool.importExitPrincipals === 0);
     }
-    // Edit-class work is never gated by it.
-    await expect(pool.parse('edit', 'html', q('user:E'))).resolves.toEqual({ type: 'doc', label: 'edit' });
-    await expect(pool.serialize({ script: 'sleep:1:exp' }, 'html', q('user:E'))).resolves.toBe('serialized:exp');
-    expect(logs.error.filter((l) => l.startsWith('CONVERTER_IMPORT_BREAKER_TRIPPED'))).toEqual([
-      expect.stringMatching(/^CONVERTER_IMPORT_BREAKER_TRIPPED principals=3 windowMs=60000:/),
-    ]);
+    expect(tripped()).toHaveLength(3);
+    expect(openLines()).toEqual(['user:A1', 'user:A2', 'user:B1', 'user:B2', 'user:C1', 'user:C2']);
+  });
+
+  it('the fence outlives the breaker: once the window clears the offenders stay in their cooldown', async () => {
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2, importBreakerWindowMs: 500 });
+    await importExits(pool, 'user:A', 'user:B');
+    await until(() => pool.importBreakerWaitMs() === 0);
+    expect(pool.importExitPrincipals).toBeLessThan(2); // the older principal left the window
+    for (const who of ['user:A', 'user:B']) {
+      expect(pool.cooldownLeft(who)).toBeGreaterThan(0);
+      await expectFenced(pool, who, 50);
+    }
+    await imports(pool, 'user:N');
+  });
+
+  it('once the window clears, a principal\'s exit is one strike again, never a fence', async () => {
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2, importBreakerWindowMs: 500 });
+    await importExits(pool, 'user:A', 'user:B');
+    await until(() => pool.importBreakerWaitMs() === 0 && pool.importExitPrincipals === 0);
+    await importExits(pool, 'user:D');
+    expect(pool.importBreakerWaitMs()).toBe(0);
+    expect(pool.strikesOf('user:D')).toBe(1);
+    expect(pool.cooldownLeft('user:D')).toBe(0);
+    await imports(pool, 'user:D');
+    expect(openLines()).toEqual(['user:A', 'user:B']);
+  });
+
+  it('`background` counts toward the trip but is never fenced', async () => {
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 });
+    await importExits(pool, 'background', 'user:A');
+    expect(pool.importBreakerWaitMs()).toBeGreaterThan(0);
+    await expectFenced(pool, 'user:A');
+    await imports(pool, 'background');
+    await importExits(pool, 'background'); // again, while tripped
+    await imports(pool, 'background');
+    expect(pool.cooldownLeft('background')).toBe(0);
+    expect(openLines()).toEqual(['user:A']);
   });
 
   it('one principal ending the child again and again meets only its own strikes, never the breaker', async () => {
-    const { pool } = makePool({ importBreakerPrincipals: 2, importBreakerWindowMs: 60_000, exitStrikes: 3, exitCooldownMs: 60_000 });
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 });
     await importExits(pool, 'user:R', 'user:R', 'user:R'); // the third starts R's cooldown
     await expect(pool.parse('exit', 'html', iq('user:R'))).rejects.toBeInstanceOf(ConversionBudgetExhaustedException);
     expect(pool.importExitPrincipals).toBe(1);
     expect(pool.importBreakerWaitMs()).toBe(0);
-    await expect(pool.parse('ok', 'html', iq('user:other'))).resolves.toEqual({ type: 'doc', label: 'ok' });
+    await imports(pool, 'user:other');
+    expect(openLines()).toEqual([]);
   });
 
   it('edit-class exits never count toward it', async () => {
-    const { pool } = makePool({ importBreakerPrincipals: 1, importBreakerWindowMs: 60_000 });
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 1 });
     for (let i = 0; i < 4; i++) {
       await expect(pool.parse('exit', 'html', q(`user:E${i}`))).rejects.toBeInstanceOf(ContentParseBusyException);
     }
     expect(pool.importBreakerWaitMs()).toBe(0);
-    await expect(pool.parse('ok', 'html', iq('user:N'))).resolves.toEqual({ type: 'doc', label: 'ok' });
+    await imports(pool, 'user:N');
+    expect(openLines()).toEqual([]);
   });
 
-  it('it closes once the window has passed: the principals leave it', async () => {
-    const { pool } = makePool({ importBreakerPrincipals: 2, importBreakerWindowMs: 500 });
-    await importExits(pool, 'user:I0', 'user:I1');
-    await expect(pool.parse('x', 'html', iq('user:N'))).rejects.toBeInstanceOf(ConverterImportsUnavailableException);
-    await until(() => pool.importBreakerWaitMs() === 0);
-    expect(pool.importExitPrincipals).toBeLessThan(2); // the older principal left the window
-    await expect(pool.parse('x', 'html', iq('user:N'))).resolves.toEqual({ type: 'doc', label: 'x' });
-  });
-
-  it('it stays open only until the N-th most recent principal leaves the window (Retry-After), not the latest', async () => {
+  it('it stays tripped only until the N-th most recent principal leaves the window, not the latest', async () => {
     const { pool } = makePool({ importBreakerPrincipals: 2, importBreakerWindowMs: 2_000 });
     await importExits(pool, 'user:I0');
     const firstBy = performance.now(); // I0's exit was attributed before its answer
@@ -446,9 +527,222 @@ describe('wiki-v2 issue 1032 the global import exit breaker (distinct principals
     expect(wait).toBeLessThan(1_000); // ≈ I0's exit + 2 s; never the latest exit's (≈ 2 s from now)
   });
 
+  it('the principals it remembers are bounded: the oldest go first, and the trip is kept', async () => {
+    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 }, 'normal', undefined, { importExitsMax: 3 });
+    await importExits(pool, 'user:P1', 'user:P2', 'user:P3', 'user:P4', 'user:P5');
+    expect(pool.importExitPrincipals).toBe(3);
+    expect(pool.importBreakerWaitMs()).toBeGreaterThan(0);
+    expect(openLines()).toEqual(['user:P1', 'user:P2', 'user:P3', 'user:P4', 'user:P5']); // all fenced all the same
+    // Never below what the breaker reads: a bound of 1 still holds the N = 2 principals that trip it.
+    const { pool: tight } = makePool({ ...STRICT, importBreakerPrincipals: 2 }, 'normal', undefined, { importExitsMax: 1 });
+    await importExits(tight, 'user:Q1', 'user:Q2');
+    expect(tight.importExitPrincipals).toBe(2);
+    expect(tight.importBreakerWaitMs()).toBeGreaterThan(0);
+  });
+
   it('the public queue helpers: a single-file import marks its request queue import class; requests are edits', () => {
     expect(requestQueue({ class: 'import' }).class).toBe('import');
     expect(requestQueue().class).toBeUndefined();
+  });
+});
+
+describe('wiki-v2 issue 1094 the import lane: a write waits behind at most one import op', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 50)); // let the callers just started reach their queues
+  /** Records the order in which conversions settle (`tag`, or `tag:<error class>`). */
+  const recorder = () => {
+    const order: string[] = [];
+    const track = (p: Promise<unknown>, tag: string) =>
+      p.then(
+        () => void order.push(tag),
+        (e: unknown) => void order.push(`${tag}:${(e as Error)?.constructor?.name}`),
+      );
+    return { order, track };
+  };
+  const exportQueue = (principal: string): ConversionQueue => ({ ...bq(principal, { admitted: false, overdraftMs: 0 }), class: 'edit' });
+
+  it('three imports queued and a large edit: the edit goes right after the import op in flight', async () => {
+    const { pool } = makePool({ deadlineMs: 5_000, waitMs: 5_000 });
+    await pool.parse('warm', 'html', q('user:W'));
+    const { order, track } = recorder();
+    const all = [track(pool.parse('sleep:400:i1', 'html', iq('user:I1')), 'i1')];
+    await until(() => pool.inflight?.principal === 'user:I1');
+    all.push(track(pool.parse('sleep:50:i2', 'html', iq('user:I2')), 'i2'));
+    all.push(track(pool.toHtml('sleep:50:i3', bq('user:I3', { admitted: false, overdraftMs: 0 })), 'i3'));
+    all.push(track(pool.runChildOp('import-refs', { script: 'sleep:50:i4' }, q('user:I4')), 'i4'));
+    await tick();
+    all.push(track(pool.parse('sleep:50:e', 'html', q('user:E')), 'e'));
+    await Promise.all(all);
+    expect(order).toEqual(['i1', 'e', 'i2', 'i3', 'i4']);
+  });
+
+  it('a zip export (a batch of EDIT class) does not take the import lane', async () => {
+    const { pool } = makePool({ deadlineMs: 5_000, waitMs: 5_000 });
+    await pool.parse('warm', 'html', q('user:W'));
+    const { order, track } = recorder();
+    const all = [track(pool.toHtml('sleep:400:i1', bq('user:I1', { admitted: false, overdraftMs: 0 })), 'i1')];
+    await until(() => pool.inflight?.principal === 'user:I1');
+    all.push(track(pool.toHtml('sleep:50:i2', bq('user:I2', { admitted: false, overdraftMs: 0 })), 'i2'));
+    await tick();
+    all.push(track(pool.serialize({ script: 'sleep:50:x' }, 'html', exportQueue('user:X')), 'x'));
+    await Promise.all(all);
+    expect(order).toEqual(['i1', 'x', 'i2']);
+  });
+
+  it('a reload while an import holds the lane stops the lane\'s waiters\' clocks, then hands the lane on', async () => {
+    // I2's wait (900 ms) covers I1's 300 ms deadline but not the ~900 ms reload too: served only if the reload is credited.
+    const { pool } = makePool({ deadlineMs: 300, waitMs: 900, reloadCreditMs: 2_000 }, ['normal', 'slow-ready:900']);
+    await pool.parse('warm', 'html', q('user:W'));
+    const i1 = pool.parse('hang', 'html', iq('user:I1')).catch((e) => e);
+    await until(() => pool.inflight?.principal === 'user:I1');
+    const i2 = pool.parse('i2', 'html', iq('user:I2'));
+    await expect(i1).resolves.toBeInstanceOf(ContentTooComplexException);
+    await expect(i2).resolves.toEqual({ type: 'doc', label: 'i2' });
+    expect(pool.importLaneHeld).toBe(false);
+  });
+
+  it('an import whose wait for the converter runs out lets go of the lane', async () => {
+    const { pool } = makePool({ deadlineMs: 5_000, waitMs: 3_000 });
+    await pool.parse('warm', 'html', q('user:W'));
+    const edit = pool.parse('sleep:700:e', 'html', q('user:E'));
+    await until(() => pool.inflight?.principal === 'user:E');
+    // I1 takes the free lane, then waits for the converter past its own 200 ms wait.
+    await expect(pool.parse('i1', 'html', { principal: 'user:I1', class: 'import', waitMs: 200 })).rejects.toBeInstanceOf(
+      ContentParseBusyException,
+    );
+    expect(pool.importLaneHeld).toBe(false);
+    await expect(pool.parse('i2', 'html', iq('user:I2'))).resolves.toEqual({ type: 'doc', label: 'i2' });
+    await edit;
+  });
+
+  it('an import abandoned while it waits for the lane hands it on the moment it gets it, unconverted', async () => {
+    const { pool } = makePool({ deadlineMs: 5_000, waitMs: 3_000 });
+    await pool.parse('warm', 'html', q('user:W'));
+    const i1 = pool.parse('sleep:300:i1', 'html', iq('user:I1'));
+    await until(() => pool.inflight?.principal === 'user:I1');
+    const ac = new AbortController();
+    const i2 = pool.parse('sleep:3000:i2', 'html', { ...iq('user:I2'), signal: ac.signal }).catch((e) => e);
+    await tick(); // I2 waits for the lane
+    const edit = pool.parse('sleep:1500:e', 'html', q('user:E')); // waits for the converter, not the lane
+    await tick();
+    ac.abort(new Error('import deadline'));
+    await expect(i2).resolves.toMatchObject({ message: 'import deadline' }); // answered at once
+    await i1;
+    await until(() => pool.inflight?.principal === 'user:E');
+    // I2 got the lane as I1 let go of it and handed it straight on: it never waits for the converter holding it.
+    await until(() => !pool.importLaneHeld, 600);
+    // …and never converted: I3 is served right after the edit, not behind a 3 s conversion of I2's.
+    await expect(pool.parse('i3', 'html', iq('user:I3'))).resolves.toEqual({ type: 'doc', label: 'i3' });
+    await edit;
+  });
+
+  it('an import abandoned while it holds the lane (waiting for the converter) never converts and frees the lane', async () => {
+    const { pool } = makePool({ deadlineMs: 5_000, waitMs: 3_000 });
+    await pool.parse('warm', 'html', q('user:W'));
+    const edit = pool.parse('sleep:500:e', 'html', q('user:E'));
+    await until(() => pool.inflight?.principal === 'user:E');
+    const ac = new AbortController();
+    const i1 = pool.parse('sleep:3000:i1', 'html', { ...iq('user:I1'), signal: ac.signal }).catch((e) => e);
+    await until(() => pool.importLaneHeld);
+    ac.abort(new Error('import deadline'));
+    await expect(i1).resolves.toMatchObject({ message: 'import deadline' });
+    await edit;
+    await until(() => !pool.importLaneHeld, 1_000);
+    await expect(pool.parse('i2', 'html', { principal: 'user:I2', class: 'import', waitMs: 1_500 })).resolves.toEqual({
+      type: 'doc',
+      label: 'i2',
+    });
+  });
+
+  it('a zip import waiting for its budget refill does not hold the lane', async () => {
+    let sleeps = 0;
+    let wake: () => void = () => undefined;
+    const limits = { ...LIMITS, deadlineMs: 5_000, budgetCapacityMs: 100, budgetRefillMsPerMinute: 60_000 };
+    // The first refill wait never ends until the case says so; any later one is real.
+    const budget = new ConversionBudget(limits, {
+      sleep: (ms) =>
+        sleeps++ === 0 ? new Promise<void>((resolve) => (wake = resolve)) : new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    });
+    const { spawn } = fixtureSpawner();
+    const pool = new ContentParsePool(limits, spawn, budget);
+    pools.push(pool);
+    // B's own edit spends B's budget (charged on settle); B's zip import, admitted while it was still full, then waits
+    // for the refill inside B's turn.
+    const edit = pool.parse('sleep:300:eb', 'html', q('user:B'));
+    await until(() => pool.inflight?.principal === 'user:B');
+    const zip = pool.toHtml('page', bq('user:B', { admitted: false, overdraftMs: 0 }));
+    await edit;
+    await until(() => sleeps === 1);
+    expect(pool.importLaneHeld).toBe(false);
+    await expect(pool.parse('i', 'html', { principal: 'user:I', class: 'import', waitMs: 1_000 })).resolves.toEqual({ type: 'doc', label: 'i' });
+    wake();
+    await expect(zip).resolves.toBe('<p>page</p>');
+  });
+});
+
+describe('wiki-v2 issue 1094 the converter start backoff', () => {
+  const backoffs = () =>
+    logs.error.filter((l) => l.startsWith('CONVERTER_START_BACKOFF')).map((l) => Number(/^CONVERTER_START_BACKOFF delayMs=(\d+):/.exec(l)?.[1]));
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms)); // this case is about time
+
+  it('after the active child fails to start, conversions answer 503 at once and nothing is launched until the backoff ends; then one probe; a load resets it', async () => {
+    const { pool, spawned } = makePool({}, ['throw-on-load', 'throw-on-load', 'normal', 'throw-on-load', 'normal'], undefined, {
+      startBackoff: { baseMs: 400, maxMs: 10_000 },
+    });
+    await expect(pool.parse('a', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    expect(spawned).toHaveLength(1);
+    expect(backoffs()).toEqual([400]);
+    // Inside the backoff: 503 engine_busy at once, every class, and no launch.
+    for (const queue of [q('user:B'), iq('user:C')]) {
+      const err = await pool.parse('b', 'html', queue).catch((e) => e);
+      expect(err).toBeInstanceOf(ContentParseBusyException);
+      expect(err.getResponse()).toMatchObject({ code: 'engine_busy' });
+    }
+    expect(spawned).toHaveLength(1);
+    expect(logs.error.filter((l) => l.startsWith('CONTENT_PARSE_WORKER_START_FAILED: not launched: backing off'))).toHaveLength(2);
+    await pause(450);
+    // The probe: one launch; it fails too, so the backoff doubles.
+    await expect(pool.parse('c', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    expect(spawned).toHaveLength(2);
+    expect(backoffs()).toEqual([400, 800]);
+    await pause(850);
+    await expect(pool.parse('d', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'd' });
+    expect(spawned).toHaveLength(3);
+    // A load reset it: the next failure starts over at the base delay.
+    await expect(pool.parse('exit', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    await until(() => backoffs().length === 3);
+    expect(backoffs()).toEqual([400, 800, 400]);
+  });
+
+  it('a launch that throws backs off too, doubling to the cap', async () => {
+    let launches = 0;
+    const pool = new ContentParsePool(
+      LIMITS,
+      () => {
+        launches++;
+        throw new Error('spawn EAGAIN');
+      },
+      undefined,
+      { startBackoff: { baseMs: 50, maxMs: 120 } },
+    );
+    pools.push(pool);
+    for (const [i, delay] of [50, 100, 120, 120].entries()) {
+      await expect(pool.parse('a', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+      expect(launches).toBe(i + 1);
+      await expect(pool.parse('b', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException); // inside it
+      expect(launches).toBe(i + 1);
+      await pause(delay + 30);
+    }
+    expect(backoffs()).toEqual([50, 100, 120, 120]);
+  });
+
+  it('a converter that starts never backs off, kills and replacements included', async () => {
+    const { pool, spawned } = makePool({ deadlineMs: 300 });
+    await pool.parse('a', 'html', q('user:A'));
+    await expect(pool.parse('hang', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentTooComplexException);
+    await expect(pool.parse('exit', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    await expect(pool.parse('b', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'b' });
+    expect(spawned).toHaveLength(3);
+    expect(backoffs()).toEqual([]);
   });
 });
 

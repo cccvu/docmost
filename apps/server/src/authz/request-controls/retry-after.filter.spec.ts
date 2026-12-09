@@ -79,11 +79,11 @@ class ProbeController {
     throw new ConversionBudgetExhaustedException(17);
   }
   @Get('imports-paused') importsPaused(): never {
-    throw new ConverterImportsUnavailableException(420, 'breaker'); // wiki-v2 issue 1032: the breaker clears in 7 min
+    throw new ConverterImportsUnavailableException(420, 'rlimit'); // wiki-v2 issue 1032: the import fence's own seconds (wiki-v2 issue 1094: its one cause)
   }
   @Get('imports-paused-preset') importsPausedPreset(@Res({ passthrough: true }) res: FastifyReply): never {
     res.header('Retry-After', '30');
-    throw new ConverterImportsUnavailableException(420, 'breaker');
+    throw new ConverterImportsUnavailableException(420, 'rlimit');
   }
   @Get('not-found') nf(): never {
     throw new NotFoundException('gone');

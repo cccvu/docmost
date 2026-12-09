@@ -188,9 +188,12 @@ describe('#626 the bounds', () => {
 });
 
 describe('#626 the worker is replaced whenever it is lost', () => {
-  it('a worker that failed to start is dropped: the next conversion starts a new one and succeeds', async () => {
-    const { pool, spawned } = track(makePool({ startupMs: 300 }, ['throw-on-load', 'normal']));
+  it('a worker that failed to start is dropped: the next conversion after the start backoff starts a new one and succeeds', async () => {
+    // wiki-v2 issue 1094: not before the backoff (content-parse.child-process.spec.ts pins it); short here.
+    const { spawn, spawned } = fixtureSpawner(['throw-on-load', 'normal']);
+    const pool = track({ pool: new ContentParsePool({ ...LIMITS, startupMs: 300 }, spawn, undefined, { startBackoff: { baseMs: 200, maxMs: 200 } }), spawned }).pool;
     await expect(pool.parse('a', 'html', q('user:1'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    await new Promise((r) => setTimeout(r, 250));
     await expect(pool.parse('b', 'html', q('user:1'))).resolves.toEqual({ type: 'doc', label: 'b' });
     expect(spawned).toHaveLength(2);
   });

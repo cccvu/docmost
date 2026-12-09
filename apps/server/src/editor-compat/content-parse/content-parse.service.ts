@@ -38,10 +38,17 @@
  *     a request that never reached the child (`unsent`: the IPC send failed).
  *   - the import class (wiki-v2 issue 1032): a request is `edit` (default) or `import` (the zip import's `batchConversion`
  *     queue, and the import pre-pass ops). Once import-class exits within `importBreakerWindowMs` come from
- *     `importBreakerPrincipals` DISTINCT principals → import-class requests are refused 503 (+ Retry-After) until the
- *     window clears (one principal ending the child again and again meets its own strikes, never this breaker); and
- *     while the active child's boot canary says its data cap is missing (Linux), import-class requests are refused
- *     503 (CONVERTER_RLIMIT_MISSING). Edit-class requests are never gated by either. Import-class work is never small.
+ *     `importBreakerPrincipals` DISTINCT principals, the import breaker trips (one principal ending the child again and
+ *     again meets its own strikes, never this breaker). wiki-v2 issue 1094: a tripped breaker FENCES the offenders, it
+ *     refuses nobody else: every principal with an exit in the window (bar `background`) gets the exit cooldown at once,
+ *     and while it stays tripped any principal's next import-class exit fences that principal on the spot (a strike
+ *     limit of one). Before, it refused every principal's imports 503 until the window cleared, so three accounts that
+ *     each ended the child once per window held imports down for everyone. The fence is a cooldown, so it outlives the
+ *     breaker. While the active child's boot canary says its data cap is missing (Linux), import-class requests are
+ *     refused 503 (CONVERTER_RLIMIT_MISSING). Edit-class requests are never gated by either. Import-class work is never
+ *     small.
+ *   - the import lane (wiki-v2 issue 1094): every import-class conversion reaches the converter through a lane of ONE
+ *     (the #716 serialize lane's pattern), so a write waits behind at most one import op however many imports run.
  *   - budget (#642): each human's key has a token bucket of CONVERTER time (`budgetCapacityMs`, refilled at
  *     `budgetRefillMsPerMinute`), charged on settle with the conversion's wall time — a killed one up to its kill — plus
  *     the reload it caused. A key whose bucket is empty (≤ 0) is refused at admission, before it queues: 429
@@ -101,9 +108,9 @@ function elapsedSince(from: number): number {
 }
 
 /**
- * wiki-v2 issue 1032: what a conversion is for. `import` work (the zip import's batch queue, the import pre-pass ops) can be
- * fenced as a class — by the global import exit breaker, and while the child's data cap is missing — and is never a
- * small/urgent turn; `edit` work never is.
+ * wiki-v2 issue 1032: what a conversion is for. `import` work (the zip import's batch queue, the import pre-pass ops) is
+ * struck and cooled down per principal (fenced by the import breaker too, wiki-v2 issue 1094), refused as a class while
+ * the child's data cap is missing, goes through the import lane, and is never a small/urgent turn; `edit` work never is.
  */
 export type ConversionClass = 'edit' | 'import';
 
@@ -148,7 +155,10 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
   exitCooldownMs: number;
   /** wiki-v2 issue 1032: import-class abnormal exits per principal within `exitCooldownMs` that start its cooldown (the K-th does). */
   exitStrikes: number;
-  /** wiki-v2 issue 1032: distinct principals with an import-class abnormal exit within the window that open the import breaker (the N-th does). */
+  /**
+   * wiki-v2 issue 1032: distinct principals with an import-class abnormal exit within the window that trip the import
+   * breaker (the N-th does). wiki-v2 issue 1094: tripped, it fences those principals (the exit cooldown), never anyone else.
+   */
   importBreakerPrincipals: number;
   /** wiki-v2 issue 1032: the import breaker's sliding window. */
   importBreakerWindowMs: number;
@@ -226,9 +236,12 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
  *     (above) does not wait for strikes.
  *   - import breaker at 3 distinct principals per 10 min (wiki-v2 issue 1032, `CONTENT_PARSE_IMPORT_BREAKER_PRINCIPALS`
  *     clamped 1–50, `CONTENT_PARSE_IMPORT_BREAKER_WINDOW_MS` clamped 1 min–1 h): against several accounts; once
- *     import-class abnormal exits within the window come from a third principal, import-class work is refused (503 +
- *     Retry-After) until the window clears. Distinct principals, not exits: one account repeating meets its own
- *     strikes and cooldown, and cannot pause everyone's imports alone. Editing is never gated by it.
+ *     import-class abnormal exits within the window come from a third principal, the breaker trips. Distinct principals,
+ *     not exits: one account repeating meets its own strikes and cooldown. wiki-v2 issue 1094: tripped, it puts the
+ *     principals in the window (and each later one that ends the child while it stays tripped) in the exit cooldown
+ *     (429 for their imports, `exitCooldownMs`); everyone else keeps importing. So M accounts cost at most one kill
+ *     each per cooldown while it is tripped, and the import lane keeps every write's wait to one import op. Editing is
+ *     never gated by it.
  */
 /** A whole-number env knob, clamped to [min, max]; unset or junk is `fallback`. */
 export function clampedIntFromEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
@@ -311,20 +324,17 @@ export class ContentParseBusyException extends ServiceUnavailableException {
 }
 
 /**
- * wiki-v2 issue 1032: 503 for import-class work only — the import exit breaker is open, or the converter's data cap is
- * missing. Edits are still served. `retryAfterSeconds` is when it may pass again: the engine's RetryAfterFilter sends
- * it as the Retry-After.
+ * wiki-v2 issue 1032: 503 for import-class work only — the converter's data cap is missing. Edits are still served.
+ * `retryAfterSeconds` is when it may pass again: the engine's RetryAfterFilter sends it as the Retry-After. wiki-v2
+ * issue 1094: the import breaker no longer refuses with it (it fences the offenders with the 429 exit cooldown), so the
+ * data cap is its one cause.
  */
 export class ConverterImportsUnavailableException extends ContentParseBusyException {
   constructor(
     readonly retryAfterSeconds: number,
-    readonly why: 'breaker' | 'rlimit',
+    readonly why: 'rlimit',
   ) {
-    super(
-      why === 'breaker'
-        ? 'imports are paused after repeated content-converter failures; nothing was imported — retry later'
-        : 'imports are temporarily unavailable on this server; nothing was imported — retry later', // wiki-v2 issue 1055: plain words
-    );
+    super('imports are temporarily unavailable on this server; nothing was imported — retry later'); // wiki-v2 issue 1055: plain words
   }
 }
 
@@ -403,6 +413,17 @@ interface Run {
 /** wiki-v2 issue 1032: after a spare fails to start, how long before another is tried (a broken launch must not spin). */
 const SPARE_RETRY_MS = 5_000;
 
+/**
+ * wiki-v2 issue 1094: after the ACTIVE child fails to start, no new one is launched for this long, doubling per failure
+ * in a row up to the cap; until then every conversion is answered 503 at once instead of each waiting up to
+ * `startupMs` on its own launch. The first conversion after it is the probe; a load resets it.
+ */
+const START_BACKOFF_MS = 5_000;
+const START_BACKOFF_MAX_MS = 60_000;
+
+/** wiki-v2 issue 1094: the most principals the import breaker remembers (the oldest in-window exits go first). */
+const IMPORT_EXITS_MAX = 1_024;
+
 /** Whole seconds for a Retry-After, at least 1. */
 const retryAfterSec = (ms: number): number => Math.max(1, Math.ceil(ms / 1000));
 
@@ -411,6 +432,10 @@ const IMPORT_OPS: ReadonlySet<string> = new Set(IMPORT_OP_NAMES);
 export interface ContentParsePoolOptions {
   /** The platform the canary rule follows (Linux: a child must prove its data cap). Default: this process's. */
   platform?: NodeJS.Platform;
+  /** wiki-v2 issue 1094: the start backoff's first delay and cap, in ms (specs). Default: 5 s doubling to 60 s. */
+  startBackoff?: { baseMs: number; maxMs: number };
+  /** wiki-v2 issue 1094: the most principals the import breaker remembers (specs; never below `importBreakerPrincipals`). */
+  importExitsMax?: number;
 }
 
 export class ContentParsePool {
@@ -422,6 +447,12 @@ export class ContentParsePool {
    * on (or holding) it: a write waits behind at most one export page, however many exports are running.
    */
   private readonly serializeLane: OpSemaphore;
+  /**
+   * wiki-v2 issue 1094: the same for import-class work (zip pages, the import pre-pass ops, single-file imports): at
+   * most one import op is ever queued on (or holding) the converter, so a write waits behind at most one, however many
+   * imports run. Taken after the budget's admission, so a batch waiting for its refill never holds it.
+   */
+  private readonly importLane: OpSemaphore;
   /** One conversion queued or running per principal. Entries are dropped when idle. */
   private readonly principals = new Map<string, OpSemaphore>();
   /** wiki-v2 issue 1032: the child that converts (loading or ready), and the idle hot spares (loading or ready). */
@@ -435,9 +466,18 @@ export class ContentParsePool {
   private readonly strikes = new Map<string, number[]>();
   /**
    * wiki-v2 issue 1032: principal → when its latest import-class abnormal exit happened (monotonic ms), within the breaker
-   * window. The breaker counts these principals, never their exits.
+   * window, oldest first. The breaker counts these principals, never their exits. wiki-v2 issue 1094: at most
+   * `importExitsMax` of them (a tripped breaker refuses nobody, so new principals keep arriving).
    */
   private readonly importExits = new Map<string, number>();
+  private readonly importExitsMax: number;
+  /**
+   * wiki-v2 issue 1094: the active child's failed starts in a row, and no new launch before `startRetryAt` (monotonic
+   * ms). Reset by a load.
+   */
+  private startFailures = 0;
+  private startRetryAt = Number.NEGATIVE_INFINITY;
+  private readonly startBackoff: { baseMs: number; maxMs: number };
   private readonly platform: NodeJS.Platform;
   private nextId = 1;
   private spawnedCount = 0;
@@ -455,7 +495,10 @@ export class ContentParsePool {
     const pauseCreditMs = limits.reloadCreditMs;
     this.slot = new OpSemaphore(1, limits.waitMs, { agingMs: limits.smallAgingMs, pauseCreditMs });
     this.serializeLane = new OpSemaphore(1, limits.waitMs, { pauseCreditMs });
+    this.importLane = new OpSemaphore(1, limits.waitMs, { pauseCreditMs });
     this.platform = options.platform ?? process.platform;
+    this.startBackoff = options.startBackoff ?? { baseMs: START_BACKOFF_MS, maxMs: START_BACKOFF_MAX_MS };
+    this.importExitsMax = Math.max(options.importExitsMax ?? IMPORT_EXITS_MAX, limits.importBreakerPrincipals);
   }
 
   /** HTML or Markdown → ProseMirror JSON, under `queue`'s turn, wait and budget. */
@@ -507,8 +550,8 @@ export class ContentParsePool {
 
   /**
    * wiki-v2 issue 1032: run an op a lazily loaded child module serves (`ChildOpName`: the import pre-pass ops), under
-   * `queue`'s turn, wait and budget, like any conversion. An import op is always import class (fenced by the breaker
-   * and the data-cap canary, never small). `payload` crosses to the child with 'advanced' serialization (structured
+   * `queue`'s turn, wait and budget, like any conversion. An import op is always import class (struck and cooled down
+   * per principal, fenced by the data-cap canary, through the import lane, never small). `payload` crosses to the child with 'advanced' serialization (structured
    * clone); the result comes back the same way. `maxChars` lowers the op's output cap for this call (never past the
    * limit). An op whose module the child could not load answers 503 `engine_busy` (`CONVERTER_OP_UNAVAILABLE`), never
    * a main-thread fallback.
@@ -555,9 +598,10 @@ export class ContentParsePool {
   }
 
   /**
-   * wiki-v2 issue 1032: ms until the import breaker closes again (0: closed). It is open while `importBreakerPrincipals`
-   * distinct principals have an import-class abnormal exit within the window, until the N-th most recent of them
-   * leaves it. Open, it refuses new import work, so at most the ops already in flight add principals: the map stays small.
+   * wiki-v2 issue 1032: ms until the import breaker closes again (0: closed). It is tripped while
+   * `importBreakerPrincipals` distinct principals have an import-class abnormal exit within the window, until the N-th
+   * most recent of them leaves it. wiki-v2 issue 1094: tripped, it refuses nobody (`attribute` fences the offenders), so
+   * the map is bounded by `importExitsMax` instead.
    */
   importBreakerWaitMs(now = performance.now()): number {
     const { importBreakerPrincipals: n, importBreakerWindowMs: windowMs } = this.limits;
@@ -571,6 +615,11 @@ export class ContentParsePool {
   get importExitPrincipals(): number {
     this.importBreakerWaitMs();
     return this.importExits.size;
+  }
+
+  /** wiki-v2 issue 1094: whether an import op holds the import lane (tests, diagnostics). */
+  get importLaneHeld(): boolean {
+    return this.importLane.inUse > 0;
   }
 
   /** wiki-v2 issue 1032: how many converter children have been started (tests, diagnostics). */
@@ -657,20 +706,26 @@ export class ContentParsePool {
         await admit();
         if (turn) turn.admitted = true; // later conversions of this batch are charged, never gated (bar #716 I3)
         // #716: an export serialization queues for the converter only through its lane of one (never urgent).
-        const releaseLane = serializing ? await this.serializeLane.acquire(left()) : null;
+        // wiki-v2 issue 1094: so does import-class work, through its own (on the class, never `batch`: a zip export is a
+        // batch of edit class). Taken after `admit`, so a batch waiting for its refill never holds it.
+        const lane = cls === 'import' ? this.importLane : serializing ? this.serializeLane : null;
+        const releaseLane = lane ? await lane.acquire(left()) : null;
         let releaseSlot: () => void;
         try {
+          // wiki-v2 issue 1094: an import abandoned while it waited for the lane hands it on at once, unconverted.
+          if (lane === this.importLane) queue.signal?.throwIfAborted();
           releaseSlot = await this.slot.acquire(left(), { urgent: small });
         } catch (err) {
           releaseLane?.();
           throw err;
         }
         const releaseWorker = () => {
-          releaseSlot(); // the converter first: a write already waiting for it goes ahead of the next serialization
+          releaseSlot(); // the converter first: a write already waiting for it goes ahead of the next serialization or import
           releaseLane?.();
         };
         try {
-          // wiki-v2 issue 1032: the import breaker may have opened while this waited for the converter.
+          // wiki-v2 issue 1032: a cooldown may have started while this waited for the converter (wiki-v2 issue 1094: the
+          // import breaker's fence, too).
           gate();
           queue.signal?.throwIfAborted(); // wiki-v2 issue 1035: a conversion abandoned at its deadline never runs
           const inflight: ChildInflight = { op: req.op, principal, cls };
@@ -696,9 +751,11 @@ export class ContentParsePool {
           if (reload) {
             this.slot.pause();
             this.serializeLane.pause();
+            this.importLane.pause(); // wiki-v2 issue 1094
             void reload.then(() => {
               this.slot.resume();
               this.serializeLane.resume();
+              this.importLane.resume();
               releaseWorker();
             });
           } else releaseWorker();
@@ -747,8 +804,9 @@ export class ContentParsePool {
 
   /**
    * wiki-v2 issue 1032: refuse what may not run now. Edit-class work is never refused here. Import-class work: a batch
-   * whose op ended the child, or a principal in its exit cooldown: 429 `conversion_budget_exhausted` + Retry-After;
-   * while the active child's data cap is missing, or while the import breaker is open: 503 + Retry-After.
+   * whose op ended the child, or a principal in its exit cooldown (wiki-v2 issue 1094: the import breaker's fence is
+   * that cooldown): 429 `conversion_budget_exhausted` + Retry-After; while the active child's data cap is missing: 503
+   * + Retry-After. The import breaker refuses nobody here (wiki-v2 issue 1094).
    */
   private gate(principal: string, cls: ConversionClass, turn: BatchBudgetTurn | undefined, context: string): void {
     if (cls !== 'import') return;
@@ -780,20 +838,14 @@ export class ContentParsePool {
       this.logger.warn(`CONVERTER_IMPORTS_FENCED reason=rlimit principal=${principal} ${context}: answered 503 engine_busy`);
       throw new ConverterImportsUnavailableException(60, 'rlimit');
     }
-    const wait = this.importBreakerWaitMs(now);
-    if (wait > 0) {
-      const retryAfter = retryAfterSec(wait);
-      this.logger.warn(
-        `CONVERTER_IMPORT_BREAKER_OPEN principal=${principal} ${context}: answered 503 engine_busy retryAfter=${retryAfter}`,
-      );
-      throw new ConverterImportsUnavailableException(retryAfter, 'breaker');
-    }
   }
 
   /**
    * wiki-v2 issue 1032: charge an import-class op that ended the child to its principal (a strike; the K-th starts its
    * cooldown), its batch (stop), and the import breaker (one entry per principal). An edit-class exit is charged
    * nothing here: editors are never struck or cooled down (the budget bounds them); CONVERTER_CHILD_EXIT logs it.
+   * wiki-v2 issue 1094: the exit that trips the breaker fences every principal in its window, and while it stays tripped
+   * each exit fences its own principal at once (`fence`); `background` never.
    */
   private attribute(
     principal: string,
@@ -818,8 +870,7 @@ export class ContentParsePool {
       const count = this.strikesOf(principal, now) + 1;
       if (count >= this.limits.exitStrikes) {
         cooldownMs = windowMs;
-        this.cooldowns.set(principal, now + cooldownMs);
-        this.strikes.delete(principal);
+        this.coolDown(principal, now);
       } else {
         const list = this.strikes.get(principal) ?? [];
         list.push(now);
@@ -829,18 +880,46 @@ export class ContentParsePool {
     }
     if (turn) turn.exited = true;
     // The breaker: one entry per principal (its latest exit), so repeating raises no count.
-    const wasOpen = this.importBreakerWaitMs(now) > 0; // also drops the principals past the window
+    const wasTripped = this.importBreakerWaitMs(now) > 0; // also drops the principals past the window
     this.importExits.delete(principal); // re-inserted last: the map stays in exit order
     this.importExits.set(principal, now);
-    const principals = `${this.importExits.size}/${this.limits.importBreakerPrincipals}`;
-    if (!wasOpen && this.importBreakerWaitMs(now) > 0) {
-      this.logger.error(
-        `CONVERTER_IMPORT_BREAKER_TRIPPED principals=${this.importExits.size} windowMs=${this.limits.importBreakerWindowMs}: import-class conversions are refused 503 until the window clears; edits continue`,
-      );
+    // wiki-v2 issue 1094: bounded; the oldest go first, never the N most recent the breaker reads.
+    for (const key of this.importExits.keys()) {
+      if (this.importExits.size <= this.importExitsMax) break;
+      this.importExits.delete(key);
     }
+    const principals = `${this.importExits.size}/${this.limits.importBreakerPrincipals}`;
+    let fenced: string[] = [];
+    if (!wasTripped && this.importBreakerWaitMs(now) > 0) {
+      this.logger.error(
+        `CONVERTER_IMPORT_BREAKER_TRIPPED principals=${this.importExits.size} windowMs=${this.limits.importBreakerWindowMs}: the principals in the window are fenced (their imports answer 429 for the exit cooldown); other imports and edits continue`,
+      );
+      fenced = [...this.importExits.keys()];
+    } else if (wasTripped) fenced = [principal];
+    for (const key of fenced) if (this.fence(key, now) && key === principal) cooldownMs = this.limits.exitCooldownMs;
     this.logger.warn(
       `CONVERTER_EXIT_ATTRIBUTED principal=${principal} class=${cls} op=${op} reason=${reason} strikes=${strikes} cooldownMs=${cooldownMs}${turn ? ' batch=stopped' : ''} importPrincipals=${principals}`,
     );
+  }
+
+  /** wiki-v2 issue 1032: start (or extend, never shorten) `principal`'s exit cooldown, from `now`; its strikes are spent. */
+  private coolDown(principal: string, now: number): void {
+    const until = now + this.limits.exitCooldownMs;
+    this.cooldowns.set(principal, Math.max(this.cooldowns.get(principal) ?? until, until));
+    this.strikes.delete(principal);
+  }
+
+  /**
+   * wiki-v2 issue 1094: the tripped import breaker's fence: `principal`'s exit cooldown, logged once per fence. Never the
+   * shared `background` key (nor anyone with no cooldown configured). Whether it fenced.
+   */
+  private fence(principal: string, now: number): boolean {
+    if (principal === 'background' || !(this.limits.exitCooldownMs > 0)) return false;
+    this.coolDown(principal, now);
+    this.logger.warn(
+      `CONVERTER_IMPORT_BREAKER_OPEN principal=${principal} cooldownMs=${this.limits.exitCooldownMs}: fenced by the tripped import breaker; its imports answer 429 until the cooldown ends, everyone else's continue`,
+    );
+    return true;
   }
 
   /** The caller's answer for one outcome. `context` is for logs only: sizes and ids, never content. */
@@ -976,6 +1055,8 @@ export class ContentParsePool {
   /**
    * The active child, loaded: the current one, else a hot spare promoted at once (wiki-v2 issue 1032), else a new one.
    * Never throws (a launch failure is a rejected promise). Keeps the spares topped up beside a ready active child.
+   * wiki-v2 issue 1094: after a failed start, no new child is launched until the backoff ends (`startFailed`): a
+   * rejection at once, so the caller answers 503 without waiting `startupMs` on a launch that keeps failing.
    */
   private ready(): Promise<ConverterChild> {
     const current = this.active;
@@ -985,18 +1066,37 @@ export class ContentParsePool {
     }
     let chosen: ConverterChild;
     try {
-      chosen = this.promoteSpare() ?? this.spawnChild('active');
+      const spare = this.promoteSpare();
+      const waitMs = this.startRetryAt - performance.now();
+      if (!spare && waitMs > 0) {
+        return Promise.reject(new Error(`not launched: backing off ${Math.ceil(waitMs)} ms after a failed start`));
+      }
+      chosen = spare ?? this.spawnChild('active');
     } catch (err) {
+      this.startFailed();
       return Promise.reject(err);
     }
     this.active = chosen;
     chosen.ready.then(
       () => {
+        this.startFailures = 0; // wiki-v2 issue 1094: a load ends the backoff
+        this.startRetryAt = Number.NEGATIVE_INFINITY;
         if (this.active === chosen) this.ensureSpares();
       },
-      () => undefined,
+      (err: Error & { retired?: boolean }) => {
+        if (!err.retired) this.startFailed();
+      },
     );
     return chosen.ready;
+  }
+
+  /** wiki-v2 issue 1094: the active child failed to start: back off (base, doubling per failure in a row, to the cap). */
+  private startFailed(): void {
+    const { baseMs, maxMs } = this.startBackoff;
+    const delayMs = Math.min(maxMs, baseMs * 2 ** Math.min(this.startFailures, 16));
+    this.startFailures++;
+    this.startRetryAt = performance.now() + delayMs;
+    this.logger.error(`CONVERTER_START_BACKOFF delayMs=${delayMs}: the converter failed to start; conversions answer 503 engine_busy until the next try`);
   }
 
   /** wiki-v2 issue 1032: take a spare out of the pool to be the active child: a loaded one first, else the oldest loading. */
@@ -1139,8 +1239,9 @@ interface ConversionQueueBase {
    */
   budgetKey?: string;
   /**
-   * wiki-v2 issue 1032: what the conversion is for (default `edit`). `import` work is fenced as a class — refused 503 while
-   * the import exit breaker is open or the converter's data cap is missing — and is never a small/urgent turn. The
+   * wiki-v2 issue 1032: what the conversion is for (default `edit`). `import` work is struck and cooled down per principal
+   * (and fenced by the tripped import breaker, wiki-v2 issue 1094), refused 503 as a class while the converter's data cap
+   * is missing, goes through the import lane (wiki-v2 issue 1094), and is never a small/urgent turn. The
    * zip import's `batchConversion` queue is import class; a single-file import passes `requestQueue({ class: 'import' })`.
    */
   class?: ConversionClass;
