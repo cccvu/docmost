@@ -1,0 +1,253 @@
+import * as postgres from 'postgres';
+import { Kysely } from 'kysely';
+import { HttpException } from '@nestjs/common';
+import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { PageService } from '../../core/page/services/page.service';
+import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+
+// PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; create never touches it.
+jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGateway: class {} }));
+
+/**
+ * `PageService.create` under a parent, on real Postgres, against a concurrent writer on a second connection that holds
+ * the parent row the way a move to another space (or a trash) does: `FOR NO KEY UPDATE`, then a write.
+ *
+ *   - the writer first: the create WAITS on the parent row, and once the writer commits it sees the parent's new space
+ *     (or its trash stamp) and answers 404 with nothing inserted — never a live child left in the old space;
+ *   - the create first: the writer's row lock WAITS until the create commits, so a re-walk under its lock sees the
+ *     child;
+ *   - a caller transaction (the keyed create) takes the same lock inside that transaction;
+ *   - a parent held past the create's own lock bound → 503 `engine_busy`, nothing inserted;
+ *   - the creator-watcher job is queued only after the page is committed (visible from another connection).
+ *
+ * Deterministic: every ordering is a promise handoff, and a wait is observed through a bounded `pg_locks` poll; the
+ * pass path never sleeps for a fixed time. Self-skips without AUTHZ_TEST_PG_URL.
+ */
+const d = PG_URL ? describe : describe.skip;
+
+describe('real-PG create-under-parent gate', () => {
+  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
+    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
+  });
+});
+
+const SCHEMA = 'create_under_parent_pg_spec';
+const WS = uuid(100);
+const S1 = uuid(50);
+const S2 = uuid(51);
+const PARENT = uuid(700);
+const ALICE = uuid(900);
+
+/** A handoff: `wait` resolves once `open()` is called. */
+const gate = () => {
+  let open!: () => void;
+  const wait = new Promise<void>((r) => (open = r));
+  return { open, wait };
+};
+
+d('PageService.create under a parent that another transaction holds', () => {
+  let pg: postgres.Sql;
+  let appPg: postgres.Sql;
+  let db: Kysely<any>;
+  let pageService: PageService;
+  let pageRepo: PageRepo;
+  /** Runs inside the create's transaction right after the page row is inserted (when set). */
+  let afterInsert: (() => Promise<void>) | null = null;
+  const queued: Array<{ job: string; visible: boolean }> = [];
+
+  const outcome = (p: Promise<unknown>): Promise<string> =>
+    p.then(
+      (r) => `created:${(r as { id: string }).id}`,
+      (e) =>
+        e instanceof HttpException
+          ? `${e.getStatus()}:${(e.getResponse() as { code?: string }).code ?? ''}`
+          : `error:${(e as { code?: string }).code ?? (e as Error).message}`,
+    );
+  const lockWaiters = async () =>
+    (await pg<{ c: number }[]>`select count(*)::int as c from pg_locks where not granted`)[0].c;
+  /** Resolves 'waiting' once some session waits on a lock; bounded, so a create that never waits cannot hang it. */
+  const waitForLockWaiter = async (): Promise<'waiting'> => {
+    for (let i = 0; i < 250; i++) {
+      if ((await lockWaiters()) > 0) return 'waiting';
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('no session ever waited on a lock');
+  };
+  const children = () =>
+    pg<{ id: string; spaceId: string }[]>`
+      select id, space_id as "spaceId" from pages where parent_page_id = ${PARENT} order by created_at`;
+  const createChild = (trx?: never) =>
+    pageService.create(ALICE, WS, { spaceId: S1, parentPageId: PARENT, title: 'Child' } as never, trx);
+
+  beforeAll(async () => {
+    await bootstrapSchema(SCHEMA);
+    pg = mkReadModelPg(SCHEMA, 4);
+    appPg = mkReadModelPg(SCHEMA, 8);
+    db = mkReadModelDb(appPg);
+    await pg`create table spaces (id uuid primary key, workspace_id uuid not null, deleted_at timestamptz)`;
+    await pg`
+      create table pages (
+        id uuid primary key default gen_random_uuid(), slug_id varchar, title varchar, icon varchar, cover_photo varchar,
+        position varchar, parent_page_id uuid references pages (id) on delete cascade, creator_id uuid,
+        last_updated_by_id uuid, space_id uuid not null references spaces (id) on delete cascade,
+        workspace_id uuid not null, is_locked boolean not null default false, is_base boolean not null default false,
+        contributor_ids uuid[], content jsonb, text_content text, ydoc bytea,
+        created_at timestamptz not null default clock_timestamp(), updated_at timestamptz not null default now(),
+        deleted_at timestamptz, deleted_by_id uuid
+      )`;
+    await pg`insert into spaces (id, workspace_id) values (${S1}, ${WS}), (${S2}, ${WS})`;
+
+    const emitter = { emit: () => true };
+    pageRepo = new PageRepo(db as never, {} as never, emitter as never);
+    const insertPage = pageRepo.insertPage.bind(pageRepo);
+    pageRepo.insertPage = async (...args: Parameters<PageRepo['insertPage']>) => {
+      const row = await insertPage(...args);
+      if (afterInsert) {
+        const hook = afterInsert;
+        afterInsert = null;
+        await hook();
+      }
+      return row;
+    };
+    const noQueue = { add: async () => undefined };
+    pageService = new PageService(
+      pageRepo,
+      {} as never,
+      {} as never,
+      db as never,
+      {} as never,
+      noQueue as never,
+      noQueue as never,
+      {
+        add: async (job: string, data: { pageId: string }) => {
+          const seen = await pg`select 1 from pages where id = ${data.pageId}`;
+          queued.push({ job, visible: seen.length === 1 });
+        },
+      } as never,
+      emitter as never,
+      {} as never,
+      { addPageWatchers: async () => undefined } as never,
+      {} as never,
+    );
+  });
+
+  beforeEach(async () => {
+    await pg`delete from pages`;
+    await pg`insert into pages (id, title, position, space_id, workspace_id) values (${PARENT}, 'Parent', 'a0', ${S1}, ${WS})`;
+    queued.length = 0;
+    afterInsert = null;
+  });
+
+  afterAll(async () => {
+    await db?.destroy();
+    await pg?.end({ timeout: 5 });
+  });
+
+  it.each([
+    ['moved to another space', (tx: postgres.TransactionSql) => tx`update pages set space_id = ${S2} where id = ${PARENT}`],
+    ['moved to the trash', (tx: postgres.TransactionSql) => tx`update pages set deleted_at = now() where id = ${PARENT}`],
+  ])('the parent is being %s first: the create waits, then answers 404 and inserts nothing', async (_name, write) => {
+    const locked = gate();
+    const commit = gate();
+    const writer = pg.begin(async (tx) => {
+      await tx`select id from pages where id = ${PARENT} for no key update`;
+      await write(tx);
+      locked.open();
+      await commit.wait;
+    });
+    await locked.wait;
+
+    const created = outcome(createChild());
+    try {
+      // The create must be blocked on the parent row, not finished: without the lock it inserts at once.
+      expect(await Promise.race([created.then((o) => `settled:${o}`), waitForLockWaiter()])).toBe('waiting');
+    } finally {
+      commit.open();
+      await writer;
+    }
+    expect(await created).toBe('404:');
+    expect(await children()).toEqual([]);
+    expect(queued).toEqual([]);
+  });
+
+  it('the create holds the parent first: the writer waits, and its walk under the lock sees the child', async () => {
+    const inserted = gate();
+    const release = gate();
+    afterInsert = async () => {
+      inserted.open();
+      await release.wait;
+    };
+    const created = createChild();
+    await inserted.wait;
+
+    let seenUnderLock: string[] | null = null;
+    const writer = pg.begin(async (tx) => {
+      await tx`select id from pages where id = ${PARENT} for no key update`;
+      seenUnderLock = (await tx<{ id: string }[]>`select id from pages where parent_page_id = ${PARENT}`).map((r) => r.id);
+    });
+    try {
+      expect(await Promise.race([writer.then(() => 'settled'), waitForLockWaiter()])).toBe('waiting');
+    } finally {
+      release.open();
+    }
+    const page = await created;
+    await writer;
+    expect(seenUnderLock).toEqual([page.id]);
+    expect(await children()).toEqual([{ id: page.id, spaceId: S1 }]);
+    // Queued after the commit: the job's own connection already sees the page.
+    expect(queued).toEqual([{ job: 'add-page-watchers', visible: true }]);
+  });
+
+  it('with a caller transaction the lock is taken inside it: the writer first means 404 for the caller', async () => {
+    const locked = gate();
+    const commit = gate();
+    const writer = pg.begin(async (tx) => {
+      await tx`select id from pages where id = ${PARENT} for no key update`;
+      await tx`update pages set space_id = ${S2} where id = ${PARENT}`;
+      locked.open();
+      await commit.wait;
+    });
+    await locked.wait;
+
+    const created = outcome(db.transaction().execute((trx) => createChild(trx as never)));
+    try {
+      expect(await Promise.race([created.then((o) => `settled:${o}`), waitForLockWaiter()])).toBe('waiting');
+    } finally {
+      commit.open();
+      await writer;
+    }
+    expect(await created).toBe('404:');
+    expect(await children()).toEqual([]);
+  });
+
+  it('a parent held past the lock bound: 503 engine_busy, nothing inserted', async () => {
+    const locked = gate();
+    const commit = gate();
+    const writer = pg.begin(async (tx) => {
+      await tx`select id from pages where id = ${PARENT} for update`;
+      locked.open();
+      await commit.wait;
+    });
+    await locked.wait;
+    try {
+      expect(await outcome(createChild())).toBe('503:engine_busy');
+    } finally {
+      commit.open();
+      await writer;
+    }
+    expect(await children()).toEqual([]);
+    expect(queued).toEqual([]);
+  });
+
+  it('an uncontended create under a parent inserts the child after its last sibling and queues the watcher', async () => {
+    const first = await createChild();
+    const second = await createChild();
+    const rows = await pg<{ id: string; position: string }[]>`
+      select id, position from pages where parent_page_id = ${PARENT} order by position collate "C"`;
+    expect(rows.map((r) => r.id)).toEqual([first.id, second.id]);
+    expect(queued).toEqual([
+      { job: 'add-page-watchers', visible: true },
+      { job: 'add-page-watchers', visible: true },
+    ]);
+  });
+});
