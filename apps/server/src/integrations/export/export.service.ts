@@ -46,6 +46,8 @@ import {
   renderExportPage,
   withExportConversion,
 } from '../../editor-compat/export';
+// CCC seam #196: mention targets for an on-behalf-of export also need the acting service account's view
+import { filterMentionTargets } from '../../authz/page-export/mention-targets';
 
 type AllowedAttachment = {
   id: string;
@@ -67,7 +69,7 @@ export class ExportService {
     private readonly domainService: DomainService,
   ) {}
 
-  async exportPage(format: string, page: Page, singlePage?: boolean) {
+  async exportPage(format: string, page: Page, singlePage?: boolean, userId?: string) { // CCC seam #196: + userId
     const titleNode = {
       type: 'heading',
       attrs: { level: 1 },
@@ -82,6 +84,7 @@ export class ExportService {
         getProsemirrorContent(page.content),
         page.workspaceId,
         baseUrl,
+        userId, // CCC seam #196: a single page resolves mentions for the exporting user too, as the zip does
       );
     } else {
       // mentions is already turned to links during the zip process
@@ -152,7 +155,7 @@ export class ExportService {
     const isSinglePage = pages.length === 1 && !includeAttachments;
 
     if (isSinglePage) {
-      const pageContent = await withExportConversion({ label: `page:${pageId}`, userId, zip: false, startedAt }, () => this.exportPage(format, pages[0], true)); // CCC seam #196 (#716)
+      const pageContent = await withExportConversion({ label: `page:${pageId}`, userId, zip: false, startedAt }, () => this.exportPage(format, pages[0], true, userId)); // CCC seam #196 (#716; + userId)
       return { type: 'file' as const, content: pageContent, page: pages[0] };
     }
 
@@ -453,12 +456,15 @@ export class ExportService {
     });
 
     if (pageMentionIds.length < 1) {
+      // CCC seam #196: nothing to resolve; records that for an acting service account (authz/page-export)
+      if (!ignorePermissions && userId) await filterMentionTargets(this.pagePermissionRepo, { pageIds: [], userId });
       return prosemirrorJson;
     }
 
     // Filter to only accessible pages if permissions are enforced
     if (!ignorePermissions && userId) {
-      pageMentionIds = await this.pagePermissionRepo.filterAccessiblePageIds({
+      // CCC seam #196: the user's view, intersected with an acting service account's (authz/page-export)
+      pageMentionIds = await filterMentionTargets(this.pagePermissionRepo, {
         pageIds: pageMentionIds,
         userId,
       });
