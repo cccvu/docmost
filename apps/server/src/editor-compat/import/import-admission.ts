@@ -3,8 +3,10 @@
  * `importZip` (UPSTREAM_MODIFICATIONS §147) and by the import upload admission (authz/request-controls/
  * import-admission.interceptor.ts).
  *
- * Imports run one at a time on the engine's single file-task worker, so a user who queues many archives makes every
- * other import in the workspace wait behind them, and their archives sit in storage meanwhile. An active import is an
+ * Imports run on the engine's file-task worker in FIFO order, `IMPORT_WORKER_CONCURRENCY` (2, #1094) at a time, so a
+ * user who queued many archives would make every other import in the workspace wait behind them, and their archives
+ * would sit in storage meanwhile. With these caps (and two slots) one slow account holds at most one slot, and other
+ * users' imports keep moving. An active import is an
  * `import` file task that is still `processing` and was created in the last 24 hours (the window is only a backstop:
  * a stalled or refused import is marked failed, and a job that cannot be queued now marks its task failed too).
  *

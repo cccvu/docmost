@@ -10,17 +10,23 @@ import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 // CCC #1032: a failed import only ever replaces `processing`, with a message we wrote (UPSTREAM_MODIFICATIONS §331)
 import {
+  beginImportRun,
+  deferStallOfRunningImport,
+  deleteImportArchive,
+  endImportRun,
   IMPORT_JOB_LOCK_MS,
+  IMPORT_WORKER_CONCURRENCY,
   importJobFailureMessage,
   markImportTaskFailed,
   recordImportRunFailure,
 } from '../../../editor-compat/import/import-task-failure';
 
 // CCC #1032: a stalled job is failed, never re-run (a second run would import the archive again), and its lock
-// outlasts a short interruption of its renewal
+// outlasts a short interruption of its renewal; CCC #1094: two imports at once
 @Processor(QueueName.FILE_TASK_QUEUE, {
   maxStalledCount: 0,
   lockDuration: IMPORT_JOB_LOCK_MS,
+  concurrency: IMPORT_WORKER_CONCURRENCY,
 })
 export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   private readonly logger = new Logger(FileTaskProcessor.name);
@@ -35,6 +41,9 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   }
 
   async process(job: Job<any, void>): Promise<void> {
+    // CCC #1094: a stall reported while this process still runs the import is deferred to the run's end
+    const importRun = job.name === QueueJob.IMPORT_TASK ? job.data?.fileTaskId : undefined;
+    if (importRun) beginImportRun(importRun);
     try {
       switch (job.name) {
         case QueueJob.IMPORT_TASK:
@@ -53,6 +62,10 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
       if (job.name === QueueJob.IMPORT_TASK)
         await recordImportRunFailure(this.db, job.data?.fileTaskId, err, this.logger);
       throw err;
+    } finally {
+      // CCC #1094: after the run's own failure record; a deferred stall's archive is deleted now
+      if (importRun && endImportRun(importRun))
+        await deleteImportArchive(this.fileTaskService, this.storageService, importRun, this.logger);
     }
   }
 
@@ -123,6 +136,7 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy {
   private async handleFailedImportJob(job: Job) {
     try {
       const fileTaskId = job.data.fileTaskId;
+      if (deferStallOfRunningImport(fileTaskId, job.failedReason, this.logger)) return; // CCC #1094
       const reason = importJobFailureMessage(job.failedReason); // CCC #1032
 
       await markImportTaskFailed(this.db, fileTaskId, reason); // CCC #1032: compare-and-set
