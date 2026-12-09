@@ -157,7 +157,11 @@ describe('RemoteTrashRetentionService — what it skips (nothing deleted, nothin
     const t = build({ subtrees: { 'root-1': [] } });
     await t.service.cleanupOldTrash();
     expect(t.pageService.forceDelete).not.toHaveBeenCalled();
-    expect(logs.filter((l) => l.includes('TRASH_RETENTION'))).toEqual([]);
+    // No per-candidate line; the run's own summary counts it as skipped.
+    expect(logs.filter((l) => l.includes('TRASH_RETENTION') && !l.includes('TRASH_RETENTION_RUN'))).toEqual([]);
+    expect(logs.filter((l) => l.includes('TRASH_RETENTION_RUN'))).toEqual([
+      expect.stringMatching(/^log:TRASH_RETENTION_RUN workspaces=1 candidates=1 purged=0 skipped=1 failed=0 durationMs=\d+$/),
+    ]);
   });
 });
 
@@ -186,5 +190,63 @@ describe('RemoteTrashRetentionService — failures', () => {
     jest.spyOn(t.service, 'candidates').mockRejectedValueOnce(new Error('db down'));
     await expect(t.service.cleanupOldTrash()).resolves.toBeUndefined();
     expect(logs.some((l) => l.startsWith('error:TRASH_RETENTION_FAILED stage=candidates'))).toBe(true);
+  });
+});
+
+describe('RemoteTrashRetentionService — what each run reports', () => {
+  const runLines = () => logs.filter((l) => l.includes('TRASH_RETENTION_RUN'));
+
+  it('one TRASH_RETENTION_PURGED line per purged root (ids and a count, no titles), after its commit', async () => {
+    const t = build({
+      candidates: ['root-1', 'root-2'],
+      subtrees: { 'root-1': [{ id: 'root-1' }, { id: 'child-1' }, { id: 'child-2' }] },
+    });
+    await t.service.cleanupOldTrash();
+    expect(logs.filter((l) => l.includes('TRASH_RETENTION_PURGED'))).toEqual([
+      'log:TRASH_RETENTION_PURGED page=root-1 workspace=ws-1 count=3',
+      'log:TRASH_RETENTION_PURGED page=root-2 workspace=ws-1 count=1',
+    ]);
+    expect(runLines()).toEqual([
+      expect.stringMatching(/^log:TRASH_RETENTION_RUN workspaces=1 candidates=2 purged=2 skipped=0 failed=0 durationMs=\d+$/),
+    ]);
+  });
+
+  it('a mixed run: exactly one summary, with every outcome counted (a candidates-stage failure counts as failed), at warn', async () => {
+    const t = build({
+      workspaces: [
+        { id: WS, trashRetentionDays: null },
+        { id: 'ws-2', trashRetentionDays: null },
+      ],
+      candidates: ['root-1', 'root-2', 'root-3', 'root-4'],
+      subtrees: { 'root-2': [{ id: 'root-2', deletedAt: null }], 'root-3': [] },
+      lockError: (root) => (root === 'root-4' ? Object.assign(new Error('lock timeout'), { code: '55P03' }) : undefined),
+    });
+    const scan = t.service.candidates.bind(t.service);
+    jest.spyOn(t.service, 'candidates').mockImplementation(async (ws: string, cutoff: Date) => {
+      if (ws === 'ws-2') throw new Error('db down');
+      return scan(ws, cutoff);
+    });
+    await t.service.cleanupOldTrash();
+    expect(runLines()).toEqual([
+      expect.stringMatching(/^warn:TRASH_RETENTION_RUN workspaces=2 candidates=4 purged=1 skipped=2 failed=2 durationMs=\d+$/),
+    ]);
+    // The summary never carries the alarmed failure token (the failure lines do, once each).
+    expect(runLines()[0]).not.toContain('TRASH_RETENTION_FAILED');
+    expect(logs.filter((l) => l.includes('TRASH_RETENTION_FAILED'))).toHaveLength(2);
+  });
+
+  it('a failing workspace read: the run still reports once, as one failure', async () => {
+    const t = build();
+    const spyDb = t.spy.db as unknown as { selectFrom: (table: string) => unknown };
+    const selectFrom = spyDb.selectFrom.bind(spyDb);
+    jest.spyOn(spyDb, 'selectFrom').mockImplementation((table: string) => {
+      if (table === 'workspaces') throw new Error('db down');
+      return selectFrom(table);
+    });
+    await expect(t.service.cleanupOldTrash()).resolves.toBeUndefined();
+    expect(logs.some((l) => l.startsWith('error:TRASH_RETENTION_FAILED stage=workspaces'))).toBe(true);
+    expect(runLines()).toEqual([
+      expect.stringMatching(/^warn:TRASH_RETENTION_RUN workspaces=0 candidates=0 purged=0 skipped=0 failed=1 durationMs=\d+$/),
+    ]);
   });
 });

@@ -173,7 +173,8 @@ export class ActivityAuditWriter implements OnModuleInit, OnModuleDestroy {
         if (row) rows.push(row);
       }
     } catch (e) {
-      this.logger.warn(`activity audit rows could not be built (dropped): ${(e as Error)?.message}`);
+      // A fixed token, so a drop can be counted: the activity feed loses these rows; the central audit is unaffected.
+      this.logger.warn(`ACTIVITY_FEED_WRITE_DROPPED stage=build: activity rows could not be built: ${(e as Error)?.message}`);
       return;
     }
     for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
@@ -182,7 +183,7 @@ export class ActivityAuditWriter implements OnModuleInit, OnModuleDestroy {
         await this.db.insertInto('audit').values(chunk).execute();
       } catch (e) {
         this.logger.warn(
-          `activity audit write failed (dropped ${chunk.length} row(s), events=${[...new Set(chunk.map((r) => r.event))].join(',')}): ${(e as Error)?.message}`,
+          `ACTIVITY_FEED_WRITE_DROPPED events=${[...new Set(chunk.map((r) => r.event))].join(',')} rows=${chunk.length}: ${(e as Error)?.message}`,
         );
       }
     }

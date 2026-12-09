@@ -251,7 +251,7 @@ d('ActivityAuditWriter on real Postgres (#615)', () => {
       expect(client.forward).toHaveBeenCalledTimes(1);
       expect(await count()).toBe(0);
       expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(String(warnSpy.mock.calls[0][0])).toContain('activity audit write failed');
+      expect(String(warnSpy.mock.calls[0][0])).toMatch(/^ACTIVITY_FEED_WRITE_DROPPED events=page\.trashed rows=1: /);
     });
   });
 

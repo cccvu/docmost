@@ -176,7 +176,12 @@ describe('#616 tripwire — the PageService behaviour the replicas depend on', (
   it('create() writes the page and the creator watcher with the caller transaction — a rolled-back keyed create leaves neither', () => {
     const create = method(service, 'PageService', 'create');
     const [insert] = calls(service, create, 'this.pageRepo.insertPage');
-    expect(squash(insert.arguments[insert.arguments.length - 1].getText(service))).toBe('trx');
+    // The insert runs in a closure over `tx`, called with the caller's `trx`: directly at the root, or through the
+    // parent-row lock, which runs it in that same `trx` when there is one.
+    expect(squash(insert.arguments[insert.arguments.length - 1].getText(service))).toBe('tx');
+    const body = squash(create.getText(service));
+    expect(body).toContain(':awaitinsert(trx);');
+    expect(body).toContain('awaitinsertUnderLockedParent(this.db,trx,');
     const [watch] = calls(service, create, 'this.watcherService.addPageWatchers');
     expect(squash(watch.arguments[watch.arguments.length - 1].getText(service))).toBe('trx');
     expect(enclosingIf(service, watch)).toBe('trx');

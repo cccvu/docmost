@@ -53,10 +53,11 @@ const NOT_STEPPED_UP: ReadonlyArray<{ family: string; tell: RegExp; keys: string
   {
     family: 'exports',
     tell: /\.export(?:Space|Pages|Page)\s*\(/,
-    keys: ['ExportController.exportPage', 'ExportController.exportSpace'],
+    keys: ['ExportController.exportPage', 'ExportController.exportSpace', 'PageVersionExportController.exportVersion'],
     reason:
       'reads: nothing is stepped up for reading, here or on the platform. The page/subtree export and /v1/pages/export ' +
-      'reach the same content ungated, so gating the space export alone was cosmetic',
+      'reach the same content ungated, so gating the space export alone was cosmetic; a page version export is the ' +
+      'same read as the version itself',
   },
   {
     family: 'share writes',

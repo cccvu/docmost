@@ -544,6 +544,13 @@ function assertPageRelationFilters(dto: ContentListDto): void {
   if (present(dto.linksTo) && present(dto.linkedFrom)) {
     throw new BadRequestException('linksTo cannot be combined with linkedFrom');
   }
+  // One relation at a time, and never with a parent filter: the same shape rule the caller applies before it sends.
+  for (const relation of ['linksTo', 'linkedFrom'] as const) {
+    if (!present(dto[relation])) continue;
+    for (const k of ['parentPageId', 'topLevel'] as const) {
+      if (present(dto[k])) throw new BadRequestException(`${relation} cannot be combined with ${k}`);
+    }
+  }
   if (present(dto.descendantOf)) {
     for (const k of ['parentPageId', 'topLevel', 'linksTo', 'linkedFrom'] as const) {
       if (present(dto[k])) throw new BadRequestException(`descendantOf cannot be combined with ${k}`);

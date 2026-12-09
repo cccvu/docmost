@@ -55,6 +55,9 @@ const sameSet = (a: readonly string[], b: ReadonlySet<string>) => a.length === b
  *    also stamps it and only postpones retention — the safe direction.
  * Every skip logs `TRASH_RETENTION_SKIPPED page=<id> reason=<reason>`. A lock timeout or any other error logs
  * `TRASH_RETENTION_FAILED` and the run moves on to the next candidate. No decision is asked of the PDP: nobody acts.
+ * Every purge logs `TRASH_RETENTION_PURGED page=<root> workspace=<id> count=<pages>` after its commit, and every run
+ * ends with ONE `TRASH_RETENTION_RUN workspaces= candidates= purged= skipped= failed= durationMs=` line (warn when
+ * anything failed; a failed workspace or candidate scan counts as a failure), so a run that purged nothing still shows.
  */
 export class RemoteTrashRetentionService {
   private readonly logger = new Logger(RemoteTrashRetentionService.name);
@@ -67,29 +70,45 @@ export class RemoteTrashRetentionService {
 
   @Interval(TRASH_CLEANUP_INTERVAL, TRASH_CLEANUP_PERIOD_MS)
   async cleanupOldTrash(): Promise<void> {
-    let workspaces: { id: string; trashRetentionDays: number | null }[];
+    const startedAt = performance.now();
+    const run = { workspaces: 0, candidates: 0, purged: 0, skipped: 0, failed: 0 };
     try {
-      workspaces = await this.db
-        .selectFrom('workspaces')
-        .select(['id', 'trashRetentionDays'])
-        .where('deletedAt', 'is', null)
-        .execute();
-    } catch (err) {
-      this.logger.error(`TRASH_RETENTION_FAILED stage=workspaces: ${(err as Error).message}`);
-      return;
-    }
-    for (const workspace of workspaces) {
-      const retentionDays = workspace.trashRetentionDays ?? DEFAULT_RETENTION_DAYS;
-      const cutoff = new Date();
-      cutoff.setDate(cutoff.getDate() - retentionDays);
-      let candidates: string[];
+      let workspaces: { id: string; trashRetentionDays: number | null }[];
       try {
-        candidates = await this.candidates(workspace.id, cutoff);
+        workspaces = await this.db
+          .selectFrom('workspaces')
+          .select(['id', 'trashRetentionDays'])
+          .where('deletedAt', 'is', null)
+          .execute();
       } catch (err) {
-        this.logger.error(`TRASH_RETENTION_FAILED stage=candidates workspace=${workspace.id}: ${(err as Error).message}`);
-        continue;
+        run.failed += 1;
+        this.logger.error(`TRASH_RETENTION_FAILED stage=workspaces: ${(err as Error).message}`);
+        return;
       }
-      for (const pageId of candidates) await this.retire(pageId, workspace.id, cutoff);
+      run.workspaces = workspaces.length;
+      for (const workspace of workspaces) {
+        const retentionDays = workspace.trashRetentionDays ?? DEFAULT_RETENTION_DAYS;
+        const cutoff = new Date();
+        cutoff.setDate(cutoff.getDate() - retentionDays);
+        let candidates: string[];
+        try {
+          candidates = await this.candidates(workspace.id, cutoff);
+        } catch (err) {
+          run.failed += 1;
+          this.logger.error(`TRASH_RETENTION_FAILED stage=candidates workspace=${workspace.id}: ${(err as Error).message}`);
+          continue;
+        }
+        run.candidates += candidates.length;
+        for (const pageId of candidates) run[await this.retire(pageId, workspace.id, cutoff)] += 1;
+      }
+    } finally {
+      // One summary per run, so a run that purges nothing still shows that retention ran. Never the failure token:
+      // each failure already logged its own line.
+      const line =
+        `TRASH_RETENTION_RUN workspaces=${run.workspaces} candidates=${run.candidates} purged=${run.purged} ` +
+        `skipped=${run.skipped} failed=${run.failed} durationMs=${Math.round(performance.now() - startedAt)}`;
+      if (run.failed > 0) this.logger.warn(line);
+      else this.logger.log(line);
     }
   }
 
@@ -149,6 +168,7 @@ export class RemoteTrashRetentionService {
       return 'failed';
     }
     if (deleted === null) return 'skipped';
+    this.logger.log(`TRASH_RETENTION_PURGED page=${pageId} workspace=${workspaceId} count=${deleted.length}`);
     // AFTER the commit: a job queued before a rollback would delete the files of a page that survives.
     await queuePageAttachmentDeletion(this.attachmentQueue, deleted, this.logger);
     return 'purged';

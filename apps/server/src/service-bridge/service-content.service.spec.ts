@@ -337,17 +337,17 @@ describe('ServiceContentService — #615 page-list filters, projection and posit
       createdSince: '2026-01-01T00:00:00.000Z',
       createdUntil: '2026-02-01T00:00:00.000Z',
       topLevel: true,
-      linksTo: U,
       labelName: '  Road Map ',
       limit: 10,
     } as any);
+    await svc.listPagesByIds({ ids: IDS, linksTo: U, limit: 10 } as any); // a relation never rides with topLevel
     const call = spy.calls[0];
     const sql = q(call.sql);
     expect(sql).toContain('last_updated_by_id =');
     expect(sql).toContain('created_at >=');
     expect(sql).toContain('created_at <');
     expect(sql).toContain('parent_page_id is null');
-    expect(sql).toContain('select b.source_page_id from backlinks b');
+    expect(q(spy.calls[1].sql)).toContain('select b.source_page_id from backlinks b');
     expect(sql).toContain("l.type = 'page'");
     expect(sql).toContain('pl.page_id = pages.id and l.workspace_id =');
     expect(call.parameters).toContainEqual('road-map');
@@ -355,10 +355,10 @@ describe('ServiceContentService — #615 page-list filters, projection and posit
 
   it('topLevel=false selects pages that have a parent; linkedFrom follows outgoing links', async () => {
     const { spy, svc } = make(() => []);
-    await svc.listPagesByIds({ ids: IDS, topLevel: false, linkedFrom: U, limit: 10 } as any);
-    const sql = q(spy.calls[0].sql);
-    expect(sql).toContain('parent_page_id is not null');
-    expect(sql).toContain('select b.target_page_id from backlinks b');
+    await svc.listPagesByIds({ ids: IDS, topLevel: false, limit: 10 } as any);
+    await svc.listPagesByIds({ ids: IDS, linkedFrom: U, limit: 10 } as any);
+    expect(q(spy.calls[0].sql)).toContain('parent_page_id is not null');
+    expect(q(spy.calls[1].sql)).toContain('select b.target_page_id from backlinks b');
   });
 
   it('descendantOf walks a depth-bounded CTE through ids + live + workspace only (default depth 3)', async () => {
@@ -380,6 +380,11 @@ describe('ServiceContentService — #615 page-list filters, projection and posit
     [{ descendantOf: '33333333-3333-3333-3333-333333333333', topLevel: false }],
     [{ descendantOf: '33333333-3333-3333-3333-333333333333', linksTo: '33333333-3333-3333-3333-333333333333' }],
     [{ descendantOf: '33333333-3333-3333-3333-333333333333', linkedFrom: '33333333-3333-3333-3333-333333333333' }],
+    // One relation at a time, never with a parent filter (the same shape rule as the only caller's).
+    [{ linksTo: '33333333-3333-3333-3333-333333333333', parentPageId: '33333333-3333-3333-3333-333333333333' }],
+    [{ linksTo: '33333333-3333-3333-3333-333333333333', topLevel: true }],
+    [{ linkedFrom: '33333333-3333-3333-3333-333333333333', parentPageId: '33333333-3333-3333-3333-333333333333' }],
+    [{ linkedFrom: '33333333-3333-3333-3333-333333333333', topLevel: false }],
     [{ maxDepth: 2 }],
     [{ updatedSince: '2026' }],
     [{ createdUntil: '2026' }],

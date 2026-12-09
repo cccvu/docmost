@@ -20,6 +20,10 @@
  *      file that exists (and an `ENGINE_PARSER_IMPORTS` entry one that still imports its parser), so a removed module
  *      fails here until its line is deleted. To add a child-side module, add it to `CHILD_ONLY`.
  *
+ *   3. STATIC, `ee/` included: happy-dom is imported only by `generateJSON.ts` (child-only modules included), and
+ *      every `new` of a happy-dom value is the one inside `createNetworkIsolatedWindow`, the window that cannot make a
+ *      network request.
+ *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import { existsSync, readdirSync, readFileSync } from 'fs';
@@ -345,5 +349,107 @@ describe('wiki-v2 issue 1032: only the converter child loads an HTML parser (sta
       childOnlyViolations(at(engine, `import type { ParseRequest } from '../../../editor-compat/content-parse/content-parse.worker';`)),
     ).toEqual([]);
     expect(parserViolations(at(engine, `import { load } from 'js-yaml';`))).toEqual([]);
+  });
+});
+
+// ─────────────── every happy-dom window is the network-isolated one ───────────────
+
+/** The one file that may import happy-dom, and the one function that may construct from it. */
+const HAPPY_DOM_FILE = 'common/helpers/prosemirror/html/generateJSON.ts';
+const HAPPY_DOM_FACTORY = 'createNetworkIsolatedWindow';
+
+/** Like `walk`, but INCLUDING `ee/` (empty in this build; a file there would still be server code). */
+const walkAll = (dir: string, out: string[]): string[] => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!['node_modules', '__fixtures__'].includes(entry.name)) walkAll(full, out);
+    } else if (/\.ts$/.test(entry.name) && !/\.(spec|testkit|d)\.ts$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+};
+
+/**
+ * Every `new X(…)` in `file` whose callee is a value imported from happy-dom (named, aliased, default, or a member of
+ * a namespace import, `hd.Window`), with the function it sits in: `<file>:<enclosing function>`.
+ */
+function happyDomConstructions(file: string, text: string): string[] {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const bound = new Set<string>();
+  const namespaces = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    if (stmt.moduleSpecifier.text !== 'happy-dom' && !stmt.moduleSpecifier.text.startsWith('happy-dom/')) continue;
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    if (clause.name) bound.add(clause.name.text);
+    const b = clause.namedBindings;
+    if (b && ts.isNamespaceImport(b)) namespaces.add(b.name.text);
+    if (b && ts.isNamedImports(b)) for (const e of b.elements) if (!e.isTypeOnly) bound.add(e.name.text);
+  }
+  const enclosing = (n: ts.Node): string => {
+    for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
+      if ((ts.isFunctionDeclaration(p) || ts.isMethodDeclaration(p)) && p.name) return p.name.getText(sf);
+      if ((ts.isArrowFunction(p) || ts.isFunctionExpression(p)) && ts.isVariableDeclaration(p.parent)) {
+        return p.parent.name.getText(sf);
+      }
+    }
+    return '<module>';
+  };
+  const out: string[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isNewExpression(n)) {
+      const c = n.expression;
+      const fromHappyDom =
+        (ts.isIdentifier(c) && bound.has(c.text)) ||
+        (ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && namespaces.has(c.expression.text));
+      if (fromHappyDom) out.push(`${file}:${enclosing(n)}`);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** Violations of the window rule for one file: a happy-dom import outside HAPPY_DOM_FILE, or a construction elsewhere. */
+function happyDomViolations(file: string, text: string): string[] {
+  const imports = edgesOf(join(SRC_ROOT, file), text)
+    .filter((e) => e.pkg === 'happy-dom' && file !== HAPPY_DOM_FILE)
+    .map((e) => `import: ${show(e)}`);
+  const built = happyDomConstructions(file, text)
+    .filter((site) => site !== `${HAPPY_DOM_FILE}:${HAPPY_DOM_FACTORY}`)
+    .map((site) => `new: ${site}`);
+  return [...imports, ...built];
+}
+
+describe('every happy-dom window goes through createNetworkIsolatedWindow (static, ee/ included)', () => {
+  const files = walkAll(SRC_ROOT, []);
+  const sources = files.map((abs) => ({ file: rel(abs), text: readFileSync(abs, 'utf8') }));
+
+  it('happy-dom is imported by one file only (child-only modules included), and constructed once, in the factory', () => {
+    expect(sources.flatMap((s) => happyDomViolations(s.file, s.text))).toEqual([]);
+    const sites = sources.flatMap((s) => happyDomConstructions(s.file, s.text));
+    expect(sites).toEqual([`${HAPPY_DOM_FILE}:${HAPPY_DOM_FACTORY}`]);
+  });
+
+  it('anti-vacuity: a raw window anywhere else, an alias, a namespace, a second one in the same file, an ee/ file', () => {
+    const generate = HAPPY_DOM_FILE;
+    expect(happyDomViolations(generate, `import { Window } from 'happy-dom';\nconst w = new Window();`)).toEqual([
+      `new: ${generate}:<module>`,
+    ]);
+    expect(
+      happyDomViolations(generate, `import { Window } from 'happy-dom';\nexport function other() { return new Window(); }`),
+    ).toEqual([`new: ${generate}:other`]);
+    expect(
+      happyDomViolations(generate, `import { Window as W } from 'happy-dom';\nexport function ${HAPPY_DOM_FACTORY}() { return new W(); }`),
+    ).toEqual([]);
+    const child = CHILD_ONLY[0];
+    expect(happyDomViolations(child, `import { Window } from 'happy-dom';\nconst w = new Window();`)).toHaveLength(2);
+    expect(happyDomViolations('ee/x.ts', `import * as hd from 'happy-dom';\nconst w = new hd.Window();`)).toHaveLength(2);
+    expect(happyDomViolations('ee/y.ts', `import { GlobalWindow } from 'happy-dom';\nconst w = new GlobalWindow();`)).toHaveLength(2);
+    // A type-only import constructs nothing and loads nothing.
+    expect(happyDomViolations('ee/z.ts', `import type { Window } from 'happy-dom';\nlet w: Window;`)).toEqual([]);
   });
 });

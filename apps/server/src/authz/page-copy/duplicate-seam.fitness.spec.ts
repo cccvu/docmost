@@ -139,6 +139,19 @@ describe('#573 fitness — duplicatePage inserts only inside the transaction tha
     expect(duplicateSeamViolations(source)).toEqual([]);
   });
 
+  it('a same-space copy locks the original\'s parent first in that callback (before the guard\'s workspace lock), and a busy rollback is a 503', () => {
+    const body = squash(source.slice(source.indexOf('async duplicatePage('), source.indexOf('async movePage(')));
+    const lock = body.indexOf(
+      'if(isDuplicateInSameSpace&&rootPage.parentPageId){awaitlockParentForInsert(trx,{parentPageId:rootPage.parentPageId,spaceId,workspaceId:rootPage.workspaceId});}',
+    );
+    const tx = body.indexOf('awaitexecuteTx(this.db,async(trx)=>{');
+    const guard = body.indexOf('if(hasCopyRestrictionGuard(this.pagePermissionRepo))');
+    expect(tx).toBeGreaterThan(-1);
+    expect(lock).toBe(tx + 'awaitexecuteTx(this.db,async(trx)=>{'.length); // the callback's first statement
+    expect(guard).toBeGreaterThan(lock);
+    expect(body).toContain('}).catch((err)=>{throwbusyAsEngineBusy(err);});');
+  });
+
   describe('anti-vacuity: each regression goes red', () => {
     const SEAM_GUARD = /\s*if \(hasCopyRestrictionGuard\(this\.pagePermissionRepo\)\) \{[\s\S]*?\n {6}\}\n/;
     const INSERT_IN_TX = "await trx.insertInto('pages').values(insertablePages).execute();";
@@ -216,8 +229,8 @@ describe('#573 fitness — duplicatePage inserts only inside the transaction tha
         'the executeTx callback swapped for a plain call',
         (s) =>
           s
-            .replace(/await executeTx\(this\.db, async \(trx\) => \{(?=\s*if \(hasCopyRestrictionGuard)/, 'await (async (trx) => {')
-            .replace(`${INSERT_IN_TX}\n    });`, `${INSERT_IN_TX}\n    })(this.db as never);`),
+            .replace(/await executeTx\(this\.db, async \(trx\) => \{(?=\s*if \(isDuplicateInSameSpace && rootPage\.parentPageId\))/, 'await (async (trx) => {')
+            .replace(`${INSERT_IN_TX}\n    })`, `${INSERT_IN_TX}\n    })(this.db as never)`),
         /not inside an executeTx/,
       ],
     ];

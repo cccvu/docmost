@@ -122,15 +122,15 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
     }
     throw new Error('no session ever waited on the workspace lock');
   };
-  /** Resolves once some session WAITS on a row lock (a transaction id or a tuple). */
-  const waitForRowWaiter = async () => {
+  /** Resolves once some session WAITS on a table lock. */
+  const waitForTableWaiter = async () => {
     for (let i = 0; i < 100; i++) {
       const [{ c }] = await pg<{ c: number }[]>`
-        select count(*)::int as c from pg_locks where locktype in ('transactionid', 'tuple') and not granted`;
+        select count(*)::int as c from pg_locks where locktype = 'relation' and not granted`;
       if (c > 0) return;
       await new Promise((r) => setTimeout(r, 20));
     }
-    throw new Error('no session ever waited on a row lock');
+    throw new Error('no session ever waited on a table lock');
   };
 
   beforeAll(async () => {
@@ -334,16 +334,18 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
     });
 
     it('the duplicate holds the workspace lock until it commits: a restrict racing its insert waits (serialized)', async () => {
-      // Park the duplicate's insert after its guard ran: hold X's row so the FK check on the copy's parent waits.
+      // Park the duplicate's insert after its guard ran: a SHARE lock on `pages` makes the insert (ROW EXCLUSIVE)
+      // wait, while the copy's parent read (FOR SHARE: ROW SHARE) and the guard's reads pass. A lock on X's row would
+      // park it earlier, at that parent read, before the guard.
       const rowHolder = await side.reserve();
       const restrictor = await side.reserve();
       let duplicating: Promise<unknown>;
       let restricting: Promise<unknown>;
       try {
         await rowHolder`begin`;
-        await rowHolder`select 1 from pages where id = ${X} for update`;
+        await rowHolder`lock table pages in share mode`;
         duplicating = refusedWith(duplicate(remote, R));
-        await waitForRowWaiter(); // the duplicate is inside its transaction, past the guard, holding the lock
+        await waitForTableWaiter(); // the duplicate is inside its transaction, past the guard, holding the lock
         restricting = restrict(C, restrictor as unknown as postgres.Sql).execute(); // postgres.js is lazy: start it now
         await waitForAdvisoryWaiter(); // the restrict's g0 waits for the duplicate's workspace lock
       } finally {

@@ -60,6 +60,12 @@ import { applyWithinPageCap, assertPageCanGrow } from '../../../authz/page-write
 import { CollabQuiescedException } from '../../../authz/collab-ingress/collab-quiesce'; // CCC seam #121 (wiki-v2 #919)
 // CCC #781 (UPSTREAM_MODIFICATIONS #121): content the collab editor would delete or crash on is refused, 400/422.
 import { assertCollabSafeContent } from '../../../authz/collab-ingress/content-rules';
+// CCC seam #121: a create (and a same-space duplicate) under a parent locks the parent row in its transaction.
+import {
+  busyAsEngineBusy,
+  insertUnderLockedParent,
+  lockParentForInsert,
+} from '../../../authz/page-write/create-under-parent';
 import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
@@ -137,24 +143,37 @@ export class PageService {
       ydoc = createYdocFromJson(prosemirrorJson);
     }
 
-    const page = await this.pageRepo.insertPage({
-      slugId: generateSlugId(),
-      title: createPageDto.title,
-      position: await this.nextPagePosition(
-        createPageDto.spaceId,
-        parentPageId,
-      ),
-      icon: createPageDto.icon,
-      parentPageId: parentPageId,
-      spaceId: createPageDto.spaceId,
-      creatorId: userId,
-      workspaceId: workspaceId,
-      lastUpdatedById: userId,
-      isBase,
-      content,
-      textContent,
-      ydoc,
-    }, trx);
+    // CCC seam #121: under a parent, the parent row is read FOR SHARE and checked again, and the position read and the
+    // insert run, in one transaction (the caller's, or one opened here), so a concurrent move or trash of the parent
+    // either waits for this create or makes it a 404 (authz/page-write/create-under-parent).
+    const insert = async (tx?: KyselyTransaction) =>
+      this.pageRepo.insertPage({
+        slugId: generateSlugId(),
+        title: createPageDto.title,
+        position: await this.nextPagePosition(
+          createPageDto.spaceId,
+          parentPageId,
+          tx,
+        ),
+        icon: createPageDto.icon,
+        parentPageId: parentPageId,
+        spaceId: createPageDto.spaceId,
+        creatorId: userId,
+        workspaceId: workspaceId,
+        lastUpdatedById: userId,
+        isBase,
+        content,
+        textContent,
+        ydoc,
+      }, tx);
+    const page = parentPageId
+      ? await insertUnderLockedParent(
+          this.db,
+          trx,
+          { parentPageId, spaceId: createPageDto.spaceId, workspaceId },
+          insert,
+        )
+      : await insert(trx);
 
     if (trx) {
       // Add the watcher inside the caller's transaction so the async worker
@@ -835,7 +854,17 @@ export class PageService {
     // CCC seam #121 (#573): the insert runs in a transaction that first lets the remote-mode repo refuse a copy
     // that would drop a restriction (authz/page-copy) — on this exact set, under the workspace guard lock. The
     // native repo has no guard: as upstream.
+    // CCC seam #121: a copy in the same space goes under the original's parent, so that parent is read FOR SHARE and
+    // checked first, in this transaction (as a create under a parent does; authz/page-write/create-under-parent), and
+    // a busy SQLSTATE is the retryable 503 engine_busy (it rolled back; nothing was copied).
     await executeTx(this.db, async (trx) => {
+      if (isDuplicateInSameSpace && rootPage.parentPageId) {
+        await lockParentForInsert(trx, {
+          parentPageId: rootPage.parentPageId,
+          spaceId,
+          workspaceId: rootPage.workspaceId,
+        });
+      }
       if (hasCopyRestrictionGuard(this.pagePermissionRepo)) {
         await this.pagePermissionRepo.assertCopyKeepsRestrictions(trx, {
           pageIds: pages.map((p) => p.id),
@@ -844,6 +873,8 @@ export class PageService {
         });
       }
       await trx.insertInto('pages').values(insertablePages).execute();
+    }).catch((err) => {
+      throw busyAsEngineBusy(err);
     });
 
     // Extract transclusions from every duplicated page and persist them in
