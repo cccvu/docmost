@@ -7,7 +7,7 @@ import {
   ActivityType,
   ContentActivityListDto,
 } from './dto/content-activity.dto';
-import { isIsoInstant } from './dto/sub-collection-page.dto';
+import { isIsoInstant } from './service-content-keyset';
 
 /**
  * CCC service-bridge — NOT upstream Docmost code (#615).

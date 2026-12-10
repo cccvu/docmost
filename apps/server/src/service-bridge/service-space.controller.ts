@@ -85,8 +85,8 @@ export class ServiceSpaceController {
     @Query('limit') limit?: string,
     @Query('beforeCreatedAt') beforeCreatedAt?: string,
     @Query('beforeId') beforeId?: string,
-  ): Promise<RawSpaceMember[]> {
-    // Opt-in keyset paging (no params → all members, the backward-compatible default).
+  ): Promise<{ items: RawSpaceMember[] }> {
+    // Opt-in keyset paging (no params → all members, the default).
     return this.service.listMembers(spaceId, parseSubCollectionQuery(limit, beforeCreatedAt, beforeId));
   }
 

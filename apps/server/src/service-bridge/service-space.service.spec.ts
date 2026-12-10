@@ -295,8 +295,8 @@ describe('ServiceSpaceService.archive — reversible soft-delete', () => {
 });
 
 describe('ServiceSpaceService.listMembers — opt-in keyset paging (backward-compatible)', () => {
-  // listMembers runs loadSpace (a `from spaces` query) first, then the `from space_members` query, so the
-  // members query is always the SECOND spy call (spy.calls[1]).
+  // listMembers runs its space existence check (a `from spaces` query) first, then the `from space_members` query,
+  // so the members query is always the SECOND spy call (spy.calls[1]).
   const spaceRow = () => ({
     id: 'sp1', name: 'S', slug: 's', description: null, visibility: 'private',
     createdAt: new Date('2026-01-01T00:00:00.000Z'), deletedAt: null, memberCount: '0',
@@ -321,6 +321,42 @@ describe('ServiceSpaceService.listMembers — opt-in keyset paging (backward-com
     expect(sql).toContain('id::text asc');
     expect(sql).toContain('> (');
     expect(call.parameters).toContainEqual(26); // limit + 1
+  });
+
+  it('#221: the space check is an existence probe (no member count), and a missing space is a 404', async () => {
+    const { svc, spy } = make(respond);
+    await svc.listMembers('sp1', { limit: 25 });
+    const check = q(spy.calls[0].sql);
+    expect(check).toContain('select 1 from spaces');
+    expect(check).not.toContain('count(');
+    expect(check).not.toContain('deleted_at'); // an archived space's members still read
+
+    const missing = make(() => []);
+    await expect(missing.svc.listMembers('sp1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(missing.spy.calls).toHaveLength(1); // nothing read past the failed check
+  });
+
+  it('contract 1: answers { items } of RawSpaceMember', async () => {
+    const created = new Date('2026-01-02T03:04:05.006Z');
+    const { svc } = make((query) =>
+      q(query.sql).includes('from spaces')
+        ? [{ '?column?': 1 }]
+        : [{ id: 'm1', userId: 'u1', groupId: null, role: 'reader', createdAt: created }],
+    );
+    const res = await svc.listMembers('sp1');
+    expect(Object.keys(res)).toEqual(['items']);
+    expect(res.items).toEqual([
+      expect.objectContaining({ memberId: 'm1', userId: 'u1', groupId: null, role: 'reader', createdAt: created.toISOString() }),
+    ]);
+    expect(res.items[0].version).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('a Postgres-invalid cursor timestamp is a 400 at the keyset, never a 500 at the cast', async () => {
+    const { svc, spy } = make(respond);
+    await expect(svc.listMembers('sp1', { limit: 5, before: { createdAt: '2026', id: 'm-1' } })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(spy.calls.some((c) => q(c.sql).includes('from space_members'))).toBe(false);
   });
 });
 

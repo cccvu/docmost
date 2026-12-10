@@ -414,7 +414,7 @@ describe('service-bridge.openapi.json 2xx response bodies match the fork return 
     { id: 'listSpaces', method: 'get', path: '/api/service/spaces', expect: { kind: 'array', name: 'SpaceView' } },
     { id: 'createSpace', method: 'post', path: '/api/service/spaces', expect: { kind: 'inline', keys: CREATE_SPACE, optional: ['replayed'] } },
     { id: 'getSpace', method: 'get', path: '/api/service/spaces/{spaceId}', expect: { kind: 'ref', name: 'SpaceDetail' } },
-    { id: 'listSpaceMembers', method: 'get', path: '/api/service/spaces/{spaceId}/members', expect: { kind: 'array', name: 'RawSpaceMember' } },
+    { id: 'listSpaceMembers', method: 'get', path: '/api/service/spaces/{spaceId}/members', expect: { kind: 'items', name: 'RawSpaceMember' } },
     { id: 'addSpaceMember', method: 'post', path: '/api/service/spaces/{spaceId}/members', expect: { kind: 'inline', keys: ADD_MEMBER } },
     { id: 'resolvePageSpace', method: 'post', path: '/api/service/pages/resolve-space', expect: { kind: 'inline', keys: RESOLVE_PAGE_SPACE } },
     { id: 'listPagePermissions', method: 'get', path: '/api/service/pages/{pageId}/permissions', expect: { kind: 'ref', name: 'PagePermissions' } },
@@ -470,12 +470,14 @@ describe('service-bridge.openapi.json 2xx response bodies match the fork return 
     expect(sortedKeys(ok.example)).toEqual(NAMED.ResolvedUser);
   });
 
-  // #485: `target` is present only when the request named one, so it is the one non-required key.
-  it('PageLifecycleState has exactly the fork type’s keys, all required but the optional `target`', () => {
+  // #485: `target` is present only when the request named one; #521: `descendants` only unless the request sent
+  // `includeDescendants: false`. Those are the two non-required keys.
+  it('PageLifecycleState has exactly the fork type’s keys, all required but the optional `target` and `descendants`', () => {
     const schema = SPEC.components.schemas.PageLifecycleState;
     const keys = keysOf<PageLifecycleState>({ pageId: true, spaceId: true, parentPageId: true, position: true, deletedAt: true, parent: true, restrictedAncestorIds: true, ancestorsComplete: true, selfRestricted: true, descendants: true, target: true });
     expect(sortedKeys(schema.properties)).toEqual(keys);
-    expect([...schema.required].sort()).toEqual(keys.filter((k) => k !== 'target'));
+    expect([...schema.required].sort()).toEqual(keys.filter((k) => k !== 'target' && k !== 'descendants'));
+    expect(SPEC.components.schemas.PageLifecycleStateRequest.properties.includeDescendants).toMatchObject({ type: 'boolean', default: true });
     expect(sortedKeys(schema.properties.descendants.properties)).toEqual(
       keysOf<DescendantFacts>({ restricted: true, trashed: true, crossSpace: true, complete: true }),
     );

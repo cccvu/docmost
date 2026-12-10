@@ -22,6 +22,7 @@ import {
 import { basicNotGrantable, isDefaultGroup } from './default-group';
 import { CeilingMode, SpaceGrantCeiling, withGrantCeiling } from './space-grant-ceiling';
 import { SubCollectionPage } from './dto/sub-collection-page.dto';
+import { subCollectionKeyset } from './service-content-keyset';
 import { ServiceBridgeService } from './service-bridge.service';
 import { WorkspaceResolver } from './workspace-resolver';
 import { shadowEmailFor } from './shadow-user';
@@ -302,24 +303,16 @@ export class ServiceSpaceService {
   }
 
   /**
-   * Raw members of a space (the platform enriches user ids with its own identities). Opt-in keyset paging:
-   * with `page.limit` the fork walks `(created_at, id)` ascending and returns up to limit+1 (so the platform
+   * Raw members of a space (the platform enriches user ids with its own identities), as `{ items }`. Opt-in keyset
+   * paging: with `page.limit` the fork walks `(created_at, id)` ascending and returns up to limit+1 (so the platform
    * can detect hasMore + build the next cursor from the last kept row); without it the read is unpaged
-   * (returns all — the default).
+   * (returns all — the default). 404 unless the space is in the workspace (archived included).
    */
-  async listMembers(spaceId: string, page?: SubCollectionPage): Promise<RawSpaceMember[]> {
-    await this.loadSpaceRow(spaceId);
-    const paged = page?.limit !== undefined;
+  async listMembers(spaceId: string, page?: SubCollectionPage): Promise<{ items: RawSpaceMember[] }> {
+    await this.assertSpaceInWorkspace(spaceId);
+    const keyset = subCollectionKeyset(page);
     const conds = [sql`space_id = ${spaceId}`, sql`deleted_at is null`];
-    if (paged && page!.before) {
-      conds.push(
-        sql`(date_trunc('milliseconds', created_at), id::text) > (${page!.before.createdAt}::timestamptz, ${page!.before.id}::text)`,
-      );
-    }
-    const order = paged
-      ? sql`order by date_trunc('milliseconds', created_at) asc, id::text asc`
-      : sql`order by created_at asc`;
-    const limitClause = paged ? sql`limit ${page!.limit! + 1}` : sql``;
+    if (keyset.cond) conds.push(keyset.cond);
     const res = await sql<{
       id: string;
       userId: string | null;
@@ -329,10 +322,10 @@ export class ServiceSpaceService {
     }>`
       select id, user_id, group_id, role, created_at
       from space_members where ${sql.join(conds, sql` and `)}
-      ${order}
-      ${limitClause}
+      ${keyset.order}
+      ${keyset.limit}
     `.execute(this.db);
-    return res.rows.map((r) => ({
+    const items = res.rows.map((r) => ({
       memberId: r.id,
       userId: r.userId,
       groupId: r.groupId,
@@ -341,6 +334,7 @@ export class ServiceSpaceService {
       // Only live rows are listed, so the membership is live.
       version: memberRowVersion(spaceId, { userId: r.userId, groupId: r.groupId, role: r.role, deletedAt: null }),
     }));
+    return { items };
   }
 
   /**
@@ -1135,6 +1129,15 @@ export class ServiceSpaceService {
       where space_id = ${spaceId} and role = 'admin' and deleted_at is null and id <> ${excludingMemberId}
     `.execute(trx);
     if ((res.rows[0]?.n ?? 0) === 0) throw lastAdmin();
+  }
+
+  /** 404 unless the space exists in the default workspace (archived included): an existence check, no row read. */
+  private async assertSpaceInWorkspace(spaceId: string): Promise<void> {
+    const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
+    const res = await sql`
+      select 1 from spaces s where s.id = ${spaceId} and s.workspace_id = ${workspaceId}
+    `.execute(this.db);
+    if (!res.rows[0]) throw new NotFoundException('space not found');
   }
 
   /** Load a space scoped to the default workspace (404 if absent / wrong tenant / archived when activeOnly). */
