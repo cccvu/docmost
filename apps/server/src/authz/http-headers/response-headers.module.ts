@@ -5,6 +5,9 @@ import {
   RESPONSE_SECURITY_HEADERS,
 } from './response-headers';
 
+/** Fastify 5's error code for `addHook` on an instance that is already ready or listening. */
+const INSTANCE_ALREADY_STARTED = 'FST_ERR_INSTANCE_ALREADY_LISTENING';
+
 /**
  * CCC response-header seam — NOT upstream Docmost code (issue #319, #62, #715).
  *
@@ -36,7 +39,9 @@ export class ResponseHeadersModule implements OnModuleInit {
     // that never built one) must not take the whole app down at boot for them.
     if (!instance || typeof instance.addHook !== 'function') return;
 
-    // Fastify refuses `addHook` once the instance is listening or ready; the same fail-soft rule applies.
+    // Fastify refuses `addHook` once the instance is started (ready or listening): fail soft for that refusal
+    // only, at error level with a stable token so it is visible. Any other refusal (a malformed hook) is a
+    // defect in this module and aborts boot.
     try {
       instance.addHook(
         'onSend',
@@ -53,8 +58,10 @@ export class ResponseHeadersModule implements OnModuleInit {
         },
       );
     } catch (err) {
-      this.logger.warn(
-        `Response security headers not installed: ${(err as Error)?.message ?? err}`,
+      if ((err as { code?: unknown })?.code !== INSTANCE_ALREADY_STARTED)
+        throw err;
+      this.logger.error(
+        `RESPONSE_HEADERS_NOT_INSTALLED: the HTTP instance was already started, so responses carry no CSP, Referrer-Policy or document Cache-Control from this module: ${(err as Error).message}`,
       );
     }
   }

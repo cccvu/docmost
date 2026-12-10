@@ -1,4 +1,11 @@
-import { Controller, Get, Module, OnModuleInit, Res } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Logger,
+  Module,
+  OnModuleInit,
+  Res,
+} from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +14,7 @@ import {
   FastifyAdapter,
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
-import type { FastifyReply } from 'fastify';
+import fastify, { type FastifyReply } from 'fastify';
 import { Test } from '@nestjs/testing';
 import { ResponseHeadersModule } from './response-headers.module';
 import { RESPONSE_SECURITY_HEADERS } from './response-headers';
@@ -159,7 +166,10 @@ describe('ResponseHeadersModule on @fastify/static responses', () => {
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'response-headers-static-'));
-    writeFileSync(join(root, 'index.html'), '<!doctype html><title>spa</title>');
+    writeFileSync(
+      join(root, 'index.html'),
+      '<!doctype html><title>spa</title>',
+    );
     writeFileSync(join(root, 'app.js'), 'console.log(1);');
 
     @Module({})
@@ -201,19 +211,54 @@ describe('ResponseHeadersModule on @fastify/static responses', () => {
   });
 });
 
-describe('ResponseHeadersModule fails soft', () => {
+describe('ResponseHeadersModule fails soft only for an instance that is already started', () => {
   const hostWith = (instance: unknown) =>
-    ({ httpAdapter: { getInstance: () => instance } }) as unknown as HttpAdapterHost;
+    ({
+      httpAdapter: { getInstance: () => instance },
+    }) as unknown as HttpAdapterHost;
+  let logError: jest.SpyInstance;
 
-  it('does not throw when the adapter refuses addHook (an instance that is already listening)', () => {
+  beforeEach(() => {
+    logError = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+  });
+  afterEach(() => logError.mockRestore());
+
+  it('logs RESPONSE_HEADERS_NOT_INSTALLED at error level when Fastify is already started, and boots on', async () => {
+    const instance = fastify();
+    await instance.ready();
+    try {
+      expect(() =>
+        new ResponseHeadersModule(hostWith(instance)).onModuleInit(),
+      ).not.toThrow();
+      expect(logError).toHaveBeenCalledTimes(1);
+      const [line] = logError.mock.calls[0];
+      expect(line).toMatch(/^RESPONSE_HEADERS_NOT_INSTALLED: /);
+      expect(line).toContain('Fastify instance is already listening');
+    } finally {
+      await instance.close();
+    }
+  });
+
+  it.each([
+    [
+      'another Fastify refusal',
+      Object.assign(new Error('bad hook'), {
+        code: 'FST_ERR_HOOK_INVALID_ASYNC_HANDLER',
+      }),
+    ],
+    ['an error without a code', new Error('boom')],
+  ])('rethrows %s and logs nothing', (_label, error) => {
     const instance = {
       addHook: () => {
-        throw new Error('Fastify instance is already listening');
+        throw error;
       },
     };
     expect(() =>
       new ResponseHeadersModule(hostWith(instance)).onModuleInit(),
-    ).not.toThrow();
+    ).toThrow(error);
+    expect(logError).not.toHaveBeenCalled();
   });
 
   it('does nothing without a Fastify adapter', () => {
