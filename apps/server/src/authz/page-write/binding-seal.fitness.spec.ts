@@ -1,5 +1,5 @@
 /**
- * #793 fitness function (ADR 0036 #793 amendment): binding-seal.ts is the only writer of `ccc_collab_binding_seal`. A
+ * #793 fitness function (ADR 0056): binding-seal.ts is the only writer of `ccc_collab_binding_seal`. A
  * second writer could seal a lifetime that never committed a clean unload, or skip the claim's `lifetime_id` barrier,
  * and a seal restored from it would lock honest relays out. Scans the SQL text (string and template literals, never
  * comments) of every non-spec server source with the TypeScript AST and fails when:

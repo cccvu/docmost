@@ -23,7 +23,7 @@ import { memoryHealStore, type MemoryHealStore } from './heal-image.testkit';
 import { serverSchema } from './prelim-content';
 
 /**
- * #793 (ADR 0036 #793 amendment): the seal's claim, restore and commit (binding-seal.ts) against the in-memory store.
+ * #793 (ADR 0056): the seal's claim, restore and commit (binding-seal.ts) against the in-memory store.
  * binding-seal.pg.spec.ts runs the same paths on Postgres through Hocuspocus 4.7.1; relay-binding.spec.ts pins the
  * guard's awareness-only adoption.
  */

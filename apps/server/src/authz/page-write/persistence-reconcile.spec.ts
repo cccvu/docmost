@@ -248,7 +248,7 @@ describe('PersistenceExtension.onStoreDocument reconcile seam (#390)', () => {
 });
 
 // #731 — one store per write. The skip and the generation mark are the only additions to the #390 seam; these pin
-// WHERE they sit (the conditions the ADR 0031 amendment rests on). The logic itself: store-failure-registry.spec.ts;
+// WHERE they sit (the conditions ADR 0043 rests on). The logic itself: store-failure-registry.spec.ts;
 // end to end with real Hocuspocus: content-write-passes.spec.ts.
 describe('PersistenceExtension.onStoreDocument one-store-per-write seam (#731)', () => {
   const document = { broadcastStateless: jest.fn() };

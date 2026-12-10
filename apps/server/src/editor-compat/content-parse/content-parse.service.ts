@@ -5,8 +5,8 @@
  * relayed to them, validate-content, and both importers) converts it here. The conversion itself is
  * `content-parse.worker.ts` (`markdownToHtml` → `htmlToJson`), run in ONE warm converter CHILD PROCESS (#1032), because
  * on the main thread its cost is unbounded: happy-dom spends ~0.1–0.3 ms and ~5–8 KB of heap per element, so 1 MiB of
- * plain block markup kept the event loop busy for 8–130 s, or reached its heap limit. Rationale: ADR 0031 (Decision,
- * and the #642, #716, #731, #1032 and #1094 amendments).
+ * plain block markup kept the event loop busy for 8–130 s, or reached its heap limit. Rationale: ADR 0031
+ * (Decision, and the #642 amendment) and ADRs 0042, 0043, 0044 and 0047.
  *
  * Bounds (CONTENT_PARSE_LIMITS), all fail-closed; nothing ever falls back to a parse on the main thread:
  *   - admission: one conversion at a time (`slot`), and at most ONE per principal queued or running (`principals`), so
@@ -164,8 +164,8 @@ export interface ContentParseLimits extends ConversionBudgetLimits {
 
 /**
  * The limits. Measured on a dev laptop; production (Graviton ARM64) is estimated ~2–2.5× slower single-threaded.
- * Rationale and measurements: ADR 0031 (Decision, "How the limits were chosen", and the #642, #716, #731, #1032 and
- * #1094 amendments).
+ * Rationale and measurements: ADR 0031 (Decision, "How the limits were chosen", and the #642
+ * amendment) and ADRs 0042, 0043, 0044 and 0047.
  *   - deadline 7 s: ~1 MiB of real Markdown (42k nodes) converts in ~0.56 s here, ≤~1.4 s in production at idle. Past
  *     it is 422 `content_too_complex`.
  *   - wait 8 s, longer than the deadline plus lag (#642): one principal looping deadline-length conversions can never

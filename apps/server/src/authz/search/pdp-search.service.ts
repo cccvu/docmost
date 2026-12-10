@@ -37,7 +37,8 @@ const tsquery = require('pg-tsquery')();
  * CCC authorization integration — NOT upstream Docmost code.
  *
  * Permission-aware search: **filter-then-retrieve** (architecture D9 / §8 / §9; rationale: ADR 0005). Upstream
- * `SearchService` post-filters a `LIMIT/OFFSET` page, which under-returns (`authorized-k-under-truncation`).
+ * `SearchService` post-filters a `LIMIT/OFFSET` page, which under-returns (`authorized-k-under-truncation`): the limit
+ * is spent on rows the caller may not see, so accessible matches just past the cut are lost.
  *
  * This subclass makes the guarantee **structural**: the authorized object set gates retrieval BEFORE
  * `limit/offset` are applied. One rank-ordered candidate statement reads at most `budget` narrow rows (id + rank —

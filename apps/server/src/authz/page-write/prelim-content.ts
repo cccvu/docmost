@@ -1,5 +1,5 @@
 /**
- * CCC integration — NOT upstream Docmost code (#731, UPSTREAM_MODIFICATIONS.md §2, ADR 0031 amendment).
+ * CCC integration — NOT upstream Docmost code (#731, UPSTREAM_MODIFICATIONS.md §2, ADR 0043).
  *
  * Build a content write's new nodes as Yjs PRELIMINARY types, before the live document is touched; the insert inside
  * the write's one transaction integrates them. Building a whole second Y.Doc (`TiptapTransformer.toYdoc`), encoding it

@@ -790,12 +790,12 @@ describe('#781 the idempotency ledger, other roots and Stateless frames are not 
 });
 
 /**
- * #781: a writer's second visit to a page that ever had a keyed `/v1` write must not be refused `root`, so the
- * stateless pre-pass judges only structs live does not already hold. y-indexeddb stores every root the server syncs
+ * cccvu/wiki-v2#841: a writer's second visit to a page that ever had a keyed `/v1` write must not be refused `root`, so
+ * the stateless pre-pass judges only structs live does not already hold. y-indexeddb stores every root the server syncs
  * (the `__ccc_write_idem` ledger too) and, on the next mount, applies the stored state in ONE transaction with itself
  * as origin; HocuspocusProvider 4.7.1 drops only its own origin, so it sends that state back as an Update.
  */
-describe('#781 a remount resending structs live already holds is not refused (the ledger echo)', () => {
+describe('#841 a remount resending structs live already holds is not refused (the ledger echo)', () => {
   const IDB = Symbol('y-indexeddb');
   /** What the provider sends after a remount: the update event of y-indexeddb's load transaction on a fresh doc. */
   const remountEcho = (stored: Y.Doc): Uint8Array => {

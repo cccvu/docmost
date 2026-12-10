@@ -15,7 +15,7 @@ import { planLegacyRepair } from './legacy-repair';
 import { CollabUpdateGuard } from './update-guard';
 
 /**
- * #781 lineage (ADR 0036 amendment) on real Postgres: the load repair of legacy values (legacy-repair.ts) behind the REAL
+ * #781 lineage (ADR 0052) on real Postgres: the load repair of legacy values (legacy-repair.ts) behind the REAL
  * store path (Hocuspocus 4.7.1, the real PersistenceExtension, CollaborationHandler's settle, PageRepo, Postgres).
  * The repair runs with skipStoreHooks, so a load alone stores nothing (the persistence extension reads
  * `lastContext.user.id`, which a repair has none of: dropping skipStoreHooks fails that store), the settle stays clean,

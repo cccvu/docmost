@@ -556,7 +556,7 @@ type CrashPeer = {
 };
 
 /**
- * The residual, documented (ADR 0036 #842): final `unresolved` at stage `unproven-owner`, with the claim word
+ * The residual, documented (ADR 0054): final `unresolved` at stage `unproven-owner`, with the claim word
  * `mismatch` / `burned` (its copy was compared with the owner's claim and differs) or `uncovered` (it carries clocks
  * the claim does not), AND its copy of some blocker's structs really is unprovable: at a clock the blocker's own copy
  * holds differently, other than the relay having deleted it (R4), e.g. text the owner deleted still live in the copy

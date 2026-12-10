@@ -10,7 +10,7 @@ import { planLegacyRepair, repairLegacyValues } from './legacy-repair';
 import { renderLikeABrowser } from './collab-ingress.testkit';
 
 /**
- * #1017 (ADR 0036 residual 9): `patches/@tiptap__y-tiptap@3.3.1.patch`. Two editors typing the first text of one empty
+ * #1017 (ADR 0057 residual 9): `patches/@tiptap__y-tiptap@3.3.1.patch`. Two editors typing the first text of one empty
  * textblock each create a Y.XmlText, and stock y-tiptap 3.3.1 then MOVES text between the siblings (a render merge and a
  * write path that copies a run into its first container and deletes the rest): a peer's unseen insert dies with a
  * deleted container, two movers save it twice. The patch (base: tiptap PR #8823, head 7ad1fb38) reconciles a textblock

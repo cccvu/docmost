@@ -36,7 +36,7 @@
  * process runs (`reconcileDeferredImportStall`): the same compare-and-set with `IMPORT_INTERRUPTED_MESSAGE`, and the
  * archive delete only when it changed the row. The delay is past the end of any run of the task: the run started
  * before the deferral and stops itself at `IMPORT_DEADLINE_MS` from its start (import-deadline.ts). A reconcile that
- * could not be queued is logged and the deferral stands. Rationale: ADR 0031 (#1094 amendment, decisions 5 and 6).
+ * could not be queued is logged and the deferral stands. Rationale: ADR 0047 (decisions 5 and 6).
  *
  * Shutdown (wiki-v2 issue 1094): the processor starts its worker's close in `onModuleDestroy` (no new job is fetched,
  * and CollaborationModule's collab drain, a later destroy hook, is not held behind a running import) and awaits that

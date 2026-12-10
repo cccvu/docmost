@@ -1,5 +1,5 @@
 /**
- * CCC integration — NOT upstream Docmost code (#716, ADR 0031 amendment).
+ * CCC integration — NOT upstream Docmost code (#716, ADR 0042).
  *
  * The API page-size cap: a GROWTH bound on what `/v1` (and the native `/api/pages/update`) may append to one page.
  *
@@ -24,7 +24,7 @@
  * Default 3 MiB (`PAGE_MAX_YDOC_BYTES`, clamped to [1, 8] MiB): ~6× the largest real page measured (0.52 MB),
  * ~1.4× a Google-Docs-maximum page (`legit-990k`, 2.26 MB). Comparable products cap at ~1.5–5 MB of equivalent.
  *
- * #827 (ADR 0036 amendment): editor growth is bounded too, but not here. The collab guard refuses a Step2/Update
+ * #827 (ADR 0051): editor growth is bounded too, but not here. The collab guard refuses a Step2/Update
  * frame larger than this cap before decoding it (`frame-too-large`), and counts per-page structure caps (structs,
  * client ids, children of one element, load walk steps: collab-ingress/doc-bounds.ts). A page past a cap is compacted
  * (page-write/compaction.ts): rebuilt from its visible content, which sheds the history these bytes also count. A page

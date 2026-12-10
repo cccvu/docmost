@@ -1,5 +1,5 @@
 /**
- * #716 R4 / #790 — the first of a direct write's two stores (ADR 0029, ADR 0031 amendment).
+ * #716 R4 / #790 — the first of a direct write's two stores (ADR 0029, ADR 0042).
  *
  * A direct write gets two stores: this one, and `disconnect()`'s, the in-request retry of a failed first one (skipped
  * after a successful one: store-failure-registry's `isStoreCurrent`). Hocuspocus 4.x's `transact()` stores nothing: the

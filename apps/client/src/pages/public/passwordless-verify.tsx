@@ -135,19 +135,17 @@ export default function PasswordlessVerify() {
           {!token ? (
             <Alert color="yellow" title={t("Link incomplete")} role="alert">
               {/*
-                This names the EXACT affordance on the sign-in page ("I already have a code"), because
-                the obvious path there — type your email, press the button — issues a fresh token and
-                supersedes the very code this notice is sending the user to type (#319 review).
+                Only a link-only email (cccvu/wiki-v2#815, `link_fallback`) carries a link, and it carries no code,
+                so the notice never points at a code: it sends the user to request a new email, which supersedes
+                the broken link.
               */}
               {t(
-                "This sign-in link is missing its token. The same email also contains a sign-in code — open the ",
+                "This sign-in link is missing its token, so it cannot sign you in. Open the ",
               )}
               <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN}>
                 {t("sign-in page")}
               </Anchor>
-              {t(
-                ' and choose "I already have a code". If the code has expired, request a new email from the same page.',
-              )}
+              {t(" and request a new sign-in email.")}
             </Alert>
           ) : (
             <>

@@ -1,5 +1,5 @@
 /**
- * CCC authorization integration — NOT upstream Docmost code (#781 lineage, ADR 0036 amendment).
+ * CCC authorization integration — NOT upstream Docmost code (#781 lineage, ADR 0052).
  *
  * The load repair of legacy values: stored content written before #781 can hold attribute and mark values the guard's
  * value rules refuse today (a `colspan` of "100%" or 0, a link whose `href` is a number, a highlight `colorName` that is

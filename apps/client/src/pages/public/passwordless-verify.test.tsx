@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
@@ -118,6 +118,18 @@ describe("PasswordlessVerify — no auto-submit (Safe-Links defense)", () => {
     expect(
       screen.queryByRole("button", { name: /complete sign-in/i }),
     ).toBeNull();
+  });
+
+  it("the missing-token notice points at a new email, never at a code (a link-only email carries none)", () => {
+    renderAt("/login/verify");
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toMatch(/request a new sign-in email/i);
+    expect(alert.textContent).not.toMatch(/already have a code|contains a sign-in code/i);
+    expect(
+      within(alert)
+        .getByRole("link", { name: /sign-in page/i })
+        .getAttribute("href"),
+    ).toBe("/login");
   });
 });
 

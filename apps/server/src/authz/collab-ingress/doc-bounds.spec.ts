@@ -154,7 +154,7 @@ describe('#827 sizing: the bounds keep their margins over the honest work measur
     // back to back across pages: a gap of twice the last one's duration, so compaction holds at most a third of the process
     expect(COMPACTION_GAP_FACTOR).toBe(2);
     expect(1 / (1 + COMPACTION_GAP_FACTOR)).toBeLessThanOrEqual(1 / 3);
-    // the deploy overlap the arming delay must outlast (ADR 0036 #827; check-infra-config pins the live values):
+    // the deploy overlap the arming delay must outlast (ADR 0051; check-infra-config pins the live values):
     // 30 s deregistration + 90 s stopTimeout + 5 min
     expect(30_000 + 90_000 + 5 * 60_000).toBeLessThan(COMPACTION_ARM_DELAY_MS);
   });

@@ -1,5 +1,5 @@
 /**
- * CCC collab integration — NOT upstream Docmost code (wiki-v2 #999, ADR 0036 amendment).
+ * CCC collab integration — NOT upstream Docmost code (wiki-v2 #999, ADR 0057).
  *
  * RedisSync's document lease (`collabLock:<document>`), made single-writer. Upstream renewed it with an unconditional
  * `SET` and released it with an unconditional `DEL`, loaded a proxied document without claiming it, and never noticed a
