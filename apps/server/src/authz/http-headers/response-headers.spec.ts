@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -49,6 +50,25 @@ class ProbeController {
       "base-uri 'none'; object-src 'self'; default-src 'self'",
     );
     return { ok: true };
+  }
+
+  @Get('attachment')
+  attachment(@Res() reply: FastifyReply) {
+    // Models the attachment serve (sendFileResponse): its own CSP and Content-Type, a stream body.
+    reply
+      .header(
+        'Content-Security-Policy',
+        "base-uri 'none'; object-src 'self'; default-src 'self';",
+      )
+      .headers({
+        'Content-Type': 'image/svg+xml',
+        'Cache-Control': 'private, max-age=3600',
+      })
+      .send(
+        Readable.from([
+          Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+        ]),
+      );
   }
 
   @Get('html-doc')
@@ -147,6 +167,16 @@ describe('ResponseHeadersModule', () => {
     });
   });
 
+  it('sends X-Content-Type-Options: nosniff on the attachment serve, keeping its own CSP and type', async () => {
+    const res = await app.inject({ method: 'GET', url: '/attachment' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-type']).toBe('image/svg+xml');
+    expect(res.headers['content-security-policy']).toBe(
+      "base-uri 'none'; object-src 'self'; default-src 'self';",
+    );
+  });
+
   it('declares Referrer-Policy as strict-origin-when-cross-origin, NOT no-referrer', () => {
     // no-referrer would send a same-origin form POST as `Origin: null` and strip the Referer that both origin
     // checks (the platform's OriginCheckGuard and this engine's authz/origin-check) read (#657).
@@ -203,6 +233,12 @@ describe('ResponseHeadersModule on @fastify/static responses', () => {
         expect([url, res.headers[name.toLowerCase()]]).toEqual([url, value]);
       }
     }
+  });
+
+  it('serves the script with its exact type and nosniff, so the browser still runs it', async () => {
+    const res = await app.inject({ method: 'GET', url: '/app.js' });
+    expect(res.headers['content-type']).toMatch(/^application\/javascript\b/);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 
   it("keeps the static route's own Cache-Control for the HTML document", async () => {
