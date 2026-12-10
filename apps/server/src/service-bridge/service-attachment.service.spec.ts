@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ServiceAttachmentService } from './service-attachment.service';
 import { spyKysely, SpyQuery } from './kysely-spy.testkit';
 
@@ -97,5 +97,18 @@ describe('ServiceAttachmentService — page-scoped attachment reads (privileged 
     expect(sql).toContain('id::text asc');
     expect(sql).toContain('> (');
     expect(call.parameters).toContainEqual(21); // limit + 1
+  });
+
+  it('listByPage answers an empty { items } for a page with no file attachments', async () => {
+    const { svc } = make(() => []);
+    await expect(svc.listByPage('44444444-4444-4444-4444-444444444444')).resolves.toEqual({ items: [] });
+  });
+
+  it('listByPage refuses a Postgres-invalid cursor timestamp with a 400 before any query', async () => {
+    const { svc, spy } = make(() => []);
+    await expect(
+      svc.listByPage('44444444-4444-4444-4444-444444444444', { limit: 5, before: { createdAt: '2026', id: 'a-1' } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(spy.calls.some((c) => q(c.sql).includes('from attachments'))).toBe(false);
   });
 });

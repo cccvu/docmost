@@ -278,6 +278,84 @@ describe('ServiceContentService — allowlisted filters + sort pushdown (backwar
   });
 });
 
+describe('ServiceContentService — cast guards, per-resource filters and the sort guard (#215, #221)', () => {
+  const IDS = ['11111111-1111-1111-1111-111111111111'];
+  const ranAnything = (spy: { calls: SpyQuery[] }) => spy.calls.some((c) => q(c.sql).includes('from pages') || q(c.sql).includes('from spaces'));
+
+  it('#221: a Postgres-invalid space time filter is a 400 before any query (pages and spaces alike)', async () => {
+    for (const k of ['createdSince', 'createdUntil', 'updatedSince', 'updatedUntil']) {
+      const spaces = make(() => []);
+      await expect(spaces.svc.listSpacesByIds({ ids: IDS, [k]: '2026', limit: 10 } as any)).rejects.toThrow(
+        new BadRequestException(`${k} must be an ISO-8601 timestamp`),
+      );
+      expect(ranAnything(spaces.spy)).toBe(false);
+      const pages = make(() => []);
+      await expect(pages.svc.listPagesByIds({ ids: IDS, [k]: '2026', limit: 10 } as any)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(ranAnything(pages.spy)).toBe(false);
+    }
+  });
+
+  it('#215: the legacy (no sort) cursor guards its updatedAt cast, and a missing updatedAt is a 400', async () => {
+    const bad = make(() => []);
+    await expect(
+      bad.svc.listPagesByIds({ ids: IDS, before: { updatedAt: '2026', id: 'x' }, limit: 10 } as any),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(ranAnything(bad.spy)).toBe(false);
+
+    const missing = make(() => []);
+    await expect(missing.svc.listSpacesByIds({ ids: IDS, before: { id: 'x' }, limit: 10 } as any)).rejects.toThrow(
+      new BadRequestException('cursor is missing updatedAt'),
+    );
+
+    const ok = make(() => []);
+    await ok.svc.listPagesByIds({ ids: IDS, before: { updatedAt: '2026-01-05T00:00:00.000Z', id: 'x' }, limit: 10 } as any);
+    expect(q(ok.spy.calls[0].sql)).toContain("(date_trunc('milliseconds', updated_at), id::text) < ($");
+  });
+
+  it('#215: a filter of the other resource is a 400, never silently ignored', async () => {
+    const pages = make(() => []);
+    await expect(pages.svc.listPagesByIds({ ids: IDS, nameContains: 'eng', limit: 10 } as any)).rejects.toThrow(
+      new BadRequestException('nameContains does not apply to a pages list'),
+    );
+    for (const [k, v] of Object.entries({
+      spaceId: IDS[0], parentPageId: IDS[0], topLevel: false, descendantOf: IDS[0], maxDepth: 2, linksTo: IDS[0],
+      linkedFrom: IDS[0], labelName: 'x', titleContains: 'x', creatorId: IDS[0], lastUpdatedById: IDS[0],
+    })) {
+      const spaces = make(() => []);
+      await expect(spaces.svc.listSpacesByIds({ ids: IDS, [k]: v, limit: 10 } as any)).rejects.toThrow(
+        new BadRequestException(`${k} does not apply to a spaces list`),
+      );
+      expect(ranAnything(spaces.spy)).toBe(false);
+    }
+    // An explicit null counts as omitted (the DTO's @IsOptional lets it through).
+    const nulls = make(() => []);
+    await nulls.svc.listSpacesByIds({ ids: IDS, titleContains: null, limit: 10 } as any);
+    expect(nulls.spy.calls).toHaveLength(1);
+  });
+
+  it('#215: the sort guard lives in the builder, so a direct keyset/order call cannot emit a foreign column', () => {
+    const { svc } = make(() => []);
+    const anySvc = svc as any;
+    expect(() => anySvc.keysetCond({ field: 'title', direction: 'asc' }, 'name', { value: 'a', id: 'x' })).toThrow(
+      BadRequestException,
+    );
+    expect(() => anySvc.orderClause({ field: 'position', direction: 'asc' }, 'name')).toThrow(BadRequestException);
+    expect(() => anySvc.orderClause({ field: 'name', direction: 'asc' }, 'title')).toThrow(BadRequestException);
+    expect(() => anySvc.orderClause({ field: 'title', direction: 'asc' }, 'title')).not.toThrow();
+  });
+
+  it('#215: a row timestamp the driver hands back as a string is still served as ISO', async () => {
+    const { svc } = make(() => [
+      { ...pageRow('11111111-1111-1111-1111-111111111111'), createdAt: '2026-01-01 00:00:00+00', updatedAt: '2026-01-02T00:00:00Z' },
+    ]);
+    const res = await svc.listPagesByIds({ ids: IDS, limit: 10 } as any);
+    expect(res.items[0].createdAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(res.items[0].updatedAt).toBe('2026-01-02T00:00:00.000Z');
+  });
+});
+
 describe('ServiceContentService.listPagePermissions — opt-in keyset paging (backward-compatible)', () => {
   const PAGE = '66666666-6666-6666-6666-666666666666';
 
