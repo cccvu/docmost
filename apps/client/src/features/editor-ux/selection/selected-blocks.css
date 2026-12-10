@@ -1,0 +1,176 @@
+/*
+ * Selection feedback for the media and embed blocks in RANGE_SELECTABLE_TYPES (cccvu/wiki-v2#1087), edit mode only.
+ * "Box" = the block's visible box: the resize wrapper of a loaded image/video/drawio/excalidraw, the node view's
+ * child for the React views, and the iframe's resizable wrapper for a loaded embed/pdf.
+ * Node selection: a focus-ring outline on the box. Range (`ccc-range-selected`): a tint and an inset ring over it.
+ */
+
+.ProseMirror.ProseMirror[contenteditable="true"] {
+  --ccc-block-ring: var(--ccc-focus-ring);
+  --ccc-range-tint: color-mix(in srgb, Highlight 25%, transparent);
+  --ccc-range-shadow: inset 0 0 0 2px var(--ccc-focus-ring);
+  --ccc-range-outline: none;
+}
+
+/* Dark: the text-selection colour core.css uses in dark. */
+[data-mantine-color-scheme="dark"]
+  .ProseMirror.ProseMirror[contenteditable="true"] {
+  --ccc-range-tint: color-mix(
+    in srgb,
+    var(--mantine-color-gray-7) 40%,
+    transparent
+  );
+}
+
+/* Node selection. The outer element's own outline is suppressed (media.css, embed-view.module.css; attachment here). */
+.ProseMirror.ProseMirror[contenteditable="true"]
+  .react-renderer.node-attachment.ProseMirror-selectednode {
+  outline: none;
+}
+
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(
+    .node-image,
+    .node-video,
+    .node-embed,
+    .node-pdf,
+    .node-attachment,
+    .node-excalidraw,
+    .node-drawio
+  )
+  .ProseMirror-selectednode {
+  outline-color: var(--ccc-block-ring);
+}
+
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(
+    .node-image,
+    .node-video,
+    .node-excalidraw,
+    .node-drawio
+  )[data-resize-container].ProseMirror-selectednode
+  > [data-resize-wrapper],
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(
+    .node-image,
+    .node-video,
+    .node-attachment,
+    .node-excalidraw,
+    .node-drawio
+  ).react-renderer.ProseMirror-selectednode
+  [data-node-view-wrapper]
+  > div {
+  outline: 2px solid var(--ccc-block-ring);
+}
+
+/* Kept apart: a browser without :has() drops only these rules. */
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(.node-embed, .node-pdf).react-renderer.ProseMirror-selectednode
+  [data-node-view-wrapper]
+  > div:not(:has(iframe)),
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(.node-embed, .node-pdf).react-renderer.ProseMirror-selectednode
+  [data-node-view-wrapper]
+  div:has(> iframe) {
+  outline: 2px solid var(--ccc-block-ring);
+}
+
+/* Range: a tint and an inset ring over the box. */
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(
+    .node-image,
+    .node-video,
+    .node-excalidraw,
+    .node-drawio
+  )[data-resize-container].ccc-range-selected
+  > [data-resize-wrapper],
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(
+    .node-image,
+    .node-video,
+    .node-attachment,
+    .node-excalidraw,
+    .node-drawio
+  ).react-renderer.ccc-range-selected
+  [data-node-view-wrapper]
+  > div {
+  position: relative;
+}
+
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(
+    .node-image,
+    .node-video,
+    .node-excalidraw,
+    .node-drawio
+  )[data-resize-container].ccc-range-selected
+  > [data-resize-wrapper]::after,
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(
+    .node-image,
+    .node-video,
+    .node-attachment,
+    .node-excalidraw,
+    .node-drawio
+  ).react-renderer.ccc-range-selected
+  [data-node-view-wrapper]
+  > div::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--ccc-range-tint);
+  box-shadow: var(--ccc-range-shadow);
+  outline: var(--ccc-range-outline);
+  outline-offset: -2px;
+}
+
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(.node-embed, .node-pdf).react-renderer.ccc-range-selected
+  [data-node-view-wrapper]
+  > div:not(:has(iframe)),
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(.node-embed, .node-pdf).react-renderer.ccc-range-selected
+  [data-node-view-wrapper]
+  div:has(> iframe) {
+  position: relative;
+}
+
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(.node-embed, .node-pdf).react-renderer.ccc-range-selected
+  [data-node-view-wrapper]
+  > div:not(:has(iframe))::after,
+.ProseMirror.ProseMirror[contenteditable="true"]
+  :is(.node-embed, .node-pdf).react-renderer.ccc-range-selected
+  [data-node-view-wrapper]
+  div:has(> iframe)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--ccc-range-tint);
+  box-shadow: var(--ccc-range-shadow);
+  outline: var(--ccc-range-outline);
+  outline-offset: -2px;
+}
+
+/* The scheme prefix keeps these above the dark rule. */
+@media (forced-colors: active) {
+  [data-mantine-color-scheme] .ProseMirror.ProseMirror[contenteditable="true"] {
+    --ccc-block-ring: Highlight;
+    --ccc-range-tint: transparent;
+    --ccc-range-shadow: none;
+    --ccc-range-outline: 2px solid Highlight;
+  }
+}
+
+@media print {
+  [data-mantine-color-scheme] .ProseMirror.ProseMirror[contenteditable="true"] {
+    --ccc-block-ring: transparent;
+    --ccc-range-tint: transparent;
+    --ccc-range-shadow: none;
+    --ccc-range-outline: none;
+  }
+}
