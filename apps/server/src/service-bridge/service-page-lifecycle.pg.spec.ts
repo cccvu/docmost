@@ -2,8 +2,8 @@ import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
 import { NotFoundException } from '@nestjs/common';
 import { ServicePageLifecycleService } from './service-page-lifecycle.service';
-import { PageCycleGuardInstaller } from './page-cycle-guard.installer';
-import { readPageLineage } from './page-lineage';
+import { CYCLE_GUARD_MAX_DEPTH, PageCycleGuardInstaller } from './page-cycle-guard.installer';
+import { LIFECYCLE_MAX_DEPTH, readPageLineage } from './page-lineage';
 import { PG_URL, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
 /**
@@ -44,6 +44,15 @@ d('ServicePageLifecycleService + PageCycleGuardInstaller on real Postgres', () =
             ${opts.deleted ? USER : null}, ${opts.position ?? null}, ${opts.title ?? null})`;
   const restrict = (id: string) => pg`insert into page_access (page_id, workspace_id) values (${id}, ${WS})`;
   const setParent = (id: string, parent: string | null) => pg`update pages set parent_page_id = ${parent} where id = ${id}`;
+  /** A straight chain of `n` pages, ids `uuid(base)` (the top, a root) … `uuid(base + n - 1)` (the bottom). */
+  const chain = async (base: number, n: number, topParent: string | null = null) => {
+    const ids = Array.from({ length: n }, (_, i) => uuid(base + i));
+    const parents = ids.map((_, i) => (i === 0 ? topParent : ids[i - 1]));
+    await pg`
+      insert into pages (id, workspace_id, space_id, parent_page_id)
+      select x.id, ${WS}, ${SPACE}, x.parent from unnest(${ids}::uuid[], ${parents}::uuid[]) as x(id, parent)`;
+    return ids;
+  };
 
   beforeAll(async () => {
     await bootstrapSchema(SCHEMA);
@@ -179,6 +188,51 @@ d('ServicePageLifecycleService + PageCycleGuardInstaller on real Postgres', () =
       expect(Buffer.compare(Buffer.from(next), Buffer.from('az'))).toBe(-1); // a first-child key, not after 'az'
     });
 
+    // Contract 2: a caller that never reads the subtree facts skips the walk; the field is then absent, never a guess.
+    it('includeDescendants: false omits `descendants`; omitted or true keeps them', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1), { deleted: '2026-01-01T00:00:00Z' });
+      const without = await svc.lifecycleState({ pageId: uuid(1), includeDescendants: false });
+      expect('descendants' in without).toBe(false);
+      expect(without).toMatchObject({ pageId: uuid(1), ancestorsComplete: true, selfRestricted: false });
+      const facts = { restricted: false, trashed: true, crossSpace: false, complete: true };
+      expect((await svc.lifecycleState({ pageId: uuid(1) })).descendants).toEqual(facts);
+      expect((await svc.lifecycleState({ pageId: uuid(1), includeDescendants: true })).descendants).toEqual(facts);
+      // The target facts do not depend on it.
+      const withTarget = await svc.lifecycleState({ pageId: uuid(2), targetParentPageId: null, includeDescendants: false });
+      expect(withTarget.target).toMatchObject({ parentPageId: null, exists: true });
+      expect('descendants' in withTarget).toBe(false);
+    });
+
+    it('selfRestricted and restrictedAncestorIds split one walk: the page itself vs its strict ancestors', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2));
+      await restrict(uuid(1));
+      await restrict(uuid(3));
+      const s = await svc.lifecycleState({ pageId: uuid(3) });
+      expect(s).toMatchObject({ selfRestricted: true, restrictedAncestorIds: [uuid(1)], ancestorsComplete: true });
+    });
+
+    // The walks' depth bound (LIFECYCLE_MAX_DEPTH) at its edge: a page exactly at the bound is complete, one past it
+    // is not (and so reads as restricted wherever it is used).
+    it('the ancestor walk is complete at the depth bound and incomplete one past it', async () => {
+      expect(LIFECYCLE_MAX_DEPTH).toBe(1024);
+      const ids = await chain(10_000, LIFECYCLE_MAX_DEPTH + 2); // the bottom has LIFECYCLE_MAX_DEPTH + 1 ancestors
+      const atBound = await svc.lifecycleState({ pageId: ids[LIFECYCLE_MAX_DEPTH], includeDescendants: false });
+      expect(atBound.ancestorsComplete).toBe(true);
+      const pastBound = await svc.lifecycleState({ pageId: ids[LIFECYCLE_MAX_DEPTH + 1], includeDescendants: false });
+      expect(pastBound.ancestorsComplete).toBe(false);
+    });
+
+    it('the descendant walk is complete at the depth bound and incomplete (every flag true) one past it', async () => {
+      const ids = await chain(10_000, LIFECYCLE_MAX_DEPTH + 2); // the top has LIFECYCLE_MAX_DEPTH + 1 levels below it
+      const atBound = await svc.lifecycleState({ pageId: ids[1] });
+      expect(atBound.descendants).toEqual({ restricted: false, trashed: false, crossSpace: false, complete: true });
+      const pastBound = await svc.lifecycleState({ pageId: ids[0] });
+      expect(pastBound.descendants).toEqual({ restricted: true, trashed: true, crossSpace: true, complete: false });
+    });
+
     it('404s a page outside the workspace', async () => {
       await page(uuid(7), null, { ws: FOREIGN_WS });
       await expect(svc.lifecycleState({ pageId: uuid(7) })).rejects.toBeInstanceOf(NotFoundException);
@@ -243,6 +297,23 @@ d('ServicePageLifecycleService + PageCycleGuardInstaller on real Postgres', () =
       expect((await svc.trash({ spaceId: SPACE, limit: 10 })).items).toEqual([]);
     });
 
+    it('excludes a root whose parent row is MISSING (its walk cannot finish) — fail closed', async () => {
+      await page(uuid(1), uuid(999), { deleted: '2026-01-01T00:00:02Z' }); // dangling parent
+      await page(uuid(2), null, { deleted: '2026-01-01T00:00:01Z' });
+      expect((await svc.trash({ spaceId: SPACE, limit: 10 })).items.map((i) => i.id)).toEqual([uuid(2)]);
+    });
+
+    it('lists a root whose parent is TRASHED in another space, unless the lineage through it is restricted', async () => {
+      await page(uuid(1), null, { space: SPACE_B, deleted: '2026-01-01T00:00:00Z' });
+      await page(uuid(2), uuid(1), { deleted: '2026-01-01T00:00:02Z' }); // its trash root is in the other space
+      await page(uuid(3), null, { space: SPACE_B, deleted: '2026-01-01T00:00:00Z' });
+      await restrict(uuid(3));
+      await page(uuid(4), uuid(3), { deleted: '2026-01-01T00:00:01Z' }); // parent trashed, in another space, restricted
+      const out = await svc.trash({ spaceId: SPACE, limit: 10 });
+      expect(out.items.map((i) => i.id)).toEqual([uuid(2)]);
+      expect(out.items[0].parentPageId).toBe(uuid(1));
+    });
+
     it('keyset pages without skipping or repeating ties on (deletedAt ms, id)', async () => {
       for (const n of [1, 2, 3]) await page(uuid(n), null, { deleted: '2026-01-01T00:00:00Z' });
       const first = await svc.trash({ spaceId: SPACE, limit: 1 });
@@ -296,8 +367,22 @@ d('ServicePageLifecycleService + PageCycleGuardInstaller on real Postgres', () =
       }
     });
 
-    it('is idempotent to re-install', async () => {
-      await new PageCycleGuardInstaller(db as never, 'remote').install();
+    it('allows a move under a parent whose walk ends at the depth bound; one level deeper is refused', async () => {
+      expect(CYCLE_GUARD_MAX_DEPTH).toBe(LIFECYCLE_MAX_DEPTH);
+      const ids = await chain(10_000, CYCLE_GUARD_MAX_DEPTH + 2); // the bottom has CYCLE_GUARD_MAX_DEPTH + 1 ancestors
+      await page(uuid(1), null);
+      await page(uuid(2), null);
+      await setParent(uuid(1), ids[CYCLE_GUARD_MAX_DEPTH]); // the walk from this parent reaches the root at the bound
+      await expect(setParent(uuid(2), ids[CYCLE_GUARD_MAX_DEPTH + 1])).rejects.toThrow(/cycle/); // one past it
+    });
+
+    it('is idempotent to re-install, and an unchanged guard runs no DDL', async () => {
+      const installer = new PageCycleGuardInstaller(db as never, 'remote');
+      expect(await installer.isCurrent()).toBe(true);
+      expect(await installer.install()).toBe(false);
+      await pg`alter table pages disable trigger ccc_page_cycle_guard`;
+      expect(await installer.isCurrent()).toBe(false);
+      expect(await installer.install()).toBe(true);
       await page(uuid(1), null);
       await expect(setParent(uuid(1), uuid(1))).rejects.toThrow(/own parent/);
     });
