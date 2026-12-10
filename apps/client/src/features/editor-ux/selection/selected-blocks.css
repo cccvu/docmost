@@ -8,16 +8,20 @@
 .ProseMirror.ProseMirror[contenteditable="true"] {
   --ccc-block-ring: var(--ccc-focus-ring);
   --ccc-range-tint: color-mix(in srgb, Highlight 25%, transparent);
-  --ccc-range-shadow: inset 0 0 0 2px var(--ccc-focus-ring);
+  /* The body-coloured inner line keeps the ring visible over content of the ring's own colour. */
+  --ccc-range-shadow:
+    inset 0 0 0 2px var(--ccc-focus-ring),
+    inset 0 0 0 3px var(--mantine-color-body);
   --ccc-range-outline: none;
 }
 
-/* Dark: the text-selection colour core.css uses in dark. */
+/* Dark: a light veil that lifts the dark body (dark-7) to about gray-7, the text-selection colour core.css uses in
+ * dark, while light content stays legible under it. */
 [data-mantine-color-scheme="dark"]
   .ProseMirror.ProseMirror[contenteditable="true"] {
   --ccc-range-tint: color-mix(
     in srgb,
-    var(--mantine-color-gray-7) 40%,
+    var(--mantine-color-gray-4) 28%,
     transparent
   );
 }
