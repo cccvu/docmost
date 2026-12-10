@@ -42,7 +42,9 @@ RUN pnpm install --frozen-lockfile --prod
 
 FROM node:22-trixie-slim AS installer
 
-RUN apt-get update \
+# CCC (wiki-v2 #1117, UPSTREAM_MODIFICATIONS.md): --error-on=any fails the build when an index fetch fails, instead of
+# skipping the package upgrades.
+RUN apt-get update --error-on=any \
   && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends curl bash tini \
   && rm -rf /var/lib/apt/lists/*
