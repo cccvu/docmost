@@ -16,6 +16,8 @@ import { AuthzChangeFeedService } from './authz-change-feed.service';
 import { AuthzSnapshotService } from './authz-snapshot.service';
 import { PageAuthzStateService } from './page-authz-state.service';
 import { ServiceSpaceController } from './service-space.controller';
+import { ServiceAttachmentController } from './service-attachment.controller';
+import { ServiceAttachmentService } from './service-attachment.service';
 import { ServiceSpaceService } from './service-space.service';
 import { ServicePageController } from './service-page.controller';
 import { ServicePageLifecycleService } from './service-page-lifecycle.service';
@@ -23,6 +25,9 @@ import { ServicePageImportService } from './service-page-import.service';
 import { spyKysely, SpyQuery } from './kysely-spy.testkit';
 import { requestQueue } from '../editor-compat/content-parse/content-parse.service';
 import { allowAllCeiling } from './space-grant-ceiling.testkit';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { SnapshotOutcome } from '../authz/page-write/conditional-page.controller';
 
 /**
  * CCC service-bridge — NOT upstream Docmost code. Wire-level proof for #181.
@@ -51,12 +56,25 @@ describe('service-bridge wire shape through the real response pipeline', () => {
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      controllers: [ServiceWorkspaceController, ServiceContentController, AuthzChangeController, FixtureController],
+      controllers: [
+        ServiceWorkspaceController,
+        ServiceContentController,
+        ServiceAttachmentController,
+        AuthzChangeController,
+        FixtureController,
+      ],
       providers: [
         { provide: WorkspaceResolver, useValue: { resolveDefaultWorkspaceId: async () => WS } },
         { provide: ServiceWorkspaceService, useValue: { getSettings: async () => ({ name: 'CCC', defaultPageEditMode: 'read' }) } },
         { provide: ServiceContentService, useValue: { listSpacesByIds: async () => ({ items: [] }) } },
         { provide: ServiceSearchService, useValue: { searchContent: async () => ({ items: [] }) } },
+        {
+          provide: ServiceAttachmentService,
+          useValue: {
+            resolvePage: async (attachmentId: string) => ({ attachmentId, pageId: PAGE, spaceId: null }),
+            listByPage: async () => ({ items: [] }),
+          },
+        },
         { provide: AuthzChangeFeedService, useValue: {} },
         { provide: AuthzSnapshotService, useValue: { getSnapshot: async () => ({ events: [], nextCursor: null, baseline: '7.0' }) } },
         { provide: PageAuthzStateService, useValue: { read: async () => ({ pages: [], nextAfter: null }) } },
@@ -117,6 +135,19 @@ describe('service-bridge wire shape through the real response pipeline', () => {
       url: '/api/service/content/search',
       payload: { userId: WS, query: 'x' },
     });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ items: [] });
+  });
+
+  // #215: the attachment reads skip the envelope too (the coverage spec only pins that they declare it).
+  it('GET /api/service/attachments/:id/page answers the bare { attachmentId, pageId, spaceId }', async () => {
+    const res = await app.inject({ method: 'GET', url: `/api/service/attachments/${PAGE}/page` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ attachmentId: PAGE, pageId: PAGE, spaceId: null });
+  });
+
+  it('GET /api/service/attachments/by-page/:pageId answers the bare { items } list', async () => {
+    const res = await app.inject({ method: 'GET', url: `/api/service/attachments/by-page/${PAGE}?limit=5` });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ items: [] });
   });
@@ -251,6 +282,10 @@ describe('service-bridge versioned writes + member preview on the wire (#616)', 
         return [{ id: MEMBER, userId: 'u-ext-other', groupId: null, role: 'writer', deletedAt: null }];
       }
       if (s.includes('update spaces set')) return [{ id: SPACE, deletedAt: new Date() }];
+      if (s.includes('select 1 from spaces')) return [{}];
+      if (s.includes('select id, user_id, group_id, role, created_at')) {
+        return [{ id: MEMBER, userId: 'u-1', groupId: null, role: 'reader', createdAt: new Date('2026-01-01T00:00:00.000Z') }];
+      }
       return [];
     });
     calls = spy.calls;
@@ -290,6 +325,15 @@ describe('service-bridge versioned writes + member preview on the wire (#616)', 
 
   const VERSION = expect.stringMatching(/^[0-9a-f]{64}$/);
   const wrote = () => calls.some((c) => /^\s*(update|delete|insert)/i.test(c.sql));
+
+  it('contract 1: GET members answers the bare { items } of RawSpaceMember (paged or not)', async () => {
+    const item = { memberId: MEMBER, userId: 'u-1', groupId: null, role: 'reader', createdAt: '2026-01-01T00:00:00.000Z', version: VERSION };
+    for (const url of [`/api/service/spaces/${SPACE}/members`, `/api/service/spaces/${SPACE}/members?limit=10`]) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ items: [item] });
+    }
+  });
 
   it('PATCH member with a stale expectedVersion answers 412 precondition_failed and writes nothing', async () => {
     const res = await app.inject({
@@ -601,5 +645,32 @@ describe('service-bridge page-import helpers on the wire (#616)', () => {
       expect(res.statusCode).toBe(400);
     }
     expect(calls).toEqual([]);
+  });
+});
+
+/**
+ * wiki-v2 #521: the `snapshot` that the relayed `POST /api/pages/conditional-update` answers to `snapshotBefore` (inside
+ * the upstream envelope, at `data.snapshot`) is the integrator's undo handle. Its declared schema
+ * (`ConditionalUpdateSnapshot`) is tied to the fork type the route returns: a key or a status added or dropped on
+ * either side fails here (the `satisfies` maps refuse a missing or an extra key at compile time).
+ */
+describe('conditional-update snapshot reply: declared schema = the fork type (#521)', () => {
+  const SPEC = JSON.parse(
+    readFileSync(join(__dirname, '../../../../docs/integrations/authorization/service-bridge.openapi.json'), 'utf8'),
+  );
+  const schema = SPEC.components.schemas.ConditionalUpdateSnapshot;
+  const KEYS = { status: true, historyId: true } satisfies Record<keyof SnapshotOutcome, true>;
+  const STATUSES = { saved: true, unchanged: true } satisfies Record<SnapshotOutcome['status'], true>;
+
+  it('declares exactly the fork keys, all required, closed', () => {
+    expect(Object.keys(schema.properties).sort()).toEqual(Object.keys(KEYS).sort());
+    expect([...schema.required].sort()).toEqual(Object.keys(KEYS).sort());
+    expect(schema.additionalProperties).toBe(false);
+  });
+
+  it('status is exactly the fork union; historyId is a nullable uuid', () => {
+    expect(schema.properties.status).toMatchObject({ type: 'string' });
+    expect([...schema.properties.status.enum].sort()).toEqual(Object.keys(STATUSES).sort());
+    expect(schema.properties.historyId).toMatchObject({ type: ['string', 'null'], format: 'uuid' });
   });
 });

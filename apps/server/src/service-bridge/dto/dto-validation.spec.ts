@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
-import { ContentSearchDto } from './content-search.dto';
+import { CONTENT_SEARCH_MAX_LIMIT, ContentSearchDto } from './content-search.dto';
+import { PdpSearchService } from '../../authz/search/pdp-search.service';
 import { ContentCursorDto, ContentListDto, ContentSortDto } from './content-read.dto';
 import { MintSessionDto } from './mint-session.dto';
 import { ProvisionUserDto } from './provision-user.dto';
@@ -51,6 +52,13 @@ describe('service-bridge DTO validation (constraints are load-bearing)', () => {
   });
 
   describe('ContentSearchDto', () => {
+    // #215: one page-size cap. The openapi `maximum` is pinned to this constant by service-bridge.contract.spec.ts;
+    // this pins it to the engine's own clamp, so the three cannot drift apart.
+    it('caps limit at exactly the search engine clamp', async () => {
+      expect(CONTENT_SEARCH_MAX_LIMIT).toBe(PdpSearchService['MAX_LIMIT']);
+      expect(await errCount(ContentSearchDto, { userId: UUID, query: 'x', limit: CONTENT_SEARCH_MAX_LIMIT })).toBe(0);
+      expect(await errCount(ContentSearchDto, { userId: UUID, query: 'x', limit: CONTENT_SEARCH_MAX_LIMIT + 1 })).toBeGreaterThan(0);
+    });
     it('accepts a valid search request', async () => {
       expect(await errCount(ContentSearchDto, { userId: UUID, query: 'hello', limit: 25, offset: 0 })).toBe(0);
     });
