@@ -260,7 +260,7 @@ describe("replay: the real y-indexeddb 9.0.12 (#847 bump tripwire)", () => {
     "y-indexeddb changed: re-validate collab-copy-health.ts's `replay` arm (the replay's origin, and `synced` set " +
     "synchronously after it) and collab-local-copy.ts's at-rest reader (the `custom`/`updates` stores, the raw " +
     "marker, the empty first update; collab-local-copy.real.test.ts runs it on the real library) against the new " +
-    "source, then update this pin (ADR 0036 #847 amendment, upgrade procedure).";
+    "source, then update this pin (ADR 0055, upgrade procedure).";
 
   type Range = { lower?: number; lowerOpen?: boolean; upper?: number; upperOpen?: boolean } | null | undefined;
   type Request = { result?: unknown; onsuccess?: (e: { target: Request }) => void; onerror?: unknown };

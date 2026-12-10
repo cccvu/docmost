@@ -20,7 +20,7 @@ import { awaitCompaction, lineageEpoch, setCompactionClockForTests } from '../pa
 import { resetLoadTripsForTests } from '../page-write/compaction';
 
 /**
- * #840 T3 and T9's Hocuspocus row, end to end (ADR 0036 #840 amendment): the guard AND the persistence seam (#122) in
+ * #840 T3 and T9's Hocuspocus row, end to end (ADR 0053): the guard AND the persistence seam (#122) in
  * one real Hocuspocus 4.7.1 over real Postgres, fed by fake sockets.
  *
  * The attack (the joiner evidence, reproduced byte for byte: 54 B, 100 B, 23 B): three crafted frames, each schema-valid

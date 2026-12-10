@@ -73,8 +73,9 @@ export const COLLAB_PREAUTH_TOTAL_BYTES = 128 * 1024 * 1024;
  * direct path), one address can burst the whole pool about four times a window (silent sockets hold
  * COLLAB_PREAUTH_AUTH_FRAME_MS each: roughly 20 s of refused collab opens per 5 minutes), but holds only about
  * 2000 / 300 s x 5 s = 34 silent sockets continuously, so a sustained hold takes about sixteen addresses. A refused
- * Auth frame frees its slot within COLLAB_PREAUTH_CLOSE_GRACE_MS (bounded-socket.ts); only an authentication still
- * running holds one until COLLAB_PREAUTH_DEADLINE_MS. Rationale: ADR 0036 (#810 amendment).
+ * authentication frees its slot at most COLLAB_PREAUTH_CLOSE_GRACE_MS after the server starts closing the socket, not
+ * after the frame (`closing` in preauth-slots.ts, called from bounded-socket.ts); only an authentication still
+ * running holds one until COLLAB_PREAUTH_DEADLINE_MS. Rationale: ADR 0050.
  */
 export const COLLAB_PREAUTH_SOCKETS = 512;
 /**

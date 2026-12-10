@@ -1,5 +1,5 @@
 /**
- * CCC integration — NOT upstream Docmost code (#731, UPSTREAM_MODIFICATIONS.md #122, ADR 0031 #731 amendment).
+ * CCC integration — NOT upstream Docmost code (#731, UPSTREAM_MODIFICATIONS.md #122, ADR 0043).
  *
  * Steps of the persistence extension's load and store that the seam
  * (`collaboration/extensions/persistence.extension.ts`) calls out to, so the upstream file keeps one call per step.

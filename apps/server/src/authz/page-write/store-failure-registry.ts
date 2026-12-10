@@ -48,7 +48,7 @@ export function hasStoreFailure(document: object): boolean {
 }
 
 /**
- * #731 — one store per write instead of two (ADR 0031 amendment).
+ * #731 — one store per write instead of two (ADR 0043).
  *
  * A content write runs a store right after its transaction (direct-store.ts) and then `disconnect()`'s, and both
  * serialize, read the locked row and reconcile the whole page. The second one has nothing new to persist when no

@@ -24,7 +24,7 @@ import { tiptapExtensions } from '../../collaboration/collaboration.util';
 import { recordWriteKey, scopedWriteKey } from './write-idem';
 
 /**
- * #840 T9, the crash matrix on real Postgres (the plan's "Crash safety" table, ADR 0036 #840 amendment). The real path:
+ * #840 T9, the crash matrix on real Postgres (the plan's "Crash safety" table, ADR 0053). The real path:
  * Hocuspocus 4.7.1, the real PersistenceExtension (seam #122: the store's order check and heal row, the stable load),
  * CollaborationHandler's settle, PageRepo, the heal and compaction stores, Postgres. A page is made reload-unstable as a
  * crafted frame does it (S1 in a paragraph: live shows "abcXYZdefgh", every reload of it "abcdefghXYZ" and back). A

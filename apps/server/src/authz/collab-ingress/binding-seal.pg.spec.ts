@@ -21,7 +21,7 @@ import { CollabUpdateGuardExtension } from './collab-update-guard.extension';
 import { CollabUpdateGuard, UNRESOLVED_REASON } from './update-guard';
 
 /**
- * #793 on real Postgres (ADR 0036 #793 amendment): the binding seal (page-write/binding-seal.ts) through Hocuspocus 4.7.1,
+ * #793 on real Postgres (ADR 0056): the binding seal (page-write/binding-seal.ts) through Hocuspocus 4.7.1,
  * the real CollabUpdateGuardExtension, PersistenceExtension and CollaborationHandler, PageRepo, postgres.js and Postgres.
  * A node is one Hocuspocus; two nodes are two document lifetimes. A clean unload is `closeConnections` (the deploy
  * drain's path: store, unload, `afterUnloadDocument`); a crash is a node abandoned with its document resident. U owns

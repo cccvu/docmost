@@ -1,5 +1,5 @@
 /**
- * CCC collab integration — NOT upstream Docmost code (#793, ADR 0036 #793 amendment).
+ * CCC collab integration — NOT upstream Docmost code (#793, ADR 0056).
  *
  * The update guard binds each Yjs client id to its user in memory, per document lifetime (update-guard.ts). A reload
  * (a deploy drain, the last user leaving) that started with none would let an editor who saw a co-editor V's id write

@@ -1,4 +1,4 @@
-// wiki-v2 #1017 (ADR 0036 residual 9): concurrent first text in one textblock, under @tiptap/y-tiptap 3.3.1.
+// wiki-v2 #1017 (ADR 0057 residual 9): concurrent first text in one textblock, under @tiptap/y-tiptap 3.3.1.
 //
 // An empty textblock is a Y.XmlElement with no Y.XmlText, so two editors typing its first text concurrently each create
 // a Y.XmlText and Yjs keeps both siblings. Stock y-tiptap 3.3.1 then MOVES text between them: at render

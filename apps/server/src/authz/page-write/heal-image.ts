@@ -3,7 +3,7 @@
  *
  * Never serve a reload-unstable page, and keep every persisted one recoverable without loss. Yjs integrates some frames
  * into one order live and another after a reload (order-parity.ts), and a reload is not even idempotent. Rationale:
- * ADR 0036 (#840 amendment). So the persistence seam (#122) checks order where it encodes and where it loads:
+ * ADR 0053. So the persistence seam (#122) checks order where it encodes and where it loads:
  *
  *   - Store. Before the row lock (`prepareStore`): the snapshot and its order check in one synchronous run, then an
  *     unstable store's heal image; under the lock (`storeSnapshotUnderLock`) that snapshot is written only while it
@@ -35,7 +35,7 @@
  *   claim of the page's binding seal (binding-seal.ts `claimAtLoad`: restored only on (c)/(d)). The load's
  *   `COLLAB_ORDER_DIVERGENCE` lines are rate-limited per page and outcome (order-divergence-log.ts).
  *
- * Invariants (ADR 0036 #840 amendment, "Crash safety"): I1 `pages.ydoc` always holds every item live had at the
+ * Invariants (ADR 0053, "Crash safety"): I1 `pages.ydoc` always holds every item live had at the
  * last committed store; I2 an unstable row is never served unhealed; I3 a heal uses live itself or a verified image
  * (from live's tree, or from `content` only when it is exactly what live showed at the store), never unverified JSON
  * or a reload; I4 every write is one transaction or one compare-and-swap. Pinned on real Postgres by

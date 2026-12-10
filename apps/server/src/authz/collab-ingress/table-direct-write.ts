@@ -1,5 +1,5 @@
 /**
- * CCC collab integration — NOT upstream Docmost code (#999, ADR 0036 amendment).
+ * CCC collab integration — NOT upstream Docmost code (#999, ADR 0057).
  *
  * The API write path's seam into the table sequencer (table-sequencer.ts), on purpose without imports: the direct
  * write (collaboration.handler.ts `withYdocConnection`, seam #2) wraps its transaction in `withDirectWriteTablePad`,

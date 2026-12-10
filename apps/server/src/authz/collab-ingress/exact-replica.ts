@@ -22,7 +22,7 @@ import * as Y from 'yjs';
 import { strictOrderDiff } from './order-parity';
 
 export type ExactReplicaCaps = { maxBytes: number; maxSteps: number };
-/** Per document: 8 MiB retained (the buffer's capacity) and 5M replay steps (ADR 0036 #840 amendment). */
+/** Per document: 8 MiB retained (the buffer's capacity) and 5M replay steps (ADR 0053). */
 export const EXACT_REPLICA_CAPS: ExactReplicaCaps = { maxBytes: 8 * 1024 * 1024, maxSteps: 5_000_000 };
 const INITIAL_BYTES = 4096;
 /** Each entry's length, before its bytes. */

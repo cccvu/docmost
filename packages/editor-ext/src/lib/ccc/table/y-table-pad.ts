@@ -1,5 +1,5 @@
 /**
- * CCC table convergence core (wiki-v2 #999, ADR 0036 amendment). Pure Yjs + prosemirror-tables, no server or editor
+ * CCC table convergence core (wiki-v2 #999, ADR 0057). Pure Yjs + prosemirror-tables, no server or editor
  * dependencies: the collab server's table sequencer (apps/server authz/collab-ingress/table-sequencer.ts) runs it on
  * the live document, and the client's multi-editor harness runs the same code as its server.
  *

@@ -20,7 +20,9 @@ import type { FastifyReply } from 'fastify';
  * SPA — `/`, `/index.html` here, and every deep route through upstream's `*` fallback — sends the same
  * `no-store` policy, because the document is what the back/forward cache (bfcache) restores, and a
  * signed-in page holds authenticated content. `no-store` is the only cross-browser control for that (a
- * `pageshow` revalidation and `Clear-Site-Data` are not). Rationale: ADR 0020 (#409 amendment). An HTML
+ * `pageshow` revalidation and `Clear-Site-Data` are not): Firefox and Safari never bfcache a no-store document, and
+ * Chrome restores one only under its safe no-store rules (evicted on a cookie change for the URL, such as a logout
+ * in another tab). Rationale: ADR 0020 (#409 amendment). An HTML
  * response that sets no `Cache-Control` of its own (the public share document) gets the same policy from
  * `response-headers.module.ts` (#715).
  */

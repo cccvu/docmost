@@ -1,5 +1,5 @@
 /**
- * CCC collab integration — NOT upstream Docmost code (#999, ADR 0036 amendment).
+ * CCC collab integration — NOT upstream Docmost code (#999, ADR 0057).
  *
  * The collab server is the only writer of table padding. Were prosemirror-tables' `fixTables` to run in every open
  * editor on every remote change, each editor would write its own pad within milliseconds of the others and Yjs would

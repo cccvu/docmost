@@ -6,9 +6,11 @@
  * each Yjs client id to the user who announced it or first wrote it as their own (an id first seen in another client's
  * relay of a lost lifetime's structs stays unbound until its author's awareness claims it); and keeps clients out of
  * every root but `'default'` (the `/v1` idempotency ledger, `__ccc_write_idem`, is server-only) and out of Stateless
- * broadcasts. One paragraph per rule family below; the rationale of each is ADR 0036 and the named amendment.
+ * broadcasts. One paragraph per rule family below; the rationale of each is ADR 0036 and the amendment it names.
+ * Why a guard at all: a frame cannot be repaired once applied (peers delete on error in the tick it is relayed), so
+ * the only place to refuse it is before Hocuspocus applies it.
  *
- * Shadow (ADR 0036 §1, #841 amendment). Each live Document gets a SHADOW replica (a second Y.Doc kept equal to live by
+ * Shadow (ADR 0036 §1, ADR 0052). Each live Document gets a SHADOW replica (a second Y.Doc kept equal to live by
  * a mirror listener). A frame is applied to the shadow inside `Y.transact(shadow, …, origin, local=false)`, what
  * y-protocols does to live, and inspected inside that transaction, before Yjs's cleanup garbage-collects or merges
  * anything, so Yjs itself resolves parents, origins, splits and pending structs. A refused frame leaves the shadow
@@ -16,7 +18,7 @@
  * struct live already holds in full is a no-op in Yjs and is never refused for its content (`heldByLive`); an item
  * linked after a neighbour of another list is refused `cross-list` (`checkStruct`).
  *
- * Ordering (ADR 0036 §7, #790 amendment §1). One connection's frames are sequential, but frames of different
+ * Ordering (ADR 0036 §7, ADR 0048 §1). One connection's frames are sequential, but frames of different
  * connections interleave, and they apply in the order this guard checked them only while every frame's path from check
  * to apply has the same length and waits on nothing but microtasks. Hence this guard is synchronous (returns undefined
  * or throws, never a promise), runs first, and is the only `beforeHandleMessage`, and the server defines no
@@ -2480,7 +2482,7 @@ export class CollabUpdateGuard {
  * announce: unbound here and forgeable (relay-binding.spec.ts pins it). The editor retires the old id (null at its
  * clock c + 1) and announces the new one at c + 2, before any struct at it (collab-access-controller.ts), so the new id
  * binds at its announce (relay-binding.spec.ts, through a real Hocuspocus); a reconnect announces it after Step1. The
- * residuals (an announce dropped or answered 1013, a stale or custom client): ADR 0036 (#841 amendment, "A regenerated
+ * residuals (an announce dropped or answered 1013, a stale or custom client): ADR 0052 ("A regenerated
  * id"). The guard refuses a remote write at every bound id, so on an honest page a regeneration follows only an id
  * collision, or an editor forcing one across a reload where #793 restored nothing (a crash, or an id the seal did not
  * cover). After a clean unload the victim's id is restored awareness-only, so that write is `unresolved` and nothing

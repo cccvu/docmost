@@ -1,5 +1,5 @@
 /**
- * CCC collab integration — NOT upstream Docmost code (wiki-v2 #919, F7; ADR 0036 #810 drain).
+ * CCC collab integration — NOT upstream Docmost code (wiki-v2 #919, F7; ADR 0050 drain).
  *
  * The collab quiesce: ONE drain, run by the gateway's `destroy` (SIGTERM, seam §3) and by `POST /api/collab/quiesce`
  * (authz/collab/collab-quiesce.controller.ts), and the refusals that hold while it lasts.

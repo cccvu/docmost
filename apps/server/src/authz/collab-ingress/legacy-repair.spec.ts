@@ -30,7 +30,7 @@ import { SocketLimitLog } from './socket-limit-log';
 import { CollabUpdateGuard } from './update-guard';
 
 /**
- * #781 lineage (ADR 0036 amendment): the load repair of legacy values (legacy-repair.ts). Stored content written before
+ * #781 lineage (ADR 0052): the load repair of legacy values (legacy-repair.ts). Stored content written before
  * #781 can hold values the guard's value rules refuse; honest editors copy or derive them into new structs (fixTables,
  * a split, a recreated element), which the guard refuses, so the page cannot be edited. The repair deletes those values
  * once per document lifetime, before any connection syncs, and writes no content, so a repair that is not persisted

@@ -102,10 +102,10 @@ async function choosePostSignInScreen(
 
 /**
  * Passwordless sign-in orchestration: the emailed code (#815; a capped address is mailed a single-use link instead,
- * ADR 0039) and passkeys (ADR 0040, through `completeSignInWith`). The same two-step as use-auth.ts: a verified
- * sign-in only sets the PLATFORM session, so we must
- * openDocmostSession() (the BFF bridge) BEFORE navigating, and roll the platform session back if that
- * bridge fails — otherwise the app mounts with a live platform cookie but 401ing Docmost /api/* calls.
+ * ADR 0039) and passkeys (ADR 0040, through `completeSignInWith`). The home of the two-step (use-auth.ts points here):
+ * a verified sign-in only sets the PLATFORM session, so we must openDocmostSession() (the BFF bridge) BEFORE
+ * navigating, and roll the platform session back if that bridge fails — otherwise the app mounts with a live
+ * platform cookie but 401ing Docmost /api/* calls.
  */
 export function usePasswordless() {
   const { t } = useTranslation();

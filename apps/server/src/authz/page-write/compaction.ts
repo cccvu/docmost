@@ -2,8 +2,8 @@
  * CCC collab integration — NOT upstream Docmost code (#827, ADR 0036, UPSTREAM_MODIFICATIONS.md §2 and #122).
  *
  * Automatic compaction and the bounded load. Yjs never shrinks a document (a full replace adds structs), and a crafted
- * struct order can make every later load cost seconds; at desired_count=1 a stall is an outage. Rationale: ADR 0036
- * (#827 amendment, "Automatic compaction"; #840 amendment for the heal image). So:
+ * struct order can make every later load cost seconds; at desired_count=1 a stall is an outage. Rationale: ADR 0051
+ * ("Automatic compaction"; ADR 0053 for the heal image). So:
  *
  *   - The load (`loadStoredYdoc`, seam #122) applies the stored bytes under the #816 meter in count/enforce mode
  *     (W_MAX walk steps) with a vm deadline as the backstop (LOAD_DEADLINE_MS). A trip throws the compacting refusal

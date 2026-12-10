@@ -1,4 +1,4 @@
-// wiki-v2 #999 (ADR 0036 amendment): the multi-editor convergence harness. Real tiptap editors with the fork's
+// wiki-v2 #999 (ADR 0057): the multi-editor convergence harness. Real tiptap editors with the fork's
 // CustomTable (configured as production: `isRemoteTransaction: isChangeOrigin`) and the Docmost row/cell/header nodes,
 // each bound by Collaboration to its own Y.Doc; a server Y.Doc that applies each client's updates over per-client FIFO
 // links with latency (a discrete clock: no real sleeps) and, after each client frame, runs the REAL shared pad core

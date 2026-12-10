@@ -4,7 +4,7 @@
  * prosemirror-tables runs `fixTables` from `tableEditing.appendTransaction` on every batch, including y-tiptap's
  * change-origin batches (remote updates, the first load, Yjs undo/redo). Each open editor then wrote its own padding
  * for the same raggedness, Yjs kept every concurrent insert, and tables grew empty columns geometrically. The collab
- * server is now the only writer of padding for remote raggedness (ADR 0036 #999 amendment). Here, in the editor:
+ * server is now the only writer of padding for remote raggedness (ADR 0057). Here, in the editor:
  *   1. `withTableSequencing` replaces ONLY the stock tableEditing plugin's `appendTransaction` (its key, state,
  *      decorations and handlers are kept): a change-origin batch gets the stock selection normalization alone; a local
  *      batch pads only the tables it made ragged itself (a paste), at row ends, and never deletes anything.
