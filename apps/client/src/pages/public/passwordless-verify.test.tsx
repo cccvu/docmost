@@ -110,6 +110,16 @@ function NavTo({ to }: { to: string }) {
   );
 }
 
+/** The browser's Back button. */
+function Back() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      back
+    </button>
+  );
+}
+
 function renderWithFragmentNav(url: string, next: string) {
   return render(
     <MantineProvider>
@@ -248,6 +258,31 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
     // One owner for the location: the page does not also write behind the router's back.
     expect(replaceState).not.toHaveBeenCalled();
     replaceState.mockRestore();
+  });
+
+  it("REPLACES the token's history entry, so the token is not one Back away after the redeem", async () => {
+    render(
+      <MantineProvider>
+        <MemoryRouter
+          initialEntries={["/before", "/login/verify#token=raw-link-token"]}
+          initialIndex={1}
+        >
+          <PasswordlessVerify />
+          <LocationProbe />
+          <Back />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
+    await waitFor(() => expect(completeSignIn).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByTestId("loc").textContent).toBe("/login/verify"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^back$/i }));
+    await waitFor(() =>
+      expect(screen.getByTestId("loc").textContent).toBe("/before"),
+    );
   });
 
   it("keeps the history entry's own state when it drops the fragment", async () => {
