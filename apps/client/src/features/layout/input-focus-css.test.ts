@@ -281,6 +281,8 @@ describe("focus rings and selected markers stay visible in dark (#913)", () => {
       /^border-left$/,
     ],
     ["features/editor/styles/page-break.css", /^border-top-color$/],
+    // wiki-v2 #1087: the media/embed block selection outline reads this variable.
+    ["features/editor-ux/selection/selected-blocks.css", /^--ccc-block-ring$/],
   ])(
     "%s marks the selected item in the visible ring colour",
     (file, property) => {

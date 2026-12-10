@@ -150,3 +150,12 @@ describe("#1080 copy-link call site", () => {
     );
   });
 });
+
+// CCC #1087: range / select-all feedback on media and embed blocks is one mainExtensions entry (seam §59).
+describe("#1087 range-selected blocks registration", () => {
+  it("mainExtensions registers cccRangeSelectedBlocks exactly once", () => {
+    expect(
+      mainExtensions.filter((e) => e.name === "cccRangeSelectedBlocks"),
+    ).toHaveLength(1);
+  });
+});

@@ -112,6 +112,7 @@ import AutoJoiner from "@/features/editor/extensions/autojoiner.ts";
 import GlobalDragHandle from "@/features/editor/extensions/drag-handle.ts";
 import { CleanStyles } from "@/features/editor/extensions/clean-styles.ts";
 import { EmptyDocPlaceholder } from "@/features/editor-ux/placeholder/empty-doc-placeholder";
+import { CccRangeSelectedBlocks } from "@/features/editor-ux/selection/range-selected-blocks"; // CCC (wiki-v2 #1087)
 import { notifyTableRefused } from "@/features/editor-ux/table-refusal-notice"; // CCC (#999)
 
 // @ts-ignore
@@ -244,6 +245,7 @@ export const mainExtensions = [
   // CCC (issue #135): show the placeholder on an empty, unfocused page (upstream
   // Placeholder only renders while focused). Client-only; not a schema change.
   EmptyDocPlaceholder,
+  CccRangeSelectedBlocks, // CCC (wiki-v2 #1087): mark media/embed blocks a range selection covers
   SlashCommand,
   EmojiCommand,
   Comment.configure({
