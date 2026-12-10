@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsISO8601, IsOptional, IsUUID, Max, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { IsBoolean, IsInt, IsISO8601, IsOptional, IsUUID, Max, Min, ValidateIf, ValidateNested } from 'class-validator';
 
 /** Max page size for the trash listing; canonical `maximum` in the TrashListRequest spec. */
 export const TRASH_LIST_MAX_LIMIT = 100;
@@ -18,6 +18,11 @@ export class PageLifecycleStateDto {
   @ValidateIf((o: PageLifecycleStateDto) => o.targetParentPageId !== null)
   @IsUUID()
   targetParentPageId?: string | null;
+
+  /** Default true. False skips the subtree walk and omits `descendants` (for a caller that never reads them). */
+  @IsOptional()
+  @IsBoolean()
+  includeDescendants?: boolean;
 }
 
 /** Keyset position for the trash listing: the last row's `(deletedAt, id)`. */
