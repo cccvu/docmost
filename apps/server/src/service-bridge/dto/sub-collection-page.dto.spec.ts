@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
-import { isIsoInstant, parseSubCollectionQuery, SUB_COLLECTION_MAX_LIMIT } from './sub-collection-page.dto';
+import { parseSubCollectionQuery, SUB_COLLECTION_MAX_LIMIT } from './sub-collection-page.dto';
+import { isIsoInstant } from '../service-content-keyset';
 
 describe('parseSubCollectionQuery', () => {
   it('returns an empty page (unpaged) when nothing is supplied', () => {

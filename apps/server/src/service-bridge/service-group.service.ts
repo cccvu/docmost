@@ -11,6 +11,7 @@ import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { ServiceBridgeService } from './service-bridge.service';
 import { WorkspaceResolver } from './workspace-resolver';
 import { SubCollectionPage } from './dto/sub-collection-page.dto';
+import { subCollectionKeyset } from './service-content-keyset';
 import {
   AddGroupMembersDto,
   CreateGroupDto,
@@ -192,22 +193,15 @@ export class ServiceGroupService {
   async listMembers(groupId: string, page?: SubCollectionPage): Promise<RawGroupMember[]> {
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
     if (!(await this.readGroup(this.db, workspaceId, groupId))) throw groupNotFound();
-    const paged = page?.limit !== undefined;
+    const keyset = subCollectionKeyset(page, 'gu');
     const conds = [sql`gu.group_id = ${groupId}`];
-    if (paged && page!.before) {
-      conds.push(
-        sql`(date_trunc('milliseconds', gu.created_at), gu.id::text) > (${page!.before.createdAt}::timestamptz, ${page!.before.id}::text)`,
-      );
-    }
-    const order = paged
-      ? sql`order by date_trunc('milliseconds', gu.created_at) asc, gu.id::text asc`
-      : sql`order by gu.created_at asc, gu.id asc`;
+    if (keyset.cond) conds.push(keyset.cond);
     const res = await sql<{ id: string; userId: string; email: string | null; createdAt: Date }>`
       select gu.id, gu.user_id, u.email, gu.created_at
       from group_users gu left join users u on u.id = gu.user_id
       where ${sql.join(conds, sql` and `)}
-      ${order}
-      ${paged ? sql`limit ${page!.limit! + 1}` : sql``}
+      ${keyset.order}
+      ${keyset.limit}
     `.execute(this.db);
     return res.rows.map((r) => ({
       memberId: r.id,

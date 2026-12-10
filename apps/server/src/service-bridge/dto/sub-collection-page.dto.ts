@@ -1,9 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { isIsoInstant } from '../service-content-keyset';
 
-// Re-exported for importers outside the content reads (the search candidate filters).
-export { isIsoInstant };
-
 /**
  * CCC service-bridge — NOT upstream Docmost code.
  *
