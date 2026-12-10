@@ -1,8 +1,16 @@
-import { useEffect, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
-import { Alert, Anchor, Button, Container, Text, Title } from "@mantine/core";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import {
+  Alert,
+  Anchor,
+  Button,
+  Container,
+  Text,
+  Title,
+  VisuallyHidden,
+} from "@mantine/core";
 import { Helmet } from "react-helmet-async";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { PublicShell } from "@/features/public/components/public-shell.tsx";
 import { usePasswordless } from "@/features/public/hooks/use-passwordless.ts";
 import APP_ROUTE from "@/lib/app-route.ts";
@@ -35,7 +43,9 @@ function readLinkToken(hash: string): string {
 
 export default function PasswordlessVerify() {
   const { t } = useTranslation();
-  const { hash } = useLocation();
+  const location = useLocation();
+  const { hash } = location;
+  const navigate = useNavigate();
   // Held in state rather than read at redeem time, because onComplete deliberately blanks the fragment before
   // redeeming — a later read of the address bar would come back empty.
   const [token, setToken] = useState(() => readLinkToken(hash));
@@ -56,6 +66,11 @@ export default function PasswordlessVerify() {
   }, [hash, token]);
   const { completeSignIn, isVerifying } = usePasswordless();
   const [error, setError] = useState<string | null>(null);
+  const incompleteRef = useRef<HTMLDivElement>(null);
+  const incomplete = !token;
+  useEffect(() => {
+    if (incomplete) incompleteRef.current?.focus();
+  }, [incomplete]);
 
   /**
    * Drop the live token from the address bar and from this history entry at the moment the user commits
@@ -63,27 +78,25 @@ export default function PasswordlessVerify() {
    * URL is the only copy the user holds. (History is synced across devices by some browsers, so a
    * consumed token left in the bar outlives the tab.)
    *
-   * Returns the fragment it removed so a FAILED redeem can put it back — see onComplete. Never throws:
-   * `replaceState` can reject in sandboxed/opaque-origin contexts, and this is a cosmetic cleanup, so a
-   * failure here must not be allowed to prevent the sign-in it precedes.
+   * Written through the router that also reads the location, as a REPLACE that carries the entry's own state
+   * forward, so the router's per-entry bookkeeping is never discarded. Returns the fragment it removed so a
+   * FAILED redeem can put it back — see onComplete. Never throws: this is a cosmetic cleanup, and a failure here
+   * must not be allowed to prevent the sign-in it precedes.
    */
-  function stripFragment(): string {
-    if (
-      typeof window === "undefined" ||
-      typeof window.history?.replaceState !== "function"
-    ) {
-      return "";
-    }
-    const previous = window.location.hash;
+  function replaceFragment(nextHash: string): void {
     try {
-      window.history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.search,
+      navigate(
+        { pathname: location.pathname, search: location.search, hash: nextHash },
+        { replace: true, state: location.state },
       );
     } catch {
-      return "";
+      /* cosmetic only */
     }
+  }
+
+  function stripFragment(): string {
+    const previous = hash;
+    if (previous) replaceFragment("");
     return previous;
   }
 
@@ -98,11 +111,8 @@ export default function PasswordlessVerify() {
       // reload after a failed attempt still worked, and silently breaking that would turn a transient
       // network blip into "this sign-in link is invalid". Restoring a token that IS dead is harmless.
       if (removed) {
-        try {
-          window.history.replaceState(null, "", removed);
-        } catch {
-          /* cosmetic only — `token` is still in React state, so the retry button works regardless */
-        }
+        // Cosmetic only — `token` is still in React state, so the retry button works regardless.
+        replaceFragment(removed);
       }
       // The link was valid but the session bridge failed → say so, don't cry "invalid link".
       const bridge = (err as { stage?: string })?.stage === "bridge";
@@ -132,20 +142,32 @@ export default function PasswordlessVerify() {
             {t("Complete sign-in")}
           </Title>
 
+          {/* Always mounted, so the busy state is announced when it appears (a region that arrives with its text often is not). */}
+          <VisuallyHidden role="status">
+            {isVerifying ? t("Signing you in…") : ""}
+          </VisuallyHidden>
+
           {!token ? (
-            <Alert color="yellow" title={t("Link incomplete")} role="alert">
+            // A first-paint `role="alert"` can be announced before the live region exists, so the notice takes
+            // focus on mount instead and is read as the focused element.
+            <Alert
+              ref={incompleteRef}
+              color="yellow"
+              title={t("Link incomplete")}
+              role="group"
+              tabIndex={-1}
+            >
               {/*
                 Only a link-only email (cccvu/wiki-v2#815, `link_fallback`) carries a link, and it carries no code,
                 so the notice never points at a code: it sends the user to request a new email, which supersedes
-                the broken link.
+                the broken link. One translation unit, so a language may order the sentence as it needs.
               */}
-              {t(
-                "This sign-in link is missing its token, so it cannot sign you in. Open the ",
-              )}
-              <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN}>
-                {t("sign-in page")}
-              </Anchor>
-              {t(" and request a new sign-in email.")}
+              <Trans
+                i18nKey="This sign-in link is missing its token, so it cannot sign you in. Open the <signin>sign-in page</signin> and request a new sign-in email."
+                components={{
+                  signin: <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN} />,
+                }}
+              />
             </Alert>
           ) : (
             <>
@@ -160,7 +182,12 @@ export default function PasswordlessVerify() {
                   </Anchor>
                 </Alert>
               )}
-              <Button fullWidth loading={isVerifying} onClick={onComplete}>
+              <Button
+                fullWidth
+                loading={isVerifying}
+                aria-busy={isVerifying}
+                onClick={onComplete}
+              >
                 {t("Complete sign-in")}
               </Button>
             </>

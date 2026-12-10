@@ -1,7 +1,8 @@
+import React from "react";
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, cleanup } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
-import { MemoryRouter, useNavigate } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 /**
  * THE Safe-Links invariant guard (issue #4). The link-fallback landing page (`/login/verify`) must NEVER consume the token
@@ -18,8 +19,34 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 
 const completeSignIn = vi.fn(async () => {});
 
+let verifying = false;
+const translated: string[] = [];
+
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (k: string) => k }),
+  useTranslation: () => ({
+    t: (k: string) => {
+      translated.push(k);
+      return k;
+    },
+  }),
+  // Renders the key with each `<tag>text</tag>` replaced by its component, the way the real one does.
+  Trans: ({
+    i18nKey,
+    components,
+  }: {
+    i18nKey: string;
+    components: Record<string, React.ReactElement>;
+  }) => {
+    const parts = i18nKey.split(/(<\w+>.*?<\/\w+>)/);
+    return (
+      <>
+        {parts.map((part, i) => {
+          const m = /^<(\w+)>(.*)<\/\w+>$/.exec(part);
+          return m ? React.cloneElement(components[m[1]], { key: i }, m[2]) : part;
+        })}
+      </>
+    );
+  },
 }));
 vi.mock("react-helmet-async", () => ({ Helmet: () => null }));
 vi.mock("@/features/public/components/public-shell.tsx", () => ({
@@ -28,7 +55,7 @@ vi.mock("@/features/public/components/public-shell.tsx", () => ({
   ),
 }));
 vi.mock("@/features/public/hooks/use-passwordless.ts", () => ({
-  usePasswordless: () => ({ completeSignIn, isVerifying: false }),
+  usePasswordless: () => ({ completeSignIn, isVerifying: verifying }),
 }));
 
 import PasswordlessVerify from "./passwordless-verify";
@@ -48,11 +75,22 @@ beforeAll(() => {
   }
 });
 
-function renderAt(url: string) {
+/** Exposes the router's current location, the one source of truth the page reads AND writes. */
+function LocationProbe() {
+  const loc = useLocation();
+  return (
+    <div data-testid="loc" data-hash={loc.hash} data-state={JSON.stringify(loc.state)}>
+      {loc.pathname + loc.search + loc.hash}
+    </div>
+  );
+}
+
+function renderAt(url: string | { pathname: string; hash: string; state?: unknown }) {
   return render(
     <MantineProvider>
       <MemoryRouter initialEntries={[url]}>
         <PasswordlessVerify />
+        <LocationProbe />
       </MemoryRouter>
     </MantineProvider>,
   );
@@ -114,7 +152,7 @@ describe("PasswordlessVerify — no auto-submit (Safe-Links defense)", () => {
     renderAt("/login/verify");
     await new Promise((r) => setTimeout(r, 20));
     expect(completeSignIn).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("group")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: /complete sign-in/i }),
     ).toBeNull();
@@ -122,7 +160,7 @@ describe("PasswordlessVerify — no auto-submit (Safe-Links defense)", () => {
 
   it("the missing-token notice points at a new email, never at a code (a link-only email carries none)", () => {
     renderAt("/login/verify");
-    const alert = screen.getByRole("alert");
+    const alert = screen.getByRole("group");
     expect(alert.textContent).toMatch(/request a new sign-in email/i);
     expect(alert.textContent).not.toMatch(/already have a code|contains a sign-in code/i);
     expect(
@@ -148,7 +186,7 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
     await new Promise((r) => setTimeout(r, 20));
     expect(completeSignIn).not.toHaveBeenCalled();
     // Same branch as a missing token: the notice, and no affordance to redeem.
-    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("group")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: /complete sign-in/i }),
     ).toBeNull();
@@ -194,35 +232,44 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
     expect(completeSignIn).not.toHaveBeenCalled();
   });
 
-  it("drops the fragment from the address bar when the human redeems it", async () => {
-    // SEED jsdom's REAL address bar first. Without this it is "/" with no fragment, so an implementation
-    // mutated to write `window.location.href` straight back would ALSO produce a token-free, "#"-free
-    // string and this test would pass while the fragment survived (#319): the assertions below are only
-    // meaningful once the bar actually holds a token.
-    window.history.replaceState(null, "", "/login/verify#token=raw-link-token");
-    expect(window.location.hash).toBe("#token=raw-link-token");
-
+  it("drops the fragment through the router when the human redeems it, never through window.history", async () => {
     const replaceState = vi.spyOn(window.history, "replaceState");
     renderAt("/login/verify#token=raw-link-token");
     // Not on mount: until the click this URL is the only copy the user holds, and a reload must work.
-    expect(replaceState).not.toHaveBeenCalled();
+    expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe(
+      "#token=raw-link-token",
+    );
     fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
     await waitFor(() => expect(completeSignIn).toHaveBeenCalledTimes(1));
-    expect(replaceState).toHaveBeenCalled();
-    const url = String(replaceState.mock.calls[0][2]);
-    expect(url).not.toContain("token");
-    expect(url).not.toContain("#");
-    // Assert the OUTCOME, not just the argument we passed — this is what the user's browser ends up with.
-    expect(window.location.hash).toBe("");
-    expect(window.location.pathname).toBe("/login/verify");
+    // Assert the OUTCOME in the router's own location: this is what the page reads from.
+    await waitFor(() =>
+      expect(screen.getByTestId("loc").textContent).toBe("/login/verify"),
+    );
+    // One owner for the location: the page does not also write behind the router's back.
+    expect(replaceState).not.toHaveBeenCalled();
     replaceState.mockRestore();
+  });
+
+  it("keeps the history entry's own state when it drops the fragment", async () => {
+    renderAt({
+      pathname: "/login/verify",
+      hash: "#token=raw-link-token",
+      state: { from: "somewhere" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
+    await waitFor(() => expect(completeSignIn).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe(""),
+    );
+    expect(screen.getByTestId("loc").getAttribute("data-state")).toBe(
+      JSON.stringify({ from: "somewhere" }),
+    );
   });
 
   it("PUTS THE FRAGMENT BACK when the redeem fails — a failed attempt consumes nothing", async () => {
     // A 5xx or a dropped connection leaves the token LIVE. Stripping it at click time and not restoring
     // it would destroy the user's only copy, so a reload after a transient blip would say "Link
     // incomplete" about a perfectly good link.
-    window.history.replaceState(null, "", "/login/verify#token=raw-link-token");
     completeSignIn.mockRejectedValueOnce(new Error("network"));
 
     renderAt("/login/verify#token=raw-link-token");
@@ -230,7 +277,9 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
     await waitFor(() => expect(completeSignIn).toHaveBeenCalledTimes(1));
 
     await waitFor(() =>
-      expect(window.location.hash).toBe("#token=raw-link-token"),
+      expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe(
+        "#token=raw-link-token",
+      ),
     );
     // ...and the page is still usable: the retry button is there, because `token` lives in React state.
     expect(
@@ -253,5 +302,49 @@ describe("PasswordlessVerify — the token comes from the FRAGMENT only (issue #
     fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
     await waitFor(() => expect(completeSignIn).toHaveBeenCalledTimes(1));
     expect(completeSignIn).toHaveBeenCalledWith({ token: "raw-link-token" });
+  });
+});
+
+describe("PasswordlessVerify — assistive technology", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    verifying = false;
+  });
+
+  it("moves focus to the missing-token notice instead of relying on a first-paint role=alert", () => {
+    renderAt("/login/verify");
+    const notice = screen.getByRole("group");
+    expect(document.activeElement).toBe(notice);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("marks the redeem button busy and announces it in an always-mounted status region", () => {
+    renderAt("/login/verify#token=raw-link-token");
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("");
+    expect(
+      screen
+        .getByRole("button", { name: /complete sign-in/i })
+        .getAttribute("aria-busy"),
+    ).toBe("false");
+    cleanup();
+
+    verifying = true;
+    renderAt("/login/verify#token=raw-link-token");
+    expect(screen.getByRole("status").textContent).toMatch(/signing you in/i);
+    expect(
+      screen.getByRole("button", { name: /complete sign-in/i }).getAttribute("aria-busy"),
+    ).toBe("true");
+  });
+
+  it("renders the missing-token sentence as one unit with the link inside it", () => {
+    translated.length = 0;
+    renderAt("/login/verify");
+    const notice = screen.getByRole("group");
+    expect(notice.textContent).toContain(
+      "Open the sign-in page and request a new sign-in email.",
+    );
+    // No fragment of the sentence is translated on its own around the link.
+    expect(translated.filter((k) => /sign-in page|^ and request|Open the $/.test(k))).toEqual([]);
   });
 });

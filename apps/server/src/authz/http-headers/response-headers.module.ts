@@ -1,4 +1,4 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Logger, Module, OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import {
   documentCacheControlFor,
@@ -26,6 +26,8 @@ import {
  */
 @Module({})
 export class ResponseHeadersModule implements OnModuleInit {
+  private readonly logger = new Logger(ResponseHeadersModule.name);
+
   constructor(private readonly adapterHost: HttpAdapterHost) {}
 
   onModuleInit(): void {
@@ -34,19 +36,26 @@ export class ResponseHeadersModule implements OnModuleInit {
     // that never built one) must not take the whole app down at boot for them.
     if (!instance || typeof instance.addHook !== 'function') return;
 
-    instance.addHook(
-      'onSend',
-      (_req: unknown, reply: any, payload: unknown, done: any) => {
-        for (const [name, value] of RESPONSE_SECURITY_HEADERS) {
-          if (!reply.getHeader(name)) reply.header(name, value);
-        }
-        const documentPolicy = documentCacheControlFor(
-          reply.getHeader('content-type'),
-          reply.getHeader('cache-control'),
-        );
-        if (documentPolicy) reply.header('Cache-Control', documentPolicy);
-        done(null, payload);
-      },
-    );
+    // Fastify refuses `addHook` once the instance is listening or ready; the same fail-soft rule applies.
+    try {
+      instance.addHook(
+        'onSend',
+        (_req: unknown, reply: any, payload: unknown, done: any) => {
+          for (const [name, value] of RESPONSE_SECURITY_HEADERS) {
+            if (!reply.getHeader(name)) reply.header(name, value);
+          }
+          const documentPolicy = documentCacheControlFor(
+            reply.getHeader('content-type'),
+            reply.getHeader('cache-control'),
+          );
+          if (documentPolicy) reply.header('Cache-Control', documentPolicy);
+          done(null, payload);
+        },
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Response security headers not installed: ${(err as Error)?.message ?? err}`,
+      );
+    }
   }
 }

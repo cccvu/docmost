@@ -1,4 +1,8 @@
-import { Controller, Get, Module, Res } from '@nestjs/common';
+import { Controller, Get, Module, OnModuleInit, Res } from '@nestjs/common';
+import { HttpAdapterHost } from '@nestjs/core';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   FastifyAdapter,
   NestFastifyApplication,
@@ -7,7 +11,7 @@ import type { FastifyReply } from 'fastify';
 import { Test } from '@nestjs/testing';
 import { ResponseHeadersModule } from './response-headers.module';
 import { RESPONSE_SECURITY_HEADERS } from './response-headers';
-import { DOCUMENT_CACHE_CONTROL } from './client-static';
+import { DOCUMENT_CACHE_CONTROL, registerClientStatic } from './client-static';
 
 /**
  * CCC (#319, #62). Boots a REAL Fastify through Nest so the assertion is behavioural: the header is on the
@@ -141,5 +145,80 @@ describe('ResponseHeadersModule', () => {
     // checks (the platform's OriginCheckGuard and this engine's authz/origin-check) read (#657).
     const map = new Map(RESPONSE_SECURITY_HEADERS.map(([k, v]) => [k, v]));
     expect(map.get('Referrer-Policy')).toBe('strict-origin-when-cross-origin');
+  });
+});
+
+/**
+ * The reason the headers ride an `onSend` hook at all: `@fastify/static` answers outside Nest's interceptor
+ * pipeline, from a stream, so only a hook sees those responses. Registered the way `StaticModule` does it,
+ * after `ResponseHeadersModule` in the same app.
+ */
+describe('ResponseHeadersModule on @fastify/static responses', () => {
+  let app: NestFastifyApplication;
+  let root: string;
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), 'response-headers-static-'));
+    writeFileSync(join(root, 'index.html'), '<!doctype html><title>spa</title>');
+    writeFileSync(join(root, 'app.js'), 'console.log(1);');
+
+    @Module({})
+    class StaticProbeModule implements OnModuleInit {
+      constructor(private readonly host: HttpAdapterHost) {}
+      async onModuleInit() {
+        await registerClientStatic(this.host.httpAdapter.getInstance(), root);
+      }
+    }
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [ResponseHeadersModule, StaticProbeModule],
+    }).compile();
+    app = moduleRef.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('puts every declared header on a served HTML document and on a served asset', async () => {
+    for (const url of ['/index.html', '/app.js']) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(200);
+      for (const [name, value] of RESPONSE_SECURITY_HEADERS) {
+        expect([url, res.headers[name.toLowerCase()]]).toEqual([url, value]);
+      }
+    }
+  });
+
+  it("keeps the static route's own Cache-Control for the HTML document", async () => {
+    const res = await app.inject({ method: 'GET', url: '/index.html' });
+    expect(res.headers['cache-control']).toBe(DOCUMENT_CACHE_CONTROL);
+  });
+});
+
+describe('ResponseHeadersModule fails soft', () => {
+  const hostWith = (instance: unknown) =>
+    ({ httpAdapter: { getInstance: () => instance } }) as unknown as HttpAdapterHost;
+
+  it('does not throw when the adapter refuses addHook (an instance that is already listening)', () => {
+    const instance = {
+      addHook: () => {
+        throw new Error('Fastify instance is already listening');
+      },
+    };
+    expect(() =>
+      new ResponseHeadersModule(hostWith(instance)).onModuleInit(),
+    ).not.toThrow();
+  });
+
+  it('does nothing without a Fastify adapter', () => {
+    expect(() =>
+      new ResponseHeadersModule(hostWith(undefined)).onModuleInit(),
+    ).not.toThrow();
   });
 });

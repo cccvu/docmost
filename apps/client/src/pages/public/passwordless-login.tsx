@@ -343,6 +343,15 @@ export default function PasswordlessLogin() {
     };
   }, [onFirstStep, passkeysOff]);
 
+  // "Use a different email" remounts step 1; focus would drop to <body>, so the address field takes it once it exists.
+  const refocusEmail = useRef(false);
+  useEffect(() => {
+    if (onFirstStep && refocusEmail.current) {
+      refocusEmail.current = false;
+      emailRef.current?.focus();
+    }
+  }, [onFirstStep]);
+
   async function onRequest(e: FormEvent) {
     e.preventDefault();
     const trimmed = email.trim();
@@ -449,11 +458,30 @@ export default function PasswordlessLogin() {
                 {t("Sign in")}
               </Title>
 
+              {/*
+                ONE live region for the step's instruction, mounted for the whole page life so every step change
+                (forward and back) is announced as a change to an existing region, not as a region that appears
+                together with its text.
+              */}
+              <Text
+                c="dimmed"
+                ta="center"
+                mb={sent ? "xs" : "lg"}
+                role="status"
+              >
+                {sent
+                  ? t(
+                      "Check your email and enter the code below. If the email has a sign-in link, opening it works too. The code expires shortly and can be used once.",
+                    )
+                  : haveCode
+                    ? t(
+                        "Enter the code from your sign-in email. It expires shortly and can be used once.",
+                      )
+                    : t("Enter your email and we'll send you a sign-in code.")}
+              </Text>
+
               {!sent && !haveCode ? (
                 <>
-                  <Text c="dimmed" ta="center" mb="lg">
-                    {t("Enter your email and we'll send you a sign-in code.")}
-                  </Text>
                   <form onSubmit={onRequest}>
                     {/*
                       `username webauthn` (#818): the address is the account name, and `webauthn` lets the browser
@@ -527,21 +555,6 @@ export default function PasswordlessLogin() {
                 </>
               ) : (
                 <>
-                  {/* role="status" announces the step change to screen readers when we swap email→code. */}
-                  <Text
-                    c="dimmed"
-                    ta="center"
-                    mb={sent ? "xs" : "lg"}
-                    role="status"
-                  >
-                    {sent
-                      ? t(
-                          "Check your email and enter the code below. If the email has a sign-in link, opening it works too. The code expires shortly and can be used once.",
-                        )
-                      : t(
-                          "Enter the code from your sign-in email. It expires shortly and can be used once.",
-                        )}
-                  </Text>
                   {sent && (
                     <Text c="dimmed" ta="center" size="sm" mb="lg">
                       {t("Can't find it? Check your Junk or Clutter folder.")}
@@ -568,7 +581,10 @@ export default function PasswordlessLogin() {
                         // it — and because Mantine puts `disabled` on the submit button as the NATIVE
                         // attribute, that button leaves the tab order while either field is incomplete. The
                         // next Tab from the code field would then land on "Resend email", whose Enter
-                        // supersedes the code just typed. Focusing here keeps the order honest.
+                        // supersedes the code just typed. Focusing here keeps the order honest for the
+                        // blank-address arrival only: with the address filled and the code incomplete, Tab
+                        // from the code field still reaches "Resend email". That is the accepted cost of any
+                        // disabled-submit pattern, not something this focus rule removes.
                         autoFocus={!sent}
                         value={email}
                         onChange={(e) => setEmail(e.currentTarget.value)}
@@ -638,6 +654,7 @@ export default function PasswordlessLogin() {
                       variant="subtle"
                       size="xs"
                       onClick={() => {
+                        refocusEmail.current = true;
                         setPasskeyNotice(null);
                         confirmingPasskeyFor.current = null;
                         setSent(false);
