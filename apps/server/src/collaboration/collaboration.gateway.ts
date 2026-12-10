@@ -3,7 +3,7 @@ import { IncomingMessage } from 'http';
 import WebSocket from 'ws';
 import { AuthenticationExtension } from './extensions/authentication.extension';
 import { PersistenceExtension } from './extensions/persistence.extension';
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { EnvironmentService } from '../integrations/environment/environment.service';
 import {
   createRetryStrategy,
@@ -191,9 +191,10 @@ export class CollaborationGateway {
     // `updatePageContent`: `PageService.update` ignores its (void) result, so a REST/`/v1` content write
     // would return a false 200 while persisting NOTHING (#344). Standalone interactive editing is
     // unaffected — live sockets use the direct Hocuspocus path, not this method — so fail the one write
-    // we cannot perform, loudly, rather than remove a supported mode.
+    // we cannot perform, loudly, rather than remove a supported mode: a 503, as the #282 seams' callers
+    // answer for the same cause.
     if (!this.redisSync && eventName === 'updatePageContent') {
-      throw new Error(
+      throw new ServiceUnavailableException(
         "cannot route 'updatePageContent': RedisSync is disabled (COLLAB_DISABLE_REDIS); content writes require Redis.",
       );
     }
