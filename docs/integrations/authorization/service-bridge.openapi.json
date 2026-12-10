@@ -697,7 +697,7 @@
         "operationId": "listTrashedPages",
         "tags": ["pages"],
         "summary": "The roots of trashed subtrees in a space, newest first (#485).",
-        "description": "A trashed page is a root when its parent is live, missing, in another space, or absent. A root whose lineage carries a restriction, or whose lineage walk cannot finish, is excluded in SQL before the limit. Keyset on (deletedAt truncated to ms, id::text), descending; returns up to limit+1 rows (the extra row signals more). `deletedBy` is a display name, never a user id. Scope: content:read.",
+        "description": "A trashed page is a root when it has no parent, or its parent is live or in another space. A root whose lineage carries a restriction, or whose lineage walk cannot finish (a page whose parent row is missing included), is excluded in SQL before the limit. Keyset on (deletedAt truncated to ms, id::text), descending; returns up to limit+1 rows (the extra row signals more). `deletedBy` is a display name, never a user id. Scope: content:read.",
         "requestBody": { "required": true, "content": { "application/json": {
           "schema": { "$ref": "#/components/schemas/TrashListRequest" },
           "example": { "spaceId": "22222222-2222-2222-2222-222222222222", "limit": 20 }
