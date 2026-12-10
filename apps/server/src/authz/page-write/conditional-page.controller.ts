@@ -116,7 +116,7 @@ export class ConditionalPageController {
     private readonly pageService: PageService,
     private readonly pageAccessService: PageAccessService,
     private readonly gateway: CollaborationGateway,
-    private readonly pageHistoryRepo?: PageHistoryRepo, // #485 snapshotBefore (appended)
+    private readonly pageHistoryRepo: PageHistoryRepo, // #485 snapshotBefore (appended)
     @InjectKysely() private readonly db?: KyselyDB, // #716 page cap (appended; absent ⇒ an append is refused 503)
   ) {}
 
@@ -300,14 +300,14 @@ export class ConditionalPageController {
    * Save the page's current title + content as a history version unless that would add nothing: the write
    * changes neither (its title is omitted or equal, and its content is equal), or the newest saved version
    * already holds exactly this title + content. Content is compared by `stableHash` (key-order-insensitive).
-   * The row is current: the platform settles the live document before a guarded write (ADR 0019).
+   * The row is current: the platform settles the live document before a guarded write (ADR 0019). The inserted
+   * row is upstream `PageHistoryRepo.saveHistory`'s, which returns nothing; a spec pins the two mappings equal.
    */
   private async snapshotCurrent(
     pageId: string,
     incoming: unknown,
     incomingTitle: string | undefined,
   ): Promise<SnapshotOutcome> {
-    if (!this.pageHistoryRepo) throw new ServiceUnavailableException('page history is unavailable');
     const current = await this.pageRepo.findById(pageId, { includeContent: true });
     if (!current) throw new NotFoundException('Page not found');
     const currentHash = stableHash(current.content ?? null);

@@ -21,6 +21,7 @@ import {
   ConditionalPageController,
   ConditionalUpdatePageDto,
 } from './conditional-page.controller';
+import { PageHistoryRepo } from '@docmost/db/repos/page/page-history.repo';
 import { PageCompactingException } from './compaction';
 import {
   ContentParseBusyException,
@@ -584,6 +585,43 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       expect(t.calls.indexOf('saveHistory')).toBeLessThan(t.calls.indexOf('conditionalApply'));
       expect(t.pageHistoryRepo.insertPageHistory).toHaveBeenCalledWith(
         expect.objectContaining({ pageId: PAGE.id, content: OLD, contributorIds: ['u9'] }),
+      );
+    });
+
+    // The snapshot inserts the history row itself (upstream saveHistory returns no id), so its column mapping must stay
+    // upstream's: the row saveHistory would insert for the same page, contributors included.
+    it.each([
+      ['a page with a last editor', 'u-editor'],
+      ['a page with no last editor (falls back to the creator)', null],
+    ])('inserts exactly the row upstream saveHistory would: %s', async (_label, lastUpdatedById) => {
+      const current = {
+        id: PAGE.id,
+        slugId: 'slug-1',
+        title: 'Current title',
+        content: OLD,
+        icon: 'icon-1',
+        coverPhoto: 'cover-1',
+        lastUpdatedById,
+        creatorId: 'u-creator',
+        contributorIds: ['u9', 'u8'],
+        spaceId: 'space-1',
+        workspaceId: 'ws-1',
+      };
+      const t = build({ current: OLD, lastHistory: null });
+      t.pageRepo.findById.mockImplementation(async (_id: string, o?: { includeContent?: boolean }) =>
+        o?.includeContent ? current : PAGE,
+      );
+      await t.controller.conditionalUpdate(dto({ content: NEW as never, format: 'json', snapshotBefore: true }), USER);
+
+      const upstream = Object.create(PageHistoryRepo.prototype) as PageHistoryRepo;
+      const upstreamInsert = jest.fn(async () => ({ id: 'unused' }));
+      Object.assign(upstream, { insertPageHistory: upstreamInsert });
+      await upstream.saveHistory(current as never, { contributorIds: current.contributorIds });
+
+      expect(upstreamInsert).toHaveBeenCalledTimes(1);
+      expect(t.pageHistoryRepo.insertPageHistory).toHaveBeenCalledTimes(1);
+      expect((t.pageHistoryRepo.insertPageHistory.mock.calls[0] as unknown[])[0]).toEqual(
+        (upstreamInsert.mock.calls[0] as unknown[])[0],
       );
     });
 
