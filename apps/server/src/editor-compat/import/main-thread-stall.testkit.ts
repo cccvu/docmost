@@ -1,59 +1,77 @@
 /**
  * Main-thread stall measurement for timing-budget specs (test-only, `.testkit.ts`; wiki-v2 #1119).
  *
- * A loop gap's wall-clock time also counts the time this thread was runnable but waiting for a CPU, which on a shared
- * or loaded host adds the same deschedule to every case in flight. A stall here is the wall-clock time minus that
- * run-queue wait: field 2 of /proc/thread-self/schedstat, the CALLING thread (/proc/self is the thread-group leader,
- * not a worker thread). Synchronous CPU, synchronous I/O, sleeps and waits (Atomics.wait, futexes) and garbage
- * collection still count: the thread is running or sleeping then, not waiting in the run queue. Linux only: it throws
- * rather than fall back to wall-clock time.
+ * A loop gap's wall-clock time also counts the time this thread was runnable but waiting for a CPU: another process on
+ * a shared or loaded host, the engine's own converter child and threads, or a CPU quota. A stall here is the
+ * wall-clock time minus that run-queue wait: field 2 of /proc/thread-self/schedstat, the CALLING thread (/proc/self
+ * is the thread-group leader, not a worker thread). Synchronous CPU, synchronous I/O, sleeps and waits
+ * (Atomics.wait, futexes) and garbage collection still count: the thread is running or sleeping then, not waiting in
+ * the run queue. Hypervisor steal also still counts (the guest kernel sees the thread as running). Linux only: it
+ * throws rather than fall back to wall-clock time.
  */
 import { readFileSync } from 'node:fs';
 
 const SCHEDSTAT = '/proc/thread-self/schedstat';
 
-/** This thread's on-CPU time and run-queue wait, in ns. Throws when the kernel does not report them. */
-export function readThreadSchedstat(): { cpuNs: number; runqNs: number } {
-  let text: string;
-  try {
-    text = readFileSync(SCHEDSTAT, 'utf8');
-  } catch (err) {
-    throw new Error(`main-thread stall: cannot read ${SCHEDSTAT} (${(err as Error).message}); this measurement needs Linux per-thread schedstat and never falls back to wall-clock time`);
-  }
+/** Parses a schedstat line into this thread's on-CPU time and run-queue wait, in ns. Throws on any other shape. */
+export function parseSchedstat(text: string, source = SCHEDSTAT): { cpuNs: number; runqNs: number } {
   const fields = text.trim().split(/\s+/);
   const [cpuNs, runqNs, slices] = fields.map(Number);
   // "0 0 0" is the kernel's answer with scheduler statistics off: a thread reading this has run at least once
   if (fields.length !== 3 || ![cpuNs, runqNs, slices].every((n) => Number.isSafeInteger(n) && n >= 0) || slices === 0) {
-    throw new Error(`main-thread stall: ${SCHEDSTAT} reads "${text.trim()}", not "<cpu ns> <run-queue ns> <slices>" with slices > 0`);
+    throw new Error(`main-thread stall: ${source} reads "${text.trim()}", not "<cpu ns> <run-queue ns> <slices>" with slices > 0`);
   }
   return { cpuNs, runqNs };
 }
 
-export interface Hold {
+/** This thread's on-CPU time and run-queue wait, in ns. Throws when the kernel does not report them. */
+export function readThreadSchedstat(path = SCHEDSTAT): { cpuNs: number; runqNs: number } {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (err) {
+    throw new Error(`main-thread stall: cannot read ${path} (${(err as Error).message}); this measurement needs Linux per-thread schedstat and never falls back to wall-clock time`);
+  }
+  return parseSchedstat(text, path);
+}
+
+/** What a monitor reads: a monotonic clock in ms and this thread's cumulative run-queue wait in ns. */
+export interface StallProbe {
+  nowMs(): number;
+  runqNs(): number;
+}
+
+const LIVE_PROBE: StallProbe = { nowMs: () => performance.now(), runqNs: () => readThreadSchedstat().runqNs };
+
+/** A read pair whose clock moved more than this around the schedstat read is retried. */
+export const PAIR_WINDOW_MS = 1;
+const PAIR_TRIES = 5;
+
+/**
+ * Reads the clock on both sides of the run-queue read, so a deschedule between the two reads is not charged to one
+ * gap and refunded (clamped away) in the next; retried while the window is over PAIR_WINDOW_MS. After PAIR_TRIES the
+ * last pair stands: the error is then charged as a stall (a false red, never a false pass).
+ */
+function readPair(probe: StallProbe): { nowMs: number; runqNs: number } {
+  let pair = { nowMs: 0, runqNs: 0 };
+  for (let i = 0; i < PAIR_TRIES; i++) {
+    const before = probe.nowMs();
+    const runqNs = probe.runqNs();
+    const after = probe.nowMs();
+    pair = { nowMs: after, runqNs };
+    if (after - before <= PAIR_WINDOW_MS) break;
+  }
+  return pair;
+}
+
+export interface LoopGap {
   wallMs: number;
   runqMs: number;
   /** wallMs − runqMs: the time this thread held (ran or blocked), not counting waits for a CPU. */
   stallMs: number;
-}
-
-export interface LoopGap extends Hold {
-  /** performance.now() at the gap's end. */
+  /** The clock at the gap's end. */
   endMs: number;
   note?: string;
-}
-
-function hold(wallMs: number, runqNs: number): Hold {
-  const runqMs = runqNs / 1e6;
-  return { wallMs, runqMs, stallMs: Math.max(0, wallMs - runqMs) };
-}
-
-/** A synchronous block's hold. */
-export function measureHold(fn: () => unknown): Hold {
-  const runq0 = readThreadSchedstat().runqNs;
-  const t0 = performance.now();
-  fn();
-  const t1 = performance.now();
-  return hold(t1 - t0, readThreadSchedstat().runqNs - runq0);
 }
 
 export interface StallReport {
@@ -64,21 +82,21 @@ export interface StallReport {
 
 /**
  * Samples the event loop every `intervalMs` until `stop()`, which takes a last sample, so the gaps cover the whole
- * window even if the timer never fired. `note` annotates each kept gap.
+ * window even if the timer never fired. `note` annotates each kept gap; `probe` replaces the live clock and schedstat
+ * in the kit's own spec.
  */
-export function startStallMonitor(opts: { intervalMs?: number; keepOverMs?: number; note?: () => string } = {}): { stop(): StallReport } {
-  const { intervalMs = 10, keepOverMs = 100, note } = opts;
+export function startStallMonitor(opts: { intervalMs?: number; keepOverMs?: number; note?: () => string; probe?: StallProbe } = {}): { stop(): StallReport } {
+  const { intervalMs = 10, keepOverMs = 100, note, probe = LIVE_PROBE } = opts;
   const report: StallReport = { maxStallMs: 0, gaps: [] };
-  let lastRunq = readThreadSchedstat().runqNs;
-  let last = performance.now();
+  let last = readPair(probe);
   const sample = () => {
-    const runq = readThreadSchedstat().runqNs;
-    const now = performance.now();
-    const gap: LoopGap = { endMs: now, ...hold(now - last, runq - lastRunq) };
+    const cur = readPair(probe);
+    const wallMs = cur.nowMs - last.nowMs;
+    const runqMs = (cur.runqNs - last.runqNs) / 1e6;
+    const gap: LoopGap = { wallMs, runqMs, stallMs: Math.max(0, wallMs - runqMs), endMs: cur.nowMs };
     report.maxStallMs = Math.max(report.maxStallMs, gap.stallMs);
     if (gap.wallMs > keepOverMs) report.gaps.push(note ? { ...gap, note: note() } : gap);
-    lastRunq = runq;
-    last = now;
+    last = cur;
   };
   const timer = setInterval(sample, intervalMs);
   return {

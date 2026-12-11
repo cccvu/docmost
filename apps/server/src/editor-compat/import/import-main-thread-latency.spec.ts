@@ -8,14 +8,16 @@
  * ops, the uploads, the rows and the backlinks) — run against recording doubles
  * for storage, the database and the queues, with the REAL converter child process (content-parse.child.ts, through
  * ts-node from `src`, under the same launcher and limits as production). A corpus of inputs at the import limits runs
- * CONCURRENTLY (two zip pipelines and four single-file imports at a time) while `monitorEventLoopDelay` records the
- * engine's main thread.
+ * CONCURRENTLY (two zip pipelines and four single-file imports at a time) while a stall monitor
+ * (main-thread-stall.testkit.ts) and `monitorEventLoopDelay` sample the engine's main thread.
  *
  * WHAT IS ASSERTED, per case: the outcome (completed, 422 `content_too_complex`, or a worded failed task), and that
  * the main thread's largest stall seen while the case was in flight, × 2.5 (production Graviton is ~2–2.5× slower
- * than a laptop), stays under 1 s. A stall is an event-loop gap minus the time the thread waited for a CPU
- * (main-thread-stall.testkit.ts, wiki-v2 #1119), so a host's deschedule is not charged to the engine; the raw
- * wall-clock delay is reported beside it and must stay under 2.5 s. Each case's figure is an UPPER bound for that
+ * than a laptop), stays under 1 s. A stall is an event-loop gap minus ALL the time the thread waited in the run queue
+ * for a CPU (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child
+ * and threads (one child converts at a time, content-parse.child-process.spec.ts). Hypervisor steal is still charged.
+ * The raw wall-clock delay (`monitorEventLoopDelay`) is reported beside it and must stay under 2.5 s, so a wait the
+ * subtraction discounts is still bounded. Each case's figure is an UPPER bound for that
  * case: it is sampled for the case's whole run, so it also sees the other cases' slices (one long slice fails every
  * case in flight with it; the report's "gaps" lines say whose it was). Overall: the engine keeps converting afterwards
  * (the same process, no exit), and the main heap's peak stays bounded. The detector itself must flag a 450 ms CPU
@@ -428,9 +430,16 @@ interface Result {
   wallMs: number;
 }
 
+const withGaps = (head: string, s: StallReport) => [`${head}; gaps over 100 ms:`, ...s.gaps.map((g) => `  ${describeGap(g)}`)].join('\n');
+
 function stallVerdict(s: StallReport): string {
   if (s.maxStallMs * GRAVITON_FACTOR < SLICE_BUDGET_MS) return 'within budget';
-  return [`max stall ${s.maxStallMs.toFixed(0)} ms × ${GRAVITON_FACTOR} ≥ ${SLICE_BUDGET_MS} ms; gaps over 100 ms:`, ...s.gaps.map((g) => `  ${describeGap(g)}`)].join('\n');
+  return withGaps(`max stall ${s.maxStallMs.toFixed(0)} ms × ${GRAVITON_FACTOR} ≥ ${SLICE_BUDGET_MS} ms`, s);
+}
+
+function rawVerdict(maxDelayMs: number, s: StallReport): string {
+  if (maxDelayMs < RAW_BACKSTOP_MS) return 'within backstop';
+  return withGaps(`max raw loop delay ${maxDelayMs.toFixed(0)} ms ≥ ${RAW_BACKSTOP_MS} ms`, s);
 }
 
 function classify(err: unknown): { outcome: Expect | 'other'; detail: string } {
@@ -654,12 +663,12 @@ describe('wiki-v2 issue 1032: imports of large or unusual input never hold the e
     expect((c.expect as string[]).includes(r.outcome) ? 'as expected' : `${r.outcome}: ${r.detail}`).toBe('as expected');
     if (c.message) expect(r.detail).toMatch(c.message);
     expect(stallVerdict(r.stall)).toBe('within budget');
-    expect(r.maxDelayMs).toBeLessThan(RAW_BACKSTOP_MS);
+    expect(rawVerdict(r.maxDelayMs, r.stall)).toBe('within backstop');
   });
 
   it('over the whole run: max stall × 2.5 < 1 s, and the main heap stays bounded', () => {
     expect(stallVerdict(overallStall)).toBe('within budget');
-    expect(overall.maxDelayMs).toBeLessThan(RAW_BACKSTOP_MS);
+    expect(rawVerdict(overall.maxDelayMs, overallStall)).toBe('within backstop');
     expect(overall.heapPeak - overall.heapBefore).toBeLessThan(768 * 1024 * 1024);
   });
 
@@ -684,7 +693,8 @@ describe('wiki-v2 #1119: the stall detector flags a main-thread hold over budget
   it('450 ms of this thread’s CPU time (counted on CPU time, so a shared core cannot shorten it)', async () => {
     const s = await stallAround(() => {
       const start = readThreadSchedstat().cpuNs;
-      while (readThreadSchedstat().cpuNs - start < HOLD_MS * 1e6);
+      const giveUpAt = performance.now() + 10_000; // a counter that stopped advancing must not hang the worker
+      while (readThreadSchedstat().cpuNs - start < HOLD_MS * 1e6 && performance.now() < giveUpAt);
     });
     expect(stallVerdict(s)).not.toBe('within budget');
   });
