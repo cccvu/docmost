@@ -57,6 +57,8 @@ import {
   logStoreFailure,
   logPostStoreFailure,
 } from '../../authz/page-write/collab-drift-log';
+// wiki-v2 #397: a failed write's error is logged content-free (no row values, parameters or echoed input).
+import { storeErrorTrace } from '../../authz/page-write/store-error';
 // #731: the load reads `content` only for a legacy row; the store yields a loop turn between its page-sized steps.
 // CCC #773: the store's snapshot (persistence-steps) makes the stored projection storable (no lone surrogate or NUL).
 import { findPageRowForLoad } from '../../authz/page-write/persistence-steps';
@@ -512,7 +514,7 @@ export class PersistenceExtension implements Extension {
       );
     } catch (err) {
       this.logger.error(
-        { err, pageId },
+        { err: storeErrorTrace(err), pageId },
         'Failed to sync transclusions for page',
       );
     }
@@ -524,7 +526,7 @@ export class PersistenceExtension implements Extension {
       );
     } catch (err) {
       this.logger.error(
-        { err, pageId },
+        { err: storeErrorTrace(err), pageId },
         'Failed to sync transclusion references for page',
       );
     }

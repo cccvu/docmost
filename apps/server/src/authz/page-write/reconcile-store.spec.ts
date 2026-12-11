@@ -104,6 +104,38 @@ describe('reconcileRowIntoDoc (#390 stale-doc clobber guard)', () => {
     expect(txt).toContain('same two'); // nothing lost
   });
 
+  // wiki-v2 #397: the trigger is "the row has a struct the resident lacks", never the diff's byte length.
+  it('the empty-update boundary: a 2-byte empty diff merges nothing; a diff of ONE struct merges', () => {
+    const resident = docWith(['a']);
+    const same = rowBytesOf(resident);
+    const empty = Y.diffUpdate(same, Y.encodeStateVector(resident));
+    expect(Array.from(empty)).toEqual([0, 0]); // the sentinel: no structs, no deletes
+    expect(reconcileRowIntoDoc(resident, same).merged).toBe(false);
+
+    const row = new Y.Doc();
+    Y.applyUpdate(row, same);
+    ((row.getXmlFragment('default').get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(1, 'b'); // one struct
+    const one = Y.decodeUpdate(Y.diffUpdate(rowBytesOf(row), Y.encodeStateVector(resident)));
+    expect(one.structs).toHaveLength(1);
+    expect(reconcileRowIntoDoc(resident, rowBytesOf(row)).merged).toBe(true);
+    expect(resident.getXmlFragment('default').toString()).toContain('ab');
+  });
+
+  it('a delete-only divergence is not folded in (out of scope: nothing to lose), though its diff is not empty', () => {
+    const resident = docWith(['a', 'b']);
+    const row = new Y.Doc();
+    Y.applyUpdate(row, rowBytesOf(resident));
+    row.getXmlFragment('default').delete(1, 1); // out of band: 'b' deleted, no new struct
+    const missing = Y.diffUpdate(rowBytesOf(row), Y.encodeStateVector(resident));
+    expect(missing.length).toBeGreaterThan(2); // the delete set travels in the diff (anti-vacuity)
+    expect(Y.decodeUpdate(missing).structs).toHaveLength(0);
+    const before = Buffer.from(Y.encodeStateAsUpdate(resident));
+
+    expect(reconcileRowIntoDoc(resident, rowBytesOf(row)).merged).toBe(false);
+    expect(Buffer.from(Y.encodeStateAsUpdate(resident))).toEqual(before);
+    expect(len(resident)).toBe(2);
+  });
+
   it('is a no-op when the row has no ydoc (null/undefined/empty)', () => {
     const resident = docWith(['x']);
     const before = Buffer.from(Y.encodeStateVector(resident));
