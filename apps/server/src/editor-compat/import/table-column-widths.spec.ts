@@ -12,6 +12,7 @@ import { load, type CheerioAPI } from 'cheerio';
 import { deriveColumnWidths, normalizeTableColumnWidths } from '../../integrations/import/utils/table-utils';
 import { loadImportHtml, importHtmlBudget } from './bounded-html';
 import { runImportFormat } from './import-prepass';
+import { startStallMonitor } from './main-thread-stall.testkit';
 import { COLLAB_LIMITS } from '../../authz/collab-ingress/content-rules';
 import { CELL_SPAN_LIMITS, parseCellSpan } from '../../../../../packages/editor-ext/src/lib/ccc/table/safe-spans';
 
@@ -238,10 +239,13 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
     const html = '<table><tbody><tr><td>'.repeat(LEVELS) + '<b></b>'.repeat(199_000) + '</td></tr></tbody></table>'.repeat(LEVELS);
     const $ = loadImportHtml(html); // reachable: within the element and depth caps
     expect(importHtmlBudget($)!.elements).toBeLessThanOrEqual(200_000);
+    // wiki-v2 #1093: the hold net of the thread's run-queue wait (#1119), with the raw wall clock as a wedge backstop
     const started = performance.now();
+    const monitor = startStallMonitor();
     normalizeTableColumnWidths($, $.root());
-    const ms = performance.now() - started;
-    expect(ms).toBeLessThan(500);
+    const { maxStallMs } = monitor.stop();
+    expect(maxStallMs).toBeLessThan(500);
+    expect(performance.now() - started).toBeLessThan(2_500);
     let cell = $('body').children('table');
     const firstCell = (table: typeof cell) => table.children('tbody').children('tr').first().children('td').first();
     expect(firstCell(cell).attr('colwidth')).toBe('150');
