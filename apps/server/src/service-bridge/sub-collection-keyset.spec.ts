@@ -1,9 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { sql } from 'kysely';
-import { isIsoInstant, subCollectionKeyset, timestamptz } from './service-content-keyset';
+import { subCollectionKeyset } from './sub-collection-keyset';
 import { spyKysely } from './kysely-spy.testkit';
 
-const compile = async (page: Parameters<typeof subCollectionKeyset>[0], alias?: 'pp' | 'gu') => {
+const compile = async (page: Parameters<typeof subCollectionKeyset>[0], alias?: string) => {
   const spy = spyKysely(() => []);
   const k = subCollectionKeyset(page, alias);
   await sql`select 1 from t where ${k.cond ?? sql`true`} ${k.order} ${k.limit}`.execute(spy.db);
@@ -41,14 +41,12 @@ describe('subCollectionKeyset (#215: the one opt-in sub-collection keyset)', () 
 
   it('refuses a Postgres-invalid cursor timestamp (400), never builds the cast', () => {
     expect(() => subCollectionKeyset({ limit: 1, before: { createdAt: '2026', id: 'x' } })).toThrow(BadRequestException);
+    expect(() => subCollectionKeyset({ limit: 1, before: { createdAt: '2026-02-30', id: 'x' } })).toThrow(
+      BadRequestException,
+    );
   });
-});
 
-describe('timestamptz / isIsoInstant', () => {
-  it('casts a valid instant and refuses a lenient-but-Postgres-invalid one, naming the field', () => {
-    expect(() => timestamptz('since', '2026-01-01T00:00:00Z')).not.toThrow();
-    expect(() => timestamptz('since', '2026')).toThrow(new BadRequestException('since must be an ISO-8601 timestamp'));
-    expect(() => timestamptz('since', 42 as unknown as string)).toThrow(BadRequestException);
-    expect(isIsoInstant('2026-13-40')).toBe(false);
+  it.each(['', 'PP', 'pp.id', 'pp; drop table pages', '1x'])('refuses %j as a table alias', (alias) => {
+    expect(() => subCollectionKeyset(undefined, alias)).toThrow(/not a table alias/);
   });
 });

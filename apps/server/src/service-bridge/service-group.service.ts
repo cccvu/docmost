@@ -11,7 +11,7 @@ import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { ServiceBridgeService } from './service-bridge.service';
 import { WorkspaceResolver } from './workspace-resolver';
 import { SubCollectionPage } from './dto/sub-collection-page.dto';
-import { subCollectionKeyset } from './service-content-keyset';
+import { subCollectionKeyset } from './sub-collection-keyset';
 import {
   AddGroupMembersDto,
   CreateGroupDto,

@@ -15,7 +15,8 @@ import {
 import { ContentLabelListDto } from './dto/content-labels.dto';
 import { ContentActivityListDto } from './dto/content-activity.dto';
 import { SubCollectionPage } from './dto/sub-collection-page.dto';
-import { subCollectionKeyset, timestamptz } from './service-content-keyset';
+import { timestamptz } from './iso-instant';
+import { subCollectionKeyset } from './sub-collection-keyset';
 import { WorkspaceResolver } from './workspace-resolver';
 import { spaceVersion } from './resource-version';
 import { aclVersionOf, readAclState } from '../authz/page-restriction/acl-state';

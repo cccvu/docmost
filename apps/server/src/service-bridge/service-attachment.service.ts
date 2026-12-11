@@ -4,7 +4,7 @@ import { sql } from 'kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { WorkspaceResolver } from './workspace-resolver';
 import { SubCollectionPage } from './dto/sub-collection-page.dto';
-import { subCollectionKeyset } from './service-content-keyset';
+import { subCollectionKeyset } from './sub-collection-keyset';
 import { AttachmentType } from '../core/attachment/attachment.constants';
 
 /** Compact, PII-free attachment shape for `/v1` list responses (ISO timestamps over the wire). */

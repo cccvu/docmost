@@ -22,7 +22,7 @@ import {
 import { basicNotGrantable, isDefaultGroup } from './default-group';
 import { CeilingMode, SpaceGrantCeiling, withGrantCeiling } from './space-grant-ceiling';
 import { SubCollectionPage } from './dto/sub-collection-page.dto';
-import { subCollectionKeyset } from './service-content-keyset';
+import { subCollectionKeyset } from './sub-collection-keyset';
 import { ServiceBridgeService } from './service-bridge.service';
 import { WorkspaceResolver } from './workspace-resolver';
 import { shadowEmailFor } from './shadow-user';

@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { isIsoInstant } from '../service-content-keyset';
+import { isIsoInstant } from '../iso-instant';
 
 /**
  * CCC service-bridge — NOT upstream Docmost code.
