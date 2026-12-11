@@ -1127,7 +1127,7 @@ describe("#999 multi-editor convergence (real editors, the real pad core, a mode
     // Anti-vacuity: some orderings really do echo an earlier lifetime's pad (the bound is reached, never exceeded).
     expect(outcomes["5x4"]).toBeGreaterThan(0);
     expect(outcomes["4x4"]).toBeGreaterThan(0);
-  });
+  }, 30_000); // 90 worlds of real editors: ~2 s alone, past the 5 s default on a loaded CI runner
 
   describe("seeded fuzz: 12 seeds × 25 rounds, 3–4 editors, 20–620 ms latency, offline spells", () => {
     const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
