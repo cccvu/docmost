@@ -422,9 +422,7 @@ export function assertCollabSafeContent(json: unknown, opts: { strict?: boolean 
   if (!json || typeof json !== 'object' || (json as { type?: unknown }).type !== serverSchema().topNodeType.name) {
     throw new ContentNotAllowedException({ rule: 'schema' });
   }
-  const v = walkJson(json);
-  if (v?.rule === 'element-depth') throw new ContentTooComplexException();
-  if (v) throw new ContentNotAllowedException(v);
+  refuseViolation(walkJson(json));
   let node: PMNode;
   if (opts.strict) {
     node = PMNode.fromJSON(serverSchema(), json as never);
@@ -486,6 +484,20 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
  * table a row, each child of a row a cell). No `Node.fromJSON` and no structure check: iterative and O(nodes). The
  * first violation, or null; `element-depth` is what the full twin answers 422.
  */
+/**
+ * wiki-v2 #1093: the one place a JSON violation becomes an answer, as the HTTP twin gives it: `element-depth` is 422
+ * `content_too_complex` (not retryable unchanged), any other rule 400 `content_not_allowed` naming it.
+ */
+function refuseViolation(v: Violation | null): void {
+  if (v?.rule === 'element-depth') throw new ContentTooComplexException();
+  if (v) throw new ContentNotAllowedException(v);
+}
+
+/** wiki-v2 #1093: `checkContentJson`, answered as the HTTP twin answers it (`refuseViolation`). */
+export function assertContentJson(json: unknown): void {
+  refuseViolation(checkContentJson(json));
+}
+
 export function checkContentJson(json: unknown): Violation | null {
   const v = walkJson(json);
   if (v) return v;

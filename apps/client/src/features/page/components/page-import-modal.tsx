@@ -38,6 +38,7 @@ import { useQueryEmit } from "@/features/websocket/use-query-emit.ts";
 import bytes from "bytes";
 import { importFileSizeLimit } from "@docmost/editor-ext"; // CCC #716 I7
 import { importErrorReason } from "@/features/editor-ux/import-error-message"; // CCC #649/#1080/#1055
+import { importSummary } from "@/features/editor-ux/import-summary"; // CCC #1093
 
 interface PageImportModalProps {
   spaceId: string;
@@ -156,7 +157,10 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
         id: "import",
         color: "red",
         title: t("Failed to upload import file"),
-        message: importErrorReason(err), // CCC #649: the engine's reason, or a fallback when it sent none
+        // CCC #649/#1093: the engine's reason, or a translated fallback when it sent none
+        message: t("Unable to upload the import file: {{reason}}.", {
+          reason: importErrorReason(err, t),
+        }),
         icon: <IconX size={18} />,
         loading: false,
         withCloseButton: true,
@@ -211,7 +215,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
             message: t(
               "Something went wrong while importing pages: {{reason}}.",
               {
-                reason: importErrorReason(fileTask.errorMessage), // CCC #1080: without its own trailing period
+                reason: importErrorReason(fileTask.errorMessage, t), // CCC #1080: without its own trailing period
               },
             ),
             icon: <IconX size={18} />,
@@ -231,7 +235,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
           message: t(
             "Something went wrong while importing pages: {{reason}}.",
             {
-              reason: importErrorReason(err), // CCC #1080
+              reason: importErrorReason(err, t), // CCC #1080
             },
           ),
           icon: <IconX size={18} />,
@@ -304,34 +308,14 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
       if (htmlFileRef.current) htmlFileRef.current();
       if (docxFileRef.current) docxFileRef.current();
       if (pdfFileRef.current) pdfFileRef.current();
-
-      const pageCountText =
-        pageCount === 1 ? `1 ${t("page")}` : `${pageCount} ${t("pages")}`;
-
-      notifications.update({
-        id: alert,
-        color: "teal",
-        title: `${t("Successfully imported")} ${pageCountText}`,
-        message: t("Your import is complete."),
-        icon: <IconCheck size={18} />,
-        loading: false,
-        autoClose: 5000,
-      });
-    } else {
-      notifications.update({
-        id: alert,
-        color: "red",
-        title: t("Failed to import pages"),
-        message: lastError
-          ? t("Unable to import pages: {{reason}}.", {
-              reason: importErrorReason(lastError), // CCC #649
-            })
-          : t("Unable to import pages. Please try again."),
-        icon: <IconX size={18} />,
-        loading: false,
-        autoClose: 5000,
-      });
     }
+
+    // CCC #649/#1093: success, partial and failed outcomes; a toast that names a refusal stays open
+    notifications.update({
+      id: alert,
+      loading: false,
+      ...importSummary(pageCount, selectedFiles.length, lastError, t),
+    });
   };
 
   // @ts-ignore

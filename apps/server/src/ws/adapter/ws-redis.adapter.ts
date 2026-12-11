@@ -2,11 +2,12 @@ import { IoAdapter } from '@nestjs/platform-socket.io';
 import { ServerOptions } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import Redis, { RedisOptions } from 'ioredis';
+import { parseRedisUrl, RedisConfig } from '../../common/helpers';
+// CCC seam §354 (wiki-v2 #724): connect timeout, reconnect policy and the rate-limited error log.
 import {
-  createRetryStrategy,
-  parseRedisUrl,
-  RedisConfig,
-} from '../../common/helpers';
+  harden,
+  REDIS_CLIENT_HARDENING,
+} from '../../authz/redis/redis-client-hardening';
 
 export class WsRedisIoAdapter extends IoAdapter {
   private adapterConstructor: ReturnType<typeof createAdapter>;
@@ -17,14 +18,17 @@ export class WsRedisIoAdapter extends IoAdapter {
 
     const options: RedisOptions = {
       family: this.redisConfig.family,
-      retryStrategy: createRetryStrategy(),
+      ...REDIS_CLIENT_HARDENING,
     };
 
-    const pubClient = new Redis(process.env.REDIS_URL, options);
-    const subClient = new Redis(process.env.REDIS_URL, options);
-
-    pubClient.on('error', (err) => () => {});
-    subClient.on('error', (err) => () => {});
+    const pubClient = harden(
+      new Redis(process.env.REDIS_URL, options),
+      'socket.io-pub',
+    );
+    const subClient = harden(
+      new Redis(process.env.REDIS_URL, options),
+      'socket.io-sub',
+    );
 
     this.adapterConstructor = createAdapter(pubClient, subClient);
   }

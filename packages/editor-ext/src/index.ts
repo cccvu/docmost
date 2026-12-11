@@ -47,3 +47,4 @@ export * from "./lib/ccc/align"; // CCC #145: render-gated CccTextAlign (both sc
 export * from "./lib/ccc/import"; // CCC #716 I7: the shared import page-file limit
 export * from "./lib/ccc/table/table-sequencing"; // CCC (#999): no client normalization of remote tables
 export * from "./lib/ccc/table/y-table-pad"; // CCC (#999): the server's insert-only table pad (pure Yjs)
+export * from "./lib/ccc/table/safe-spans"; // CCC (wiki-v2 #1093): the span clamp, for the SPA's paste bounds

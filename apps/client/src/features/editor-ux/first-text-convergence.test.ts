@@ -16,18 +16,20 @@
 // origin; text is only ever inserted into the container that holds its position, the left one at a boundary), marks as
 // typed or formatted. Nothing here snapshots what y-tiptap does today.
 //
-// A row that fails is listed in BASELINE_KNOWN_FAILING (run as `it.fails`, with the reason). On stock y-tiptap 3.3.1, 53
-// rows fail (every trace, S3a, S4–S9, K1–K3, K5, R2 and all of tiptap PR #8823's tests); with the patch, none. U, I, K4,
-// R1, R3 and S13 also pass on stock: they pin what the patch must not break (surrogate pairs, inline attributes,
-// container reuse, text between two inline elements). The fuzzes assert 0 in-scope findings per seed (the BMP one also its recorded info totals, FUZZ_TOTALS); the
-// out-of-scope shapes assert their measured values (SHAPE_PATCHED) and that none is worse than stock (SHAPE_UNPATCHED).
+// A row that fails is listed in BASELINE_KNOWN_FAILING (run as `it.fails`, with the reason). On stock y-tiptap 3.3.1, 56
+// rows fail (every trace, S3a, S4–S9, K1–K3, K5, R2, H2, H3, H5 and all of tiptap PR #8823's tests); with the patch,
+// none. U, I, K4, K6, R1, R3, R4, H1, H4 and S13 also pass on stock: they pin what the patch must not break (surrogate
+// pairs, inline attributes, container reuse, text between two inline elements, undo) or a hunk no other row needs (K6:
+// P6's front pairing; R4: an empty container's reuse). The fuzzes assert 0 in-scope findings per seed (the BMP one also
+// its recorded info totals, FUZZ_TOTALS); the out-of-scope shapes assert their measured values (SHAPE_PATCHED) and that
+// none is worse than stock (SHAPE_UNPATCHED).
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { Editor, getSchema, Node as TiptapNode, type JSONContent } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Collaboration, isChangeOrigin } from "@tiptap/extension-collaboration";
 import type { Node as PMNode, Schema } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
-import { yXmlFragmentToProsemirrorJSON, ySyncPluginKey } from "@tiptap/y-tiptap";
+import { yXmlFragmentToProsemirrorJSON, ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
 // The stored page as the server-side builders write it (TiptapTransformer → y-prosemirror): an empty textblock has no
 // Y.XmlText. (The client's y-tiptap seeds one (#1017), so it cannot build the legacy shapes.)
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
@@ -363,6 +365,15 @@ function enterAt(p: Peer, loc: Locate, off: number): void {
     p.ed.commands.setTextSelection(loc(p.ed.state.doc) + 1 + off);
     p.ed.commands.splitBlock();
   });
+}
+
+/** Undo and redo through Collaboration's yUndoPlugin (the editor's Y.UndoManager); `mark` closes the open stack item. */
+const mark = (p: Peer) => yUndoPluginKey.getState(p.ed.state)!.undoManager.stopCapturing();
+function undo(p: Peer): void {
+  act(p, "undo", () => expect(p.ed.commands.undo()).toBe(true));
+}
+function redo(p: Peer): void {
+  act(p, "redo", () => expect(p.ed.commands.redo()).toBe(true));
 }
 
 /** Live Y.XmlText children of the element at `path` (child indexes from the root) on the relay. */
@@ -886,6 +897,110 @@ describe("#1017 first text: exact outcomes per shape (A = client 1, B = client 2
     net.sync();
     expectDoc(net, doc(BASE, chipPara("2", "aXb", "cd")), "after sync");
   });
+
+  // H: undo and redo (Collaboration's yUndoPlugin). The patch changes what one textblock edit writes (characters inside
+  // their containers, never a container), so what the undo manager records and reverts changes with it. Undo reverts
+  // only the undoing editor's own edit; the peer's concurrent text stays where it was typed.
+  row("H1", "first text in a new paragraph: A undoes its text and redoes it while the peer's stays", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE)));
+    enter(A, top(0));
+    net.sync();
+    mark(A);
+    typeAt(A, P1, 0, "a");
+    typeAt(B, P1, 0, "b");
+    net.sync();
+    expectDoc(net, doc(BASE, para("ab")), "first text");
+    mark(A);
+    undo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("b")), "undo");
+    redo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("ab")), "redo");
+    expect(textContainers(net, 1)).toBe(1);
+  });
+  row("H2", "[foo|bar]: A's text at the boundary, undone while the peer types in the right container, then redone", async () => {
+    const { net, P: [A, B] } = await world(FOO_BAR());
+    typeAt(A, P1, 3, "X");
+    typeAt(B, P1, 5, "Y"); // "fooba|r"
+    net.sync();
+    expectDoc(net, doc(BASE, para("fooXbaYr")), "both typed");
+    mark(A);
+    undo(A);
+    typeAt(B, P1, 1, "Z"); // B has not seen the undo: "f|ooXbaYr"
+    net.sync();
+    expectDoc(net, doc(BASE, para("fZoobaYr")), "undo vs typing");
+    redo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("fZooXbaYr")), "redo");
+    expect(textContainers(net, 1)).toBe(2);
+  });
+  row("H3", "emptying [text, hardBreak, text], undone after the peer typed in the first text", async () => {
+    const { net, P: [A, B] } = await world(TEXT_BREAK_TEXT());
+    empty(A, P1);
+    typeAt(B, P1, 1, "X");
+    net.sync();
+    expectDoc(net, doc(BASE, para("X")), "emptied vs typing");
+    mark(A);
+    undo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("aXb", BR, "cd")), "undo");
+    redo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("X")), "redo");
+  });
+  row("H4", "[text, hardBreak] pasted at a container's end, undone and redone while the peer types there", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, para("ab"))));
+    paste(A, 2, "x", BR);
+    typeAt(B, P1, 2, "Y");
+    net.sync();
+    expectDoc(net, doc(BASE, para("abxY", BR)), "paste vs typing");
+    mark(A);
+    undo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("abY")), "undo");
+    redo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("abxY", BR)), "redo");
+    expect(textContainers(net, 1)).toBe(1);
+  });
+  row("H5", "bold across a sibling boundary, undone and redone while the peer types in each container", async () => {
+    const { net, P: [A, B] } = await world(HELLO_WORLD());
+    format(A, P1, 3, 8, "bold"); // "lo wo", across the boundary at 6
+    net.sync();
+    mark(A);
+    undo(A);
+    typeAt(B, P1, 11, "Z"); // the right container's end, outside the bold run
+    typeAt(B, P1, 0, "Q"); // the left container's start
+    net.sync();
+    expectDoc(net, doc(BASE, para("Qhello worldZ")), "undo vs typing");
+    redo(A);
+    net.sync();
+    expectDoc(net, doc(BASE, para("Qhel", ["lo wo", "bold"], "rldZ")), "redo");
+    expect(textContainers(net, 1)).toBe(2);
+  });
+
+  // K6: P6's front loop in reconcileUnanchoredChildren. Enter in an empty paragraph leaves two new empty paragraphs,
+  // both equal by content to the old one. Pairing from the front keeps the old paragraph first (the new one goes after,
+  // as for an Enter at a paragraph's end, K3); pairing from the back alone would give the old one to the second, and the
+  // peer's first text would follow the cursor into the paragraph after.
+  row("K6", "Enter in an empty paragraph (a paragraph follows) while the peer types its first text", async () => {
+    const { net, P: [A, B] } = await world(seed(doc(BASE, para(), para("zz"))));
+    enterAt(A, P1, 0);
+    typeAt(B, P1, 0, "b");
+    net.sync();
+    expectDoc(net, doc(BASE, para("b"), para(), para("zz")), "after sync");
+  });
+
+  // R4: cccInsertSlots reuses an empty container at the insertion point for the text before an inline element (the
+  // seeded empty textblock, P5) instead of creating one beside it; the only trace it leaves is one container fewer.
+  row("R4", "[text, hardBreak] pasted into a seeded empty paragraph: the text goes into its empty container", async () => {
+    const { net, P: [A] } = await world(SEEDED_EMPTY());
+    paste(A, 0, "x", BR);
+    net.sync();
+    expectDoc(net, doc(BASE, para("x", BR)), "after sync");
+    expect(textContainers(net, 1)).toBe(1);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1306,6 +1421,32 @@ class Rec {
     this.deletes.push({ intent: new Set(occ.map((o) => o.name)), visible: new Set(occ.map((o) => o.name)), seen: seenOps(p.doc) });
     empty(p, this.loc);
   }
+  /**
+   * Select a whole token and type a new one over it (one transaction, so the diff's prefix and suffix meet both). As
+   * typing over a selection does, the new text takes the marks the selection carries.
+   */
+  replace(p: Peer, name: string): string {
+    const { occ } = this.view(p);
+    const o = occ.find((x) => x.name === name)!;
+    const visible = new Set(occ.map((x) => x.name));
+    this.intents.add(name);
+    this.deletes.push({ intent: new Set([name]), visible, seen: seenOps(p.doc) });
+    const fresh = `${p.name}${++this.n}`;
+    const text = this.tok(this.n, fresh);
+    const neighbors = occ.filter((x) => x !== o && (x.to === o.from || x.from === o.to)).map((x) => x.name);
+    const tok: Tok = { name: fresh, text, id: null, marks: [], seenFormats: seenOps(p.doc), visible, neighbors };
+    this.toks.set(fresh, tok);
+    const before = Y.getState(p.doc.store, p.doc.clientID);
+    this.log.push(`${p.name} replace ${name} with ${fresh} in ${this.show(p)}`);
+    act(p, "replace", () => {
+      const s = p.ed.state;
+      const base = this.loc(s.doc) + 1;
+      p.ed.view.dispatch(s.tr.insertText(text, base + o.from, base + o.to));
+    });
+    tok.marks = marksAt(this.view(p).para, o.from) as MarkName[];
+    tok.id = findToken(p.doc, p.doc.clientID, before, text);
+    return fresh;
+  }
   toggle(p: Peer, name: string, m: MarkName): void {
     const { para, occ } = this.view(p);
     const o = occ.find((x) => x.name === name)!;
@@ -1368,8 +1509,9 @@ class Rec {
   /** Its original items were deleted by a mid-text inline insertion (the tail moved after the element). */
   private splitMoved(t: Tok): boolean {
     if (!t.id) return false;
-    const first = Y.getItem(this.net.sdoc.store, Y.createID(t.id.client, t.id.clock)) as Y.Item;
-    return first.deleted && this.tagsOf(first.id).split("|").includes("hardBreak:split");
+    // Tag the token's own first character: Yjs merges adjacent deleted items, so its struct may start in an earlier token.
+    const id = Y.createID(t.id.client, t.id.clock);
+    return (Y.getItem(this.net.sdoc.store, id) as Y.Item).deleted && this.tagsOf(id).split("|").includes("hardBreak:split");
   }
 
   /**
@@ -1565,7 +1707,19 @@ const IN_SCOPE = ["loss", "dup", "order", "mark", "movedInScope", "diverged", "v
  */
 const FUZZ_TOTALS: Verdict = { loss: 0, lossFirstText: 0, lossOther: 0, dup: 0, order: 0, split: 0, mark: 0, markRace: 38, moved: 107, resurrected: 30, movedInScope: 0, oos: 52, diverged: 0, viewY: 0 };
 
-async function fuzz(seed: number, tok: TokText = tokText): Promise<{ v: Verdict; kind: Kind; n: number; details: string[]; containers: number; lone: boolean }> {
+interface FuzzRun {
+  v: Verdict;
+  kind: Kind;
+  n: number;
+  details: string[];
+  containers: number;
+  lone: boolean;
+}
+/**
+ * `replace`: also select whole tokens and type over them, so one diff meets both surrogate guards. `marks: false` types
+ * plain tokens and never formats: the mark oracle's race clauses are calibrated on the default op mix.
+ */
+async function fuzz(seed: number, tok: TokText = tokText, { replace = false, marks = true } = {}): Promise<FuzzRun> {
   const r = rng(seed * 7919 + 17);
   const kind = (["new", "legacy", "seeded"] as const)[seed % 3];
   const n = 2 + (seed % 2);
@@ -1587,7 +1741,11 @@ async function fuzz(seed: number, tok: TokText = tokText): Promise<{ v: Verdict;
     const { s, occ } = rec.view(p);
     const bounds = rec.boundaries(s, occ);
     const x = r();
-    if (x < 0.4) rec.type(p, pick(bounds), MARKS.filter(() => r() < 0.3));
+    if (x < 0.4) {
+      const at = pick(bounds);
+      const typed = MARKS.filter(() => r() < 0.3);
+      rec.type(p, at, marks ? typed : []);
+    }
     else if (x < 0.5) {
       const at = pick(bounds);
       // Strictly inside a text container (in this editor's Yjs document): its tail must move (out of #1017 scope).
@@ -1615,7 +1773,11 @@ async function fuzz(seed: number, tok: TokText = tokText): Promise<{ v: Verdict;
     } else if (x < 0.73) rec.empty(p);
     else if (x < 0.88) {
       const once = occ.filter((o) => occ.filter((q) => q.name === o.name).length === 1);
-      if (once.length) rec.toggle(p, pick(once).name, pick(MARKS));
+      if (marks && once.length) rec.toggle(p, pick(once).name, pick(MARKS));
+    } else if (replace) {
+      // The default op mix leaves this slot idle, so FUZZ_TOTALS' sequence is unchanged.
+      const once = occ.filter((o) => occ.filter((q) => q.name === o.name).length === 1);
+      if (once.length) rec.replace(p, pick(once).name);
     }
     for (const q of P) {
       const [u, w, b] = [r(), r(), r()];
@@ -1635,28 +1797,49 @@ async function fuzz(seed: number, tok: TokText = tokText): Promise<{ v: Verdict;
 }
 const seed1017 = seed;
 
+/**
+ * Each run once per file, shared by its per-seed test and the aggregate test, so an aggregate filtered alone (`-t totals`)
+ * computes its own inputs. A run's editors are destroyed when it ends: the aggregate may run every seed in one test.
+ */
+function memo<K, T>(make: (key: K) => Promise<T>): (key: K) => Promise<T> {
+  const runs = new Map<K, Promise<T>>();
+  return (key) => {
+    let run = runs.get(key);
+    if (!run) {
+      run = make(key).finally(() => {
+        while (nets.length) nets.pop()!.destroy();
+      });
+      runs.set(key, run);
+    }
+    return run;
+  };
+}
+const fuzzRun = memo((s: number) => fuzz(s));
+
 describe("#1017 paragraph fuzz (seeded; 2–3 editors; held/batched delivery; new, legacy and seeded paragraphs)", () => {
-  const got: Record<number, Verdict> = {};
-  const lines: string[] = [];
-  const containers: number[] = [];
   for (const s of FUZZ_SEEDS) {
     it(`seed ${s}`, async () => {
-      const { v, kind, n, details, containers: c } = await fuzz(s);
-      got[s] = v;
-      containers.push(c);
-      lines.push(`seed ${s} (${kind}, ${n} editors): ${JSON.stringify(v)}${details.length ? ` — ${details.slice(0, 6).join("; ")}` : ""}`);
+      const { v } = await fuzzRun(s);
       expect(Object.fromEntries(IN_SCOPE.map((k) => [k, v[k]]))).toEqual(Object.fromEntries(IN_SCOPE.map((k) => [k, 0])));
     }, 30_000);
   }
-  it("totals match FUZZ_TOTALS", () => {
-    const total = Object.values(got).reduce(addV, ZERO);
+  it("totals match FUZZ_TOTALS", async () => {
+    const lines: string[] = [];
+    const containers: number[] = [];
+    let total = ZERO;
+    for (const s of FUZZ_SEEDS) {
+      const { v, kind, n, details, containers: c } = await fuzzRun(s);
+      total = addV(total, v);
+      containers.push(c);
+      lines.push(`seed ${s} (${kind}, ${n} editors): ${JSON.stringify(v)}${details.length ? ` — ${details.slice(0, 6).join("; ")}` : ""}`);
+    }
     const causes: Record<string, number> = {};
     for (const l of lines) for (const m of l.matchAll(/loss \S+ \(([^)]*)\)/g)) causes[m[1]] = (causes[m[1]] ?? 0) + 1;
     console.log(
       `[#1017 fuzz] seeds ${FUZZ_SEEDS[0]}–${FUZZ_SEEDS[FUZZ_SEEDS.length - 1]} × ${FUZZ_OPS} ops: ${JSON.stringify(total)}; losses by cause ${JSON.stringify(causes)}; live text containers at the end: max ${Math.max(...containers)}, mean ${(containers.reduce((a, b) => a + b, 0) / containers.length).toFixed(1)}\n  ${lines.join("\n  ")}`,
     );
     expect(total).toEqual(FUZZ_TOTALS);
-  });
+  }, 600_000);
 });
 
 // The same fuzz with astral tokens (FUZZ_ASTRAL_N seeds, default 40): every diff boundary falls next to a surrogate pair
@@ -1678,6 +1861,19 @@ describe("#1017 paragraph fuzz, astral tokens (surrogate pairs at every token ed
   for (const s of FUZZ_ASTRAL_SEEDS) {
     it(`seed ${s}`, async () => {
       const { v, details, lone } = await fuzz(s, tokTextAstral);
+      expect({ lone, details: lone ? details : [] }).toEqual({ lone: false, details: [] });
+      expect(Object.fromEntries(IN_SCOPE.map((k) => [k, v[k]]))).toEqual(Object.fromEntries(IN_SCOPE.map((k) => [k, 0])));
+    }, 30_000);
+  }
+});
+
+// The astral fuzz with whole-token replaces (one transaction): the replaced and the new token share their first
+// character's high surrogate and their last character's low one, so the diff's prefix and suffix both stop inside a pair
+// and need their guards (U3, U11–U13 pin single cases). Plain tokens only (`marks: false`, see `fuzz`).
+describe("#1017 paragraph fuzz, astral tokens with whole-token replaces", () => {
+  for (const s of FUZZ_ASTRAL_SEEDS) {
+    it(`seed ${s}`, async () => {
+      const { v, details, lone } = await fuzz(s, tokTextAstral, { replace: true, marks: false });
       expect({ lone, details: lone ? details : [] }).toEqual({ lone: false, details: [] });
       expect(Object.fromEntries(IN_SCOPE.map((k) => [k, v[k]]))).toEqual(Object.fromEntries(IN_SCOPE.map((k) => [k, 0])));
     }, 30_000);
@@ -1857,26 +2053,29 @@ describe("#1017 anti-vacuity", () => {
     "oos-anchor-mid": () => anchors("mid"),
     "oos-anchor-prepend": () => anchors("prepend"),
   };
-  const measured: Record<string, Verdict> = {};
-  for (const [name, make] of Object.entries(SHAPES)) {
+  const measure = memo(async (name: string) => {
+    const details: string[] = [];
+    const v = (await SHAPES[name]()).judge(details);
+    REPORT.push(`${name}: ${JSON.stringify(v)}${details.length ? ` — ${details.join("; ")}` : ""}`);
+    return v;
+  });
+  for (const name of Object.keys(SHAPES)) {
     it(`${name}: measured`, async () => {
-      const details: string[] = [];
-      const v = (await make()).judge(details);
-      measured[name] = v;
-      REPORT.push(`${name}: ${JSON.stringify(v)}${details.length ? ` — ${details.join("; ")}` : ""}`);
-      expect(v.diverged).toBe(0);
+      expect((await measure(name)).diverged).toBe(0);
     });
   }
-  it("the measured shapes match SHAPE_PATCHED, and no out-of-scope metric is worse than unpatched", () => {
+  it("the measured shapes match SHAPE_PATCHED, and no out-of-scope metric is worse than unpatched", async () => {
+    const measured: Record<string, Verdict> = {};
+    for (const name of Object.keys(SHAPES)) measured[name] = await measure(name);
     expect(measured).toEqual(SHAPE_PATCHED);
     for (const [name, v] of Object.entries(measured))
       for (const k of Object.keys(v) as (keyof Verdict)[]) expect({ name, k, v: v[k] <= SHAPE_UNPATCHED[name][k] }).toEqual({ name, k, v: true });
   });
   // Flips with the known-failing set: while it lists rows (unpatched), the oracle must see the trace's defects; once the
   // patch empties it, the same trace must be clean.
-  it("the oracle sees the #1017 trace: a duplicate per frame, a first-text loss batched (none once patched)", () => {
+  it("the oracle sees the #1017 trace: a duplicate per frame, a first-text loss batched (none once patched)", async () => {
     const unpatched = BASELINE_KNOWN_FAILING.size > 0;
-    const [perFrame, batched] = [measured["trace-per-frame"], measured["trace-batched"]];
+    const [perFrame, batched] = [await measure("trace-per-frame"), await measure("trace-batched")];
     if (unpatched) {
       expect(perFrame.dup).toBeGreaterThanOrEqual(1);
       expect(batched.lossFirstText).toBeGreaterThanOrEqual(1);

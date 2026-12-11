@@ -28,6 +28,7 @@ import {
   Excalidraw,
   MathBlock,
   TiptapImage,
+  TiptapAudio,
   TiptapPdf,
   TiptapVideo,
 } from "@docmost/editor-ext";
@@ -48,6 +49,7 @@ const MEDIA = [
   Attachment,
   Excalidraw,
   Drawio,
+  TiptapAudio,
 ];
 const schema: Schema = getSchema([
   StarterKit,
@@ -110,12 +112,13 @@ const apply = (state: EditorState, build: (tr: Transaction) => Transaction) =>
   state.apply(build(state.tr));
 
 describe("RANGE_SELECTABLE_TYPES", () => {
-  it("names exactly the seven media and embed nodes, as the extensions register them", () => {
+  it("names exactly the eight media and embed nodes, as the extensions register them", () => {
     expect([...RANGE_SELECTABLE_TYPES].sort()).toEqual(
       MEDIA.map((e) => e.name).sort(),
     );
     expect([...RANGE_SELECTABLE_TYPES].sort()).toEqual([
       "attachment",
+      "audio",
       "drawio",
       "embed",
       "excalidraw",
@@ -153,6 +156,20 @@ describe("coveredBlocks", () => {
       const doc = around(type);
       expect(coveredBlocks(TextSelection.create(doc, 3, 7), doc)).toEqual([]);
       expect(coveredBlocks(TextSelection.create(doc, 10, 14), doc)).toEqual([]);
+    });
+
+    // wiki-v2 #1120: the `pos >= from` and `pos + nodeSize <= to` edges, where select-all meets the block exactly
+    it("select-all covers it at the doc's start, at its end, and as the only block", () => {
+      for (const doc of [
+        docOf(block(type), p("after")),
+        docOf(p("before"), block(type)),
+        docOf(block(type)),
+      ]) {
+        const [pos] = positions(doc, type);
+        expect(pos === 0 || pos + 1 === doc.content.size).toBe(true);
+        const blocks = coveredBlocks(new AllSelection(doc), doc);
+        expect(blocks.map((b) => [b.pos, b.node.type.name])).toEqual([[pos, type]]);
+      }
     });
 
     it("is not covered by a collapsed selection or a node selection", () => {

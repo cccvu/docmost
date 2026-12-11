@@ -13,7 +13,8 @@ import "./selected-blocks.css";
 /**
  * Marks the listed media and embed blocks that a text range or select-all fully covers (cccvu/wiki-v2#1087).
  * Tiptap 3.31 sets a node view's `selected` only for a node selection, and the browser paints no highlight on
- * these non-editable blocks, so without this a range shows nothing on them. Styling: `selected-blocks.css`.
+ * these non-editable blocks, so without this a range shows nothing on them. Styling: `selected-blocks.css`, whose
+ * `.node-<type>` lists match this one (`selected-blocks-css.test.ts`).
  */
 export const RANGE_SELECTABLE_TYPES: readonly string[] = [
   "image",
@@ -23,6 +24,7 @@ export const RANGE_SELECTABLE_TYPES: readonly string[] = [
   "attachment",
   "excalidraw",
   "drawio",
+  "audio", // wiki-v2 #1120
 ];
 
 export const RANGE_SELECTED_CLASS = "ccc-range-selected";

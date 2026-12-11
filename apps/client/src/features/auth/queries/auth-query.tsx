@@ -23,21 +23,29 @@ export function shouldRetryCollabToken(
   return status === 429 || status >= 500; // rate limit + server errors; every other 4xx is terminal
 }
 
+// wiki-v2 #421: the longest honored Retry-After. setTimeout runs a delay above 2^31-1 ms (about 24.8 days) at once.
+export const COLLAB_TOKEN_RETRY_AFTER_MAX_SEC = 24 * 60 * 60;
+
 export function collabTokenRetryDelay(
   failureCount: number,
   error: unknown,
 ): number {
-  // Honor Retry-After (delta-seconds) when present — a 429, or a 503 that carries it. Retry-After is a
-  // MINIMUM: wait at least that long. Jitter is added ON TOP (never a down-clamp), so the wait is always
-  // >= the server's value and we never retry early; the overall loop is bounded by the attempt cap above.
-  // Otherwise fall back to React Query's own default backoff (capped exponential).
+  // Honor Retry-After (delta-seconds) on any errored response that carries it. Retry-After is a MINIMUM: wait at
+  // least that long. Jitter is added ON TOP (never a down-clamp), so the wait is always >= the server's value up to
+  // COLLAB_TOKEN_RETRY_AFTER_MAX_SEC; the overall loop is bounded by the attempt cap above.
+  // Otherwise the capped exponential schedule of React Query's default backoff, with equal jitter (half the step
+  // plus a random half, #421), so the tabs one rolling deploy failed together do not retry in lockstep.
   const retryAfterSec = Number(
     (error as AxiosError | null)?.response?.headers?.["retry-after"],
   );
   if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
-    return retryAfterSec * 1000 + Math.random() * 15_000;
+    return (
+      Math.min(retryAfterSec, COLLAB_TOKEN_RETRY_AFTER_MAX_SEC) * 1000 +
+      Math.random() * 15_000
+    );
   }
-  return Math.min(1000 * 2 ** failureCount, 30_000);
+  const step = Math.min(1000 * 2 ** failureCount, 30_000);
+  return step / 2 + Math.random() * (step / 2);
 }
 
 export function useCollabToken(): UseQueryResult<ICollabToken, Error> {

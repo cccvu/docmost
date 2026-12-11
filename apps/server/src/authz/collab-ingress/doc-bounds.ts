@@ -17,7 +17,8 @@
  *   the deadline (vm timeout): cost per call            58 µs       36 µs       24 µs
  *     cut overshoot, busy loop / Yjs apply              −0.8 … +1.5             −0.7 … +1.3
  *   honest frames: the shadow apply T_FRAME_MS bounds (pre-pass decode and live's apply are outside it)
- *     #816 offline Step2 (176,000 steps)                638         407         125   ← the slowest the caps admit
+ *     #816 offline Step2 (176,000 steps)                638         407         125   (measured before wiki-v2 #848: the shadow is
+ *       now ~1.1x its live apply, ~72 on x86; Graviton2 is re-measured on #848)
  *     a frame the meter accepts (998,999 steps)         307         181          82
  *     3 MiB paste, 8-char paragraphs (227k structs)    1078         694         261   (past S_MAX and E_MAX: refused)
  *     3 MiB paste, 20-char half-bold (192k structs)     807         554         185   (past S_MAX and E_MAX: refused)
@@ -28,7 +29,7 @@
  *   the whole frame (decode + shadow + live's apply), median of 3
  *     E = 2,000                                     416 / 845                103 / 206
  *     E = 4,000                                     496 / 1033   340 / 726   120 / 238
- *     E = 6,000  ← E_MAX                            602 / 1242   422 / 878   149 / 294
+ *     E = 6,000  ← E_MAX, the slowest the caps admit  602 / 1242   422 / 878   149 / 294
  *     E = 8,000                                     739 / 1517   500 / 1054  184 / 365
  *     E = 10,000                                    914 / 1863   604 / 1266  224 / 447
  *     E = 14,000 (the x86-calibrated E_MAX)        1366 / 2763   879 / 1809  319 / 638
@@ -53,9 +54,10 @@
  *   host (the numbers stay in ADR 0036's private copy)
  *
  * The worst single stall an accepted frame can cause: the pre-pass decode (≤ 0.7 s at the 3 MiB frame cap) + the shadow
- * apply just under T_FRAME_MS + live's re-apply of it (about T_FRAME_MS): about 3.9 s on Graviton2, under the 5 s
- * ALB and container health-check timeouts. Every background deadline is at most 2 × T_FRAME_MS, so no other bounded
- * operation blocks longer. The strike rule (a first deadline is a 1013, only a repeat is a 4422) absorbs a one-off GC
+ * apply just under T_FRAME_MS + live's re-apply of it (about T_FRAME_MS): about 3.9 s on Graviton2 (decode ≤ 0.7 s +
+ * shadow < 1.6 s + live re-apply ~1.6 s), under the 5 s ALB and container health-check timeouts. That figure is an
+ * accepted residual: getting under 3 s would take a lower E_MAX or frame cap. Every background deadline is at most
+ * 2 × T_FRAME_MS, so no other bounded operation blocks longer. The strike rule (a first deadline is a 1013, only a repeat is a 4422) absorbs a one-off GC
  * or CPU stall.
  */
 
@@ -64,9 +66,10 @@ const MINUTE = 60_000;
 // --- deadlines (deadline.ts): a timeout means "outcome unknown", so the work's document is discarded
 
 /**
- * The shadow apply of one frame. ≥ 2.5× the slowest honest shadow apply the caps admit on Graviton2: 638 ms, #816's
- * offline Step2 (its live apply is 320 ms; the meter's counting is the rest, issue 848 would cut it); a select-all at
- * S_MAX and E_MAX is 602 ms. An accepted frame just under it costs about 2·T of the process once (the shadow, then
+ * The shadow apply of one frame. ≥ 2.5× the slowest honest shadow apply the caps admit on Graviton2: a select-all at
+ * S_MAX and E_MAX, 602 ms (~1.5 s); #816's offline Step2 shadow is ~1.1x its live apply since wiki-v2 #848 (x86;
+ * Graviton2 on #848). T stays 1.6 s because COMPACTION_DEADLINE_MS = 2 × T must be ≥ 2 × the row-path build at
+ * COMPACT_MAX_LIVE_STRUCTS (~1.6 s): that rule, not a frame, binds T. An accepted frame just under it costs about 2·T of the process once (the shadow, then
  * live), after which the sender's CPU debt applies (burst 2 s, refill 0.1 s per second: about a tenth of a core per
  * account, whatever T is).
  */
@@ -114,8 +117,8 @@ export const C_MAX = 5_000;
 /**
  * Live children of any one element (the root included). Yjs's delete-set merge splices once per run of a client's
  * struct array, so a select-all costs ~c·E·S, and superlinear in E (the table: at S_MAX on Graviton2, 0.85 s of frame
- * at 2k, 1.86 s at 10k, 4.7 s at 20k). At 6k, the select-all at S_MAX (602 ms of shadow) stays under the offline Step2
- * that sets T_FRAME_MS (638 ms); at 8k it would not (739). A 3 MiB paste of prose fits from paragraphs of about 520
+ * at 2k, 1.86 s at 10k, 4.7 s at 20k). At 6k, the select-all at S_MAX is 602 ms of shadow, the frame floor of
+ * T_FRAME_MS (2.5× ~ 1.5 s); at 8k it would be 739 ms. A 3 MiB paste of prose fits from paragraphs of about 520
  * bytes of text (3 MiB / 6k); shorter paragraphs fit in proportionally smaller pastes (1 MiB from about 175 bytes).
  * Compaction keeps every live child: a page past E is page-full, never drained.
  */

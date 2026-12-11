@@ -18,6 +18,7 @@ import {
 } from '../authz/page-write/collab-outcomes';
 // #390: the settle must report failure (not a false success) when the store it just ran failed to persist.
 import { hasStoreFailure } from '../authz/page-write/store-failure-registry';
+import { storeErrorSummary } from '../authz/page-write/store-error'; // wiki-v2 #397: content-free failure lines
 // #429: bounded idempotency for keyed content writes — check/record a caller key on the LIVE doc inside the
 // same transaction as the mutation (atomic CRDT op). Policy lives in authz/; this is a thin call-out.
 import {
@@ -127,7 +128,7 @@ export class CollaborationHandler {
           };
         } catch (err) {
           this.logger.warn(
-            `flushPageContent failed for ${documentName}: ${err?.['message']}`,
+            `flushPageContent failed for ${documentName}: ${storeErrorSummary(err)}`,
           );
           // `reason: 'error'` is load-bearing. A bare `{ flushed: false }` is ALSO what a non-resident
           // document returns, and that one means "safe, the row is authoritative". Collapsing the two
@@ -262,6 +263,8 @@ export class CollaborationHandler {
           // #716: the page is at the API size cap (the caller measured it): refuse the append/prepend with
           // `too_large`, but only AFTER the dedup and the CAS, so a retry of an append that already applied still
           // answers `duplicate` (a 200), never a false "not applied".
+          // wiki-v2 #649: also sent, with no content, for a keyed append/prepend whose conversion was refused 422: the
+          // probe only finds the key (`duplicate`) or refuses; it never applies.
           refuseOverCap?: boolean;
         },
       ): Promise<ConditionalUpdateOutcome> => {
@@ -399,7 +402,7 @@ export class CollaborationHandler {
           );
         } catch (err) {
           this.logger.warn(
-            `conditionalUpdatePageContent failed for ${documentName}${mutationStarted ? ' after it began applying' : ''}: ${err?.['message']}`,
+            `conditionalUpdatePageContent failed for ${documentName}${mutationStarted ? ' after it began applying' : ''}: ${storeErrorSummary(err)}`,
           );
           // #716 O2: once the mutation began, the live document holds (some of) this write and a later store may
           // persist it: answering a retryable error would invite a second append. Unknown outcome, said so.

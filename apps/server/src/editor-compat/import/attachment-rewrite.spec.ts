@@ -35,6 +35,7 @@ import { checkAttachmentsReply, maxImportUploads } from './import-replies';
 import { v7 } from 'uuid';
 import { sanitizeFileName } from '../../common/helpers/utils';
 import { runImportRefs } from './import-refs';
+import { startStallMonitor } from './main-thread-stall.testkit';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
 import { buildAttachmentCandidates, resolveRelativeAttachmentPath } from '../../integrations/import/utils/import.utils';
@@ -588,14 +589,18 @@ describe('the references come from the DOM the pass loads; the engine only looks
     const delay = monitorEventLoopDelay({ resolution: 1 });
     const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     delay.enable();
-    await settle(5); // the sampling timer is running before the work starts
+    const stalls = startStallMonitor({ intervalMs: 1 });
+    await settle(5); // the sampling timers are running before the work starts
     await keyFilterOf(map);
     const subset = await candidateSubset(keys, map);
-    await settle(20); // and samples once more after it ends
+    await settle(20); // and sample once more after it ends
+    const stall = stalls.stop();
     delay.disable();
     expect(subset).toHaveLength(250_000);
-    // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it.
-    expect(delay.max / 1e6).toBeLessThan(250);
+    // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it. The stall
+    // nets out waits for a CPU (main-thread-stall.testkit.ts, wiki-v2 #1119); the raw wall-clock delay keeps a looser bound.
+    expect(stall.maxStallMs).toBeLessThan(250);
+    expect(delay.max / 1e6).toBeLessThan(1_000);
   }, 60_000);
 });
 

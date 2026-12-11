@@ -1460,5 +1460,11 @@
   "Sign out anyway": "Sign out anyway",
   "Source code": "Source code",
   "(opens in a new tab)": "(opens in a new tab)",
-  "This table can't be changed right now, so nothing was changed. Try again later.": "This table can't be changed right now, so nothing was changed. Try again later."
+  "This table can't be changed right now, so nothing was changed. Try again later.": "This table can't be changed right now, so nothing was changed. Try again later.",
+  "Unable to upload the import file: {{reason}}.": "Unable to upload the import file: {{reason}}.",
+  "Imported {{imported}} of {{total}} files": "Imported {{imported}} of {{total}} files",
+  "{{failed}} could not be imported. Last reason: {{reason}}.": "{{failed}} could not be imported. Last reason: {{reason}}.",
+  "the file is too large or complex to import; split it into smaller files": "the file is too large or complex to import; split it into smaller files",
+  "the server is busy; try again later": "the server is busy; try again later",
+  "the import could not be completed": "the import could not be completed"
 }

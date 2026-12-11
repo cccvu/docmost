@@ -11,6 +11,7 @@ import * as path from 'path';
 import { Logger } from '@nestjs/common';
 import { buildAttachmentCandidates } from '../../integrations/import/utils/import.utils';
 import { closeContentParser, ContentTooComplexException, requestQueue } from '../content-parse/content-parse.service';
+import { withImporter } from '../content-parse/content-parse.testkit';
 import { importTaskError } from '../content-parse/import-limits';
 import { importAttachmentsRunner, IMPORT_ATTACHMENTS_MAX_CHARS, importRefsRunner, planImportAttachments } from './attachment-engine';
 import { loadImportHtml } from './bounded-html';
@@ -39,12 +40,13 @@ function numberIds(seed: string) {
     });
 }
 
-const importQueue = () => requestQueue({ class: 'import' });
+// wiki-v2 issue 1105: as the request's actor (the pool refuses import work under `background`)
+const importQueue = () => withImporter(async () => requestQueue({ class: 'import' }));
 
 describe('wiki-v2 issue 1032: goldens through the real converter child', () => {
   it('a single-file import (notion.html): the pre-pass the converter receives is the golden one', async () => {
     const html = readFileSync(path.join(FIXTURES, 'single', 'notion.html'), 'utf8');
-    const out = await prepassImportHtml(html, importQueue());
+    const out = await prepassImportHtml(html, await importQueue());
     expect(numberIds('')(out)).toBe(golden('single-notion-html').prepassHtml);
   });
 
@@ -66,7 +68,7 @@ describe('wiki-v2 issue 1032: goldens through the real converter child', () => {
       sourcePageId: page.page,
       workspaceId: 'workspace-1',
       spaceSlug: 'eng',
-      queue: importQueue(),
+      queue: await importQueue(),
     });
     expect(numberIds(page.attachments.html)(out.html)).toBe(page.prepassHtml);
     expect(out.backlinks).toEqual(page.format.backlinks);
@@ -95,7 +97,7 @@ describe('wiki-v2 issue 1032: goldens through the real converter child', () => {
           { href: 'attachments/200/201', fileName: 'song.mp3', mimeType: 'audio/mpeg' },
         ],
         isConfluenceImport: true,
-        conversions: importQueue(),
+        conversions: await importQueue(),
       },
       { runImportRefs: importRefsRunner, runImportAttachments: importAttachmentsRunner },
     );
@@ -116,7 +118,7 @@ describe('wiki-v2 issue 1032: goldens through the real converter child', () => {
         attachmentFolder: 'w/files',
         maxChars: IMPORT_ATTACHMENTS_MAX_CHARS,
       },
-      importQueue(),
+      await importQueue(),
     ).catch((e) => e);
     expect(err).toBeInstanceOf(ContentTooComplexException);
     expect(err.getStatus()).toBe(422);

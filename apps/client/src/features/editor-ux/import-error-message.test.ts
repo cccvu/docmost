@@ -75,6 +75,15 @@ describe("importErrorReason", () => {
     expect(IMPORT_BUSY_FALLBACK).toMatch(/try again later/);
   });
 
+  it("translates a fallback through t, never the engine's own reason", () => {
+    const t = (key: string) => `«${key}»`;
+    expect(importErrorReason({ response: { status: 422 } }, t)).toBe(
+      `«${IMPORT_TOO_LARGE_FALLBACK}»`,
+    );
+    expect(importErrorReason(undefined, t)).toBe(`«${IMPORT_FAILED_FALLBACK}»`);
+    expect(importErrorReason("Engine said no.", t)).toBe("Engine said no");
+  });
+
   it("never reads 'undefined': no response, no input, or a non-string message", () => {
     for (const input of [
       undefined,
@@ -97,17 +106,25 @@ describe("import modal call sites (seam §73)", () => {
     "utf8",
   );
 
-  it("the zip upload, task and status-poll toasts read their reason through importErrorReason", () => {
-    expect(src).toMatch(/message:\s*importErrorReason\(\s*err\s*\)/);
+  it("the zip upload, task and status-poll toasts read their reason through importErrorReason, translated", () => {
+    // The upload failure is a sentence of its own (the reason is a fragment), never the bare reason.
     expect(src).toMatch(
-      /reason:\s*importErrorReason\(\s*fileTask\.errorMessage\s*\)/,
+      /message:\s*t\(\s*"Unable to upload the import file: \{\{reason\}\}\.",\s*\{\s*reason:\s*importErrorReason\(\s*err,\s*t\s*\)/,
     );
-    expect(src).toMatch(/reason:\s*importErrorReason\(\s*err\s*\)/);
+    expect(src).toMatch(
+      /reason:\s*importErrorReason\(\s*fileTask\.errorMessage,\s*t\s*\)/,
+    );
+    expect(src.match(/reason:\s*importErrorReason\(\s*err,\s*t\s*\)/g)).toHaveLength(2);
+    expect(src).not.toMatch(/message:\s*importErrorReason\(/);
+    expect(src).not.toMatch(/importErrorReason\(\s*[\w.]+\s*\)/);
     expect(src).not.toMatch(/err\?\.response\.data\.message/);
   });
 
-  it("a single-file import that imported nothing names its last refusal", () => {
+  it("a page-file import ends in one importSummary toast: partial and failed outcomes stay open (#1093)", () => {
     expect(src).toMatch(/lastError\s*=\s*err\s*;/);
-    expect(src).toMatch(/reason:\s*importErrorReason\(\s*lastError\s*\)/);
+    expect(src).toMatch(
+      /\.\.\.importSummary\(\s*pageCount,\s*selectedFiles\.length,\s*lastError,\s*t\s*\)/,
+    );
+    expect(src).not.toMatch(/autoClose:\s*5000/);
   });
 });

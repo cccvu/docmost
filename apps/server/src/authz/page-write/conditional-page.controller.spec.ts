@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   HttpException,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   PreconditionFailedException,
   ServiceUnavailableException,
@@ -266,7 +267,11 @@ describe('ConditionalPageController.conditionalUpdate', () => {
     const err = await controller.conditionalUpdate(dto({ title: 'New title' }), USER).catch((e) => e);
     expect(err).toBeInstanceOf(PageCompactingException);
     expect((err as HttpException).getStatus()).toBe(503);
-    expect((err as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
+    // wiki-v2 #1093: one neutral text for every cause (not only a compaction)
+    expect((err as HttpException).getResponse()).toEqual({
+      code: 'engine_busy',
+      message: 'this page cannot take writes right now; nothing was changed — retry shortly',
+    });
     expect(pageService.update).not.toHaveBeenCalled();
   });
 
@@ -928,6 +933,50 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       expect((err as HttpException).getResponse()).toMatchObject({ code: 'content_too_complex' });
       expect(t.pageService.update).not.toHaveBeenCalled();
     });
+
+    it('wiki-v2 #1093: a probe that fails is logged (warn) and answers the original 422', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const t = build({});
+        const original = new ContentTooComplexException();
+        refuse(t, original);
+        t.gateway.conditionalUpdatePageContent.mockImplementationOnce(async () => Promise.reject(new TypeError('relay')));
+        const err = await t.controller
+          .conditionalUpdate(dto({ operation: 'append', idempotencyKey: 'K', expectedContentHash: undefined }), USER)
+          .catch((e) => e);
+        expect(err).toBe(original);
+        expect(warn).toHaveBeenCalledWith(
+          'CONTENT_REFUSAL_PROBE_FAILED page=page-uuid-1 op=append: the idempotency probe failed (TypeError); answered the original 422',
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('wiki-v2 #1093: when the page growth lock\'s wait runs out before the probe, the answer is still the original 422, not a 503', async () => {
+      // A first (unkeyed) append holds the page's growth lock inside its apply for longer than the lock's wait.
+      let releaseFirst!: () => void;
+      const firstHeld = new Promise<void>((r) => (releaseFirst = r));
+      const t = build({});
+      let applies = 0;
+      t.gateway.conditionalUpdatePageContent.mockImplementation(async () => {
+        applies++;
+        if (applies === 1) await firstHeld;
+        return { applied: false, reason: 'duplicate' };
+      });
+      const first = t.controller.conditionalUpdate(dto({ operation: 'append', expectedContentHash: undefined }), USER);
+      for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
+      expect(applies).toBe(1);
+      const original = new ContentTooComplexException();
+      refuse(t, original);
+      const err = await t.controller
+        .conditionalUpdate(dto({ operation: 'append', idempotencyKey: 'K', expectedContentHash: undefined }), USER)
+        .catch((e) => e);
+      expect(err).toBe(original);
+      expect(applies).toBe(1); // the probe never ran
+      releaseFirst();
+      await first;
+    }, 15_000);
 
     it.each<[string, Partial<ConditionalUpdatePageDto>, () => Error]>([
       ['an unkeyed append', { operation: 'append' }, () => new ContentTooComplexException()],

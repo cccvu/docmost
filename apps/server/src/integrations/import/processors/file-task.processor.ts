@@ -38,7 +38,7 @@ export class FileTaskProcessor extends WorkerHost implements OnModuleDestroy, Be
     private readonly storageService: StorageService,
     private readonly moduleRef: ModuleRef,
     @InjectKysely() private readonly db: KyselyDB,
-    @InjectQueue(QueueName.FILE_TASK_QUEUE) private readonly fileTaskQueue?: Queue, // CCC #1094: the stall reconcile
+    @InjectQueue(QueueName.FILE_TASK_QUEUE) private readonly fileTaskQueue: Queue, // CCC #1094: the stall reconcile
   ) {
     super();
   }

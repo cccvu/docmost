@@ -5,8 +5,17 @@
  */
 import type { ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
-import type { SpawnConverter } from './content-parse.service';
+import { convertOnBehalfOf, type SpawnConverter, userConversionKey } from './content-parse.service';
 import { launchConverter } from './converter-process';
+
+/**
+ * wiki-v2 issue 1105: run `fn` with its conversions taken as the human `userId` (`convertOnBehalfOf`), as a request's
+ * import runs as its actor. The pool refuses import-class work under the shared `background` key, which is what a spec
+ * with no request context would otherwise convert as.
+ */
+export function withImporter<T>(fn: () => Promise<T>, userId = 'test-importer'): Promise<T> {
+  return convertOnBehalfOf(userConversionKey(userId), fn);
+}
 
 export const FIXTURE_CHILD = path.join(__dirname, '__fixtures__', 'scripted.child.cjs');
 

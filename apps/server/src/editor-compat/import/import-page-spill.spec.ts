@@ -5,9 +5,11 @@ import {
   createImportPageSpill,
   disposeImportPageSpill,
   ImportPageSpill,
+  IMPORT_SPILL_MAX_BYTES,
   ImportSpillCorruptError,
   insertSpilledImportPages,
 } from './import-page-spill';
+import { ImportTaskFailure } from '../content-parse/import-limits';
 
 /**
  * wiki-v2 #1051: the zip import's page spill (seam #176). Pages converted outside any transaction are appended here
@@ -142,6 +144,46 @@ describe('import page spill (wiki-v2 #1051)', () => {
       } finally {
         await spill.dispose();
       }
+    }
+  });
+
+  it('wiki-v2 #1066: a row rewritten in place (well-formed, in sequence) is refused by the running hash, after the rows read', async () => {
+    const spill = await createImportPageSpill(logger());
+    try {
+      for (let i = 0; i < 3; i++) await spill.append(`p${i}.html`, page(i));
+      await (spill as any).writer.close();
+      (spill as any).writer = null;
+      const lines = (await fs.readFile(pathOf(spill), 'utf8')).split('\n').filter(Boolean);
+      const other = JSON.parse(lines[1]);
+      other.page = { ...other.page, workspaceId: 'ws-other', spaceId: 'space-other' };
+      await fs.writeFile(pathOf(spill), [lines[0], JSON.stringify(other), lines[2]].join('\n') + '\n');
+      const seen: string[] = [];
+      const err = await (async () => {
+        for await (const row of spill.read()) seen.push(row.page.workspaceId);
+      })().catch((e) => e);
+      expect(err).toEqual(new ImportSpillCorruptError('the rows differ from the rows written'));
+      expect(seen).toEqual(['ws-1', 'ws-other', 'ws-1']); // refused at the end, where the caller's COMMIT is still ahead
+    } finally {
+      await spill.dispose();
+    }
+  });
+
+  it('wiki-v2 #1066: past its byte cap the spill refuses the append with a worded failure, and writes nothing more', async () => {
+    const spill = await createImportPageSpill(logger(), { maxBytes: 1_000 });
+    try {
+      await spill.append('a.html', page(0));
+      const { size } = await fs.stat(pathOf(spill));
+      const err = await spill.append('b.html', page(1, { title: 'x'.repeat(1_000) })).catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toBe(
+        'Import failed: the converted pages of this archive are larger than an import may hold (1000 bytes). ' +
+          'Split the export into smaller exports and import them one at a time.',
+      );
+      expect(spill.written).toBe(1);
+      expect((await fs.stat(pathOf(spill))).size).toBe(size);
+      expect(IMPORT_SPILL_MAX_BYTES).toBe(4 * 1024 ** 3);
+    } finally {
+      await spill.dispose();
     }
   });
 

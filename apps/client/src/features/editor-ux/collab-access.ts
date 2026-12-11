@@ -18,7 +18,9 @@ import { COLLAB_LOCAL_COPY_RULE } from "./collab-refusal-cause";
  *     status. An expired token refetches every time, as upstream does; a refetch that fails is lost there too
  *     (upstream leaves that editor editable with nothing syncing). #790: a lost editor also closes its socket and
  *     opens it again after COLLAB_LOST_RETRY_MS, or when the tab becomes visible again, never at the provider's pace;
- *   - a successful authentication → the server's scope decides whether the editor may edit;
+ *   - a successful authentication → the server's scope decides whether the editor may edit. #536: a read-only one
+ *     after a read-write one (`demoted`: the revalidator's close of a narrowed connection, then the reconnect) says
+ *     so above the editor (`CollabPageNotices`), so it does not just stop taking input;
  *   - #781: the server's collab ingress guard refuses a frame it will not apply with that same per-document CLOSE,
  *     and the provider reports it as code 1000, so the REASON is the only signal:
  *       - `ccc:collab-update-refused:<rule>` → detach the provider (a refused provider stays attached and keeps
@@ -99,6 +101,15 @@ export interface CollabAccessState {
   compacting: boolean;
   /** #827: the page's lineage is now this epoch (the server compacted it); this copy is detached. */
   epochChangedTo: number | null;
+  /** #536: some authentication of this editor was read-write. */
+  wasWritable: boolean;
+  /** #536: authenticated read-only after a read-write authentication (cleared by the next read-write one). */
+  demoted: boolean;
+  /**
+   * #536: demoted, and this browser's copy is dirty: what was typed before the read-only authentication is never
+   * applied (a read-only connection's frames are answered "not applied"), so the notice says it was not saved.
+   */
+  demotedUnsaved: boolean;
 }
 
 /**
@@ -126,6 +137,9 @@ export const initialCollabAccess: CollabAccessState = {
   tryLaterAttempts: 0,
   compacting: false,
   epochChangedTo: null,
+  wasWritable: false,
+  demoted: false,
+  demotedUnsaved: false,
 };
 
 /** #781: the server's close reasons (`apps/server/src/authz/collab-ingress`). */
@@ -250,7 +264,9 @@ export type CollabAccessEvent =
   /** #827: the provider synced (the server's Step2 applied): the page loaded, so stop waiting. */
   | { kind: "synced" }
   /** #847: this browser's Yjs copy broke (`collab-copy-health.ts`): it can no longer be trusted to send or persist. */
-  | { kind: "local-copy-broken" };
+  | { kind: "local-copy-broken" }
+  /** #536: the local copy's dirty marker, read by the controller while demoted (`isCopyDirty`). */
+  | { kind: "copy-dirty"; dirty: boolean };
 
 export interface CollabAccessStep {
   state: CollabAccessState;
@@ -410,17 +426,27 @@ export function nextCollabAccess(
     case "local-copy-broken":
       // #847: as a refusal (the `refused` guard above keeps it to one): stop sending, stop editing, never reconnect
       return refusedStep(prev, "generic", COLLAB_LOCAL_COPY_RULE);
-    case "authenticated":
+    case "authenticated": {
+      const readOnly = event.scope === "readonly";
       return {
         ...NO_ACTION,
         state: {
           ...prev, // #781, #842: `unresolvedAttempts` survives: authenticating says nothing about the replay
           lost: false,
-          readOnly: event.scope === "readonly",
+          readOnly,
           refreshed: false,
           // #827: `tryLaterAttempts` survives: a load that trips is refused after the authentication (`synced` resets it)
+          wasWritable: prev.wasWritable || !readOnly,
+          demoted: readOnly && prev.wasWritable, // #536: a reader from the start was never demoted
+          demotedUnsaved: readOnly && prev.wasWritable && prev.demotedUnsaved, // re-read by the controller
         },
       };
+    }
+    case "copy-dirty": {
+      const demotedUnsaved = prev.demoted && event.dirty;
+      if (demotedUnsaved === prev.demotedUnsaved) return { state: prev, ...NO_ACTION };
+      return { state: { ...prev, demotedUnsaved }, ...NO_ACTION };
+    }
   }
 }
 

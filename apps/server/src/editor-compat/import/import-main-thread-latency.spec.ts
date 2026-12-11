@@ -8,15 +8,20 @@
  * ops, the uploads, the rows and the backlinks) — run against recording doubles
  * for storage, the database and the queues, with the REAL converter child process (content-parse.child.ts, through
  * ts-node from `src`, under the same launcher and limits as production). A corpus of inputs at the import limits runs
- * CONCURRENTLY (two zip pipelines and four single-file imports at a time) while `monitorEventLoopDelay` records the
- * engine's main thread.
+ * CONCURRENTLY (two zip pipelines and four single-file imports at a time) while a stall monitor
+ * (main-thread-stall.testkit.ts) and `monitorEventLoopDelay` sample the engine's main thread.
  *
  * WHAT IS ASSERTED, per case: the outcome (completed, 422 `content_too_complex`, or a worded failed task), and that
- * the main thread's largest event-loop delay seen while the case was in flight, × 2.5 (production Graviton is ~2–2.5×
- * slower than a laptop), stays under 1 s. Each case's figure is an UPPER bound for that case: the histogram is open
- * for the case's whole run, so it also sees the other cases' slices (one long slice fails every case in flight with it;
- * the report's "gaps" lines say whose it was). Overall: the engine keeps converting afterwards
- * (the same process, no exit), and the main heap's peak stays bounded.
+ * the main thread's largest stall seen while the case was in flight, × 2.5 (production Graviton is ~2–2.5× slower
+ * than a laptop), stays under 1 s. A stall is an event-loop gap minus ALL the time the thread waited in the run queue
+ * for a CPU (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child
+ * and threads (one child converts at a time, content-parse.child-process.spec.ts). Hypervisor steal is still charged.
+ * The raw wall-clock delay (`monitorEventLoopDelay`) is reported beside it and must stay under 2.5 s, so a wait the
+ * subtraction discounts is still bounded. Each case's figure is an UPPER bound for that
+ * case: it is sampled for the case's whole run, so it also sees the other cases' slices (one long slice fails every
+ * case in flight with it; the report's "gaps" lines say whose it was). Overall: the engine keeps converting afterwards
+ * (the same process, no exit), and the main heap's peak stays bounded. The detector itself must flag a 450 ms CPU
+ * hold and a 450 ms blocking wait.
  *
  * RUN. Default: a representative subset (each kind of input once, ~1 min). `IMPORT_LATENCY_FULL=1` adds the heaviest
  * cases (a Notion export at the 10,000-page cap, and one of 49,998 archive entries — just under the extractor's
@@ -86,6 +91,7 @@ import { ImportAttachmentService } from '../../integrations/import/services/impo
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
 import { ImportBacklinkSet, MAX_IMPORT_BACKLINKS } from './import-format-engine';
 import { MAX_IMPORT_PAGES } from './import-bounds';
+import { describeGap, readThreadSchedstat, startStallMonitor, type StallReport } from './main-thread-stall.testkit';
 
 jest.setTimeout(600_000);
 
@@ -93,6 +99,8 @@ const FULL = process.env.IMPORT_LATENCY_FULL === '1';
 const REPORT = process.env.IMPORT_LATENCY_REPORT === '1' || FULL;
 const GRAVITON_FACTOR = 2.5;
 const SLICE_BUDGET_MS = 1_000;
+/** The raw wall-clock delay's own ceiling: a wedge fails even if the run-queue figure were wrong. */
+const RAW_BACKSTOP_MS = 2_500;
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
 const PIXEL_PNG = readFileSync(path.join(FIXTURES, 'zip-generic', 'assets', 'pixel.png'));
 
@@ -416,8 +424,22 @@ function newImportService(db: unknown = makeDoubles().db) {
 interface Result {
   outcome: Expect | 'other';
   detail: string;
+  /** Raw wall-clock: the largest event-loop delay. */
   maxDelayMs: number;
+  stall: StallReport;
   wallMs: number;
+}
+
+const withGaps = (head: string, s: StallReport) => [`${head}; gaps over 100 ms:`, ...s.gaps.map((g) => `  ${describeGap(g)}`)].join('\n');
+
+function stallVerdict(s: StallReport): string {
+  if (s.maxStallMs * GRAVITON_FACTOR < SLICE_BUDGET_MS) return 'within budget';
+  return withGaps(`max stall ${s.maxStallMs.toFixed(0)} ms × ${GRAVITON_FACTOR} ≥ ${SLICE_BUDGET_MS} ms`, s);
+}
+
+function rawVerdict(maxDelayMs: number, s: StallReport): string {
+  if (maxDelayMs < RAW_BACKSTOP_MS) return 'within backstop';
+  return withGaps(`max raw loop delay ${maxDelayMs.toFixed(0)} ms ≥ ${RAW_BACKSTOP_MS} ms`, s);
 }
 
 function classify(err: unknown): { outcome: Expect | 'other'; detail: string } {
@@ -507,24 +529,16 @@ async function runZip(c: Case, creatorId: string): Promise<string> {
   return `${d.counts.pages} pages, ${d.counts.uploads} uploads, ${d.counts.backlinks} backlinks`;
 }
 
-/** The cases in flight, and the long gaps between ticks seen with them (for the report: which slice was whose). */
+/** The cases in flight, noted on the overall run's long gaps (for the report: which slice was whose). */
 const inFlight = new Set<string>();
-const gaps: string[] = [];
 let recent = '';
-function gapWatch(): () => void {
-  let last = performance.now();
-  const t = setInterval(() => {
-    const now = performance.now();
-    if (now - last > 100) gaps.push(`${Math.round(now - last)} ms gap ending at +${Math.round(now)} ms, in flight: ${[...inFlight].join('; ')} (last finished: ${recent})`);
-    last = now;
-  }, 10);
-  return () => clearInterval(t);
-}
+const inFlightNote = () => `in flight: ${[...inFlight].join('; ')} (last finished: ${recent})`;
 
 async function runCase(c: Case, i: number): Promise<Result> {
   inFlight.add(c.name);
   const h = monitorEventLoopDelay({ resolution: 10 });
   h.enable();
+  const stalls = startStallMonitor();
   const started = performance.now();
   let outcome: Result['outcome'];
   let detail: string;
@@ -544,9 +558,10 @@ async function runCase(c: Case, i: number): Promise<Result> {
   // let the histogram's timer fire once more: a slice that ended this case is recorded only when the next tick runs
   await new Promise((r) => setTimeout(r, 30));
   h.disable();
+  const stall = stalls.stop();
   inFlight.delete(c.name);
   recent = c.name;
-  return { outcome, detail, maxDelayMs: h.max / 1e6, wallMs };
+  return { outcome, detail, maxDelayMs: h.max / 1e6, stall, wallMs };
 }
 
 // ───────────────────────────── the concurrent run ─────────────────────────────
@@ -554,6 +569,7 @@ async function runCase(c: Case, i: number): Promise<Result> {
 const results = new Map<string, Result>();
 const logs: string[] = [];
 let overall = { maxDelayMs: 0, p99DelayMs: 0, heapBefore: 0, heapPeak: 0, heapAfter: 0, rssPeak: 0, wallMs: 0 };
+let overallStall: StallReport = { maxStallMs: 0, gaps: [] };
 
 beforeAll(async () => {
   for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
@@ -569,7 +585,6 @@ beforeAll(async () => {
     const r = await runCase(warm, 1_000 + n);
     expect(`${warm.name}: ${r.outcome}`).toBe(`${warm.name}: completed`);
   }
-  gaps.length = 0;
   expect(CONTENT_PARSE_LIMITS.importBreakerPrincipals).toBe(50); // set before the module loaded (see the header)
 
   for (const c of ACTIVE) await prepare(c);
@@ -584,7 +599,7 @@ beforeAll(async () => {
   }, 50);
   const all = monitorEventLoopDelay({ resolution: 10 });
   all.enable();
-  const stopGapWatch = gapWatch();
+  const overallStalls = startStallMonitor({ note: inFlightNote });
   const started = performance.now();
 
   // Two zip pipelines and four single-file imports at a time; main-thread steps run beside them.
@@ -606,7 +621,7 @@ beforeAll(async () => {
 
   overall.wallMs = performance.now() - started;
   all.disable();
-  stopGapWatch();
+  overallStall = overallStalls.stop();
   clearInterval(sampler);
   overall = { ...overall, maxDelayMs: all.max / 1e6, p99DelayMs: all.percentile(99) / 1e6, heapBefore, heapPeak, rssPeak, heapAfter: process.memoryUsage().heapUsed };
 
@@ -614,19 +629,20 @@ beforeAll(async () => {
     const mb = (b: number) => `${Math.round(b / 1048576)} MB`;
     const rows = ACTIVE.map((c) => {
       const r = results.get(c.name)!;
-      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${(r.maxDelayMs * GRAVITON_FACTOR).toFixed(0)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
+      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${r.stall.maxStallMs.toFixed(0)} | ${(r.stall.maxStallMs * GRAVITON_FACTOR).toFixed(0)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
     });
     const exits = logs.filter((l) => l.startsWith('CONVERTER_CHILD_EXIT'));
     process.stdout.write(
       [
         `\nimport main-thread latency (node ${process.version}, ${process.platform}/${process.arch}, ${FULL ? 'full' : 'default'} corpus)`,
-        '| case | outcome | max loop delay ms | ×2.5 | wall |',
-        '|---|---|---|---|---|',
+        '| case | outcome | max loop delay ms (raw wall) | max stall ms | stall ×2.5 | wall |',
+        '|---|---|---|---|---|---|',
         ...rows,
-        `overall: max ${overall.maxDelayMs.toFixed(0)} ms, p99 ${overall.p99DelayMs.toFixed(0)} ms, wall ${(overall.wallMs / 1000).toFixed(1)} s; ` +
+        `overall: loop delay (raw wall) max ${overall.maxDelayMs.toFixed(0)} ms, p99 ${overall.p99DelayMs.toFixed(0)} ms; ` +
+          `stall max ${overallStall.maxStallMs.toFixed(0)} ms; wall ${(overall.wallMs / 1000).toFixed(1)} s; ` +
           `heap ${mb(heapBefore)} → peak ${mb(heapPeak)} → ${mb(overall.heapAfter)}; rss peak ${mb(rssPeak)}`,
-        `gaps over 100 ms: ${gaps.length}`,
-        ...gaps.map((g) => `  ${g}`),
+        `gaps over 100 ms: ${overallStall.gaps.length}`,
+        ...overallStall.gaps.map((g) => `  ${describeGap(g)}`),
         `child exits: ${exits.length}`,
         ...exits.map((l) => `  ${l}`),
         '',
@@ -642,15 +658,17 @@ afterAll(async () => {
 });
 
 describe('wiki-v2 issue 1032: imports of large or unusual input never hold the engine’s main thread', () => {
-  it.each(ACTIVE.map((c) => [c.name, c] as const))('%s: the expected outcome, and max loop delay × 2.5 < 1 s', (_name, c) => {
+  it.each(ACTIVE.map((c) => [c.name, c] as const))('%s: the expected outcome, and max stall × 2.5 < 1 s', (_name, c) => {
     const r = results.get(c.name)!;
     expect((c.expect as string[]).includes(r.outcome) ? 'as expected' : `${r.outcome}: ${r.detail}`).toBe('as expected');
     if (c.message) expect(r.detail).toMatch(c.message);
-    expect(r.maxDelayMs * GRAVITON_FACTOR).toBeLessThan(SLICE_BUDGET_MS);
+    expect(stallVerdict(r.stall)).toBe('within budget');
+    expect(rawVerdict(r.maxDelayMs, r.stall)).toBe('within backstop');
   });
 
-  it('over the whole run: max loop delay × 2.5 < 1 s, and the main heap stays bounded', () => {
-    expect(overall.maxDelayMs * GRAVITON_FACTOR).toBeLessThan(SLICE_BUDGET_MS);
+  it('over the whole run: max stall × 2.5 < 1 s, and the main heap stays bounded', () => {
+    expect(stallVerdict(overallStall)).toBe('within budget');
+    expect(rawVerdict(overall.maxDelayMs, overallStall)).toBe('within backstop');
     expect(overall.heapPeak - overall.heapBefore).toBeLessThan(768 * 1024 * 1024);
   });
 
@@ -658,5 +676,33 @@ describe('wiki-v2 issue 1032: imports of large or unusual input never hold the e
     const pid = process.pid;
     await expect(parseUntrustedContent('<p>after</p>', 'html', { principal: 'user:after', waitMs: 60_000 })).resolves.toMatchObject({ type: 'doc' });
     expect(process.pid).toBe(pid);
+  });
+});
+
+describe('wiki-v2 #1119: the stall detector flags a main-thread hold over budget', () => {
+  const HOLD_MS = 450; // × 2.5 > 1 s
+  const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  async function stallAround(block: () => void): Promise<StallReport> {
+    const stalls = startStallMonitor();
+    await tick(30);
+    block();
+    await tick(30);
+    return stalls.stop();
+  }
+
+  it('450 ms of this thread’s CPU time (counted on CPU time, so a shared core cannot shorten it)', async () => {
+    const s = await stallAround(() => {
+      const start = readThreadSchedstat().cpuNs;
+      const giveUpAt = performance.now() + 10_000; // a counter that stopped advancing must not hang the worker
+      while (readThreadSchedstat().cpuNs - start < HOLD_MS * 1e6 && performance.now() < giveUpAt);
+    });
+    expect(stallVerdict(s)).not.toBe('within budget');
+  });
+
+  it('450 ms blocked in Atomics.wait (a blocked thread is not waiting for a CPU, so it is not discounted)', async () => {
+    const s = await stallAround(() => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HOLD_MS);
+    });
+    expect(stallVerdict(s)).not.toBe('within budget');
   });
 });

@@ -24,6 +24,15 @@ describe("copyLinkUrl (#1080)", () => {
     );
   });
 
+  it("an absolute internal link (same host) copies as it is, never prefixed with the origin", () => {
+    expect(copyLinkUrl("https://w/s/sp/p/other-123", true, loc)).toBe(
+      "https://w/s/sp/p/other-123",
+    );
+    expect(copyLinkUrl("http://w/s/sp/p/other-123#h", true, loc)).toBe(
+      "http://w/s/sp/p/other-123#h",
+    );
+  });
+
   it("an external link, or a #link not marked internal, copies verbatim", () => {
     expect(copyLinkUrl("https://ext/x", false, loc)).toBe("https://ext/x");
     expect(copyLinkUrl("#x", false, loc)).toBe("#x");

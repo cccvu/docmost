@@ -26,7 +26,10 @@ jest.mock('../../collaboration/extensions/redis-sync', () => ({
     onSocketClose: (...a: unknown[]) => redis.onSocketClose(...a),
   })),
 }));
-jest.mock('ioredis', () => ({ __esModule: true, default: jest.fn().mockImplementation(() => ({})) }));
+jest.mock('ioredis', () => ({
+  __esModule: true,
+  default: jest.fn().mockImplementation(() => ({ on: jest.fn(), disconnect: jest.fn() })),
+}));
 jest.mock('msgpackr', () => ({ pack: jest.fn(), unpack: jest.fn() }));
 jest.mock('nanoid', () => ({ nanoid: () => 'test', customAlphabet: () => () => 'test' }));
 jest.mock('../../common/helpers', () => ({

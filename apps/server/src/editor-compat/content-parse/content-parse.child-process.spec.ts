@@ -9,7 +9,7 @@
  * Gated (src/editor-compat).
  */
 import type { ChildProcess } from 'node:child_process';
-import { BadRequestException, Logger } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException, Logger } from '@nestjs/common';
 import {
   batchConversion,
   batchOverdraftFromEnv,
@@ -30,6 +30,7 @@ import {
   type ConversionQueue,
 } from './content-parse.service';
 import { exitOf, fixtureSpawner } from './content-parse.testkit';
+import { ownRetryAfterSec } from '../../authz/request-controls/retry-after.filter';
 
 const LIMITS: ContentParseLimits = {
   deadlineMs: 300,
@@ -258,11 +259,24 @@ describe('wiki-v2 issue 1032 exit attribution (import class): strikes, then the 
     expect(pool.cooldownLeft('user:A')).toBe(0);
   });
 
-  it('the shared `background` key is never struck or cooled down', async () => {
-    const { pool } = makePool({ exitCooldownMs: 60_000, exitStrikes: 1 });
-    await expect(pool.parse('exit', 'html', iq('background'))).rejects.toBeInstanceOf(ContentParseBusyException);
-    await expect(pool.parse('ok', 'html', iq('background'))).resolves.toEqual({ type: 'doc', label: 'ok' });
-    expect(pool.strikesOf('background')).toBe(0);
+  it('wiki-v2 issue 1105: import-class work under the shared `background` key is refused 500 before it runs; its edits are served', async () => {
+    const { pool, spawned } = makePool({ exitCooldownMs: 60_000, exitStrikes: 1 });
+    for (const run of [
+      () => pool.parse('ok', 'html', iq('background')),
+      () => pool.runChildOp('import-format', { script: 'ok' }, q('background')),
+      () => pool.parsePage('ok', 'html', q('background'), {}),
+      () => pool.toHtml('ok', bq('background', { admitted: false, overdraftMs: 0 })),
+    ]) {
+      const err = await run().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InternalServerErrorException);
+      expect(isContentParseRefusal(err)).toBe(false);
+    }
+    expect(spawned).toHaveLength(0); // refused at the gate: nothing reached a converter
+    expect(logs.error.filter((l) => l.startsWith('CONVERTER_IMPORT_UNATTRIBUTED principal=background'))).toHaveLength(4);
+    await expect(pool.parse('edit', 'html', q('background'))).resolves.toEqual({ type: 'doc', label: 'edit' });
+    // A zip import nobody started keeps its own key, and is struck like any principal.
+    await expect(pool.toHtml('exit', bq('batch:t1', { admitted: false, overdraftMs: 0 }))).rejects.toBeInstanceOf(ContentParseBusyException);
+    expect(pool.cooldownLeft('batch:t1')).toBeGreaterThan(0);
   });
 
   it.each(ATTRIBUTABLE)('%s of an EDIT is never a strike: the editor is never cooled down, nor counted by the import breaker', async (_n, content, answer) => {
@@ -484,18 +498,6 @@ describe('wiki-v2 issue 1094 the import exit breaker fences the offenders, never
     expect(openLines()).toEqual(['user:A', 'user:B']);
   });
 
-  it('`background` counts toward the trip but is never fenced', async () => {
-    const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 });
-    await importExits(pool, 'background', 'user:A');
-    expect(pool.importBreakerWaitMs()).toBeGreaterThan(0);
-    await expectFenced(pool, 'user:A');
-    await imports(pool, 'background');
-    await importExits(pool, 'background'); // again, while tripped
-    await imports(pool, 'background');
-    expect(pool.cooldownLeft('background')).toBe(0);
-    expect(openLines()).toEqual(['user:A']);
-  });
-
   it('one principal ending the child again and again meets only its own strikes, never the breaker', async () => {
     const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 });
     await importExits(pool, 'user:R', 'user:R', 'user:R'); // the third starts R's cooldown
@@ -531,6 +533,7 @@ describe('wiki-v2 issue 1094 the import exit breaker fences the offenders, never
     const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 }, 'normal', undefined, { importExitsMax: 3 });
     await importExits(pool, 'user:P1', 'user:P2', 'user:P3', 'user:P4', 'user:P5');
     expect(pool.importExitPrincipals).toBe(3);
+    expect(pool.exitPolicy.breakerPrincipals()).toEqual(['user:P3', 'user:P4', 'user:P5']); // wiki-v2 issue 1105: the oldest went
     expect(pool.importBreakerWaitMs()).toBeGreaterThan(0);
     expect(openLines()).toEqual(['user:P1', 'user:P2', 'user:P3', 'user:P4', 'user:P5']); // all fenced all the same
     // Never below what the breaker reads: a bound of 1 still holds the N = 2 principals that trip it.
@@ -572,7 +575,37 @@ describe('wiki-v2 issue 1094 the import lane: a write waits behind at most one i
     await tick();
     all.push(track(pool.parse('sleep:50:e', 'html', q('user:E')), 'e'));
     await Promise.all(all);
-    expect(order).toEqual(['i1', 'e', 'i2', 'i3', 'i4']);
+    // wiki-v2 issue 1105: the non-batch imports (i2, i4) go ahead of the zip op (i3)
+    expect(order).toEqual(['i1', 'e', 'i2', 'i4', 'i3']);
+  });
+
+  it('wiki-v2 issue 1105: a single-file import (non-batch) goes ahead of queued zip ops', async () => {
+    const { pool } = makePool({ deadlineMs: 5_000, waitMs: 5_000 });
+    await pool.parse('warm', 'html', q('user:W'));
+    const { order, track } = recorder();
+    const zip = (p: string) => bq(p, { admitted: false, overdraftMs: 0 });
+    const all = [track(pool.toHtml('sleep:400:z1', zip('user:Z1')), 'z1')];
+    await until(() => pool.inflight?.principal === 'user:Z1');
+    all.push(track(pool.toHtml('sleep:50:z2', zip('user:Z2')), 'z2'));
+    all.push(track(pool.runChildOp('import-format', { script: 'sleep:50:z3' }, zip('user:Z3')), 'z3'));
+    await tick();
+    all.push(track(pool.parse('sleep:50:s', 'html', iq('user:S')), 's'));
+    await Promise.all(all);
+    expect(order).toEqual(['z1', 's', 'z2', 'z3']);
+  });
+
+  it('wiki-v2 issue 1105: a zip op that has waited past the aging bound goes before a later single-file import', async () => {
+    const { pool } = makePool({ deadlineMs: 5_000, waitMs: 5_000, smallAgingMs: 200 });
+    await pool.parse('warm', 'html', q('user:W'));
+    const { order, track } = recorder();
+    // A single-file import holds the lane (an urgent holder: its release ages the zip op past the later one).
+    const all = [track(pool.parse('sleep:600:s1', 'html', iq('user:S1')), 's1')];
+    await until(() => pool.inflight?.principal === 'user:S1');
+    all.push(track(pool.toHtml('sleep:50:z', bq('user:Z', { admitted: false, overdraftMs: 0 })), 'z'));
+    await tick();
+    all.push(track(pool.parse('sleep:50:s2', 'html', iq('user:S2')), 's2'));
+    await Promise.all(all);
+    expect(order).toEqual(['s1', 'z', 's2']);
   });
 
   it('a zip export (a batch of EDIT class) does not take the import lane', async () => {
@@ -722,17 +755,61 @@ describe('wiki-v2 issue 1094 the converter start backoff', () => {
         throw new Error('spawn EAGAIN');
       },
       undefined,
-      { startBackoff: { baseMs: 50, maxMs: 120 } },
+      { startBackoff: { baseMs: 400, maxMs: 1_000 } },
     );
     pools.push(pool);
-    for (const [i, delay] of [50, 100, 120, 120].entries()) {
+    for (const [i, delay] of [400, 800, 1_000, 1_000].entries()) {
       await expect(pool.parse('a', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
       expect(launches).toBe(i + 1);
       await expect(pool.parse('b', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException); // inside it
       expect(launches).toBe(i + 1);
       await pause(delay + 30);
     }
-    expect(backoffs()).toEqual([50, 100, 120, 120]);
+    expect(backoffs()).toEqual([400, 800, 1_000, 1_000]);
+  });
+
+  it('wiki-v2 issue 1105: the backoff 503 says when the next launch is tried (its Retry-After); other 503s keep the default', async () => {
+    const { pool } = makePool({}, ['throw-on-load', 'normal'], undefined, { startBackoff: { baseMs: 4_000, maxMs: 60_000 } });
+    const failed = await pool.parse('a', 'html', q('user:A')).catch((e) => e); // the failed start itself
+    expect(failed).toBeInstanceOf(ContentParseBusyException);
+    expect(failed.getResponse()).toMatchObject({ code: 'engine_busy' });
+    expect(failed.retryAfterSeconds).toBe(4);
+    const inside = await pool.parse('b', 'html', iq('user:B')).catch((e) => e); // refused at once, inside the backoff
+    expect(inside).toBeInstanceOf(ContentParseBusyException);
+    expect(inside.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+    expect(inside.retryAfterSeconds).toBeLessThanOrEqual(4);
+    expect(ownRetryAfterSec(inside)).toBe(inside.retryAfterSeconds);
+    const { pool: up } = makePool();
+    const exited = await up.parse('exit', 'html', q('user:A')).catch((e) => e);
+    expect(exited).toBeInstanceOf(ContentParseBusyException);
+    expect(ownRetryAfterSec(exited)).toBeUndefined();
+  });
+
+  it('wiki-v2 issue 1105: a loaded spare is used during the backoff (no launch, no 503)', async () => {
+    // The active child dies; the oldest (still loading) spare is promoted and fails to load, so the start backs off. The
+    // other spare has loaded meanwhile: it takes over at once.
+    const { pool, spawned } = makePool({ spareChildren: 2 }, ['normal', 'exit-after:400', 'slow-ready:1200'], undefined, {
+      startBackoff: { baseMs: 30_000, maxMs: 60_000 },
+    });
+    await pool.parse('warm', 'html', q('user:A'));
+    await until(() => spawned.length === 3);
+    await expect(pool.parse('exit', 'html', q('user:A'))).rejects.toBeInstanceOf(ContentParseBusyException);
+    await until(() => backoffs().length === 1);
+    await until(() => pool.readySpares === 1);
+    await expect(pool.parse('after', 'html', q('user:B'))).resolves.toEqual({ type: 'doc', label: 'after' });
+    expect(spawned).toHaveLength(3);
+    expect(backoffs()).toEqual([30_000]);
+  });
+
+  it('wiki-v2 issue 1105: a child stopped on purpose while loading (close) is not a failed start: no backoff', async () => {
+    const { pool, spawned } = makePool({}, ['never-ready', 'normal'], undefined, { startBackoff: { baseMs: 30_000, maxMs: 60_000 } });
+    const loading = pool.parse('a', 'html', q('user:A')).catch((e) => e);
+    await until(() => spawned.length === 1);
+    await pool.close();
+    expect(await loading).toBeInstanceOf(ContentParseBusyException);
+    await expect(pool.parse('b', 'html', q('user:A'))).resolves.toEqual({ type: 'doc', label: 'b' });
+    expect(spawned).toHaveLength(2);
+    expect(backoffs()).toEqual([]);
   });
 
   it('a converter that starts never backs off, kills and replacements included', async () => {
@@ -763,7 +840,7 @@ describe('wiki-v2 issue 1032 the data-cap canary', () => {
     // The very first request is import class: the child's canary is learned after it loads, before dispatch.
     const first = await pool.parse('x', 'html', iq('user:I')).catch((e) => e);
     expect(first).toBeInstanceOf(ConverterImportsUnavailableException);
-    expect(first.why).toBe('rlimit');
+    expect(first.retryAfterSeconds).toBe(60);
     await expect(pool.parse('edit', 'html', q('user:E'))).resolves.toEqual({ type: 'doc', label: 'edit' });
     // Known now: refused at admission.
     const zip = batchConversion('file-task:9', 'U');
@@ -906,7 +983,7 @@ describe('wiki-v2 issue 1055 the converter refusals say what happened, in plain 
   });
 
   it('imports refused for a missing data cap say only that imports are unavailable for now', () => {
-    expect((new ConverterImportsUnavailableException(60, 'rlimit').getResponse() as { message: string }).message).toBe(
+    expect((new ConverterImportsUnavailableException(60).getResponse() as { message: string }).message).toBe(
       'imports are temporarily unavailable on this server; nothing was imported — retry later',
     );
   });

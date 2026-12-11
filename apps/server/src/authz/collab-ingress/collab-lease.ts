@@ -20,8 +20,9 @@
  *      One renewal is in flight at a time, so a Redis that does not answer queues no burst of claims.
  *   5. The value carries the protocol (`v2:<serverId>`). A plain value is a pre-#999 owner (COLLAB_LEASE_FOREIGN_V1):
  *      still the owner to route to (it subscribes to `<prefix>Msg:<value>`), never a lease we hold.
- *   6. A refused claim (another owner, or Redis did not answer) is logged COLLAB_LEASE_REFUSED with its reason
- *      (`other_owner` | `redis_unavailable`), at most once a minute per document (#1020).
+ *   6. A refused claim (another owner, Redis did not answer, or an answer the script never gives) is logged
+ *      COLLAB_LEASE_REFUSED with its reason (`other_owner` | `redis_unavailable` | `unexpected_reply`), at most once a
+ *      minute per document and reason; a window's summary names its reason (#1020, wiki-v2 #1092).
  * The RedisSync routing (`redis-sync.extension.ts`, UPSTREAM_MODIFICATIONS.md) calls into this class; the rule lives here.
  */
 import { Logger } from '@nestjs/common';
@@ -128,6 +129,7 @@ export class CollabLeases {
   private readonly now: () => number;
   private readonly logger: SocketLimitLogger;
   private readonly foreignLog: RateLimitedWarn<string>;
+  /** Keyed by document AND reason (`refusalKey`), so a window's summary names the reason it held back. */
   private readonly refusedLog: RateLimitedWarn<string>;
 
   constructor(private readonly opts: CollabLeasesOptions) {
@@ -142,7 +144,10 @@ export class CollabLeases {
     this.refusedLog = new RateLimitedWarn({
       logger: this.logger,
       perKey: 1,
-      summary: (of, count) => `${COLLAB_LEASE_REFUSED_TOKEN} ${JSON.stringify({ documentName: of, suppressed: count })}`,
+      summary: (key, count) => {
+        const [documentName, reason] = JSON.parse(key) as [string, ClaimRefusal];
+        return `${COLLAB_LEASE_REFUSED_TOKEN} ${JSON.stringify({ documentName, reason, suppressed: count })}`;
+      },
     });
   }
 
@@ -186,8 +191,10 @@ export class CollabLeases {
     if (this.leases.get(documentName) !== lease) return held; // a newer lifetime took over meanwhile
     if (!held) {
       this.leases.delete(documentName);
-      const reason = answer === 0 ? 'other_owner' : 'redis_unavailable';
-      this.refusedLog.warn(documentName, () => `${COLLAB_LEASE_REFUSED_TOKEN} ${JSON.stringify({ documentName, reason })}`);
+      const reason: ClaimRefusal = answer === 0 ? 'other_owner' : answer;
+      this.refusedLog.warn(JSON.stringify([documentName, reason]), () =>
+        `${COLLAB_LEASE_REFUSED_TOKEN} ${JSON.stringify({ documentName, reason })}`,
+      );
       return false;
     }
     lease.timer = setInterval(() => void this.renew(documentName, lease), this.opts.ttlMs / 2);
@@ -220,13 +227,13 @@ export class CollabLeases {
     }
     if (lease.inFlight) return; // the last renewal has not been answered: send no second one behind it
     lease.inFlight = true;
-    let answer: 0 | 1 | null;
+    let answer: ClaimAnswer;
     try {
       answer = await this.claimOrRenew(documentName, lease);
     } finally {
       lease.inFlight = false;
     }
-    if (answer !== 0 || this.leases.get(documentName) !== lease) return; // held, or unknown (Redis down: it lapses)
+    if (answer !== 0 || this.leases.get(documentName) !== lease) return; // held, or unknown (it lapses at its deadline)
     if (!lease.lost) {
       this.logger.warn(`${COLLAB_LEASE_LOST_TOKEN} ${JSON.stringify({ documentName, serverId: this.opts.serverId })}`);
     }
@@ -235,14 +242,17 @@ export class CollabLeases {
     this.opts.onLost(documentName);
   }
 
-  /** 1 held (the deadline moved from the send time), 0 another owner, null unknown (an error or an odd answer). */
-  private async claimOrRenew(documentName: string, lease: Lease): Promise<0 | 1 | null> {
+  /**
+   * 1 held (the deadline moved from the send time), 0 another owner; unknown is `redis_unavailable` (no answer) or
+   * `unexpected_reply` (an answer the script never gives), which the log keeps apart.
+   */
+  private async claimOrRenew(documentName: string, lease: Lease): Promise<ClaimAnswer> {
     const sentAt = this.now();
     let answer: unknown;
     try {
       answer = await this.opts.redis.eval(CLAIM_OR_RENEW_LUA, 1, this.opts.keyOf(documentName), this.value, String(this.opts.ttlMs));
     } catch {
-      return null;
+      return 'redis_unavailable';
     }
     if (Number(answer) === 1) {
       if (this.leases.get(documentName) === lease) {
@@ -251,6 +261,10 @@ export class CollabLeases {
       }
       return 1;
     }
-    return answer === 0 || answer === '0' ? 0 : null;
+    return answer === 0 || answer === '0' ? 0 : 'unexpected_reply';
   }
 }
+
+/** Why a claim did not hold: the `reason` of a COLLAB_LEASE_REFUSED line. */
+type ClaimRefusal = 'other_owner' | 'redis_unavailable' | 'unexpected_reply';
+type ClaimAnswer = 0 | 1 | Exclude<ClaimRefusal, 'other_owner'>;

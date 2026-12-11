@@ -95,6 +95,7 @@ import {
 } from './content-parse.service';
 import { ConversionBudgetExhaustedException } from './conversion-budget';
 import { CONVERTER_TEST_OPS_ENV } from './converter-protocol';
+import { withImporter } from './content-parse.testkit';
 import { IMPORT_LIMITS, ImportTaskFailure, MAX_IMPORT_METADATA_BYTES } from './import-limits';
 import { ImportService } from '../../integrations/import/services/import.service';
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
@@ -148,7 +149,9 @@ describe('#643 single-file import (seam #147)', () => {
   const service = new ImportService(pageRepo as any, {} as any, db as any, {} as any, {} as any);
   const upload = (filename: string, buffer: Buffer, truncated = false) =>
     Promise.resolve({ filename, file: { truncated }, toBuffer: async () => buffer } as any);
-  const importPage = (file: Promise<any>) => service.importPage(file, 'user-1', 'space-1', 'ws-1');
+  // wiki-v2 issue 1105: as the request's actor, the importer (the pool refuses import work under `background`)
+  const importPage = (file: Promise<any>) => withImporter(() => service.importPage(file, 'user-1', 'space-1', 'ws-1'), 'user-1');
+  const processHTML = (html: string) => withImporter(() => service.processHTML(html), 'user-1');
 
   it.each(['big.md', 'big.html'])('%s one byte over the cap is a 413 naming the cap, before it is decoded', async (name) => {
     const buffer = Buffer.alloc(CAP + 1, 97);
@@ -182,7 +185,7 @@ describe('#643 single-file import (seam #147)', () => {
     expect(page).toMatchObject({ id: 'page-1' });
     // wiki-v2 issue 1032: one import-class queue for the import's every conversion and DOM pass
     const queue = toHtml.mock.calls[0][1];
-    expect(queue).toMatchObject({ principal: 'background', class: 'import' });
+    expect(queue).toMatchObject({ principal: 'user:user-1', class: 'import' });
     expect(toHtml).toHaveBeenCalledWith(expect.any(String), queue, { maxChars: 2 * CAP });
     expect(importOp).toHaveBeenCalledWith('import-format', expect.objectContaining({ html: '<p>hi</p>' }), queue);
     expect(parse).toHaveBeenCalledWith('<p>hi</p>', 'html', queue);
@@ -211,7 +214,7 @@ describe('#643 single-file import (seam #147)', () => {
   });
 
   it('wiki-v2 issue 1032: no DOM is built here — the normalize pass is the child op, then its output is converted', async () => {
-    const out = await service.processHTML('<p>x</p>');
+    const out = await processHTML('<p>x</p>');
     expect(out).toBeDefined();
     expect(importOp).toHaveBeenCalledTimes(1);
     const [op, payload, queue] = importOp.mock.calls[0];
@@ -224,7 +227,7 @@ describe('#643 single-file import (seam #147)', () => {
 
   it('wiki-v2 issue 1032: through the REAL converter child — the pre-pass output is what is converted', async () => {
     importOp.mockImplementation((...a: unknown[]) => actual.runImportOp(...a));
-    const json = await service.processHTML('<div><p>a <b>b</b></p></div>');
+    const json = await processHTML('<div><p>a <b>b</b></p></div>');
     expect(importOp).toHaveBeenCalledTimes(1);
     expect(parse.mock.calls[0][0]).toBe('<html><head></head><body><div><p>a <b>b</b></p></div></body></html>');
     expect(JSON.stringify(json)).toContain('"text":"b"');
@@ -232,7 +235,7 @@ describe('#643 single-file import (seam #147)', () => {
 
   it('wiki-v2 issue 1032: a refusal in the child op is the 422 it always was, and nothing is converted', async () => {
     importOp.mockImplementation((...a: unknown[]) => actual.runImportOp(...a));
-    const err = await service.processHTML('<div>'.repeat(600)).catch((e) => e); // depth 512 in the bounded loader
+    const err = await processHTML('<div>'.repeat(600)).catch((e) => e); // depth 512 in the bounded loader
     expect(err).toBeInstanceOf(ContentTooComplexException);
     expect(err.getResponse()).toMatchObject({ code: 'content_too_complex' });
     expect(parse).not.toHaveBeenCalled();
@@ -1028,6 +1031,23 @@ describe('#643 zip import (seam #176)', () => {
     expect(t.logger.warn).toHaveBeenCalledWith(expect.stringContaining('IMPORT_SPILL_CLEANUP_FAILED step=dispose'));
   });
 
+  it.each<[string, 'failed' | 'ok', (t: ReturnType<typeof setup>) => void]>([
+    ['a page that fails to convert (phase 1)', 'failed', () => void parse.mockRejectedValueOnce(new Error('conversion failed'))],
+    ['an insert that fails (phase 2)', 'failed', (t) => t.failInsert(1)],
+    ['a COMMIT whose outcome is unknown', 'failed', (t) => t.failCommit(new Error('Connection terminated unexpectedly'))],
+    ['a committed import (control)', 'ok', () => undefined],
+  ])('wiki-v2 #1066: the spill file is removed after %s', async (_name, outcome, arm) => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    const t = setup();
+    arm(t);
+    const before = mockTmpPaths.length;
+    expect(await t.run().then(() => 'ok', () => 'failed')).toBe(outcome);
+    const spills = mockTmpPaths.slice(before).filter((p) => /docmost-import-spill-/.test(p));
+    expect(spills).toHaveLength(1);
+    expect(existsSync(spills[0])).toBe(false);
+  });
+
   it('wiki-v2 #1051: a spill that reads back short fails the import before COMMIT (no partial import), all N queued', async () => {
     write('docs/a.html', '<p>a</p>');
     write('docs/b.html', '<p>b</p>');
@@ -1176,6 +1196,7 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
       { delete: jest.fn() } as any,
       {} as any,
       taskDb as any,
+      { add: jest.fn() } as any,
     );
     (processor as any).logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn() };
     /**
