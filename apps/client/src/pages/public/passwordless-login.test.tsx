@@ -327,9 +327,18 @@ describe("PasswordlessLogin — the OTP is reachable without destroying it", () 
       expect(screen.getByLabelText(/one-time code/i)).toBeTruthy(),
     );
     expect(document.activeElement).toBe(screen.getByLabelText(/email/i));
+  });
 
-    // In this exact state, "Resend email" must also be out of reach: firing requestEmail("") surfaces
-    // the catch-all "we couldn't send" toast, blaming a transient outage for the empty field above it.
+  it("keeps Resend email unreachable while the address is blank, and restores it once there is one", async () => {
+    // In this state, firing requestEmail("") would surface the catch-all "we couldn't send" toast, blaming a
+    // transient outage for the empty field above it.
+    renderLogin();
+    fireEvent.click(
+      screen.getByRole("button", { name: /i already have a code/i }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText(/one-time code/i)).toBeTruthy(),
+    );
     expect(
       screen
         .getByRole("button", { name: /resend email/i })
@@ -344,6 +353,62 @@ describe("PasswordlessLogin — the OTP is reachable without destroying it", () 
           .hasAttribute("disabled"),
       ).toBe(false),
     );
+  });
+
+  it("FOCUSES the address field when 'Use a different email' returns to step 1", async () => {
+    renderLogin();
+    typeEmail();
+    fireEvent.click(
+      screen.getByRole("button", { name: /i already have a code/i }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText(/one-time code/i)).toBeTruthy(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /use a different email/i }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByLabelText(/one-time code/i)).toBeNull(),
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText(/^email/i));
+  });
+
+  it("keeps ONE status region across every step change", async () => {
+    const region = () =>
+      Array.from(document.querySelectorAll('[role="status"]')).filter(
+        (el) => !el.hasAttribute("aria-live"),
+      );
+    renderLogin();
+    expect(region()).toHaveLength(1);
+    const before = region()[0];
+    expect(before.textContent).toMatch(/send you a sign-in code/i);
+    fireEvent.click(
+      screen.getByRole("button", { name: /i already have a code/i }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText(/one-time code/i)).toBeTruthy(),
+    );
+    expect(region()).toHaveLength(1);
+    expect(region()[0]).toBe(before);
+    expect(before.textContent).toMatch(/code from your sign-in email/i);
+    // Forward through a real send, and back again: still the same node.
+    fireEvent.click(
+      screen.getByRole("button", { name: /use a different email/i }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByLabelText(/one-time code/i)).toBeNull(),
+    );
+    expect(region()[0]).toBe(before);
+    typeEmail();
+    fireEvent.click(
+      screen.getByRole("button", { name: /email me a sign-in code/i }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText(/one-time code/i)).toBeTruthy(),
+    );
+    expect(region()).toHaveLength(1);
+    expect(region()[0]).toBe(before);
+    expect(before.textContent).toMatch(/check your email/i);
   });
 
   it("FOCUSES the code field when we just sent the email", async () => {

@@ -51,12 +51,19 @@ import { DOCUMENT_CACHE_CONTROL } from './client-static';
  * - Frames and fonts: the generic iframe embed accepts any URL (so `frame-src` would be `https:` anyway),
  *   draw.io loads `embed.diagrams.net`, and Excalidraw loads its fonts from its CDN by default.
  * The capped value would not justify the breakage risk across embeds, draw.io and Excalidraw.
+ *
+ * `X-Content-Type-Options: nosniff` — a browser never sniffs a response into another type, so an attachment
+ * sent as `application/octet-stream` or `image/*` cannot be rendered as HTML or run as script. Browsers apply it
+ * only to script and style loads (and to document sniffing); every script and style the engine serves carries its
+ * exact type (`@fastify/static`: `.js`/`.mjs` application/javascript, `.css` text/css), and images, fonts,
+ * media, wasm and JSON are not affected. The collab and socket.io upgrades bypass Fastify's `onSend` entirely.
  */
 export const RESPONSE_SECURITY_HEADERS: ReadonlyArray<
   readonly [string, string]
 > = [
   ['Referrer-Policy', 'strict-origin-when-cross-origin'],
   ['Content-Security-Policy', "object-src 'none'; base-uri 'none'"],
+  ['X-Content-Type-Options', 'nosniff'],
 ] as const;
 
 /**

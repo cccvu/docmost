@@ -1,9 +1,18 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Logger, Module, OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import {
   documentCacheControlFor,
   RESPONSE_SECURITY_HEADERS,
 } from './response-headers';
+
+/** Fastify 5's error code for `addHook` on an instance that is already ready or listening. */
+const INSTANCE_ALREADY_STARTED = 'FST_ERR_INSTANCE_ALREADY_LISTENING';
+
+/** What a failed install leaves out, named from the table so a new row is always listed. */
+const MISSING_ON_FAILURE = [
+  ...RESPONSE_SECURITY_HEADERS.map(([name]) => name),
+  'the document Cache-Control',
+].join(', ');
 
 /**
  * CCC response-header seam — NOT upstream Docmost code (issue #319, #62, #715).
@@ -26,6 +35,8 @@ import {
  */
 @Module({})
 export class ResponseHeadersModule implements OnModuleInit {
+  private readonly logger = new Logger(ResponseHeadersModule.name);
+
   constructor(private readonly adapterHost: HttpAdapterHost) {}
 
   onModuleInit(): void {
@@ -34,19 +45,30 @@ export class ResponseHeadersModule implements OnModuleInit {
     // that never built one) must not take the whole app down at boot for them.
     if (!instance || typeof instance.addHook !== 'function') return;
 
-    instance.addHook(
-      'onSend',
-      (_req: unknown, reply: any, payload: unknown, done: any) => {
-        for (const [name, value] of RESPONSE_SECURITY_HEADERS) {
-          if (!reply.getHeader(name)) reply.header(name, value);
-        }
-        const documentPolicy = documentCacheControlFor(
-          reply.getHeader('content-type'),
-          reply.getHeader('cache-control'),
-        );
-        if (documentPolicy) reply.header('Cache-Control', documentPolicy);
-        done(null, payload);
-      },
-    );
+    // Fastify refuses `addHook` once the instance is started (ready or listening): fail soft for that refusal
+    // only, at error level with a stable token so it is visible. Any other refusal (a malformed hook) is a
+    // defect in this module and aborts boot.
+    try {
+      instance.addHook(
+        'onSend',
+        (_req: unknown, reply: any, payload: unknown, done: any) => {
+          for (const [name, value] of RESPONSE_SECURITY_HEADERS) {
+            if (!reply.getHeader(name)) reply.header(name, value);
+          }
+          const documentPolicy = documentCacheControlFor(
+            reply.getHeader('content-type'),
+            reply.getHeader('cache-control'),
+          );
+          if (documentPolicy) reply.header('Cache-Control', documentPolicy);
+          done(null, payload);
+        },
+      );
+    } catch (err) {
+      if ((err as { code?: unknown })?.code !== INSTANCE_ALREADY_STARTED)
+        throw err;
+      this.logger.error(
+        `RESPONSE_HEADERS_NOT_INSTALLED: the HTTP instance was already started, so responses carry none of ${MISSING_ON_FAILURE} from this module: ${(err as Error).message}`,
+      );
+    }
   }
 }
