@@ -74,3 +74,12 @@ export function spyKysely(respond: (q: SpyQuery) => unknown[]): KyselySpy {
 
   return { db: db as unknown as KyselyDB, calls, tx };
 }
+
+/** The digest `withInstallFingerprint` answers a `versioned-installer.ts` fingerprint read with. */
+export const INSTALL_FP = 'f'.repeat(64);
+
+/** Wraps a spy responder so the install's post-DDL fingerprint read (not the isCurrent read) returns `INSTALL_FP`. */
+export const withInstallFingerprint =
+  (rest: (q: SpyQuery) => unknown[]) =>
+  (q: SpyQuery): unknown[] =>
+    q.sql.includes('pg_get_functiondef') && !q.sql.includes('obj_description') ? [{ v: INSTALL_FP }] : rest(q);

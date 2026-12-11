@@ -1,9 +1,15 @@
 import { Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectKysely } from 'nestjs-kysely';
-import { sql } from 'kysely';
-import { createHash } from 'crypto';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { AUTHZ_MODE, AuthzMode } from '../authz/mode/authz-mode';
+import {
+  ddlVersion,
+  installVersioned,
+  isVersionCurrent,
+  runBootInstaller,
+  sanitizeInt,
+  VersionedInstallSpec,
+} from './versioned-installer';
 
 /** Advisory-lock key serializing the DDL across replicas (distinct from the outbox installer's). */
 export const CYCLE_GUARD_INSTALL_LOCK_KEY = 485485001;
@@ -51,15 +57,19 @@ create trigger ccc_page_cycle_guard
 before update of parent_page_id on pages
 for each row execute function ccc_page_cycle_guard()`;
 
-/** Changes whenever the DDL above does; stamped on the function so an unchanged boot runs no DDL at all. */
-export const PAGE_CYCLE_GUARD_VERSION = `ccc:${createHash('sha256')
-  .update([GUARD_FN, GUARD_TRIGGER].join('\n'))
-  .digest('hex')
-  .slice(0, 16)}`;
+/** Changes whenever the DDL above does; part of the stamp on the function, so an unchanged boot runs no DDL. */
+export const PAGE_CYCLE_GUARD_VERSION = ddlVersion([GUARD_FN, GUARD_TRIGGER]);
 
-const sanitizeInt = (raw: string | undefined, def: number, min: number): number => {
-  const n = Number.parseInt(raw ?? '', 10);
-  return Number.isFinite(n) && n >= min ? n : def;
+const CYCLE_GUARD_INSTALL: VersionedInstallSpec = {
+  lockKey: CYCLE_GUARD_INSTALL_LOCK_KEY,
+  version: PAGE_CYCLE_GUARD_VERSION,
+  steps: [
+    { sql: GUARD_FN },
+    { sql: 'drop trigger if exists ccc_page_cycle_guard on pages', locks: ['pages'] },
+    { sql: GUARD_TRIGGER, locks: ['pages'] },
+  ],
+  functions: ['ccc_page_cycle_guard()'],
+  triggers: [{ table: 'pages', name: 'ccc_page_cycle_guard', fn: 'ccc_page_cycle_guard()' }],
 };
 
 /**
@@ -75,10 +85,9 @@ const sanitizeInt = (raw: string | undefined, def: number, min: number): number 
  * one workspace serialize; under READ COMMITTED the walk (a new statement after the lock) sees the other
  * transaction's committed parent. Fails closed: a walk that reaches the depth bound is refused too.
  *
- * Same shape as `PageRestrictionGuardInstaller`: a boot installer in the excluded `service-bridge/` prefix (zero
- * upstream edits), remote-mode only, advisory-locked, FAIL-CLOSED (a remote boot that cannot establish the guard
- * throws rather than run without it), and gentle on a live table: an unchanged guard (version stamp + enabled
- * trigger) runs no DDL, and a changed one waits at most `lock_timeout` for the `pages` lock before retrying.
+ * A boot installer in the excluded `service-bridge/` prefix (zero upstream edits), remote-mode only, on the shared
+ * `versioned-installer.ts` protocol: an unchanged guard runs no DDL, a changed one waits at most `lock_timeout` for
+ * the `pages` lock, and a remote boot that cannot establish the guard throws rather than run without it.
  */
 @Injectable()
 export class PageCycleGuardInstaller implements OnApplicationBootstrap {
@@ -96,56 +105,22 @@ export class PageCycleGuardInstaller implements OnApplicationBootstrap {
       this.logger.log('AUTHZ_MODE is not remote — skipping page cycle guard install');
       return;
     }
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
-      try {
-        const changed = await this.install();
-        this.logger.log(`page cycle guard ${changed ? 'installed' : 'already current'} on Docmost DB (remote mode)`);
-        return;
-      } catch (e) {
-        const msg = (e as Error).message;
-        if (attempt === this.maxAttempts) {
-          this.logger.error(`page cycle guard install FAILED after ${attempt} attempts — refusing to boot: ${msg}`);
-          throw new Error(`page cycle guard install failed in remote mode: ${msg}`);
-        }
-        this.logger.warn(`page cycle guard install attempt ${attempt} failed (tables not ready or busy?): ${msg}`);
-        await new Promise((r) => {
-          const t = setTimeout(r, this.retryMs);
-          t.unref?.();
-        });
-      }
-    }
-  }
-
-  /** True when the installed function is this version and its trigger is enabled. */
-  async isCurrent(): Promise<boolean> {
-    const res = await sql<{ current: boolean }>`
-      select coalesce(
-        obj_description(to_regprocedure('ccc_page_cycle_guard()'), 'pg_proc') = ${PAGE_CYCLE_GUARD_VERSION}
-        and exists (
-          select 1 from pg_trigger
-          where tgname = 'ccc_page_cycle_guard' and tgrelid = to_regclass('pages')
-            and tgfoid = to_regprocedure('ccc_page_cycle_guard()') and tgenabled = 'O'
-        ),
-        false) as current
-    `.execute(this.db);
-    return res.rows[0]?.current === true;
-  }
-
-  /**
-   * Idempotent: returns false (and runs no DDL) when the guard is already current. Otherwise the DDL runs in one
-   * transaction, serialized across replicas by an advisory lock, and waits at most `lock_timeout` for the `pages`
-   * lock, so page traffic never queues behind the install for longer than that (the boot loop retries a timeout).
-   */
-  async install(): Promise<boolean> {
-    if (await this.isCurrent()) return false;
-    await this.db.transaction().execute(async (trx) => {
-      await sql`select pg_advisory_xact_lock(${CYCLE_GUARD_INSTALL_LOCK_KEY})`.execute(trx);
-      await sql`set local lock_timeout = '3s'`.execute(trx);
-      await sql.raw(GUARD_FN).execute(trx);
-      await sql`drop trigger if exists ccc_page_cycle_guard on pages`.execute(trx);
-      await sql.raw(GUARD_TRIGGER).execute(trx);
-      await sql.raw(`comment on function ccc_page_cycle_guard() is '${PAGE_CYCLE_GUARD_VERSION}'`).execute(trx);
+    await runBootInstaller({
+      label: 'page cycle guard',
+      logger: this.logger,
+      maxAttempts: this.maxAttempts,
+      retryMs: this.retryMs,
+      install: () => this.install(),
     });
-    return true;
+  }
+
+  /** True when the installed function and trigger are this version's definitions and the trigger is enabled. */
+  isCurrent(): Promise<boolean> {
+    return isVersionCurrent(this.db, CYCLE_GUARD_INSTALL);
+  }
+
+  /** Idempotent: returns false (and runs no DDL) when the guard is already current. */
+  install(): Promise<boolean> {
+    return installVersioned(this.db, CYCLE_GUARD_INSTALL);
   }
 }

@@ -3,7 +3,7 @@ import {
   PAGE_CYCLE_GUARD_VERSION,
   PageCycleGuardInstaller,
 } from './page-cycle-guard.installer';
-import { spyKysely, SpyQuery } from './kysely-spy.testkit';
+import { INSTALL_FP, spyKysely, SpyQuery, withInstallFingerprint } from './kysely-spy.testkit';
 
 /**
  * The page cycle-guard installer's BOOT contract (#485): mode-gated, no DDL when already current, advisory-locked,
@@ -49,7 +49,7 @@ describe('PageCycleGuardInstaller', () => {
   });
 
   it('installs the guard in ONE transaction under its OWN install lock, bounded by lock_timeout before any DDL', async () => {
-    const spy = spyKysely(() => []);
+    const spy = spyKysely(withInstallFingerprint(() => []));
     await boot(spy);
 
     expect(spy.tx).toEqual(['begin', 'commit']);
@@ -70,19 +70,19 @@ describe('PageCycleGuardInstaller', () => {
     expect(all).toMatch(/pg_advisory_xact_lock\(485485, hashtext\(new\.workspace_id::text\)\)/);
     expect(all).toContain('before update of parent_page_id on pages\nfor each row execute function ccc_page_cycle_guard()');
     // Stamped, so the next boot's isCurrent() skips the DDL.
-    expect(all).toContain(`comment on function ccc_page_cycle_guard() is '${PAGE_CYCLE_GUARD_VERSION}'`);
+    expect(all).toContain(`comment on function ccc_page_cycle_guard() is '${PAGE_CYCLE_GUARD_VERSION}:${INSTALL_FP}'`);
   });
 
   it('RETRIES after a lock_timeout on the live table, then succeeds', async () => {
     process.env.PAGE_CYCLE_GUARD_INSTALL_MAX_ATTEMPTS = '5';
     let failedOnce = false;
-    const spy = spyKysely((q) => {
+    const spy = spyKysely(withInstallFingerprint((q) => {
       if (!failedOnce && q.sql.includes('create trigger ccc_page_cycle_guard')) {
         failedOnce = true;
         throw new Error('canceling statement due to lock timeout');
       }
       return [];
-    });
+    }));
     await expect(boot(spy)).resolves.toBeUndefined();
     expect(spy.tx).toEqual(['begin', 'rollback', 'begin', 'commit']);
   });

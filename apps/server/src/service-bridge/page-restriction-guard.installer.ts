@@ -1,11 +1,17 @@
 import { Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectKysely } from 'nestjs-kysely';
-import { sql } from 'kysely';
-import { createHash } from 'crypto';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { AUTHZ_MODE, AuthzMode } from '../authz/mode/authz-mode';
 import { CYCLE_LOCK_CLASS } from './page-cycle-guard.installer';
 import { LIFECYCLE_MAX_DEPTH } from './page-lineage';
+import {
+  ddlVersion,
+  installVersioned,
+  isVersionCurrent,
+  runBootInstaller,
+  sanitizeInt,
+  VersionedInstallSpec,
+} from './versioned-installer';
 
 /** Advisory-lock key serializing the DDL across replicas (distinct from the cycle guard's and the outbox's). */
 const INSTALL_LOCK_KEY = 545545001;
@@ -15,11 +21,6 @@ export const RESTRICTED_SPACE_MOVE = 'ccc_page_restricted_space_move';
 export const RESTRICTION_STRIP = 'ccc_page_restriction_strip';
 /** g1's #589 refusal: a page may not be moved OUT of an archived space (an archived space is frozen). */
 export const ARCHIVED_SPACE_MOVE = 'ccc_page_archived_space_move';
-
-const sanitizeInt = (raw: string | undefined, def: number, min: number): number => {
-  const n = Number.parseInt(raw ?? '', 10);
-  return Number.isFinite(n) && n >= min ? n : def;
-};
 
 /**
  * The walk the guard runs: from `start_id` up through `parent_page_id` (trashed and cross-space rows included), in
@@ -147,11 +148,37 @@ create trigger ccc_page_access_guard
 before insert or update on page_access
 for each row execute function ccc_page_access_guard()`;
 
-/** Changes whenever any DDL above does; stamped on the functions so an unchanged boot runs no DDL at all. */
-export const PAGE_RESTRICTION_GUARD_VERSION = `ccc:${createHash('sha256')
-  .update([LINEAGE_FN, GUARD_FN, ACCESS_FN, GUARD_TRIGGER, SPACE_TRIGGER, ACCESS_TRIGGER].join('\n'))
-  .digest('hex')
-  .slice(0, 16)}`;
+/** Changes whenever any DDL above does; part of the stamp on the functions, so an unchanged boot runs no DDL. */
+export const PAGE_RESTRICTION_GUARD_VERSION = ddlVersion([
+  LINEAGE_FN,
+  GUARD_FN,
+  ACCESS_FN,
+  GUARD_TRIGGER,
+  SPACE_TRIGGER,
+  ACCESS_TRIGGER,
+]);
+
+const RESTRICTION_GUARD_INSTALL: VersionedInstallSpec = {
+  lockKey: INSTALL_LOCK_KEY,
+  version: PAGE_RESTRICTION_GUARD_VERSION,
+  steps: [
+    { sql: LINEAGE_FN },
+    { sql: GUARD_FN },
+    { sql: ACCESS_FN },
+    { sql: 'drop trigger if exists ccc_page_access_guard on page_access', locks: ['page_access'] },
+    { sql: ACCESS_TRIGGER, locks: ['page_access'] },
+    { sql: 'drop trigger if exists ccc_page_restriction_guard on pages', locks: ['pages'] },
+    { sql: GUARD_TRIGGER, locks: ['pages'] },
+    { sql: 'drop trigger if exists ccc_page_space_guard on pages', locks: ['pages'] },
+    { sql: SPACE_TRIGGER, locks: ['pages'] },
+  ],
+  functions: ['ccc_page_lineage_facts(uuid, uuid)', 'ccc_page_restriction_guard()', 'ccc_page_access_guard()'],
+  triggers: [
+    { table: 'page_access', name: 'ccc_page_access_guard', fn: 'ccc_page_access_guard()' },
+    { table: 'pages', name: 'ccc_page_restriction_guard', fn: 'ccc_page_restriction_guard()' },
+    { table: 'pages', name: 'ccc_page_space_guard', fn: 'ccc_page_restriction_guard()' },
+  ],
+};
 
 /**
  * CCC service-bridge — NOT upstream Docmost code (#493, #545).
@@ -164,11 +191,10 @@ export const PAGE_RESTRICTION_GUARD_VERSION = `ccc:${createHash('sha256')
  * constraint, which `PageGuardConflictInterceptor` turns into a 409; the whole statement (and its transaction) rolls
  * back, so a refused move writes nothing, outbox rows included.
  *
- * Same shape as `PageCycleGuardInstaller` — a boot installer in the excluded `service-bridge/` prefix (zero upstream
- * edits), remote-mode only, advisory-locked, FAIL-CLOSED (a remote boot that cannot establish the guard throws) —
- * and gentler on a live table: an unchanged guard (its version stamp matches and all three triggers are enabled) runs no
- * DDL, and a changed one waits at most `lock_timeout` (3s) for each table lock before retrying, so page traffic
- * queues behind the install for at most that long per attempt, never behind a long transaction.
+ * A boot installer in the excluded `service-bridge/` prefix (zero upstream edits), remote-mode only, on the shared
+ * `versioned-installer.ts` protocol: an unchanged guard (its functions' and triggers' definitions as installed, all
+ * three triggers enabled) runs no DDL, a changed one waits at most `lock_timeout` for each table lock before
+ * retrying, and a remote boot that cannot establish the guard throws.
  */
 @Injectable()
 export class PageRestrictionGuardInstaller implements OnApplicationBootstrap {
@@ -186,72 +212,22 @@ export class PageRestrictionGuardInstaller implements OnApplicationBootstrap {
       this.logger.log('AUTHZ_MODE is not remote — skipping page restriction guard install');
       return;
     }
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
-      try {
-        const changed = await this.install();
-        this.logger.log(`page restriction guard ${changed ? 'installed' : 'already current'} on Docmost DB (remote mode)`);
-        return;
-      } catch (e) {
-        const msg = (e as Error).message;
-        if (attempt === this.maxAttempts) {
-          this.logger.error(`page restriction guard install FAILED after ${attempt} attempts — refusing to boot: ${msg}`);
-          throw new Error(`page restriction guard install failed in remote mode: ${msg}`);
-        }
-        this.logger.warn(`page restriction guard install attempt ${attempt} failed (tables not ready or busy?): ${msg}`);
-        await new Promise((r) => {
-          const t = setTimeout(r, this.retryMs);
-          t.unref?.();
-        });
-      }
-    }
+    await runBootInstaller({
+      label: 'page restriction guard',
+      logger: this.logger,
+      maxAttempts: this.maxAttempts,
+      retryMs: this.retryMs,
+      install: () => this.install(),
+    });
   }
 
-  /** True when the installed guard is this version and all three triggers are enabled. */
-  async isCurrent(): Promise<boolean> {
-    const res = await sql<{ current: boolean }>`
-      select coalesce(
-        obj_description(to_regprocedure('ccc_page_lineage_facts(uuid,uuid)'), 'pg_proc') = ${PAGE_RESTRICTION_GUARD_VERSION}
-        and obj_description(to_regprocedure('ccc_page_restriction_guard()'), 'pg_proc') = ${PAGE_RESTRICTION_GUARD_VERSION}
-        and obj_description(to_regprocedure('ccc_page_access_guard()'), 'pg_proc') = ${PAGE_RESTRICTION_GUARD_VERSION}
-        and exists (
-          select 1 from pg_trigger
-          where tgname = 'ccc_page_restriction_guard' and tgrelid = to_regclass('pages')
-            and tgfoid = to_regprocedure('ccc_page_restriction_guard()') and tgenabled = 'O'
-        )
-        and exists (
-          select 1 from pg_trigger
-          where tgname = 'ccc_page_space_guard' and tgrelid = to_regclass('pages')
-            and tgfoid = to_regprocedure('ccc_page_restriction_guard()') and tgenabled = 'O'
-        )
-        and exists (
-          select 1 from pg_trigger
-          where tgname = 'ccc_page_access_guard' and tgrelid = to_regclass('page_access')
-            and tgfoid = to_regprocedure('ccc_page_access_guard()') and tgenabled = 'O'
-        ),
-        false) as current
-    `.execute(this.db);
-    return res.rows[0]?.current === true;
+  /** True when the installed functions and triggers are this version's definitions and all three triggers are enabled. */
+  isCurrent(): Promise<boolean> {
+    return isVersionCurrent(this.db, RESTRICTION_GUARD_INSTALL);
   }
 
   /** Idempotent: returns false (and runs no DDL) when the guard is already current. */
-  async install(): Promise<boolean> {
-    if (await this.isCurrent()) return false;
-    await this.db.transaction().execute(async (trx) => {
-      await sql`select pg_advisory_xact_lock(${INSTALL_LOCK_KEY})`.execute(trx);
-      await sql`set local lock_timeout = '3s'`.execute(trx);
-      for (const ddl of [LINEAGE_FN, GUARD_FN, ACCESS_FN]) await sql.raw(ddl).execute(trx);
-      // page_access BEFORE pages: the same table-lock order as AuthzOutboxInstaller, whose boot DDL runs
-      // concurrently with this one — the opposite order can deadlock the two on a first boot.
-      await sql`drop trigger if exists ccc_page_access_guard on page_access`.execute(trx);
-      await sql.raw(ACCESS_TRIGGER).execute(trx);
-      await sql`drop trigger if exists ccc_page_restriction_guard on pages`.execute(trx);
-      await sql.raw(GUARD_TRIGGER).execute(trx);
-      await sql`drop trigger if exists ccc_page_space_guard on pages`.execute(trx);
-      await sql.raw(SPACE_TRIGGER).execute(trx);
-      for (const fn of ['ccc_page_lineage_facts(uuid, uuid)', 'ccc_page_restriction_guard()', 'ccc_page_access_guard()']) {
-        await sql.raw(`comment on function ${fn} is '${PAGE_RESTRICTION_GUARD_VERSION}'`).execute(trx);
-      }
-    });
-    return true;
+  install(): Promise<boolean> {
+    return installVersioned(this.db, RESTRICTION_GUARD_INSTALL);
   }
 }

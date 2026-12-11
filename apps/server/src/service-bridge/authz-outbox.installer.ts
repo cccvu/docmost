@@ -5,10 +5,19 @@ import {
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import { InjectKysely } from 'nestjs-kysely';
-import { sql } from 'kysely';
-import { createHash } from 'crypto';
+import { Kysely, sql } from 'kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { AUTHZ_MODE, AuthzMode } from '../authz/mode/authz-mode';
+import {
+  ddlVersion,
+  InstallStep,
+  InstallTable,
+  installVersioned,
+  isVersionCurrent,
+  runBootInstaller,
+  sanitizeInt,
+  VersionedInstallSpec,
+} from './versioned-installer';
 
 /** Advisory-lock key so concurrent replicas / processes serialize the DDL (no DROP/CREATE-trigger race). */
 export const OUTBOX_INSTALL_LOCK_KEY = 774615092310;
@@ -30,8 +39,8 @@ export class UnsupportedPgVersionError extends Error {
   }
 }
 
-// The outbox table. `processed_at`/`attempts`/`error` are the LEGACY platform-consumer columns, kept
-// for schema compatibility; the platform consumer uses its OWN cursor.
+// The outbox table. `processed_at`/`attempts`/`error` are unused columns kept for schema compatibility; consumers
+// track their own cursor.
 const OUTBOX_TABLE_DDL = `
 create table if not exists authz_outbox (
   id           bigserial primary key,
@@ -49,7 +58,7 @@ create index if not exists authz_outbox_created_at_idx on authz_outbox (created_
 
 // R2 commit-safe watermark: capture the inserting transaction id (xid8, the 64-bit non-wrapping
 // FullTransactionId) on every outbox row. The DEFAULT evaluates in the WRITING transaction's context, so
-// every trigger (a legacy platform one too, which omits xact_id) gets the correct id. Backfill existing
+// every insert, whatever its column list, gets the correct id. Backfill existing
 // rows to a settled sentinel ('3' = the first normal xid8; every pre-migration row is already committed,
 // so any value below the live xmin is correct). NOT NULL so a
 // null can never be silently withheld by the feed gate (that would be a fail-open skip); the small table
@@ -75,7 +84,7 @@ insert into authz_outbox_gc (singleton) values (true) on conflict do nothing;`;
 // The capture function. Stores ONLY the authz-relevant columns per table (jsonb_build_object, never the
 // full row) so large columns like pages.content/ydoc never land in the retained outbox. Enriches
 // page_permissions with page_id (resolved while the RI cascade still leaves page_access visible). NOTIFY
-// on `authz_outbox`, the fork change feed's LISTEN channel (and the legacy platform trigger's).
+// on `authz_outbox`, the fork change feed's LISTEN channel.
 const CAPTURE_FN = `
 create or replace function authz_outbox_capture() returns trigger as $$
 declare full_row jsonb; rec jsonb;
@@ -106,15 +115,12 @@ begin
 end; $$ language plpgsql;`;
 
 // Membership + page-restriction tables: full row triggers (a role change is an UPDATE).
-const ROW_TRIGGERS_DDL = ['space_members', 'group_users', 'page_access', 'page_permissions']
-  .map(
-    (table) => `
+const ROW_TRIGGER_TABLES = ['space_members', 'group_users', 'page_access', 'page_permissions'] as const;
+const rowTriggerDdl = (table: InstallTable): string => `
 drop trigger if exists authz_outbox_${table} on ${table};
 create trigger authz_outbox_${table}
   after insert or update or delete on ${table}
-  for each row execute function authz_outbox_capture();`,
-  )
-  .join('\n');
+  for each row execute function authz_outbox_capture();`;
 
 // Pages: structural edges (space + parent) + soft-delete transitions only — a title/content edit must
 // NOT churn SpiceDB. Fire on space_id, parent_page_id, deleted_at (a trash/restore is structural).
@@ -124,28 +130,56 @@ create trigger authz_outbox_pages
   after insert or delete or update of space_id, parent_page_id, deleted_at on pages
   for each row execute function authz_outbox_capture();`;
 
-// Spaces: the space->workspace connective edge (workspace_id) + soft-delete only. NB: deliberately NO
-// trigger on `users` — platform-admin is granted by the platform's control plane, never Docmost roles.
+// Deliberately NO trigger on `users`: platform-admin is granted by the platform's control plane, never Docmost roles.
+const USERS_TRIGGER_DDL = `
+drop trigger if exists authz_outbox_users on users;`;
+
+// Spaces: the space->workspace connective edge (workspace_id) + soft-delete only.
 const SPACES_TRIGGER_DDL = `
-drop trigger if exists authz_outbox_users on users;
 drop trigger if exists authz_outbox_spaces on spaces;
 create trigger authz_outbox_spaces
   after insert or delete or update of workspace_id, deleted_at on spaces
   for each row execute function authz_outbox_capture();`;
 
-/** Every DDL statement the install runs, in order. Membership tables, then `pages`, then `spaces`: the table-lock order
- *  `PageRestrictionGuardInstaller` (which boots concurrently) follows too. */
-const OUTBOX_DDL = [OUTBOX_TABLE_DDL, OUTBOX_XACT_DDL, OUTBOX_GC_DDL, CAPTURE_FN, ROW_TRIGGERS_DDL, PAGES_TRIGGER_DDL, SPACES_TRIGGER_DDL];
+/** Every DDL step the install runs, in order; the trigger steps follow `INSTALL_TABLE_LOCK_ORDER`. */
+const OUTBOX_STEPS: InstallStep[] = [
+  { sql: OUTBOX_TABLE_DDL },
+  { sql: OUTBOX_XACT_DDL },
+  { sql: OUTBOX_GC_DDL },
+  { sql: CAPTURE_FN },
+  ...ROW_TRIGGER_TABLES.map((table) => ({ sql: rowTriggerDdl(table), locks: [table] })),
+  { sql: PAGES_TRIGGER_DDL, locks: ['pages'] },
+  { sql: USERS_TRIGGER_DDL, locks: ['users'] },
+  { sql: SPACES_TRIGGER_DDL, locks: ['spaces'] },
+];
 
-/** Changes whenever any DDL above does; stamped on the table and the capture function so an unchanged boot runs no DDL. */
-export const AUTHZ_OUTBOX_VERSION = `ccc:${createHash('sha256').update(OUTBOX_DDL.join('\n')).digest('hex').slice(0, 16)}`;
+/** Changes whenever any DDL above does; part of the stamps on the table and the capture function. */
+export const AUTHZ_OUTBOX_VERSION = ddlVersion(OUTBOX_STEPS.map((s) => s.sql));
 
 /** The tables that carry a capture trigger, each named `authz_outbox_<table>`. */
-const CAPTURED_TABLES = ['space_members', 'group_users', 'page_access', 'page_permissions', 'pages', 'spaces'];
+const CAPTURED_TABLES = [...ROW_TRIGGER_TABLES, 'pages', 'spaces'];
 
-const sanitizeInt = (raw: string | undefined, def: number, min: number): number => {
-  const n = Number.parseInt(raw ?? '', 10);
-  return Number.isFinite(n) && n >= min ? n : def;
+const assertSupportedPg = async (trx: Kysely<any>): Promise<void> => {
+  const ver = await sql<{ v: number }>`select current_setting('server_version_num')::int as v`.execute(trx);
+  const versionNum = Number(ver.rows[0]?.v ?? 0);
+  if (versionNum < MIN_PG_VERSION_NUM) throw new UnsupportedPgVersionError(versionNum);
+};
+
+const OUTBOX_INSTALL: VersionedInstallSpec = {
+  lockKey: OUTBOX_INSTALL_LOCK_KEY,
+  version: AUTHZ_OUTBOX_VERSION,
+  steps: OUTBOX_STEPS,
+  functions: ['authz_outbox_capture()'],
+  triggers: CAPTURED_TABLES.map((table) => ({ table, name: `authz_outbox_${table}`, fn: 'authz_outbox_capture()' })),
+  extraCurrent: sql<boolean>`(
+    obj_description(to_regclass('authz_outbox'), 'pg_class') = ${AUTHZ_OUTBOX_VERSION}
+    and to_regclass('authz_outbox_gc') is not null
+    and not exists (select 1 from pg_trigger where tgname = 'authz_outbox_users' and tgrelid = to_regclass('users')))`,
+  // Fail-fast supported-version invariant (Group D R2): the commit-safe watermark needs xid8 +
+  // pg_current_xact_id + pg_snapshot_xmin (PG 13+). Checked BEFORE any DDL so a too-old engine crashes the
+  // boot immediately (terminal, no retry) rather than installing an unsafe feed.
+  preflight: assertSupportedPg,
+  extraStamps: [`comment on table authz_outbox is '${AUTHZ_OUTBOX_VERSION}'`],
 };
 
 /**
@@ -172,9 +206,10 @@ const sanitizeInt = (raw: string | undefined, def: number, min: number): number 
  *  - A boot installer, NOT a Kysely migration: it runs uniformly in dev + prod (auto-migrate is prod-only),
  *    is GATED on remote mode (native standalone Docmost installs NO CCC DDL), and lives entirely in the
  *    excluded `service-bridge/` prefix (zero upstream-file edits).
- *  - Idempotent + advisory-locked + version-stamped: safe to run on every boot and on every replica. An unchanged
- *    outbox (the stamp on the table and the capture function, every trigger enabled) runs no DDL at all; a changed
- *    one waits at most `lock_timeout` (3 s) for each table lock, `pages` included, then the boot loop retries.
+ *  - Idempotent + advisory-locked + version-stamped (the shared `versioned-installer.ts` protocol): safe to run on
+ *    every boot and on every replica. An unchanged outbox (the table stamp, the capture function's and every
+ *    trigger's definition as installed, every trigger enabled) runs no DDL at all; a changed one waits at most
+ *    `lock_timeout` (3 s) for each table lock, `pages` included, then the boot loop retries.
  *  - Safe under MULTIPLE processes: the advisory lock serializes the DDL and it is idempotent. NB:
  *    ServiceBridgeModule is reachable from BOTH entrypoints (the main API AND the separate collab server, via
  *    DatabaseModule -> AuthzModule), so if the collab process is started it ALSO runs this installer + a
@@ -182,8 +217,8 @@ const sanitizeInt = (raw: string | undefined, def: number, min: number): number 
  *    wires a separate collab service) and harmless (advisory-locked DDL + idempotent age-GC); the change-feed
  *    HTTP routes are served by the main API. A dedicated main-API-only gate is a follow-up if the collab
  *    process is ever enabled.
- *  - Superset-compatible with the LEGACY `authz_outbox` the retired platform installer created (keeps
- *    `processed_at`/`attempts`/`error` + the `authz_outbox` NOTIFY channel); an install upgrades it in place.
+ *  - Upgrades an existing `authz_outbox` in place: missing columns are added, and `processed_at`/`attempts`/`error`
+ *    and the `authz_outbox` NOTIFY channel are kept.
  *  - FAIL-CLOSED in remote: if the table + triggers cannot be established after the bounded retry, it THROWS
  *    (Nest aborts boot -> the container crashes + alarms) rather than run without CDC (a silent authorization
  *    drift). The internal LISTEN is a latency optimization owned by the feed service and is best-effort (the
@@ -209,50 +244,23 @@ export class AuthzOutboxInstaller implements OnApplicationBootstrap {
       this.logger.log('AUTHZ_MODE is not remote — skipping authz outbox install (no CCC CDC in native)');
       return;
     }
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
-      try {
-        const changed = await this.install();
-        this.logger.log(
-          `authz_outbox table + capture trigger ${changed ? 'installed' : 'already current'} on Docmost DB (remote mode)`,
-        );
-        return;
-      } catch (e) {
-        // A too-old engine can NEVER satisfy the feed contract — fail the boot now, do not retry 30x.
-        if (e instanceof UnsupportedPgVersionError) {
-          this.logger.error(`authz outbox install refused: ${e.message}`);
-          throw e;
-        }
-        const msg = (e as Error).message;
-        if (attempt === this.maxAttempts) {
-          // Fail-closed: in remote mode a missing feed = silent authorization drift. Crash the boot.
-          this.logger.error(`authz outbox install FAILED after ${attempt} attempts — refusing to boot: ${msg}`);
-          throw new Error(`authz outbox install failed in remote mode (no change feed): ${msg}`);
-        }
-        this.logger.warn(`authz outbox install attempt ${attempt} failed (tables not ready or busy?): ${msg}`);
-        await new Promise((r) => {
-          const t = setTimeout(r, this.retryMs);
-          t.unref?.();
-        });
-      }
-    }
+    await runBootInstaller({
+      label: 'authz outbox',
+      logger: this.logger,
+      maxAttempts: this.maxAttempts,
+      retryMs: this.retryMs,
+      install: () => this.install(),
+      // A too-old engine can NEVER satisfy the feed contract — fail the boot now, do not retry 30x.
+      isTerminal: (e) => e instanceof UnsupportedPgVersionError,
+      // Fail-closed: in remote mode a missing feed = silent authorization drift.
+      failDetail: ' (no change feed)',
+    });
   }
 
-  /** True when the installed outbox is this version: stamped table + function, every trigger enabled, none on users. */
-  async isCurrent(): Promise<boolean> {
-    const res = await sql<{ current: boolean }>`
-      select coalesce(
-        obj_description(to_regclass('authz_outbox'), 'pg_class') = ${AUTHZ_OUTBOX_VERSION}
-        and obj_description(to_regprocedure('authz_outbox_capture()'), 'pg_proc') = ${AUTHZ_OUTBOX_VERSION}
-        and to_regclass('authz_outbox_gc') is not null
-        and (
-          select count(*) from unnest(${CAPTURED_TABLES}::text[]) as c(rel)
-          join pg_trigger t on t.tgrelid = to_regclass(c.rel) and t.tgname = 'authz_outbox_' || c.rel
-          where t.tgfoid = to_regprocedure('authz_outbox_capture()') and t.tgenabled = 'O'
-        ) = ${CAPTURED_TABLES.length}
-        and not exists (select 1 from pg_trigger where tgname = 'authz_outbox_users' and tgrelid = to_regclass('users')),
-        false) as current
-    `.execute(this.db);
-    return res.rows[0]?.current === true;
+  /** True when the installed outbox is this version: stamped table, the capture function and every trigger as
+   *  installed, every trigger enabled, none on users. */
+  isCurrent(): Promise<boolean> {
+    return isVersionCurrent(this.db, OUTBOX_INSTALL);
   }
 
   /**
@@ -261,23 +269,7 @@ export class AuthzOutboxInstaller implements OnApplicationBootstrap {
    * `lock_timeout` for each table lock (`pages` included), so traffic never queues behind the install for longer
    * than that (the boot loop retries a timeout).
    */
-  async install(): Promise<boolean> {
-    if (await this.isCurrent()) return false;
-    await this.db.transaction().execute(async (trx) => {
-      await sql`select pg_advisory_xact_lock(${OUTBOX_INSTALL_LOCK_KEY})`.execute(trx);
-      await sql`set local lock_timeout = '3s'`.execute(trx);
-
-      // Fail-fast supported-version invariant (Group D R2): the commit-safe watermark needs xid8 +
-      // pg_current_xact_id + pg_snapshot_xmin (PG 13+). Assert BEFORE any DDL so a too-old engine crashes the
-      // boot immediately (terminal, no retry) rather than installing an unsafe feed.
-      const ver = await sql<{ v: number }>`select current_setting('server_version_num')::int as v`.execute(trx);
-      const versionNum = Number(ver.rows[0]?.v ?? 0);
-      if (versionNum < MIN_PG_VERSION_NUM) throw new UnsupportedPgVersionError(versionNum);
-
-      for (const ddl of OUTBOX_DDL) await sql.raw(ddl).execute(trx);
-      await sql.raw(`comment on table authz_outbox is '${AUTHZ_OUTBOX_VERSION}'`).execute(trx);
-      await sql.raw(`comment on function authz_outbox_capture() is '${AUTHZ_OUTBOX_VERSION}'`).execute(trx);
-    });
-    return true;
+  install(): Promise<boolean> {
+    return installVersioned(this.db, OUTBOX_INSTALL);
   }
 }
