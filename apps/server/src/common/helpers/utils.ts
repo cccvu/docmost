@@ -65,9 +65,11 @@ export function parseRedisUrl(redisUrl: string): RedisConfig {
   return { host: hostname, port: portInt, password, db, family, tls };
 }
 
+// CCC (UPSTREAM_MODIFICATIONS.md §115, wiki-v2 #724): back off at most 2 s between reconnects (upstream: 3-20 s), so
+// every client built with it reaches a promoted primary within seconds of a failover.
 export function createRetryStrategy() {
   return function (times: number): number {
-    return Math.max(Math.min(Math.exp(times), 20000), 3000);
+    return Math.min(times * 200, 2000);
   };
 }
 

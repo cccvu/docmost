@@ -59,7 +59,12 @@ jest.mock('../../common/helpers', () => ({
 jest.mock('ioredis', () => ({
   __esModule: true,
   __mockedForGatewaySpec: true,
-  default: jest.fn().mockImplementation(() => ({})),
+  default: jest.fn().mockImplementation(() => ({ disconnect: jest.fn() })),
+}));
+jest.mock('../redis/redis-client-hardening', () => ({
+  __mockedForGatewaySpec: true,
+  harden: (client: unknown) => client,
+  REDIS_CLIENT_HARDENING: {},
 }));
 jest.mock('msgpackr', () => ({ __mockedForGatewaySpec: true, pack: jest.fn(), unpack: jest.fn() }));
 jest.mock('nanoid', () => ({ __mockedForGatewaySpec: true, nanoid: () => 'test' }));
