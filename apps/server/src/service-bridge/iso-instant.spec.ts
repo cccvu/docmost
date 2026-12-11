@@ -10,7 +10,7 @@ describe('timestamptz / isIsoInstant', () => {
   });
 
   // Date.parse rolls each of these over to another date; Postgres refuses them at the cast.
-  it.each(['2026-02-30', '2026-02-31T00:00:00Z', '2026-04-31', '2026-00-10', '2026-01-00', '2025-02-29T12:00:00+01:00'])(
+  it.each(['2026-02-30', '2026-02-31T00:00:00Z', '2026-04-31', '2026-00-10', '2026-01-00', '2025-02-29T12:00:00+01:00', '0000-01-01'])(
     'refuses the calendar-invalid %s (a 400, never a 500 at the cast)',
     (s) => {
       expect(isIsoInstant(s)).toBe(false);

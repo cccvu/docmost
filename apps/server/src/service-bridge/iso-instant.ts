@@ -18,6 +18,8 @@ export function isIsoInstant(s: string): boolean {
   const m = typeof s === 'string' ? ISO_INSTANT_RE.exec(s) : null;
   if (!m) return false;
   const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  // Year 0000 matches the pattern but Postgres has no year zero.
+  if (year < 1) return false;
   // Date.parse rolls an out-of-range day or month over (2026-02-30 is March 2); Postgres refuses it.
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
