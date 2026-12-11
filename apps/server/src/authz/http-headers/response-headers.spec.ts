@@ -272,6 +272,8 @@ describe('ResponseHeadersModule fails soft only for an instance that is already 
       const [line] = logError.mock.calls[0];
       expect(line).toMatch(/^RESPONSE_HEADERS_NOT_INSTALLED: /);
       expect(line).toContain('Fastify instance is already listening');
+      for (const [name] of RESPONSE_SECURITY_HEADERS)
+        expect(line).toContain(name);
     } finally {
       await instance.close();
     }

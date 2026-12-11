@@ -8,6 +8,12 @@ import {
 /** Fastify 5's error code for `addHook` on an instance that is already ready or listening. */
 const INSTANCE_ALREADY_STARTED = 'FST_ERR_INSTANCE_ALREADY_LISTENING';
 
+/** What a failed install leaves out, named from the table so a new row is always listed. */
+const MISSING_ON_FAILURE = [
+  ...RESPONSE_SECURITY_HEADERS.map(([name]) => name),
+  'the document Cache-Control',
+].join(', ');
+
 /**
  * CCC response-header seam — NOT upstream Docmost code (issue #319, #62, #715).
  *
@@ -61,7 +67,7 @@ export class ResponseHeadersModule implements OnModuleInit {
       if ((err as { code?: unknown })?.code !== INSTANCE_ALREADY_STARTED)
         throw err;
       this.logger.error(
-        `RESPONSE_HEADERS_NOT_INSTALLED: the HTTP instance was already started, so responses carry no CSP, Referrer-Policy or document Cache-Control from this module: ${(err as Error).message}`,
+        `RESPONSE_HEADERS_NOT_INSTALLED: the HTTP instance was already started, so responses carry none of ${MISSING_ON_FAILURE} from this module: ${(err as Error).message}`,
       );
     }
   }
