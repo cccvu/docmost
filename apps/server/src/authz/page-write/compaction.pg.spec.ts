@@ -26,6 +26,7 @@ import { PageTooLargeException } from './page-size';
 import { liveContentDigest } from './doc-version';
 import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey, WRITE_IDEM_MAP } from './write-idem';
 import { createHash } from 'node:crypto';
+import { drainHocuspocus } from './hocuspocus-drain.testkit';
 
 /**
  * #827 on real Postgres: compaction's compare-and-swap writes `pages.ydoc` and nothing else (no `updated_at`, `content`
@@ -80,6 +81,8 @@ d('compaction on real Postgres (#827)', () => {
   let pageSeq = 0;
   let pageId: string;
   const live: Array<{ disconnect(): Promise<void> }> = [];
+  /** Every Hocuspocus a case made: drained before the next case and before the database closes. */
+  const instances: Hocuspocus[] = [];
 
   const row = async () =>
     (await pg<{ content: unknown; textContent: string; ydoc: Buffer; updatedAt: Date; lastUpdatedById: string }[]>`
@@ -100,6 +103,7 @@ d('compaction on real Postgres (#827)', () => {
       transclusion as never,
     );
     const hocuspocus = new Hocuspocus({ quiet: true, extensions: [persistence], debounce: 60_000, maxDebounce: 60_000 } as never);
+    instances.push(hocuspocus);
     const handlers = new CollaborationHandler().getHandlers(hocuspocus);
     return { hocuspocus, handlers, updatePage: jest.spyOn(pageRepo, 'updatePage') };
   }
@@ -131,7 +135,7 @@ d('compaction on real Postgres (#827)', () => {
 
   afterEach(async () => {
     for (const conn of live.splice(0)) await conn.disconnect();
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    await drainHocuspocus(instances.splice(0));
     restoreClock();
     jest.restoreAllMocks();
   });

@@ -18,6 +18,7 @@ import { COLLAB_PAGE_COMPACTING_REASON, epochStaleReason } from './collab-reason
 import { COLLAB_TRY_LATER_CODE, CollabUpdateGuard, TRY_LATER_REASON } from './update-guard';
 import { awaitCompaction, lineageEpoch, setCompactionClockForTests } from '../page-write/compaction-registry';
 import { resetLoadTripsForTests } from '../page-write/compaction';
+import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
 
 /**
  * #840 T3 and T9's Hocuspocus row, end to end (ADR 0053): the guard AND the persistence seam (#122) in
@@ -248,8 +249,7 @@ d('#840 T3 + T9: a reload-unstable page through the guard and the store, on real
   afterEach(async () => {
     for (const s of sockets.splice(0)) s.close(1000, 'test over');
     await settle();
-    for (const hp of nodes.splice(0)) hp.closeConnections();
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    await drainHocuspocus(nodes.splice(0));
     await awaitCompaction(pageId);
     restoreClock();
     jest.restoreAllMocks();

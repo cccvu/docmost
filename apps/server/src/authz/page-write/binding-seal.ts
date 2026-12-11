@@ -374,12 +374,23 @@ export async function commitPendingSeal(documentName: string): Promise<number> {
   if (!noted) return 0;
   pending.delete(documentName);
   const { lifetime, seal, done } = noted;
+  const commit = lifetime.store.commitSeal(lifetime.pageId, lifetime.lifetimeId, lifetime.claimed, seal);
+  running.add(commit);
   try {
-    return await lifetime.store.commitSeal(lifetime.pageId, lifetime.lifetimeId, lifetime.claimed, seal);
+    return await commit;
   } catch {
     logSealFailed(lifetime.pageId, 'commit');
     return 0;
   } finally {
+    running.delete(commit);
     done(); // a same-node claim waiting on it goes ahead
   }
+}
+
+/** The seal commits running now, every page's (the claim barrier above keys only the latest one per page). */
+const running = new Set<Promise<number>>();
+
+/** The specs, before they close the database a commit writes to: resolves once no commit is running. Never rejects. */
+export async function sealCommitsSettledForTests(): Promise<void> {
+  while (running.size > 0) await Promise.allSettled([...running]);
 }

@@ -11,6 +11,7 @@ import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../
 import * as driftLog from './collab-drift-log';
 import { resetStoreNormalizedLogForTests, storeNormalizedLogSink } from './heal-image';
 import { hasStoreFailure } from './store-failure-registry';
+import { drainHocuspocus } from './hocuspocus-drain.testkit';
 
 /**
  * #773 on real Postgres: a raw Yjs update — what a crafted collab WebSocket client sends, not the editor UI — that puts
@@ -84,6 +85,8 @@ d('the collab store on real Postgres (#773)', () => {
   let appPg: postgres.Sql;
   let db: Kysely<any>;
   const live: Array<{ disconnect(): Promise<void> }> = [];
+  /** Every Hocuspocus a case made: drained before the next case and before the database closes. */
+  const instances: Hocuspocus[] = [];
 
   const row = async () =>
     (await pg<{ content: Json; textContent: string; ydoc: Buffer; updatedAt: Date; tsv: string }[]>`
@@ -109,6 +112,7 @@ d('the collab store on real Postgres (#773)', () => {
       transclusion as never,
     );
     const hocuspocus = new Hocuspocus({ quiet: true, extensions: [persistence], debounce: 60_000, maxDebounce: 60_000 } as never);
+    instances.push(hocuspocus);
     const handlers = new CollaborationHandler().getHandlers(hocuspocus);
     const lockedReads = () => findById.mock.calls.filter((c) => c[1]?.withLock).length;
     const open = async () => {
@@ -191,7 +195,7 @@ d('the collab store on real Postgres (#773)', () => {
 
   afterEach(async () => {
     for (const conn of live.splice(0)) await conn.disconnect();
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); // Hocuspocus's post-store unload timer
+    await drainHocuspocus(instances.splice(0));
     jest.restoreAllMocks();
   });
 

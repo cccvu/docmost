@@ -19,6 +19,7 @@ import { COLLAB_PAGE_COMPACTING_REASON } from './collab-reasons';
 import { authFrame, awarenessFrame, FakeSocket, MSG, RemoteClient, SYNC, syncFrame } from './collab-ingress.testkit';
 import { CollabUpdateGuardExtension } from './collab-update-guard.extension';
 import { CollabUpdateGuard, UNRESOLVED_REASON } from './update-guard';
+import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
 
 /**
  * #793 on real Postgres (ADR 0056): the binding seal (page-write/binding-seal.ts) through Hocuspocus 4.7.1,
@@ -179,8 +180,7 @@ d('the binding seal across document lifetimes (#793)', () => {
   afterEach(async () => {
     for (const s of sockets.splice(0)) s.close(1000, 'test over');
     await settle();
-    for (const h of nodes.splice(0)) h.closeConnections();
-    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
+    await drainHocuspocus(nodes.splice(0));
     jest.restoreAllMocks();
   });
 
