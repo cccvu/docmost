@@ -14,7 +14,9 @@ import {
 } from './dto/content-read.dto';
 import { ContentLabelListDto } from './dto/content-labels.dto';
 import { ContentActivityListDto } from './dto/content-activity.dto';
-import { isIsoInstant, SubCollectionPage } from './dto/sub-collection-page.dto';
+import { SubCollectionPage } from './dto/sub-collection-page.dto';
+import { timestamptz } from './iso-instant';
+import { subCollectionKeyset } from './sub-collection-keyset';
 import { WorkspaceResolver } from './workspace-resolver';
 import { spaceVersion } from './resource-version';
 import { aclVersionOf, readAclState } from '../authz/page-restriction/acl-state';
@@ -173,14 +175,8 @@ export class ServiceContentService {
 
   async listPagesByIds(dto: ContentListDto): Promise<{ items: PublicPageSummary[] }> {
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
-    this.assertSortAllowed(dto.sort, 'title'); // pages sort by title (not name)
+    assertResourceFilters(dto, 'pages');
     assertPageRelationFilters(dto);
-    for (const k of ['updatedSince', 'updatedUntil', 'createdSince', 'createdUntil'] as const) {
-      // A Date.parse-lenient-but-Postgres-invalid bound (bare '2026') must 400 here, not 500 at the cast.
-      if (present(dto[k]) && !isIsoInstant(dto[k] as string)) {
-        throw new BadRequestException(`${k} must be an ISO-8601 timestamp`);
-      }
-    }
     const conds = [
       sql`workspace_id = ${workspaceId}`,
       sql`deleted_at is null`,
@@ -202,10 +198,7 @@ export class ServiceContentService {
           and l.name = ${normalizeLabelName(dto.labelName)}
       )`);
     }
-    if (dto.createdSince) conds.push(sql`created_at >= ${dto.createdSince}::timestamptz`);
-    if (dto.createdUntil) conds.push(sql`created_at < ${dto.createdUntil}::timestamptz`);
-    if (dto.updatedSince) conds.push(sql`updated_at >= ${dto.updatedSince}::timestamptz`);
-    if (dto.updatedUntil) conds.push(sql`updated_at < ${dto.updatedUntil}::timestamptz`);
+    conds.push(...timeRangeConds(dto));
     // Links (#615): `backlinks` rows are (source links to target), maintained by Docmost from page content.
     if (dto.linksTo) {
       conds.push(sql`id in (
@@ -266,7 +259,7 @@ export class ServiceContentService {
 
   async listSpacesByIds(dto: ContentListDto): Promise<{ items: PublicSpaceSummary[] }> {
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
-    this.assertSortAllowed(dto.sort, 'name'); // spaces sort by name (not title)
+    assertResourceFilters(dto, 'spaces');
     const conds = [
       sql`workspace_id = ${workspaceId}`,
       sql`deleted_at is null`,
@@ -274,10 +267,7 @@ export class ServiceContentService {
     ];
     // Allowlisted space filters.
     if (dto.nameContains) conds.push(sql`name ilike ${contains(dto.nameContains)}`);
-    if (dto.createdSince) conds.push(sql`created_at >= ${dto.createdSince}::timestamptz`);
-    if (dto.createdUntil) conds.push(sql`created_at < ${dto.createdUntil}::timestamptz`);
-    if (dto.updatedSince) conds.push(sql`updated_at >= ${dto.updatedSince}::timestamptz`);
-    if (dto.updatedUntil) conds.push(sql`updated_at < ${dto.updatedUntil}::timestamptz`);
+    conds.push(...timeRangeConds(dto));
     if (dto.before) conds.push(this.keysetCond(dto.sort, 'name', dto.before));
     const res = await sql<SpaceRow>`
       select id, name, slug, description, visibility, created_at, updated_at
@@ -295,16 +285,6 @@ export class ServiceContentService {
   // (`date_trunc('milliseconds', updated_at) desc`, id-tiebroken), which a platform that sends no `sort` and the
   // SQL-shape guard tests rely on. A `sort` opts into the generalized keyset.
 
-  /** Reject a sort field that isn't valid for this resource (title/position↔pages, name↔spaces; timestamps for both). */
-  private assertSortAllowed(sort: ContentSortDto | undefined, textCol: 'title' | 'name'): void {
-    if (!sort) return;
-    const allowed = new Set<ContentSortField>(['updatedAt', 'createdAt', textCol]);
-    if (textCol === 'title') allowed.add('position');
-    if (!allowed.has(sort.field)) {
-      throw new BadRequestException(`unsupported sort field '${sort.field}' for this resource`);
-    }
-  }
-
   private orderClause(sort: ContentSortDto | undefined, textCol: 'title' | 'name'): RawBuilder<unknown> {
     if (!sort) return sql`order by date_trunc('milliseconds', updated_at) desc, id::text desc`;
     const dir = sort.direction === 'asc' ? sql`asc` : sql`desc`;
@@ -319,8 +299,9 @@ export class ServiceContentService {
     if (!sort) {
       // Legacy default: `updatedAt desc` — the bound is `before.updatedAt`.
       if (before.updatedAt === undefined) throw new BadRequestException('cursor is missing updatedAt');
-      return sql`(date_trunc('milliseconds', updated_at), id::text) < (${before.updatedAt}::timestamptz, ${before.id}::text)`;
+      return sql`(date_trunc('milliseconds', updated_at), id::text) < (${timestamptz('cursor updatedAt', before.updatedAt)}, ${before.id}::text)`;
     }
+    const expr = this.sortExpr(sort.field, textCol);
     const isTimestamp = sort.field === 'updatedAt' || sort.field === 'createdAt';
     // A TEXT sort (title/name) MUST carry `value`: falling back to a timestamp `updatedAt` would compare a
     // timestamp string against titles and paginate WRONG. Timestamp sorts may use either
@@ -333,31 +314,34 @@ export class ServiceContentService {
           : `sort by '${sort.field}' requires a cursor 'value'`,
       );
     }
-    // Guard the cast: a Date.parse-lenient-but-Postgres-invalid bound (e.g. bare '2026') must 400 HERE, not
-    // 500 at the ::timestamptz cast.
-    if (isTimestamp && !isIsoInstant(bound)) {
-      throw new BadRequestException("cursor bound is not a valid ISO-8601 timestamp");
-    }
     const cmp = sort.direction === 'asc' ? sql`>` : sql`<`;
-    const expr = this.sortExpr(sort.field, textCol);
     // Timestamp fields cast the bound to ::timestamptz; text fields (coalesced) compare as ::text — position under
     // the same "C" collation as its sort expression.
     const boundExpr = isTimestamp
-      ? sql`${bound}::timestamptz`
+      ? timestamptz('cursor bound', bound)
       : sort.field === 'position'
         ? sql`${bound}::text collate "C"`
         : sql`${bound}::text`;
     return sql`(${expr}, id::text) ${cmp} (${boundExpr}, ${before.id}::text)`;
   }
 
+  /**
+   * The sort key's SQL. It refuses (400) a field the resource does not have — title/position are pages-only, name is
+   * spaces-only, the timestamps are both — so no caller can emit a sort over a column the table lacks.
+   */
   private sortExpr(field: ContentSortField, textCol: 'title' | 'name'): RawBuilder<unknown> {
+    const allowed: readonly ContentSortField[] =
+      textCol === 'title' ? ['updatedAt', 'createdAt', 'title', 'position'] : ['updatedAt', 'createdAt', 'name'];
+    if (!allowed.includes(field)) {
+      throw new BadRequestException(`unsupported sort field '${field}' for this resource`);
+    }
     switch (field) {
       case 'updatedAt':
         return sql`date_trunc('milliseconds', updated_at)`;
       case 'createdAt':
         return sql`date_trunc('milliseconds', created_at)`;
       // Text sorts coalesce null → '' so null titles/names page deterministically (and the bound is a plain
-      // string the platform derives as `row.title ?? ''`). assertSortAllowed guarantees field matches textCol.
+      // string the platform derives as `row.title ?? ''`). The check above guarantees field matches textCol.
       case 'title':
         return sql`coalesce(title, '')`;
       case 'name':
@@ -466,17 +450,9 @@ export class ServiceContentService {
     page?: SubCollectionPage,
   ): Promise<PagePermissionsResult> {
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
-    const paged = page?.limit !== undefined;
+    const keyset = subCollectionKeyset(page, 'pp');
     const conds = [sql`pa.page_id = ${pageId}`, sql`pa.workspace_id = ${workspaceId}`];
-    if (paged && page!.before) {
-      conds.push(
-        sql`(date_trunc('milliseconds', pp.created_at), pp.id::text) > (${page!.before.createdAt}::timestamptz, ${page!.before.id}::text)`,
-      );
-    }
-    const order = paged
-      ? sql`order by date_trunc('milliseconds', pp.created_at) asc, pp.id::text asc`
-      : sql`order by pp.created_at asc`;
-    const limitClause = paged ? sql`limit ${page!.limit! + 1}` : sql``;
+    if (keyset.cond) conds.push(keyset.cond);
     return this.db
       .transaction()
       .setIsolationLevel('repeatable read')
@@ -493,8 +469,8 @@ export class ServiceContentService {
           from page_permissions pp
           join page_access pa on pa.id = pp.page_access_id
           where ${sql.join(conds, sql` and `)}
-          ${order}
-          ${limitClause}
+          ${keyset.order}
+          ${keyset.limit}
         `.execute(trx);
         const acl = await readAclState(trx, pageId, workspaceId);
         return {
@@ -532,6 +508,47 @@ function toPageSummary(r: PageRow): PublicPageSummary {
 
 /** Set, as opposed to omitted: the DTO's @IsOptional() lets an explicit null through, which counts as omitted. */
 const present = (v: unknown): boolean => v !== undefined && v !== null;
+
+/**
+ * Which list each ContentListDto filter belongs to. A filter of the other resource is a 400, never silently ignored.
+ * Typed over every DTO key but the paging ones, so a new filter does not compile until it is classified here.
+ */
+const FILTER_RESOURCE: Record<Exclude<keyof ContentListDto, 'ids' | 'sort' | 'before' | 'limit'>, 'pages' | 'spaces' | 'both'> = {
+  spaceId: 'pages',
+  parentPageId: 'pages',
+  topLevel: 'pages',
+  descendantOf: 'pages',
+  maxDepth: 'pages',
+  linksTo: 'pages',
+  linkedFrom: 'pages',
+  labelName: 'pages',
+  titleContains: 'pages',
+  creatorId: 'pages',
+  lastUpdatedById: 'pages',
+  nameContains: 'spaces',
+  createdSince: 'both',
+  createdUntil: 'both',
+  updatedSince: 'both',
+  updatedUntil: 'both',
+};
+
+function assertResourceFilters(dto: ContentListDto, resource: 'pages' | 'spaces'): void {
+  for (const [k, owner] of Object.entries(FILTER_RESOURCE)) {
+    if (owner !== 'both' && owner !== resource && present(dto[k as keyof ContentListDto])) {
+      throw new BadRequestException(`${k} does not apply to a ${resource} list`);
+    }
+  }
+}
+
+/** The created/updated `[since, until)` ranges, each bound cast-guarded (a bare '2026' is a 400, not a 500). */
+function timeRangeConds(dto: ContentListDto): RawBuilder<unknown>[] {
+  const conds: RawBuilder<unknown>[] = [];
+  if (present(dto.createdSince)) conds.push(sql`created_at >= ${timestamptz('createdSince', dto.createdSince!)}`);
+  if (present(dto.createdUntil)) conds.push(sql`created_at < ${timestamptz('createdUntil', dto.createdUntil!)}`);
+  if (present(dto.updatedSince)) conds.push(sql`updated_at >= ${timestamptz('updatedSince', dto.updatedSince!)}`);
+  if (present(dto.updatedUntil)) conds.push(sql`updated_at < ${timestamptz('updatedUntil', dto.updatedUntil!)}`);
+  return conds;
+}
 
 /**
  * #615: the page-relation filters that cannot be combined — each would silently narrow another to nothing, or (for

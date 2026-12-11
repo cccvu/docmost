@@ -1,5 +1,5 @@
 import { PageRestrictionGuardInstaller, PAGE_RESTRICTION_GUARD_VERSION } from './page-restriction-guard.installer';
-import { spyKysely, SpyQuery } from './kysely-spy.testkit';
+import { INSTALL_FP, spyKysely, SpyQuery, withInstallFingerprint } from './kysely-spy.testkit';
 
 /**
  * The page restriction guard installer's BOOT contract (#493/#545): mode-gated, no DDL when already current,
@@ -37,7 +37,7 @@ describe('PageRestrictionGuardInstaller', () => {
   });
 
   it('installs both guards in ONE advisory-locked transaction, bounded by lock_timeout BEFORE any DDL', async () => {
-    const spy = spyKysely(() => []);
+    const spy = spyKysely(withInstallFingerprint(() => []));
     await boot(spy);
 
     expect(spy.tx).toEqual(['begin', 'commit']);
@@ -54,19 +54,19 @@ describe('PageRestrictionGuardInstaller', () => {
     // Same table-lock order as AuthzOutboxInstaller (page_access, then pages): the two boot concurrently.
     expect(at('create trigger ccc_page_access_guard')).toBeLessThan(at('drop trigger if exists ccc_page_restriction_guard'));
     // Every function is stamped, so the next boot's isCurrent() skips the DDL.
-    expect(all.match(new RegExp(`is '${PAGE_RESTRICTION_GUARD_VERSION}'`, 'g'))).toHaveLength(3);
+    expect(all.match(new RegExp(`is '${PAGE_RESTRICTION_GUARD_VERSION}:${INSTALL_FP}'`, 'g'))).toHaveLength(3);
   });
 
   it('RETRIES after a lock_timeout on the live table, then succeeds', async () => {
     process.env.PAGE_RESTRICTION_GUARD_INSTALL_MAX_ATTEMPTS = '5';
     let failedOnce = false;
-    const spy = spyKysely((q) => {
+    const spy = spyKysely(withInstallFingerprint((q) => {
       if (!failedOnce && q.sql.includes('create trigger ccc_page_restriction_guard')) {
         failedOnce = true;
         throw new Error('canceling statement due to lock timeout');
       }
       return [];
-    });
+    }));
     await expect(boot(spy)).resolves.toBeUndefined();
     expect(spy.tx).toEqual(['begin', 'rollback', 'begin', 'commit']);
   });

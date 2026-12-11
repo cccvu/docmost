@@ -14,6 +14,7 @@ import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey, WRITE_IDEM_MAP } f
 import { authFrame, awarenessFrame, FakeSocket, MSG, readServerFrame, RemoteClient, SYNC, syncFrame } from './collab-ingress.testkit';
 import { CollabUpdateGuardExtension } from './collab-update-guard.extension';
 import { CollabUpdateGuard, UNRESOLVED_REASON } from './update-guard';
+import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
 
 /**
  * #781 on real Postgres (ADR 0036): the REAL store path (Hocuspocus 4.7.1, the real PersistenceExtension and
@@ -142,8 +143,7 @@ d('the collab store behind the ingress guard (#781)', () => {
   afterEach(async () => {
     for (const s of sockets.splice(0)) s.close(1000, 'test over');
     await settle();
-    for (const h of nodes.splice(0)) h.closeConnections();
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5));
+    await drainHocuspocus(nodes.splice(0));
     jest.restoreAllMocks();
   });
 

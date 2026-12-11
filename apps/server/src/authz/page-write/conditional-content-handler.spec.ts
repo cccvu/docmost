@@ -359,11 +359,21 @@ describe('CollaborationHandler.updatePageContent — build-before-delete (#342)'
     expect(connection.transact).not.toHaveBeenCalled();
   });
 
-  it('deletes then applies when the build succeeds (the normal replace still works)', async () => {
-    const { handler, ops } = build();
-    await handler(DOC, payload());
-    // Build succeeded, so the swap runs: delete the old fragment, then apply the new state.
-    expect(ops).toContain('delete');
+  it('builds once BEFORE opening, then deletes the whole fragment and inserts the built nodes, in that order', async () => {
+    const { handler, ops, fragment, hocuspocus } = build();
+    const doc = { type: 'doc', content: [{ type: 'paragraph' }, { type: 'heading' }] };
+    await handler(DOC, { ...payload(), prosemirrorJson: doc });
+    // The build is the one pre-mutation step that can throw (#731: no second Y.Doc is encoded or applied any more);
+    // it ran exactly once, on the request's document, before the connection opened.
+    expect(buildPrelimContent).toHaveBeenCalledTimes(1);
+    expect(buildPrelimContent).toHaveBeenCalledWith(doc);
+    expect(buildPrelimContent.mock.invocationCallOrder[0]).toBeLessThan(
+      hocuspocus.openDirectConnection.mock.invocationCallOrder[0],
+    );
+    // Then the swap: the old content deleted in full, then exactly the built nodes inserted at the start.
+    expect(ops).toEqual(['delete', 'insert']);
+    expect(fragment.delete).toHaveBeenCalledWith(0, 3);
+    expect(fragment.insert).toHaveBeenCalledWith(0, doc.content);
   });
 
   it('#716 R4: applied but its stores failed to persist it → throws 500 write_outcome_unknown, never a quiet 200', async () => {

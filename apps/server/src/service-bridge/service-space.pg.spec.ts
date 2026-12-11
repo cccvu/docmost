@@ -117,14 +117,15 @@ d('ServiceSpaceService reads on real Postgres (list / members / detail confident
     await expect(svc.getDetail(S_FOREIGN)).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('listMembers returns only live members and 404s (via loadSpace) for a foreign space', async () => {
-    const members = await svc.listMembers(S_VISIBLE);
+  it('listMembers returns only live members as { items } and 404s for a foreign space', async () => {
+    const { items: members } = await svc.listMembers(S_VISIBLE);
     expect(members.map((m) => m.userId)).toEqual([uuid(30)]);
     await expect(svc.listMembers(S_FOREIGN)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(svc.listMembers(S_ARCHIVED)).resolves.toEqual({ items: expect.any(Array) }); // archived still reads
   });
 
   it('listMembers unpaged returns ALL members (backward-compatible default)', async () => {
-    const members = await svc.listMembers(S_PAGING);
+    const { items: members } = await svc.listMembers(S_PAGING);
     expect(members.map((m) => m.memberId)).toEqual([uuid(40), uuid(41), uuid(42), uuid(43)]);
   });
 
@@ -132,7 +133,7 @@ d('ServiceSpaceService reads on real Postgres (list / members / detail confident
     const walk: string[] = [];
     let cursor: { createdAt: string; id: string } | undefined;
     for (let guard = 0; guard < 10; guard++) {
-      const page = await svc.listMembers(S_PAGING, { limit: 2, before: cursor });
+      const { items: page } = await svc.listMembers(S_PAGING, { limit: 2, before: cursor });
       const kept = page.slice(0, 2);
       walk.push(...kept.map((m) => m.memberId));
       if (page.length <= 2) break; // no limit+1 overflow → this was the last page

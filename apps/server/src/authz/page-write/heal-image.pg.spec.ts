@@ -22,6 +22,7 @@ import { installHealImageTable } from './heal-image.installer';
 import { resetLoadDivergenceLogForTests } from './order-divergence-log';
 import { tiptapExtensions } from '../../collaboration/collaboration.util';
 import { recordWriteKey, scopedWriteKey } from './write-idem';
+import { drainHocuspocus } from './hocuspocus-drain.testkit';
 
 /**
  * #840 T9, the crash matrix on real Postgres (the plan's "Crash safety" table, ADR 0053). The real path:
@@ -106,6 +107,8 @@ d('heal image crash matrix on real Postgres (#840)', () => {
   let pageSeq = 0;
   let pageId: string;
   let DOC: string;
+  /** Every Hocuspocus a case made: drained before the next case and before the database closes. */
+  const instances: Hocuspocus[] = [];
   let lines: string[];
   const open: Array<{ disconnect(): Promise<void> }> = [];
 
@@ -131,6 +134,7 @@ d('heal image crash matrix on real Postgres (#840)', () => {
       transclusion as never,
     );
     const hocuspocus = new Hocuspocus({ quiet: true, extensions: [persistence], debounce: 60_000, maxDebounce: 60_000 } as never);
+    instances.push(hocuspocus);
     const handlers = new CollaborationHandler().getHandlers(hocuspocus);
     return { hocuspocus, handlers, pageRepo, persistence };
   }
@@ -204,7 +208,7 @@ d('heal image crash matrix on real Postgres (#840)', () => {
 
   afterEach(async () => {
     for (const conn of open.splice(0)) await conn.disconnect().catch(() => undefined);
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    await drainHocuspocus(instances.splice(0));
     await awaitCompaction(pageId);
     restoreClock();
     jest.restoreAllMocks();

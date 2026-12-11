@@ -15,8 +15,9 @@ import { MAX_SEARCH_QUERY_LENGTH } from '../../core/search/dto/search.dto';
 import { LABEL_NAME_MAX_LENGTH, LABEL_NAME_PATTERN, toLabelName } from './content-read.dto';
 
 /**
- * Max page size for a content-search call. Mirrors PdpSearchService.MAX_LIMIT (the fork re-clamps limit
- * server-side regardless, so this is a validation nicety — a caller cannot force an unbounded candidate scan).
+ * Max page size for a content-search call: equal to PdpSearchService.MAX_LIMIT, which re-clamps limit server-side
+ * regardless (a caller cannot force an unbounded candidate scan). Pinned to that clamp by `dto-validation.spec.ts`
+ * and to the openapi `maximum` by `service-bridge.contract.spec.ts`.
  */
 export const CONTENT_SEARCH_MAX_LIMIT = 100;
 
@@ -102,6 +103,10 @@ export class ContentSearchDto {
   @Max(CONTENT_SEARCH_MAX_LIMIT)
   limit?: number;
 
+  /**
+   * Unbounded by design (#215): the candidate scan is capped (PdpSearchService.HARD_SCAN_CAP), so an offset at or past
+   * that cap answers an empty page rather than a larger scan, and the platform forwards a /v1 legacy offset unchanged.
+   */
   @IsOptional()
   @IsInt()
   @Min(0)

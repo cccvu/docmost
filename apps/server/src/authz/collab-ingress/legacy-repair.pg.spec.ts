@@ -13,6 +13,7 @@ import { authFrame, FakeSocket, MSG, RemoteClient, SYNC, syncFrame } from './col
 import { CollabUpdateGuardExtension } from './collab-update-guard.extension';
 import { planLegacyRepair } from './legacy-repair';
 import { CollabUpdateGuard } from './update-guard';
+import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
 
 /**
  * #781 lineage (ADR 0052) on real Postgres: the load repair of legacy values (legacy-repair.ts) behind the REAL
@@ -166,8 +167,7 @@ d('the collab legacy repair behind the real store (#781)', () => {
   afterEach(async () => {
     for (const s of sockets.splice(0)) s.close(1000, 'test over');
     await settle();
-    for (const h of nodes.splice(0)) h.closeConnections();
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5));
+    await drainHocuspocus(nodes.splice(0));
     jest.restoreAllMocks();
   });
 

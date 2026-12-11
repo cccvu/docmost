@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { WorkspaceResolver } from './workspace-resolver';
 import { SubCollectionPage } from './dto/sub-collection-page.dto';
+import { subCollectionKeyset } from './sub-collection-keyset';
 import { AttachmentType } from '../core/attachment/attachment.constants';
 
 /** Compact, PII-free attachment shape for `/v1` list responses (ISO timestamps over the wire). */
@@ -87,28 +88,20 @@ export class ServiceAttachmentService {
     page?: SubCollectionPage,
   ): Promise<{ items: PublicAttachmentSummary[] }> {
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
-    const paged = page?.limit !== undefined;
+    const keyset = subCollectionKeyset(page);
     const conds = [
       sql`page_id = ${pageId}`,
       sql`workspace_id = ${workspaceId}`,
       sql`type = ${AttachmentType.File}`,
       sql`deleted_at is null`,
     ];
-    if (paged && page!.before) {
-      conds.push(
-        sql`(date_trunc('milliseconds', created_at), id::text) > (${page!.before.createdAt}::timestamptz, ${page!.before.id}::text)`,
-      );
-    }
-    const order = paged
-      ? sql`order by date_trunc('milliseconds', created_at) asc, id::text asc`
-      : sql`order by created_at asc, id::text asc`;
-    const limitClause = paged ? sql`limit ${page!.limit! + 1}` : sql``;
+    if (keyset.cond) conds.push(keyset.cond);
     const res = await sql<AttachmentRow>`
       select id, file_name, mime_type, file_size, type, created_at
       from attachments
       where ${sql.join(conds, sql` and `)}
-      ${order}
-      ${limitClause}
+      ${keyset.order}
+      ${keyset.limit}
     `.execute(this.db);
     return { items: res.rows.map(toAttachmentSummary) };
   }

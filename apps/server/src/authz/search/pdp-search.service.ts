@@ -17,7 +17,7 @@ import type { ShareService } from '../../core/share/share.service';
 import { MAX_SEARCH_QUERY_LENGTH, SearchDTO, SearchSuggestionDTO } from '../../core/search/dto/search.dto';
 import { SearchResponseDto } from '../../core/search/dto/search-response.dto';
 import { normalizeLabelName } from '../../core/label/utils';
-import { isIsoInstant } from '../../service-bridge/dto/sub-collection-page.dto';
+import { isIsoInstant } from '../../service-bridge/iso-instant';
 import { asEngineBusy, engineBusy } from '../../service-bridge/resource-version';
 import type { AuthzSubject } from '../http-authz.client';
 import { OpSemaphore, OpSemaphoreTimeout } from '../page-write/op-semaphore';

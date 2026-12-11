@@ -1,5 +1,10 @@
-import { AuthzOutboxInstaller, UnsupportedPgVersionError } from './authz-outbox.installer';
-import { spyKysely, SpyQuery } from './kysely-spy.testkit';
+import {
+  AUTHZ_OUTBOX_VERSION,
+  AuthzOutboxInstaller,
+  OUTBOX_INSTALL_LOCK_KEY,
+  UnsupportedPgVersionError,
+} from './authz-outbox.installer';
+import { INSTALL_FP, spyKysely, SpyQuery, withInstallFingerprint } from './kysely-spy.testkit';
 
 /**
  * The fork-owned outbox installer (Group D, #171): mode-gated, advisory-locked, idempotent, column-scoped
@@ -27,14 +32,35 @@ describe('AuthzOutboxInstaller', () => {
     expect(spy.tx).toEqual([]);
   });
 
+  it('runs NO DDL when the installed outbox is current (stamps + every trigger enabled)', async () => {
+    const spy = spyKysely((q) => (q.sql.includes('obj_description') ? [{ current: true }] : []));
+    await new AuthzOutboxInstaller(spy.db, 'remote' as any).onApplicationBootstrap();
+    expect(spy.tx).toEqual([]);
+    expect(spy.calls).toHaveLength(1);
+    expect(spy.calls[0].parameters).toContain(AUTHZ_OUTBOX_VERSION);
+  });
+
   it('installs the commit-safe outbox + capture trigger inside one advisory-locked transaction in remote', async () => {
-    const spy = spyKysely(pg18());
+    const spy = spyKysely(withInstallFingerprint(pg18()));
     const installer = new AuthzOutboxInstaller(spy.db, 'remote' as any);
     await installer.onApplicationBootstrap();
 
     expect(spy.tx).toEqual(['begin', 'commit']); // one transaction, committed
-    const all = spy.calls.map((c) => c.sql).join('\n');
-    expect(all).toContain('pg_advisory_xact_lock'); // serialized across replicas/processes
+    const sqls = spy.calls.map((c) => c.sql);
+    const all = sqls.join('\n');
+    // Serialized across replicas/processes by the installer's OWN lock statement and key.
+    const installLock = sqls.indexOf('select pg_advisory_xact_lock($1)');
+    expect(spy.calls[installLock].parameters).toEqual([OUTBOX_INSTALL_LOCK_KEY]);
+    // Every table lock the DDL takes (`pages` included) waits at most lock_timeout: set after the install lock and
+    // before the first DDL statement.
+    const lockTimeout = sqls.indexOf("set local lock_timeout = '3s'");
+    expect(lockTimeout).toBeGreaterThan(installLock);
+    expect(lockTimeout).toBeLessThan(sqls.findIndex((q) => q.includes('create table if not exists authz_outbox')));
+    expect(lockTimeout).toBeLessThan(sqls.findIndex((q) => q.includes('drop trigger if exists authz_outbox_pages on pages')));
+    // Stamped last, so the next boot's isCurrent() skips the DDL.
+    expect(all).toContain(`comment on table authz_outbox is '${AUTHZ_OUTBOX_VERSION}'`);
+    // The function stamp also records the installed definitions' fingerprint, so a later redefinition is not current.
+    expect(all).toContain(`comment on function authz_outbox_capture() is '${AUTHZ_OUTBOX_VERSION}:${INSTALL_FP}'`);
     expect(all).toContain('server_version_num'); // PG-version invariant probed before any DDL
     expect(all).toContain('create table if not exists authz_outbox');
     // R2 commit-safe watermark: the xact_id column (xid8, pg_current_xact_id default) + the (xact_id, id) index.
@@ -69,7 +95,8 @@ describe('AuthzOutboxInstaller', () => {
   it('FAILS the boot (fail-closed) in remote when the DDL never succeeds', async () => {
     process.env.AUTHZ_OUTBOX_INSTALL_MAX_ATTEMPTS = '2';
     process.env.AUTHZ_OUTBOX_INSTALL_RETRY_MS = '0';
-    const spy = spyKysely(() => {
+    const spy = spyKysely((q) => {
+      if (q.sql.includes('obj_description')) return [];
       throw new Error('relation "space_members" does not exist');
     });
     const installer = new AuthzOutboxInstaller(spy.db, 'remote' as any);
@@ -77,18 +104,35 @@ describe('AuthzOutboxInstaller', () => {
     expect(spy.tx).toEqual(['begin', 'rollback', 'begin', 'rollback']); // both attempts rolled back
   });
 
+  it('RETRIES after a lock_timeout on a live table, then succeeds', async () => {
+    process.env.AUTHZ_OUTBOX_INSTALL_MAX_ATTEMPTS = '5';
+    process.env.AUTHZ_OUTBOX_INSTALL_RETRY_MS = '0';
+    let failedOnce = false;
+    const spy = spyKysely(
+      withInstallFingerprint(pg18((q) => {
+        if (!failedOnce && q.sql.includes('create trigger authz_outbox_pages')) {
+          failedOnce = true;
+          throw new Error('canceling statement due to lock timeout');
+        }
+        return [];
+      })),
+    );
+    await expect(new AuthzOutboxInstaller(spy.db, 'remote' as any).onApplicationBootstrap()).resolves.toBeUndefined();
+    expect(spy.tx).toEqual(['begin', 'rollback', 'begin', 'commit']);
+  });
+
   it('RETRIES the transient "tables not ready" case then succeeds', async () => {
     process.env.AUTHZ_OUTBOX_INSTALL_MAX_ATTEMPTS = '5';
     process.env.AUTHZ_OUTBOX_INSTALL_RETRY_MS = '0';
     let failedOnce = false;
     const spy = spyKysely(
-      pg18((q) => {
+      withInstallFingerprint(pg18((q) => {
         if (!failedOnce && q.sql.includes('create table if not exists authz_outbox')) {
           failedOnce = true;
           throw new Error('relation "space_members" does not exist'); // first attempt: migrations not ready
         }
         return [];
-      }),
+      })),
     );
     const installer = new AuthzOutboxInstaller(spy.db, 'remote' as any);
     await expect(installer.onApplicationBootstrap()).resolves.toBeUndefined();

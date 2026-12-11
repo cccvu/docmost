@@ -84,7 +84,7 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
   let warnSpy: jest.SpyInstance;
   let logSpy: jest.SpyInstance;
 
-  const install = () => (installer as unknown as { install(): Promise<void> }).install();
+  const install = () => installer.install();
 
   /** The minimal Docmost base tables the capture triggers reference (types + RI cascades as in the migrations;
    *  `gen_random_uuid()` stands in for Docmost's `gen_uuid_v7()`). `title`/`name`/`content` exist so a
@@ -247,7 +247,7 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
     const shapes = await pg<{ t: string }[]>`select jsonb_typeof(payload) as t from authz_outbox`;
     expect(shapes.map((s) => s.t)).toEqual(['object', 'object']);
 
-    await expect(install()).resolves.toBeUndefined();
+    await expect(install()).resolves.toBe(true);
 
     const col = await pg<{ is_nullable: string; column_default: string }[]>`
       select is_nullable, column_default from information_schema.columns
@@ -310,6 +310,8 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
     const first = await inventory();
     await expect(installer.onApplicationBootstrap()).resolves.toBeUndefined(); // remote mode: runs install() again
     const second = await inventory();
+    expect(await installer.isCurrent()).toBe(true);
+    expect(await install()).toBe(false); // current: no DDL at all
 
     expect(second).toEqual(first);
     expect(first.captureFunctions).toBe(1);
@@ -349,6 +351,24 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
       'authz_outbox_xact_idx',
     ]);
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  // #126/#521: an unchanged outbox runs no DDL at boot (no ACCESS EXCLUSIVE on `pages`), so the stamp must never
+  // vouch for a broken install: a disabled or missing capture trigger, or a `users` trigger, re-runs it.
+  it.each([
+    ['a disabled pages trigger', 'alter table pages disable trigger authz_outbox_pages'],
+    ['a dropped page_permissions trigger', 'drop trigger authz_outbox_page_permissions on page_permissions'],
+    ['a trigger on users', 'create trigger authz_outbox_users after insert on users for each row execute function authz_outbox_capture()'],
+    ['a changed table stamp', "comment on table authz_outbox is 'ccc:stale'"],
+  ])('is NOT current after %s, and a re-install restores the inventory', async (_label, breakIt) => {
+    await install();
+    const good = await inventory();
+    expect(await installer.isCurrent()).toBe(true);
+    await pg.unsafe(breakIt);
+    expect(await installer.isCurrent()).toBe(false);
+    expect(await install()).toBe(true);
+    expect(await installer.isCurrent()).toBe(true);
+    expect(await inventory()).toEqual(good);
   });
 
   it('G1 trigger chain: every authz-table INSERT/UPDATE/DELETE lands an outbox OBJECT that the real feed maps to the expected typed event', async () => {

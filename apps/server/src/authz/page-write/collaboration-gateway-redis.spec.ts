@@ -1,41 +1,92 @@
-// The gateway pulls the Hocuspocus/RedisSync/ioredis graph (heavy, partly ESM). Stub the value-imports so
-// we can construct the gateway and drive ONLY handleYjsEvent's routing guard (#344). None of the collab
-// machinery actually runs here. This spec lives under authz/ (fork-owned) so it does not add an undocumented
-// file to the upstream-owned collaboration/ tree.
+// The gateway's import graph is heavy and partly ESM (Hocuspocus, RedisSync, ioredis, the collab extensions and the
+// CCC collab-ingress modules, which load the editor schema). EVERY module the gateway imports is mocked below, so
+// constructing it loads none of that graph and a top-level side effect added anywhere in it cannot reach this spec.
+// The last case parses the gateway's imports and fails when one is not mocked here. This spec lives under authz/
+// (fork-owned) so it does not add an undocumented file to the upstream-owned collaboration/ tree.
 jest.mock('@hocuspocus/server', () => ({
-  MessageType: jest.requireActual('@hocuspocus/server').MessageType, // the update guard reads the real wire constants
+  __mockedForGatewaySpec: true,
   Hocuspocus: jest.fn().mockImplementation(() => ({
     configuration: { extensions: [] as unknown[] },
   })),
 }));
+jest.mock('ws', () => ({ __mockedForGatewaySpec: true }));
 
 const handleEvent = jest.fn((..._a: unknown[]) => 'ROUTED');
 jest.mock('../../collaboration/extensions/redis-sync', () => ({
+  __mockedForGatewaySpec: true,
   RedisSyncExtension: jest.fn().mockImplementation(() => ({
     onConfigure: jest.fn(),
     handleEvent: (...a: unknown[]) => handleEvent(...a),
   })),
 }));
-jest.mock('ioredis', () => ({
-  __esModule: true,
-  default: jest.fn().mockImplementation(() => ({})),
+jest.mock('../../collaboration/extensions/redis-sync/redis-sync.types', () => ({
+  __mockedForGatewaySpec: true,
+  toWebRequest: jest.fn(),
 }));
-jest.mock('msgpackr', () => ({ pack: jest.fn(), unpack: jest.fn() }));
-// Provide BOTH `nanoid` and `customAlphabet`: the gateway imports `nanoid`, but its (unmocked) import
-// graph reaches `common/helpers/nanoid.utils.ts`, which calls `customAlphabet(...)` at module TOP LEVEL.
-// A mock missing `customAlphabet` throws "customAlphabet is not a function" at load. `customAlphabet`
-// returns a generator function, so the mock returns a function that returns an id.
-jest.mock('nanoid', () => ({
-  nanoid: () => 'test',
-  customAlphabet: () => () => 'test',
+jest.mock('../../collaboration/extensions/redis-sync/ws-socket-wrapper', () => ({
+  __mockedForGatewaySpec: true,
+  WsSocketWrapper: class {},
+}));
+jest.mock('../../collaboration/extensions/authentication.extension', () => ({
+  __mockedForGatewaySpec: true,
+  AuthenticationExtension: class {},
+}));
+jest.mock('../../collaboration/extensions/persistence.extension', () => ({
+  __mockedForGatewaySpec: true,
+  PersistenceExtension: class {},
+}));
+jest.mock('../../collaboration/extensions/logger.extension', () => ({
+  __mockedForGatewaySpec: true,
+  LoggerExtension: class {},
+}));
+jest.mock('../../collaboration/adapter/collab-ws.adapter', () => ({
+  __mockedForGatewaySpec: true,
+  CollabWsAdapter: class {},
+}));
+jest.mock('../../collaboration/collaboration.handler', () => ({
+  __mockedForGatewaySpec: true,
+  CollaborationHandler: class {},
+}));
+jest.mock('../../integrations/environment/environment.service', () => ({
+  __mockedForGatewaySpec: true,
+  EnvironmentService: class {},
 }));
 jest.mock('../../common/helpers', () => ({
+  __mockedForGatewaySpec: true,
   createRetryStrategy: jest.fn(),
   parseRedisUrl: jest.fn(() => ({ host: 'h', port: 6379, password: '', db: 0 })),
 }));
+jest.mock('ioredis', () => ({
+  __esModule: true,
+  __mockedForGatewaySpec: true,
+  default: jest.fn().mockImplementation(() => ({})),
+}));
+jest.mock('msgpackr', () => ({ __mockedForGatewaySpec: true, pack: jest.fn(), unpack: jest.fn() }));
+jest.mock('nanoid', () => ({ __mockedForGatewaySpec: true, nanoid: () => 'test' }));
+jest.mock('../collab/disconnect-user-connections', () => ({
+  __mockedForGatewaySpec: true,
+  disconnectUserConnections: jest.fn(),
+}));
+jest.mock('../collab-ingress/collab-update-guard.extension', () => ({
+  __mockedForGatewaySpec: true,
+  CollabUpdateGuardExtension: class {
+    setTableSequencerLease() {}
+  },
+}));
+jest.mock('../collab-ingress/limits', () => ({ __mockedForGatewaySpec: true, COLLAB_HOCUSPOCUS_OPTIONS: {} }));
+jest.mock('../collab-ingress/socket-bounds', () => ({ __mockedForGatewaySpec: true, CollabSocketBounds: class {} }));
+jest.mock('../collab-ingress/collab-quiesce', () => ({
+  __mockedForGatewaySpec: true,
+  bindCollabDrain: jest.fn(),
+  liftCollabQuiesce: jest.fn(),
+  runCollabDrain: jest.fn(),
+}));
 
+import { readFileSync } from 'node:fs';
+import { builtinModules } from 'node:module';
+import * as path from 'node:path';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
-import { CollabSocketBounds } from '../collab-ingress/socket-bounds';
 
 /**
  * #344 — the NARROWEST fail-fast for COLLAB_DISABLE_REDIS (single-node standalone).
@@ -44,8 +95,8 @@ import { CollabSocketBounds } from '../collab-ingress/socket-bounds';
  * `handleYjsEvent` cannot route them. That is tolerable for best-effort events and for the #282 seams
  * (whose callers fail closed on `undefined` → 503), but NOT for `updatePageContent`: `PageService.update`
  * ignores its void result, so a REST/`/v1` content write would return a false 200 while persisting nothing.
- * The guard fails that one write loudly and leaves the supported standalone mode — and interactive editing,
- * which never uses this method — untouched.
+ * The guard fails that one write loudly, with the same 503 as the #282 seams, and leaves the supported
+ * standalone mode — and interactive editing, which never uses this method — untouched.
  */
 describe('CollaborationGateway.handleYjsEvent routing guard (#344)', () => {
   const makeGateway = (collabDisableRedis: boolean) => {
@@ -54,24 +105,31 @@ describe('CollaborationGateway.handleYjsEvent routing guard (#344)', () => {
       isCollabDisableRedis: () => collabDisableRedis,
     };
     const handler = { getHandlers: jest.fn(() => ({})) };
+    const bounds = { userConnectionsExtension: {}, quietAuthRefusals: (ext: unknown) => ext };
     return new CollaborationGateway(
       {} as never, // authentication extension
       {} as never, // persistence extension
       {} as never, // logger extension
       env as never,
       handler as never,
-      new CollabSocketBounds(),
+      bounds as never,
     );
   };
 
   beforeEach(() => handleEvent.mockClear());
 
   describe('with Redis DISABLED (standalone)', () => {
-    it('throws for updatePageContent (the false-200 write is failed loudly, not silently no-op)', () => {
+    it('refuses updatePageContent with a 503 (the false-200 write is failed loudly, not silently no-op)', () => {
       const gw = makeGateway(true);
-      expect(() => gw.handleYjsEvent('updatePageContent', 'page.1', {} as never)).toThrow(
-        /COLLAB_DISABLE_REDIS/,
-      );
+      let thrown: unknown;
+      try {
+        gw.handleYjsEvent('updatePageContent', 'page.1', {} as never);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(ServiceUnavailableException);
+      expect((thrown as ServiceUnavailableException).getStatus()).toBe(503);
+      expect((thrown as Error).message).toMatch(/COLLAB_DISABLE_REDIS/);
     });
 
     it('does NOT throw for a best-effort event — standalone mode is preserved', () => {
@@ -104,6 +162,29 @@ describe('CollaborationGateway.handleYjsEvent routing guard (#344)', () => {
       const calls = (Hocuspocus as jest.Mock).mock.calls;
       const cfg = calls[calls.length - 1][0];
       expect(cfg).toMatchObject({ unloadImmediately: true });
+    });
+  });
+
+  describe('the mock graph is complete', () => {
+    /** Imports this spec deliberately leaves real: Node built-ins and the light Nest decorators/exceptions. */
+    const REAL = new Set(['@nestjs/common']);
+    const GATEWAY = path.resolve(__dirname, '../../collaboration/collaboration.gateway.ts');
+
+    it('every module the gateway imports is mocked here (a new import fails until it is)', () => {
+      const source = readFileSync(GATEWAY, 'utf8');
+      const specifiers = [...source.matchAll(/^import\s[\s\S]*?\sfrom\s+'([^']+)';|^import\s+'([^']+)';/gm)].map(
+        (m) => m[1] ?? m[2],
+      );
+      expect(specifiers.length).toBeGreaterThan(15); // the parse found the import block, not nothing
+      const unmocked = specifiers.filter((spec) => {
+        if (REAL.has(spec) || spec.startsWith('node:') || builtinModules.includes(spec)) return false;
+        const fromHere = spec.startsWith('.')
+          ? `./${path.relative(__dirname, path.resolve(path.dirname(GATEWAY), spec))}`
+          : spec;
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        return require(fromHere)?.__mockedForGatewaySpec !== true;
+      });
+      expect(unmocked).toEqual([]);
     });
   });
 });

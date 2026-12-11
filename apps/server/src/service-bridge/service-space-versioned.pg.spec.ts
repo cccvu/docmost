@@ -64,7 +64,7 @@ d('ServiceSpaceService versions + previews on real Postgres (#616)', () => {
         returning id`
     )[0].id;
   const memberVersionOf = async (memberId: string) =>
-    (await svc.listMembers(S)).find((m) => m.memberId === memberId)?.version;
+    (await svc.listMembers(S)).items.find((m) => m.memberId === memberId)?.version;
   const snapshot = async () => ({
     spaces: await pg`select id, name, description, updated_at, deleted_at from spaces order by id`,
     members: await pg`select id, user_id, group_id, role, deleted_at, updated_at from space_members order by id`,

@@ -43,7 +43,8 @@ export interface PageLifecycleState {
   restrictedAncestorIds: string[];
   ancestorsComplete: boolean;
   selfRestricted: boolean;
-  descendants: DescendantFacts;
+  /** Absent when the request set `includeDescendants: false` (the subtree is not walked). */
+  descendants?: DescendantFacts;
   target?: LifecycleTarget;
 }
 
@@ -89,11 +90,21 @@ export class ServicePageLifecycleService {
     const page = await this.pageRow(ws, dto.pageId);
     if (!page) throw new NotFoundException('page not found');
 
-    const parent = page.parentPageId ? await this.pageRow(ws, page.parentPageId) : null;
-    const ancestors = await this.lineage(ws, page.id, false);
-    const selfRestricted = await this.isRestricted(page.id);
-    const descendants = await this.descendantFacts(ws, page.id, page.spaceId);
+    // At most two pool connections per request: the subtree walk runs beside one sequential chain of the other
+    // reads, so a bulk preview's concurrent calls leave room in the pool.
+    const [descendants, [parent, lineage, target]] = await Promise.all([
+      dto.includeDescendants === false ? undefined : this.descendantFacts(ws, page.id, page.spaceId),
+      (async () => {
+        const parentRow = page.parentPageId ? await this.pageRow(ws, page.parentPageId) : null;
+        const own = await this.lineage(ws, page.id, true);
+        const tgt =
+          dto.targetParentPageId === undefined ? undefined : await this.targetFacts(ws, page, dto.targetParentPageId);
+        return [parentRow, own, tgt] as const;
+      })(),
+    ]);
 
+    // The walk includes the page itself (depth 0) and is cycle-safe, so the page's id is on it at most once: its
+    // own restriction is that entry, and every other restricted id is a strict ancestor.
     const state: PageLifecycleState = {
       pageId: page.id,
       spaceId: page.spaceId,
@@ -101,22 +112,22 @@ export class ServicePageLifecycleService {
       position: page.position,
       deletedAt: iso(page.deletedAt),
       parent: parent ? { spaceId: parent.spaceId, deletedAt: iso(parent.deletedAt) } : null,
-      restrictedAncestorIds: ancestors.restrictedIds,
-      ancestorsComplete: ancestors.complete,
-      selfRestricted,
-      descendants,
+      restrictedAncestorIds: lineage.restrictedIds.filter((id) => id !== page.id),
+      ancestorsComplete: lineage.complete,
+      selfRestricted: lineage.restrictedIds.includes(page.id),
     };
-    if (dto.targetParentPageId !== undefined) {
-      state.target = await this.targetFacts(ws, page, dto.targetParentPageId);
-    }
+    if (descendants) state.descendants = descendants;
+    if (target) state.target = target;
     return state;
   }
 
   /**
    * The ROOTS of trashed subtrees in a space, newest first, keyset-paged on `(deletedAt ms, id)`. A trashed page
-   * is a root when its parent is live, missing, in another space, or absent. A root whose lineage carries a
-   * restriction — or whose lineage walk is incomplete — is excluded IN SQL, before the LIMIT, so a page is never
-   * filtered after the fact (and a page of results is never short because of it).
+   * is a root when it has no parent, or its parent is live or in another space. A root whose lineage carries a
+   * restriction — or whose lineage walk is incomplete, as it is for a page whose parent row is missing — is excluded
+   * IN SQL, before the LIMIT, so a page is never filtered after the fact (and a page of results is never short
+   * because of it). `excluded` is a UNION of a join and an anti-join (never an `OR` over a correlated sublink, which
+   * the planner costs per row and which crosses the JIT thresholds at a few dozen roots).
    */
   async trash(dto: TrashListDto): Promise<{ items: TrashedPageRow[] }> {
     const ws = await this.workspaces.resolveDefaultWorkspaceId();
@@ -149,12 +160,11 @@ export class ServicePageLifecycleService {
         where a.depth < ${LIFECYCLE_MAX_DEPTH} and not (q.id = any(a.path))
       ),
       excluded as (
-        select distinct a.root_id from anc a
-        where exists (select 1 from page_access pa where pa.page_id = a.id)
-           or (
-             a.parent_page_id is not null
-             and not exists (select 1 from anc a2 where a2.root_id = a.root_id and a2.depth = a.depth + 1)
-           )
+        select a.root_id from anc a join page_access pa on pa.page_id = a.id
+        union
+        select a.root_id from anc a
+        where a.parent_page_id is not null
+          and not exists (select 1 from anc a2 where a2.root_id = a.root_id and a2.depth = a.depth + 1)
       )
       select c.id, c.title, c.icon, c.parent_page_id,
              date_trunc('milliseconds', c.deleted_at) as deleted_at,
@@ -183,13 +193,6 @@ export class ServicePageLifecycleService {
       select id, space_id, parent_page_id, position, deleted_at from pages where id = ${id} and workspace_id = ${ws}
     `.execute(this.db);
     return res.rows[0] ?? null;
-  }
-
-  private async isRestricted(pageId: string): Promise<boolean> {
-    const res = await sql<{ r: boolean }>`
-      select exists (select 1 from page_access where page_id = ${pageId}) as r
-    `.execute(this.db);
-    return !!res.rows[0]?.r;
   }
 
   /** The shared restriction-lineage walk (`page-lineage.ts`), pinned to the workspace these facts are served for. */
@@ -263,6 +266,7 @@ export class ServicePageLifecycleService {
       };
     }
     const lineage = await this.lineage(ws, target.id, true);
+    const nextPosition = await this.nextPosition(target.spaceId, target.id);
     return {
       parentPageId: target.id,
       exists: true,
@@ -272,7 +276,7 @@ export class ServicePageLifecycleService {
       lineageComplete: lineage.complete,
       // The target's walk up passes through the page ⇒ the target is the page or sits beneath it.
       isSelfOrDescendant: lineage.chain.includes(page.id),
-      nextPosition: await this.nextPosition(target.spaceId, target.id),
+      nextPosition,
     };
   }
 

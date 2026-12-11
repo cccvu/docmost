@@ -32,10 +32,11 @@ import { ContentSearchDto } from './dto/content-search.dto';
 /**
  * CCC service-bridge — NOT upstream Docmost code.
  *
- * The `/v1` filter-then-retrieve read model. A PRIVILEGED DATA PLANE, NOT an
- * authorization gate: the `ids` are the platform's PDP-authorized set (the belt); these endpoints return
- * metadata for exactly those ids and do NOT re-authorize. `RemoteOnlyGuard` 404s the surface unless remote;
- * the scoped ServiceAuthGuard enforces the read scope. Cursor encode/decode stays on the platform.
+ * The `/v1` filter-then-retrieve read model. Every route but `search` is a PRIVILEGED DATA PLANE, NOT an
+ * authorization gate: the `ids` are the platform's PDP-authorized set (the belt); those endpoints return
+ * metadata for exactly those ids and do NOT re-authorize. `search` is the exception: it IS the authorization
+ * gate (see its handler). `RemoteOnlyGuard` 404s the surface unless remote; the scoped ServiceAuthGuard enforces
+ * each route's scope. Cursor encode/decode stays on the platform.
  */
 @Controller('service/content')
 @UseGuards(RemoteOnlyGuard, ServiceAuthGuard)
