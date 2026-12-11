@@ -39,8 +39,8 @@ export class UnsupportedPgVersionError extends Error {
   }
 }
 
-// The outbox table. `processed_at`/`attempts`/`error` are unused columns kept for schema compatibility; consumers
-// track their own cursor.
+// The outbox table. `processed_at`/`attempts`/`error` are kept for schema compatibility; the change feed never
+// writes them, because each consumer keeps its own cursor.
 const OUTBOX_TABLE_DDL = `
 create table if not exists authz_outbox (
   id           bigserial primary key,
