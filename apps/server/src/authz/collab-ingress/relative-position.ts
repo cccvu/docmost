@@ -33,10 +33,14 @@ export function isRelativePositionJSON(v: unknown): boolean {
   return (type !== undefined && type !== null) || (item !== undefined && item !== null) || tname === 'default';
 }
 
-/** An awareness `cursor`: absent or null (no cursor shown), or an object whose `anchor` and `head` both pass. */
-export function isCursorJSON(c: unknown): boolean {
-  if (c === undefined || c === null) return true;
-  if (typeof c !== 'object' || Array.isArray(c)) return false;
-  const { anchor, head } = c as { anchor?: unknown; head?: unknown };
+/** `anchor` and `head` both pass: an awareness cursor, or an inline comment's `yjsSelection` (other keys ignored). */
+export function isAnchorHeadJSON(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const { anchor, head } = v as { anchor?: unknown; head?: unknown };
   return isRelativePositionJSON(anchor) && isRelativePositionJSON(head);
+}
+
+/** An awareness `cursor`: absent or null (no cursor shown), or an anchor/head pair (`isAnchorHeadJSON`). */
+export function isCursorJSON(c: unknown): boolean {
+  return c === undefined || c === null || isAnchorHeadJSON(c);
 }
