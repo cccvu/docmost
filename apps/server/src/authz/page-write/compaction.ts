@@ -133,7 +133,8 @@ export function countStructs(doc: Y.Doc): PageCounts {
  */
 export class PageCompactingException extends ServiceUnavailableException {
   constructor() {
-    super({ message: 'this page is being compacted; nothing was changed — retry shortly', code: 'engine_busy' });
+    // wiki-v2 #1093: one text for every cause above (compaction is only one of them)
+    super({ message: 'this page cannot take writes right now; nothing was changed — retry shortly', code: 'engine_busy' });
   }
 }
 

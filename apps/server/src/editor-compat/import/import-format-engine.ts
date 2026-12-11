@@ -9,10 +9,9 @@
  * The types from the child modules are erased at compile time; the engine never loads them.
  */
 import type { InsertableBacklink } from '@docmost/db/types/entity.types';
-import { checkContentJson, ContentNotAllowedException } from '../../authz/collab-ingress/content-rules';
+import { assertContentJson, ContentNotAllowedException } from '../../authz/collab-ingress/content-rules';
 import {
   CONTENT_PARSE_LIMITS,
-  ContentTooComplexException,
   type ConversionQueue,
   convertImportPage,
   isContentParseRefusal,
@@ -105,7 +104,7 @@ export const MAX_IMPORT_YDOC_BYTES = 4 * CONTENT_PARSE_LIMITS.maxChars;
  * Yjs bytes are copied, after the reply is checked.
  *
  * wiki-v2 #1016: the page is then held to the content rules every other content write meets (ADR 0036's HTTP twin,
- * its JSON half: attribute values, element depth, table extent; `checkContentJson`), on both import paths, before
+ * its JSON half: attribute values, element depth, table extent; `assertContentJson`), on both import paths, before
  * anything is stored: depth past the bound is 422 `content_too_complex`, any other rule 400 `content_not_allowed`.
  * The structure is the parser's, valid by construction, so it is not walked again here. The Yjs state is built by the
  * child from this same object (import-page.ts `importPageFromJson`, pinned in import-page.spec.ts), and `toYdoc` only
@@ -123,9 +122,7 @@ export async function parseImportPage(
     // the converter caps the characters of every string; the text adds a separator per block
     maxTextChars: CONTENT_PARSE_LIMITS.maxChars + 2 * CONTENT_PARSE_LIMITS.maxNodes,
   });
-  const violation = checkContentJson(checked.prosemirrorJson);
-  if (violation?.rule === 'element-depth') throw new ContentTooComplexException();
-  if (violation) throw new ContentNotAllowedException(violation);
+  assertContentJson(checked.prosemirrorJson);
   return checked;
 }
 
