@@ -11,20 +11,21 @@
  *
  * How: `installConflictScanMeter` wraps `Y.Item.prototype.integrate` once (idempotent, marked by a symbol). Inside a
  * `metered` scope for one document (the guard's shadow apply), the wrapper first REPLAYS the walks Yjs is about to make
- * for that item, read for read, using the exported `compareIDs`, `getItem`, `createID` and `GC` and the `_start`/`_map`
- * fields Yjs's own loop reads (never a splitting read): the `offset > 0` left resolution (:416-422, as patch C
- * `[ccc #847]` rewrites :419: the origin is the client's previous clock, and a GC there integrates the item as a GC),
- * the entry condition (:425), the keyed pre-walk (:440-442), the loop's case 1, case 2 and break (:459-482), and the
- * keyed reconnect walk (:489-494). It counts one step per iteration and throws past CONFLICT_SCAN_STEPS_PER_FRAME steps
- * for the scope, BEFORE delegating, so Yjs never pays the walk. The trip is recorded on the scope (`trip`); the thrown
- * value is only a way out of Yjs's stack and is never recognized by identity. In report mode it counts and never
+ * for that item, in Yjs's read order, using the exported `compareIDs`, `getItem`, `createID` and `GC` and the
+ * `_start`/`_map` fields Yjs's own loop reads (never a splitting read): the `offset > 0` left resolution (:416-422, as
+ * patch C `[ccc #847]` rewrites :419: the origin is the client's previous clock, and a GC there integrates the item as
+ * a GC), the entry condition (:425), the keyed pre-walk (:440-442), the loop's case 1, case 2 and break (:459-482), and
+ * the keyed reconnect walk (:489-494). It counts one step per iteration and throws past CONFLICT_SCAN_STEPS_PER_FRAME
+ * steps for the scope, BEFORE delegating, so Yjs never pays the walk. The trip is recorded on the scope (`trip`); the
+ * thrown value is only a way out of Yjs's stack and is never recognized by identity. In report mode it counts and never
  * throws.
  *
  * It fails closed: an unexpected error inside the replay is recorded (`failure`) and rethrown as a
- * ConflictScanMeterError, which the guard refuses as `internal`. The replay makes only the reads Yjs's loop makes, in the
- * same order, so it throws only where Yjs itself would. Outside a scope, or for another document, the wrapper is one
- * null check and never throws: live, the mirror, rebuilds and server writes are never metered. A yjs whose `integrate`
- * or exports are missing or changed shape refuses to install, and the guard's constructor (so the Nest boot) with it.
+ * ConflictScanMeterError, which the guard refuses as `internal`. The replay makes only reads Yjs's loop makes, in the
+ * same order (the getItem reads it skips cannot throw), so it throws only where Yjs itself would. Outside a scope, or
+ * for another document, the wrapper is one null check and never throws: live, the mirror, rebuilds and server writes
+ * are never metered. A yjs whose `integrate` or exports are missing or changed shape refuses to install, and the
+ * guard's constructor (so the Nest boot) with it.
  * conflict-scan.spec.ts pins the source of `integrate` and the yjs version: re-diff the replay on any bump.
  *
  * #827: a scan can also be ARMED on one document (`arm`/`disarm`), across awaits, for a load that must be metered where
@@ -159,7 +160,11 @@ export function installConflictScanMeter(y: YModule = Y): ConflictScanMeter {
     if (scan.trip !== null && scan.enforce) throw scan.exit;
   };
 
-  /** The walks `Item.integrate` is about to make for `item`, read for read; returns their step count. */
+  /** Whether struct `s` holds the clock `id` (#848: getItem's answer for `id`, when `s` is in the store). */
+  const holds = (s: Y.Item, id: Y.ID): boolean =>
+    id.client === s.id.client && id.clock >= s.id.clock && id.clock < s.id.clock + s.length;
+
+  /** The walks `Item.integrate` is about to make for `item`, in its read order; returns their step count. */
   const replay = (item: Y.Item, transaction: Y.Transaction, offset: number, scan: ConflictScan): number => {
     const store = transaction.doc.store;
     let left = item.left;
@@ -191,27 +196,26 @@ export function installConflictScanMeter(y: YModule = Y): ConflictScanMeter {
       } else {
         o = parent._start;
       }
-      const conflicting = new Set<Y.Item>();
+      // #848: after the loop only whether `left` is null is read (the keyed walk below), so Yjs's conflictingItems and
+      // case 2's `left = o` are not replayed: until case 1 first moves `left`, every visited item is still conflicting,
+      // so case 2 cannot move a null `left`. Case 2's test reads getItem once (Yjs reads the same id twice), and not at
+      // all when the origin lies in `prev`, the item visited just before: getItem would return that struct, which is in
+      // beforeOrigin, and cannot throw there. The steps, and where the replay throws, are Yjs's.
       const beforeOrigin = new Set<Y.Item>();
+      let prev: Y.Item | null = null;
       while (o !== null && o !== right) {
         over(scan, ++steps);
         beforeOrigin.add(o);
-        conflicting.add(o);
-        if (y.compareIDs(origin, o.origin)) {
-          if (o.id.client < item.id.client) {
-            left = o;
-            conflicting.clear();
-          } else if (y.compareIDs(item.rightOrigin, o.rightOrigin)) {
-            break;
-          }
-        } else if (o.origin !== null && beforeOrigin.has(y.getItem(store, o.origin) as Y.Item)) {
-          if (!conflicting.has(y.getItem(store, o.origin) as Y.Item)) {
-            left = o;
-            conflicting.clear();
-          }
-        } else {
+        const oo = o.origin;
+        if (y.compareIDs(origin, oo)) {
+          if (o.id.client < item.id.client) left = o;
+          else if (y.compareIDs(item.rightOrigin, o.rightOrigin)) break;
+        } else if (oo === null) {
+          break;
+        } else if (!(prev !== null && holds(prev, oo)) && !beforeOrigin.has(y.getItem(store, oo) as Y.Item)) {
           break;
         }
+        prev = o;
         o = o.right;
       }
     }
