@@ -35,7 +35,7 @@ import { checkAttachmentsReply, maxImportUploads } from './import-replies';
 import { v7 } from 'uuid';
 import { sanitizeFileName } from '../../common/helpers/utils';
 import { runImportRefs } from './import-refs';
-import { startStallMonitor } from './main-thread-stall.testkit';
+import { describeGap, startStallMonitor } from './main-thread-stall.testkit';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
 import { buildAttachmentCandidates, resolveRelativeAttachmentPath } from '../../integrations/import/utils/import.utils';
@@ -599,7 +599,7 @@ describe('the references come from the DOM the pass loads; the engine only looks
     expect(subset).toHaveLength(250_000);
     // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it. The stall
     // nets out waits for a CPU (main-thread-stall.testkit.ts, wiki-v2 #1119); the raw wall-clock delay keeps a looser bound.
-    expect(stall.maxStallMs).toBeLessThan(250);
+    expect(stall.maxStallMs < 250 ? 'within budget' : [`max stall ${stall.maxStallMs.toFixed(0)} ms ≥ 250 ms:`, ...stall.gaps.map(describeGap)].join('\n')).toBe('within budget');
     expect(delay.max / 1e6).toBeLessThan(1_000);
   }, 60_000);
 });

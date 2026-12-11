@@ -694,7 +694,9 @@ describe('wiki-v2 #1119: the stall detector flags a main-thread hold over budget
     const s = await stallAround(() => {
       const start = readThreadSchedstat().cpuNs;
       const giveUpAt = performance.now() + 10_000; // a counter that stopped advancing must not hang the worker
-      while (readThreadSchedstat().cpuNs - start < HOLD_MS * 1e6 && performance.now() < giveUpAt);
+      while (readThreadSchedstat().cpuNs - start < HOLD_MS * 1e6) {
+        if (performance.now() > giveUpAt) throw new Error('this thread’s CPU time did not reach 450 ms within 10 s');
+      }
     });
     expect(stallVerdict(s)).not.toBe('within budget');
   });

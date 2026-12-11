@@ -2,7 +2,7 @@
  * wiki-v2 #1119: the stall kit's arithmetic and its refusals, on a scripted clock and run-queue counter (the live
  * detector cases are in import-main-thread-latency.spec.ts).
  */
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAIR_WINDOW_MS, parseSchedstat, readThreadSchedstat, startStallMonitor, type StallProbe } from './main-thread-stall.testkit';
@@ -61,7 +61,7 @@ describe('wiki-v2 #1119: the stall kit', () => {
     expect(oneGap([...pair(0, 0), { ms: 200 }, { runqMs: 0 }, { ms: 200 + PAIR_WINDOW_MS }]).maxStallMs).toBe(201);
   });
 
-  it('after five wide pairs the last stands, charged as a stall (a false red, never a false pass)', () => {
+  it('after five wide pairs the last stands, its window charged to this gap', () => {
     const wide = (ms: number) => [{ ms }, { runqMs: 0 }, { ms: ms + 50 }];
     const r = oneGap([...pair(0, 0), ...wide(10), ...wide(70), ...wide(130), ...wide(190), ...wide(250)]);
     expect(r.maxStallMs).toBe(300);
@@ -76,12 +76,16 @@ describe('wiki-v2 #1119: the stall kit', () => {
 
   it('refuses a missing schedstat file loudly, never falling back to wall-clock time', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stall-kit-'));
-    expect(() => readThreadSchedstat(join(dir, 'absent'))).toThrow(/cannot read .*never falls back to wall-clock time/);
-    writeFileSync(join(dir, 'off'), '0 0 0\n');
-    expect(() => readThreadSchedstat(join(dir, 'off'))).toThrow(/reads "0 0 0"/);
+    try {
+      expect(() => readThreadSchedstat(join(dir, 'absent'))).toThrow(/cannot read .*never falls back to wall-clock time/);
+      writeFileSync(join(dir, 'off'), '0 0 0\n');
+      expect(() => readThreadSchedstat(join(dir, 'off'))).toThrow(/reads "0 0 0"/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  it('reads this thread’s live schedstat (the CI runners expose it)', () => {
+  it('reads this thread’s live schedstat (on a kernel without it, this and every stall measurement fail loudly)', () => {
     const { cpuNs, runqNs } = readThreadSchedstat();
     expect(cpuNs).toBeGreaterThan(0);
     expect(runqNs).toBeGreaterThanOrEqual(0);

@@ -49,8 +49,9 @@ const PAIR_TRIES = 5;
 
 /**
  * Reads the clock on both sides of the run-queue read, so a deschedule between the two reads is not charged to one
- * gap and refunded (clamped away) in the next; retried while the window is over PAIR_WINDOW_MS. After PAIR_TRIES the
- * last pair stands: the error is then charged as a stall (a false red, never a false pass).
+ * gap and refunded in the next; retried while the window is over PAIR_WINDOW_MS. After PAIR_TRIES the last pair
+ * stands: a wait inside its window is then charged to this gap and refunded to the next one, which can understate
+ * that gap's stall by up to the same wait (the raw wall-clock bound still applies to it).
  */
 function readPair(probe: StallProbe): { nowMs: number; runqNs: number } {
   let pair = { nowMs: 0, runqNs: 0 };
