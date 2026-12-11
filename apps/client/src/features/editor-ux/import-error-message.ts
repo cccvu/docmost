@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 /**
  * CCC #649/#1080/#1055: the reason an import toast shows. The engine's refusals and a failed import task's stored
  * message end in a period, and the toast templates add their own ("…: {{reason}}."), which would read "..". This
@@ -6,7 +7,8 @@
  * It takes a stored task message (a string) or a request error (`err.response.data.message`, a string or a list).
  * When there is no usable message (no response, an edge's HTML body, an empty message) it falls back by status: a
  * 413 or 422 will fail again unchanged, so it says to split the file; a 429 or 503 is temporary, so it says to try
- * later; anything else gets a generic line. It never returns "undefined" or an empty string.
+ * later; anything else gets a generic line. It never returns "undefined" or an empty string. The fallbacks are i18n keys,
+ * translated through `t` when given; the engine's own reasons are shown as sent.
  */
 export const IMPORT_TOO_LARGE_FALLBACK =
   "the file is too large or complex to import; split it into smaller files";
@@ -34,12 +36,20 @@ function messageOf(input: unknown): string {
   return "";
 }
 
-export function importErrorReason(input: unknown): string {
+type PlainTranslate = (key: string, options?: Record<string, unknown>) => string;
+/** i18next's `t`, or a plain function in tests (same shape as collab-sign-out-confirm). */
+export type Translate = TFunction | PlainTranslate;
+
+export function importErrorReason(
+  input: unknown,
+  translate: Translate = (key: string) => key,
+): string {
+  const t = translate as PlainTranslate;
   const message = messageOf(input);
   if (message) return message;
   const status = (input as { response?: { status?: unknown } } | null)?.response
     ?.status;
-  if (status === 413 || status === 422) return IMPORT_TOO_LARGE_FALLBACK;
-  if (status === 429 || status === 503) return IMPORT_BUSY_FALLBACK;
-  return IMPORT_FAILED_FALLBACK;
+  if (status === 413 || status === 422) return t(IMPORT_TOO_LARGE_FALLBACK);
+  if (status === 429 || status === 503) return t(IMPORT_BUSY_FALLBACK);
+  return t(IMPORT_FAILED_FALLBACK);
 }
