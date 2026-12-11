@@ -409,6 +409,58 @@ describe("CollabPageNotices (#827)", () => {
     expect(clearLocalCopy).not.toHaveBeenCalled(); // never discarded without the confirm
   });
 
+  // #536: the revalidator narrowed a writer to a reader; the editor stops taking input, and this says why
+  describe("demoted (#536)", () => {
+    const DEMOTED = "You can view this page but no longer edit it.";
+    const demoted = () => {
+      const writer = nextCollabAccess(initialCollabAccess, { kind: "authenticated", scope: "read-write" }).state;
+      return nextCollabAccess(writer, { kind: "authenticated", scope: "readonly" }).state;
+    };
+
+    it("a demoted editor shows an info status (no alert, no focus move, no action)", () => {
+      show(demoted());
+      const status = screen.getByRole("status");
+      expect(status.textContent).toBe(`Your access changed${DEMOTED}`); // title, then body
+      expect(document.activeElement).not.toBe(status);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    const UNSAVED = "Edits you made after the change were not saved.";
+
+    it("a clean copy: the access sentence alone", () => {
+      show(demoted());
+      expect(screen.getByRole("status").textContent).not.toContain(UNSAVED);
+    });
+
+    it("a dirty copy: both sentences, still a status with no action", () => {
+      show({ ...demoted(), demotedUnsaved: true });
+      const status = screen.getByRole("status");
+      expect(status.textContent).toBe(`Your access changed${DEMOTED} ${UNSAVED}`);
+      expect(document.activeElement).not.toBe(status);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    it("a reader read-only from the start sees nothing, and access restored clears it", () => {
+      show(nextCollabAccess(initialCollabAccess, { kind: "authenticated", scope: "readonly" }).state);
+      expect(screen.queryByRole("status")).toBeNull();
+      cleanup();
+      show(nextCollabAccess(demoted(), { kind: "authenticated", scope: "read-write" }).state);
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("a refusal or a compaction takes its place (one notice at a time)", () => {
+      show({ ...demoted(), refused: true, refusalKind: "page-full" });
+      expect(screen.getByRole("alert").textContent).toContain("at its size limit");
+      expect(document.body.textContent).not.toContain(DEMOTED);
+      cleanup();
+      show({ ...demoted(), compacting: true, tryLaterAttempts: 1 });
+      expect(screen.getByRole("status").textContent).toContain("This page is being optimized");
+      expect(document.body.textContent).not.toContain(DEMOTED);
+    });
+  });
+
   it("a refusal shows its kind's notice", () => {
     show({ refused: true, refusalKind: "page-full" });
     expect(screen.getByRole("alert").textContent).toContain(

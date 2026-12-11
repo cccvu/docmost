@@ -115,3 +115,19 @@
   color: var(--mantine-color-dimmed);
   -webkit-text-fill-color: var(--mantine-color-dimmed);
 }
+
+/* Editor node selection (1.4.11, wiki-v2 #1120). core.css outlines a selected
+ * node, and tops a selected rule, in #70cff8: 1.75:1 on white, and a second
+ * selection colour beside the media blocks' ring (selected-blocks.css). Only
+ * the colour changes, to the focus ring: light 17.72:1 on white, dark 15.02:1
+ * on dark.7. Where a rule or a read-only editor sets `outline: none` or
+ * `border-top: none`, nothing shows. The doubled class outranks core.css in
+ * any load order.
+ */
+.ProseMirror.ProseMirror .ProseMirror-selectednode {
+  outline-color: var(--ccc-focus-ring);
+}
+
+.ProseMirror.ProseMirror hr.ProseMirror-selectednode {
+  border-top-color: var(--ccc-focus-ring);
+}

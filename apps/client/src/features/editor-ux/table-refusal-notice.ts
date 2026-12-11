@@ -15,6 +15,6 @@ export function notifyTableRefused(): void {
   notifications.show({
     id: TABLE_REFUSAL_NOTICE_ID,
     message: i18n.t(TABLE_REFUSAL_MESSAGE),
-    autoClose: 3000,
+    autoClose: 6000, // wiki-v2 #1092: time to read the sentence (the timer pauses only on hover)
   });
 }

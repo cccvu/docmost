@@ -1107,3 +1107,82 @@ describe("the awareness follows a regenerated client id (#845)", () => {
     expect(() => access.destroy()).not.toThrow();
   });
 });
+
+// cccvu/wiki-v2#536 — the revalidator closes a narrowed writer's document (Hocuspocus's default reason); the controller
+// reconnects at once and the server authenticates it read-only. What was typed in that round trip stays in this
+// browser's copy: it is sent with the reconnect's sync, Hocuspocus 4.7.1 answers a read-only connection's Step2 or
+// Update with SyncStatus(false) without applying it, so the copy stays dirty.
+describe("demoted through the real provider (#536)", () => {
+  it("re-authenticated read-only: demoted, not editable; the round trip's edit is sent, nacked and kept dirty", async () => {
+    const store = new Map<string, unknown>();
+    const { access, ydoc } = setup({
+      local: (doc) => ({
+        doc,
+        get: async (key: string) => store.get(key),
+        set: async (key: string, value: number) => void store.set(key, value),
+      }),
+    });
+    const serverDoc = new Y.Doc();
+    serverDoc.getText("t").insert(0, "server content");
+    const first = await openLatest();
+    first.receive(serverFrames.authenticated(DOC));
+    first.receive(serverFrames.syncStep2(DOC, serverDoc));
+    first.receive(serverFrames.syncStatus(DOC));
+    await flush();
+    expect(access.state.wasWritable).toBe(true);
+    expect(await access.isCopyDirty()).toBe(false);
+
+    first.receive(serverFrames.close(DOC, "Server closed the connection"));
+    await flush();
+    ydoc.getText("t").insert(0, "typed in the round trip ");
+    expect(collabAllowsEditing(access.state)).toBe(true); // nothing says read-only until the server answers
+    const second = await openLatest();
+    expect(sockets()).toHaveLength(2);
+    second.receive(serverFrames.authenticated(DOC, "readonly"));
+    second.receive(serverFrames.syncStep1(DOC, serverDoc));
+    await flush();
+    expect(access.state.demoted).toBe(true);
+    expect(collabAllowsEditing(access.state)).toBe(false);
+
+    const sent = new Y.Doc();
+    Y.applyUpdate(sent, Y.encodeStateAsUpdate(serverDoc));
+    applyClientSync(second, sent);
+    expect(sent.getText("t").toString()).toContain("typed in the round trip"); // the edit went out
+    second.receive(serverFrames.syncStatus(DOC, false));
+    second.receive(serverFrames.syncStatus(DOC, false));
+    await flush();
+    expect(ydoc.getText("t").toString()).toContain("typed in the round trip"); // still shown in this browser
+    expect(await access.isCopyDirty()).toBe(true);
+    expect(access.state.demotedUnsaved).toBe(true); // the notice says those edits were not saved
+  });
+
+  it("re-authenticated read-only with nothing typed: the copy settles clean, so nothing is called unsaved", async () => {
+    const store = new Map<string, unknown>();
+    const { access } = setup({
+      local: (doc) => ({
+        doc,
+        get: async (key: string) => store.get(key),
+        set: async (key: string, value: number) => void store.set(key, value),
+      }),
+    });
+    const serverDoc = new Y.Doc();
+    serverDoc.getText("t").insert(0, "server content");
+    const first = await openLatest();
+    first.receive(serverFrames.authenticated(DOC));
+    first.receive(serverFrames.syncStep2(DOC, serverDoc));
+    first.receive(serverFrames.syncStatus(DOC));
+    await flush();
+    first.receive(serverFrames.close(DOC, "Server closed the connection"));
+    await flush();
+    const second = await openLatest();
+    second.receive(serverFrames.authenticated(DOC, "readonly"));
+    second.receive(serverFrames.syncStep1(DOC, serverDoc));
+    second.receive(serverFrames.syncStep2(DOC, serverDoc));
+    second.receive(serverFrames.syncStatus(DOC)); // its Step1, and its Step2 answer held nothing new: both applied
+    second.receive(serverFrames.syncStatus(DOC));
+    await flush();
+    expect(access.state.demoted).toBe(true);
+    expect(await access.isCopyDirty()).toBe(false);
+    expect(access.state.demotedUnsaved).toBe(false);
+  });
+});

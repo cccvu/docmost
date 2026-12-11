@@ -267,7 +267,10 @@ function refusalText(
  *   - compacting: a read-only banner while the editor waits out the compaction (it retries on its own);
  *   - refused: the refusal notice of its kind, its copy following the refused rule's cause. An epoch change shows it
  *     only for a dirty copy (`compactedTo`); a clean copy is switching to the new epoch, so nothing is shown while
- *     that is decided.
+ *     that is decided;
+ *   - #536: demoted (read-only after read-write, `collab-access.ts`): an info status that the user can still view the
+ *     page but no longer edit it, and, while this browser's copy is dirty (`demotedUnsaved`), that edits made after the
+ *     change were not saved. No focus move and no action: nothing this browser does restores the access.
  */
 export function CollabPageNotices({
   access,
@@ -313,7 +316,25 @@ export function CollabPageNotices({
       />
     );
   }
-  if (!access.compacting) return null;
+  if (!access.compacting) {
+    if (!access.demoted) return null;
+    return (
+      <Alert
+        variant="light"
+        color="blue"
+        icon={<IconInfoCircle aria-hidden />}
+        title={t("Your access changed")}
+        role="status"
+        mb="md"
+      >
+        <Text size="sm">
+          {t("You can view this page but no longer edit it.")}
+          {access.demotedUnsaved &&
+            ` ${t("Edits you made after the change were not saved.")}`}
+        </Text>
+      </Alert>
+    );
+  }
   return (
     <Alert
       variant="light"
