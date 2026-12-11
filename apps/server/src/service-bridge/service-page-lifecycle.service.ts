@@ -90,12 +90,17 @@ export class ServicePageLifecycleService {
     const page = await this.pageRow(ws, dto.pageId);
     if (!page) throw new NotFoundException('page not found');
 
-    // Independent reads that each need only the page: run together, each on its own pool connection.
-    const [parent, lineage, descendants, target] = await Promise.all([
-      page.parentPageId ? this.pageRow(ws, page.parentPageId) : null,
-      this.lineage(ws, page.id, true),
+    // At most two pool connections per request: the subtree walk runs beside one sequential chain of the other
+    // reads, so a bulk preview's concurrent calls leave room in the pool.
+    const [descendants, [parent, lineage, target]] = await Promise.all([
       dto.includeDescendants === false ? undefined : this.descendantFacts(ws, page.id, page.spaceId),
-      dto.targetParentPageId === undefined ? undefined : this.targetFacts(ws, page, dto.targetParentPageId),
+      (async () => {
+        const parentRow = page.parentPageId ? await this.pageRow(ws, page.parentPageId) : null;
+        const own = await this.lineage(ws, page.id, true);
+        const tgt =
+          dto.targetParentPageId === undefined ? undefined : await this.targetFacts(ws, page, dto.targetParentPageId);
+        return [parentRow, own, tgt] as const;
+      })(),
     ]);
 
     // The walk includes the page itself (depth 0) and is cycle-safe, so the page's id is on it at most once: its
@@ -260,10 +265,8 @@ export class ServicePageLifecycleService {
         nextPosition: null,
       };
     }
-    const [lineage, nextPosition] = await Promise.all([
-      this.lineage(ws, target.id, true),
-      this.nextPosition(target.spaceId, target.id),
-    ]);
+    const lineage = await this.lineage(ws, target.id, true);
+    const nextPosition = await this.nextPosition(target.spaceId, target.id);
     return {
       parentPageId: target.id,
       exists: true,
