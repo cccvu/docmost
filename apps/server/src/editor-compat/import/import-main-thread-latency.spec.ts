@@ -684,9 +684,14 @@ describe('wiki-v2 #1119: the stall detector flags a main-thread hold over budget
   const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
   async function stallAround(block: () => void): Promise<StallReport> {
     const stalls = startStallMonitor();
-    await tick(30);
-    block();
-    await tick(30);
+    try {
+      await tick(30);
+      block();
+      await tick(30);
+    } catch (err) {
+      stalls.stop(); // a failed hold must not leave the sampling timer running
+      throw err;
+    }
     return stalls.stop();
   }
 
