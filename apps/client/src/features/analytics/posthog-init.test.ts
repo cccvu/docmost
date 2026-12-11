@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { gunzipSync } from "node:zlib";
 
 // Drives the real posthog-js (the pinned version) in jsdom: every request it makes is recorded, so the assertions
@@ -70,7 +70,36 @@ function clearStorage(): void {
   }
 }
 
-beforeEach(() => {
+const events = () =>
+  sent
+    .filter((r) => r.url.includes("/e/"))
+    .map((r) => JSON.parse(r.body) as Record<string, any>);
+
+const CLEAN = "http://localhost:3000/login/verify?a=1";
+// Values that contain `#` but are not absolute URLs: the scrubber must leave them as they are.
+const NOT_URLS = {
+  language: "C# notes",
+  tag: "#ops",
+  word: "a#b",
+  relativePath: "/docs/page#section",
+  nested: { list: ["#ops", "a#b"] },
+};
+
+// What the run observed while the address still had a fragment, before and after it was gone.
+let deferral: {
+  initWithFragment: boolean;
+  initCallsWithFragment: number;
+  loadedWithFragment: boolean;
+  sentWithFragment: number;
+  storedWithFragment: string;
+  initWithoutFragment: boolean;
+  initAgain: boolean;
+  initCalls: number;
+};
+
+// posthog-js is one singleton for the whole file (an external dependency survives vi.resetModules), so the real
+// library runs ONE ordered scenario here and each `it` below checks one guarantee of it.
+beforeAll(async () => {
   clearStorage();
   sent = [];
   Object.defineProperty(window.navigator, "userAgent", {
@@ -87,78 +116,98 @@ beforeEach(() => {
       });
     }),
   );
+
+  window.history.replaceState(null, "", `/login/verify#token=${SECRET}`);
+  const { posthog, spy, initPostHog } = await load();
+  const initWithFragment = initPostHog();
+  await settle();
+  const withFragment = {
+    initWithFragment,
+    initCallsWithFragment: spy.mock.calls.length,
+    loadedWithFragment: Boolean(posthog.__loaded),
+    sentWithFragment: sent.length,
+    storedWithFragment: stored(),
+  };
+
   window.history.replaceState(null, "", "/login/verify");
+  deferral = {
+    ...withFragment,
+    initWithoutFragment: initPostHog(),
+    initAgain: initPostHog(),
+    initCalls: spy.mock.calls.length,
+  };
+  await settle();
+
+  // The worst case after init: the address gains a fragment, and a reset makes posthog record a new session and
+  // new initial person info from it.
+  window.history.replaceState(null, "", `/login/verify?a=1#token=${SECRET}`);
+  posthog.reset();
+  // First capture after the reset, so its `$set_once` is built from records persisted with the fragment. An
+  // identified person's events carry `$set_once` (PosthogUser identifies the signed-in user).
+  posthog.identify("user-1");
+  posthog.capture("$pageview");
+  // The shape posthog's heatmaps send: the buffer is keyed by `location.href`.
+  posthog.capture("$$heatmap", {
+    $heatmap_data: {
+      [window.location.href]: [{ x: 1 }],
+      "http://localhost:3000/login/verify?a=1#other": [{ x: 2 }],
+    },
+  });
+  posthog.capture("note", { ...NOT_URLS, "a#key": 1 });
+  posthog.reloadFeatureFlags();
+  await settle();
 });
 
-afterEach(() => {
+afterAll(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-const events = () =>
-  sent
-    .filter((r) => r.url.includes("/e/"))
-    .map((r) => JSON.parse(r.body) as Record<string, any>);
-
-// posthog-js is one singleton for the whole file (an external dependency survives vi.resetModules), so the
-// scenario is one ordered flow.
 describe("posthog never sends or stores a URL fragment", () => {
-  it("waits for an address without a fragment, then scrubs events, persisted records and /flags", async () => {
-    window.history.replaceState(null, "", `/login/verify#token=${SECRET}`);
-    const { posthog, spy, initPostHog } = await load();
-
-    expect(initPostHog()).toBe(false);
-    await settle();
-    expect(spy).not.toHaveBeenCalled();
-    expect(posthog.__loaded).toBeFalsy();
-    expect(sent).toEqual([]);
-    expect(stored()).not.toContain(SECRET);
-
-    window.history.replaceState(null, "", "/login/verify");
-    expect(initPostHog()).toBe(true);
-    expect(initPostHog()).toBe(true);
-    expect(spy).toHaveBeenCalledTimes(1);
-    await settle();
-
-    // The worst case after init: the address gains a fragment, and a reset makes posthog record a new session and
-    // new initial person info from it.
-    window.history.replaceState(null, "", `/login/verify?a=1#token=${SECRET}`);
-    posthog.reset();
-    // First capture after the reset, so its `$set_once` is built from records persisted with the fragment. An
-    // identified person's events carry `$set_once` (PosthogUser identifies the signed-in user).
-    posthog.identify("user-1");
-    posthog.capture("$pageview");
-    // The shape posthog's heatmaps send: the buffer is keyed by `location.href`.
-    posthog.capture("$$heatmap", {
-      $heatmap_data: {
-        [window.location.href]: [{ x: 1 }],
-        "http://localhost:3000/login/verify?a=1#other": [{ x: 2 }],
-      },
+  it("does not initialize while the address has a fragment, and initializes once it is gone", () => {
+    expect(deferral).toEqual({
+      initWithFragment: false,
+      initCallsWithFragment: 0,
+      loadedWithFragment: false,
+      sentWithFragment: 0,
+      storedWithFragment: expect.not.stringContaining(SECRET),
+      initWithoutFragment: true,
+      initAgain: true,
+      initCalls: 1,
     });
-    posthog.reloadFeatureFlags();
-    await settle();
+  });
 
+  it("sends the token in no request (events and /flags, bodies decoded)", () => {
+    expect(sent.some((r) => r.url.includes("/flags"))).toBe(true);
     expect(JSON.stringify(sent)).not.toContain(SECRET);
-    expect(stored()).not.toContain(SECRET);
+  });
 
-    // Non-vacuous: the library really sent each URL-bearing field, with its path and query kept.
-    const clean = "http://localhost:3000/login/verify?a=1";
+  it("keeps the token out of the cookie, local storage and session storage", () => {
+    expect(stored()).toContain(CLEAN);
+    expect(stored()).not.toContain(SECRET);
+  });
+
+  it("sends each URL-bearing field with its path and query kept", () => {
     const pageview = events()
       .filter((e) => e.event === "$pageview")
       .at(-1);
-    expect(pageview?.properties.$current_url).toBe(clean);
-    expect(pageview?.properties.$session_entry_url).toBe(clean);
+    expect(pageview?.properties.$current_url).toBe(CLEAN);
+    expect(pageview?.properties.$session_entry_url).toBe(CLEAN);
     const identify = events().find((e) => e.event === "$identify");
-    expect(identify?.$set_once.$initial_current_url).toBe(clean);
-    expect(identify?.$set_once.$current_url).toBe(clean);
+    expect(identify?.$set_once.$initial_current_url).toBe(CLEAN);
+    expect(identify?.$set_once.$current_url).toBe(CLEAN);
     const heatmap = events().find((e) => e.event === "$$heatmap");
     expect(heatmap?.properties.$heatmap_data).toEqual({
-      [clean]: [{ x: 1 }, { x: 2 }],
+      [CLEAN]: [{ x: 1 }, { x: 2 }],
     });
     const flags = sent.filter((r) => r.url.includes("/flags")).at(-1);
     expect(
       JSON.parse(flags?.body ?? "{}").person_properties?.$initial_current_url,
-    ).toBe(clean);
-    expect(stored()).toContain(clean);
+    ).toBe(CLEAN);
+  });
+
+  it("leaves values that contain # but are not absolute URLs unchanged", () => {
+    const note = events().find((e) => e.event === "note");
+    expect(note?.properties).toMatchObject({ ...NOT_URLS, "a#key": 1 });
   });
 });
