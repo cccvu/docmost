@@ -10,4 +10,4 @@ process.on('message', (req) => {
   inline.tokenize(req.content, [], {});
   process.send({ id: req.id, ok: true, result: '<p>converted</p>' });
 });
-process.send({ ready: true, canary: { checked: true, ok: true } });
+process.send({ ready: true, canary: { checked: true, ok: true }, nice: { checked: true, ok: true } });

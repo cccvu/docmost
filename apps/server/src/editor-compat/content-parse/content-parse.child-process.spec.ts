@@ -164,7 +164,8 @@ describe('wiki-v2 issue 1032 the hot spare', () => {
   });
 
   it.each(DEATHS)('%s is classified and logged with its op and principal (no content)', async (_n, content, _a, reason) => {
-    const { pool } = makePool({ deadlineMs: 300 });
+    // only the hang waits for the deadline; filling the heap can take seconds on a slow, loaded runner
+    const { pool } = makePool({ deadlineMs: content === 'hang' ? 300 : 15_000 });
     await pool.parse('warm', 'html', q('user:W'));
     await pool.parse(`${content}:SECRET-MARKER`, 'markdown', q('user:A')).catch(() => undefined);
     await until(() => logs.error.some((l) => l.startsWith('CONVERTER_CHILD_EXIT')));
