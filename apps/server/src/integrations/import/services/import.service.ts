@@ -51,7 +51,7 @@ import { ModuleRef } from '@nestjs/core';
 // CCC #1032 (UPSTREAM_MODIFICATIONS #147): the import pre-pass, the conversion and the page's stored forms run in the
 // converter child, never here. CCC #1016: its refusals, the content rules' included, are answered as they are.
 import {
-  isImportPageRefusal,
+  isImportPagePassThrough,
   parseImportPage,
   prepassImportHtml,
 } from '../../../editor-compat/import/import-format-engine';
@@ -131,7 +131,7 @@ export class ImportService {
         );
       }
     } catch (err) {
-      if (isImportPageRefusal(err)) throw err; // CCC #626, #1016: "too complex" (422), "busy, retry" (503) or a content rule (400), as is
+      if (isImportPagePassThrough(err)) throw err; // CCC #626, #1016: "too complex" (422), "busy, retry" (503), a content rule (400) or an unattributed import (500), as is
       const message = 'Error processing file content';
       this.logger.error(message, err);
       throw new BadRequestException(message);

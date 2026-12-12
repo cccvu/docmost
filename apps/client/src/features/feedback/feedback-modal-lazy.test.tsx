@@ -5,6 +5,7 @@ import { MantineProvider } from "@mantine/core";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { FeedbackEntry } from "./use-feedback-entry";
+import { CHUNK_RELOAD_KEY } from "@/features/layout/lazy-with-reload";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -55,6 +56,7 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   mounts.count = 0;
 });
 
@@ -72,7 +74,8 @@ describe("FeedbackModal (lazy)", () => {
     expect(mounts.count).toBe(1); // never unmounted: the draft survives closing
   });
 
-  it("a failed load opens a dialog that says so, instead of throwing", async () => {
+  it("a failed load that cannot reload (one reload a minute) opens a dialog that says so, instead of throwing", async () => {
+    window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now())); // the window's reload was already spent
     const FeedbackModal = await load(true);
     render(<MantineProvider><FeedbackModal entry={entry(true)} /></MantineProvider>);
     expect(

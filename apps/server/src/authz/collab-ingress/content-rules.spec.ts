@@ -421,6 +421,27 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     expect(turns).toBeGreaterThanOrEqual(2 * yields - 2);
   });
 
+  it.each(refused)('%s, after 3 slices of honest paragraphs: the same verdict sliced or not', async (_name, json, expected) => {
+    // the violation sits past several JSON_WALK_SLICE_NODES yields, so the sliced walk is compared after it resumed
+    const lead = Array.from({ length: 3 * JSON_WALK_SLICE_NODES }, (_, i) => p(t(`line ${i}`)));
+    const late = doc(...lead, ...(json as { content: unknown[] }).content);
+    expect(checkContentJson(late)).toEqual(expected);
+    expect(await checkContentJsonSliced(late)).toEqual(expected);
+  });
+
+  it('a table past one slice of cells: the same verdict sliced or not, honest and over the extent', async () => {
+    // 2 × JSON_WALK_SLICE_NODES cells: the table walk itself reaches its yield
+    const width = 50;
+    const rows = Math.ceil((2 * JSON_WALK_SLICE_NODES) / width);
+    const honest = table(...Array.from({ length: rows }, () => Array.from({ length: width }, () => cell(1))));
+    expect(checkContentJson(honest)).toBeNull();
+    expect(await checkContentJsonSliced(honest)).toBeNull();
+    const over = table(...Array.from({ length: rows }, () => Array.from({ length: width }, () => cell(1))), [cell(1000)]);
+    const expected = { rule: 'table-size', node: 'table' };
+    expect(checkContentJson(over)).toEqual(expected);
+    expect(await checkContentJsonSliced(over)).toEqual(expected);
+  });
+
   it('checks values and extents only: structure is left to the parser that built the JSON', () => {
     // a paragraph in a paragraph breaks the schema (the full twin's structure rule), but no value or extent rule
     expect(twin(doc(p(p(t('x')))))).toEqual({ rule: 'schema', node: 'paragraph' });

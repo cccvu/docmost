@@ -133,7 +133,7 @@ export async function parseImportPage(
  * through, seam §147): the converter's own (`isContentParseRefusal`, and its 500 for unattributed import work, wiki-v2
  * #1105) and the content rules (400 `content_not_allowed`).
  */
-export function isImportPageRefusal(err: unknown): boolean {
+export function isImportPagePassThrough(err: unknown): boolean {
   return (
     isContentParseRefusal(err) || err instanceof ConverterImportUnattributedException || err instanceof ContentNotAllowedException
   );

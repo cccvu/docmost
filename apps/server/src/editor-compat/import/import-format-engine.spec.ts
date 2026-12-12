@@ -14,7 +14,7 @@ import {
   ImportBacklinkSet,
   importBacklinksTooManyMessage,
   MAX_IMPORT_BACKLINKS,
-  isImportPageRefusal,
+  isImportPagePassThrough,
   pageLinkSubset,
   parseImportPage,
   prepassImportHtml,
@@ -188,14 +188,14 @@ describe('wiki-v2 #1016 parseImportPage: an imported page is held to the content
     expect(err).toBeInstanceOf(ContentNotAllowedException);
     expect(err.getStatus()).toBe(400);
     expect(err.getResponse()).toMatchObject({ code: 'content_not_allowed', ...body });
-    expect(isImportPageRefusal(err)).toBe(true);
+    expect(isImportPagePassThrough(err)).toBe(true);
   });
 
   it('element depth past the bound is 422 content_too_complex, as for every other write', async () => {
     const err = await refusalOf(nested(129));
     expect(err).toBeInstanceOf(ContentTooComplexException);
     expect(err.getResponse()).toMatchObject({ code: 'content_too_complex' });
-    expect(isImportPageRefusal(err)).toBe(true);
+    expect(isImportPagePassThrough(err)).toBe(true);
   });
 
   it('honest content resolves, with what the child sent', async () => {
@@ -236,9 +236,9 @@ describe('wiki-v2 #1016 parseImportPage: an imported page is held to the content
     expect(turns).toBeGreaterThanOrEqual(2 * yields - 2);
   });
 
-  it('isImportPageRefusal: the converter refusals and the content rules pass through; anything else does not', () => {
-    expect(isImportPageRefusal(new ContentTooComplexException())).toBe(true);
-    expect(isImportPageRefusal(new ContentNotAllowedException({ rule: 'table-size', node: 'table' }))).toBe(true);
-    expect(isImportPageRefusal(new Error('x'))).toBe(false);
+  it('isImportPagePassThrough: the converter refusals and the content rules pass through; anything else does not', () => {
+    expect(isImportPagePassThrough(new ContentTooComplexException())).toBe(true);
+    expect(isImportPagePassThrough(new ContentNotAllowedException({ rule: 'table-size', node: 'table' }))).toBe(true);
+    expect(isImportPagePassThrough(new Error('x'))).toBe(false);
   });
 });
