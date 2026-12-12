@@ -540,6 +540,10 @@ function* checkContentJsonSteps(json: unknown): Generator<void, Violation | null
       );
       const extent = checkTableExtent(rows);
       if (extent) return extent;
+      // a table's map is one step over all its cells: they count toward the slice
+      const cells = rows.reduce((n, row) => n + row.length, 0);
+      if (Math.floor((seen + cells) / JSON_WALK_SLICE_NODES) > Math.floor(seen / JSON_WALK_SLICE_NODES)) yield;
+      seen += cells;
     }
     for (const child of node.content) stack.push(child);
   }

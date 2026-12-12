@@ -22,10 +22,8 @@ export const STALL_MEASURABLE = process.platform === 'linux';
 export const STALL_SKIP_REASON = `the main-thread stall cases are skipped on ${process.platform}: they read Linux per-thread schedstat`;
 
 /**
- * The raw wall-clock bound beside every stall budget: a wedge fails even were the run-queue figure wrong. 2.5× the
- * 400 ms raw bound these budgets had before, and ~4× the slowest CI runner's largest raw gap in the import harness
- * (~245 ms: 2.46× the ~100 ms measured on a fast runner, wiki-v2 #1119), so that runner's own descheduling is not a
- * failure.
+ * The raw wall-clock bound beside every stall budget: a wedge fails even were the run-queue figure wrong, and the slowest
+ * CI runner's own descheduling does not (calibration: wiki-v2 #1119).
  */
 export const RAW_WALL_BACKSTOP_MS = 1_000;
 
@@ -104,13 +102,15 @@ export interface StallReport {
 /**
  * Samples the event loop every `intervalMs` until `stop()`, which takes a last sample, so the gaps cover the whole
  * window even if the timer never fired. `note` annotates each kept gap; `probe` replaces the live clock and schedstat
- * in the kit's own spec (and turns off the GC attribution, which reads the live process).
+ * in the kit's own spec; `attributeGc` (default: with the live probe) adds the GC pauses inside each kept gap.
  */
-export function startStallMonitor(opts: { intervalMs?: number; keepOverMs?: number; note?: () => string; probe?: StallProbe } = {}): { stop(): StallReport } {
-  const { intervalMs = 10, keepOverMs = 100, note, probe = LIVE_PROBE } = opts;
+export function startStallMonitor(
+  opts: { intervalMs?: number; keepOverMs?: number; note?: () => string; probe?: StallProbe; attributeGc?: boolean } = {},
+): { stop(): StallReport } {
+  const { intervalMs = 10, keepOverMs = 100, note, probe = LIVE_PROBE, attributeGc = !opts.probe } = opts;
   const report: StallReport = { maxStallMs: 0, gaps: [] };
   const gcs: Array<{ start: number; end: number }> = [];
-  const gcObserver = probe === LIVE_PROBE ? new PerformanceObserver((list) => collectGc(list.getEntries())) : undefined;
+  const gcObserver = attributeGc ? new PerformanceObserver((list) => collectGc(list.getEntries())) : undefined;
   const collectGc = (entries: Array<{ startTime: number; duration: number }>) => {
     for (const e of entries) gcs.push({ start: e.startTime, end: e.startTime + e.duration });
   };

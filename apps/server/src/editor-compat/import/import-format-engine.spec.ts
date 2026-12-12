@@ -230,7 +230,10 @@ describe('wiki-v2 #1016 parseImportPage: an imported page is held to the content
     setImmediate(count);
     await expect(parsed).resolves.toMatchObject({ prosemirrorJson: content });
     done = true;
-    expect(turns).toBeGreaterThanOrEqual(16); // one block would allow none
+    // two walks of 8N + 1 nodes, each yielding every N nodes, each yield two event-loop turns; a walk that stopped
+    // yielding would leave about half of these
+    const yields = 2 * Math.floor((8 * JSON_WALK_SLICE_NODES + 1) / JSON_WALK_SLICE_NODES);
+    expect(turns).toBeGreaterThanOrEqual(2 * yields - 2);
   });
 
   it('isImportPageRefusal: the converter refusals and the content rules pass through; anything else does not', () => {

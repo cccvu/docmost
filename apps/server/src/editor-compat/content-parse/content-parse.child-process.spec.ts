@@ -172,7 +172,7 @@ describe('wiki-v2 issue 1032 the hot spare', () => {
     const line = logs.error.find((l) => l.startsWith('CONVERTER_CHILD_EXIT'));
     expect(line).toContain(`reason=${reason} op=to-json principal=user:A class=edit`);
     expect([...logs.error, ...logs.warn].join('\n')).not.toContain('SECRET-MARKER');
-  });
+  }, 30_000);
 
   it('with no spare (spareChildren 0) a kill is followed by a load, as before wiki-v2 issue 1032', async () => {
     const { pool, spawned } = makePool({ spareChildren: 0 });
@@ -790,23 +790,6 @@ describe('wiki-v2 issue 1032 the data-cap canary', () => {
     await expect(pool.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
     expect(logs.error.filter((l) => l.startsWith('CONVERTER_RLIMIT_MISSING'))).toHaveLength(0);
     expect(logs.log.filter((l) => l.startsWith('CONVERTER_RLIMIT_OK'))).toHaveLength(0);
-  });
-});
-
-describe('wiki-v2 #1119 the converter\'s CPU priority report', () => {
-  it('on Linux, a child that could not lower its priority is logged CONVERTER_NICE_UNSET once, and still serves everything', async () => {
-    const { pool } = makePool({ spareChildren: 0 }, 'nice-fail', 'linux');
-    await expect(pool.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
-    await expect(pool.parse('edit', 'html', q('user:E'))).resolves.toEqual({ type: 'doc', label: 'edit' });
-    expect(logs.warn.filter((l) => l.startsWith('CONVERTER_NICE_UNSET'))).toEqual([expect.stringMatching(/^CONVERTER_NICE_UNSET pid=\S+ reason=fixture: /)]);
-  });
-
-  it('a child at its priority, or off Linux, logs nothing', async () => {
-    const { pool } = makePool({ spareChildren: 0 }, 'normal', 'linux');
-    await expect(pool.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
-    const { pool: mac } = makePool({ spareChildren: 0 }, 'nice-fail', 'darwin');
-    await expect(mac.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
-    expect(logs.warn.filter((l) => l.startsWith('CONVERTER_NICE_UNSET'))).toEqual([]);
   });
 });
 

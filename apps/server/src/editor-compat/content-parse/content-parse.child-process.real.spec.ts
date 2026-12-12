@@ -8,7 +8,7 @@
  * Gated (src/editor-compat).
  */
 import { BadRequestException, Logger } from '@nestjs/common';
-import { CONVERTER_NICE, lowerConverterPriority, rlimitCanary, parseDataLimit, type CanaryProbe, type NiceProbe } from './content-parse.child';
+import { rlimitCanary, parseDataLimit, type CanaryProbe } from './content-parse.child';
 import { childOps, dispatch, testOpsEnabled, TEST_OP_NAMES } from './content-parse.ops';
 import {
   CONTENT_PARSE_LIMITS,
@@ -25,7 +25,7 @@ import {
 import { classifyThrown, type ParseRequest } from './content-parse.worker';
 import { CONVERTER_DATA_CAP_ENV, CONVERTER_TEST_OPS_ENV } from './converter-protocol';
 import { CONVERTER_ENV_ALLOWLIST, CONVERTER_SHELL, classifyChildExit, converterArgv, converterEnv } from './converter-process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 
 const LINUX = process.platform === 'linux';
 const onLinux = LINUX ? it : it.skip;
@@ -215,66 +215,6 @@ describe('wiki-v2 issue 1032 the real child: lifecycle and canary', () => {
     await expect(pool.parse('<p>imp</p>', 'html', { ...q('user:I'), class: 'import' })).rejects.toBeInstanceOf(
       ConverterImportsUnavailableException,
     );
-  });
-});
-
-describe('wiki-v2 #1119 the real child runs below the engine\'s CPU priority', () => {
-  onLinux('every thread of a loaded child is at nice CONVERTER_NICE or above, and its ready message says so', async () => {
-    const proc = spawnContentParseChild({ memoryMb: 384, dataCapMb: CONTENT_PARSE_LIMITS.dataCapMb });
-    try {
-      const ready = await new Promise<{ nice?: unknown }>((resolve, reject) => {
-        proc.once('message', resolve as (m: unknown) => void);
-        proc.once('exit', () => reject(new Error('exited before ready')));
-      });
-      expect(ready.nice).toEqual({ checked: true, ok: true });
-      // field 19 of /proc/<pid>/task/<tid>/stat, counted after the command name's closing parenthesis
-      const niceOf = (tid: string) => Number(readFileSync(`/proc/${proc.pid}/task/${tid}/stat`, 'utf8').split(') ')[1].split(' ')[16]);
-      const tids = readdirSync(`/proc/${proc.pid}/task`);
-      expect(tids.length).toBeGreaterThan(1); // anti-vacuity: node runs several threads
-      expect(tids.map(niceOf).filter((n) => n < CONVERTER_NICE)).toEqual([]);
-      expect(niceOf(String(proc.pid))).toBe(Math.max(CONVERTER_NICE, readNiceOfSelf())); // the main thread itself
-    } finally {
-      proc.kill('SIGKILL');
-    }
-  });
-});
-
-/** This (engine-side) process's own nice: the child starts from it and only ever raises it. */
-function readNiceOfSelf(): number {
-  return Number(readFileSync('/proc/self/stat', 'utf8').split(') ')[1].split(' ')[16]);
-}
-
-describe('wiki-v2 #1119 lowering the converter\'s priority (any platform: injected probe)', () => {
-  const probe = (nices: Record<number, number>, over: Partial<NiceProbe> = {}): NiceProbe & { nices: Record<number, number> } => ({
-    nices,
-    platform: 'linux',
-    threads: () => Object.keys(nices).map(Number),
-    getPriority: (tid) => nices[tid],
-    setPriority: (tid, nice) => {
-      nices[tid] = nice;
-    },
-    ...over,
-  });
-
-  it('raises every thread below it, and never lowers one above it', () => {
-    const p = probe({ 10: 0, 11: 0, 12: 15 });
-    expect(lowerConverterPriority(5, p)).toEqual({ checked: true, ok: true });
-    expect(p.nices).toEqual({ 10: 5, 11: 5, 12: 15 });
-  });
-
-  it('reports a thread it could not move, and a failure to list or set, without throwing', () => {
-    const stuck = probe({ 10: 0, 11: 0 }, { setPriority: (tid, nice) => void (tid === 10 && (stuck.nices[10] = nice)) });
-    expect(lowerConverterPriority(5, stuck)).toEqual({ checked: true, ok: false, reason: 'threads 11 below nice 5' });
-    const denied = probe({ 10: 0 }, { setPriority: () => { throw new Error('EACCES'); } });
-    expect(lowerConverterPriority(5, denied)).toEqual({ checked: true, ok: false, reason: 'EACCES' });
-    const unlisted = probe({}, { threads: () => { throw new Error('ENOENT'); } });
-    expect(lowerConverterPriority(5, unlisted)).toEqual({ checked: true, ok: false, reason: 'ENOENT' });
-  });
-
-  it('is not done off Linux', () => {
-    const p = probe({ 10: 0 }, { platform: 'darwin' });
-    expect(lowerConverterPriority(5, p)).toMatchObject({ checked: false, ok: true });
-    expect(p.nices).toEqual({ 10: 0 });
   });
 });
 

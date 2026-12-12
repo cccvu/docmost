@@ -12,9 +12,6 @@
  * On start it:
  *   - offers itself to the kernel killing it under memory pressure first (`oom_score_adj` 1000, best effort, Linux
  *     only), so under cgroup pressure the kernel kills a converter, never the engine;
- *   - lowers its own CPU priority to nice CONVERTER_NICE (best effort, Linux only; wiki-v2 #1119), every thread it has
- *     at that point, so the engine's main thread wins a CPU it shares with a conversion; threads started later inherit
- *     it. The result rides on the ready message, and the engine logs CONVERTER_NICE_UNSET when it did not hold;
  *   - exits when the engine goes away (IPC `disconnect`), so it never outlives it;
  *   - runs the boot canary (Linux only): `/proc/self/limits` must show `Max data size` equal to the configured cap,
  *     and allocating that cap must fail. The result rides on the ready message; the engine refuses import-class work
@@ -23,9 +20,8 @@
  * jobs so a parse window's asynchronous close() finishes before the next job starts.
  */
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import { childOps, dispatch } from './content-parse.ops';
-import type { ChildMessage, NiceReport, ParseRequest, RlimitCanary } from './content-parse.worker';
+import type { ChildMessage, ParseRequest, RlimitCanary } from './content-parse.worker';
 import { CONVERTER_DATA_CAP_ENV } from './converter-protocol';
 
 /** `Max data size`'s soft limit from /proc/self/limits: a byte count, `unlimited`, or null when absent. */
@@ -69,52 +65,13 @@ export function rlimitCanary(capBytes: number, probe: CanaryProbe = realProbe): 
   return { checked: true, ok: false, reason: `an allocation of the whole cap (${capBytes} bytes) succeeded` };
 }
 
-/**
- * The converter's nice value (the engine runs at 0): about a third of the engine main thread's CPU weight when the two
- * share a CPU, so the engine stays responsive while a conversion still progresses within its deadline. Raising a
- * nice value needs no privilege.
- */
-export const CONVERTER_NICE = 5;
-
-export interface NiceProbe {
-  platform: NodeJS.Platform;
-  /** This process's thread ids (/proc/self/task). */
-  threads: () => number[];
-  getPriority: (tid: number) => number;
-  setPriority: (tid: number, nice: number) => void;
-}
-
-const realNiceProbe: NiceProbe = {
-  platform: process.platform,
-  threads: () => fs.readdirSync('/proc/self/task').map(Number),
-  getPriority: (tid) => os.getPriority(tid),
-  setPriority: (tid, nice) => os.setPriority(tid, nice),
-};
-
-/**
- * Sets every thread of this process to at least `nice` (a Linux nice value is per thread, so the process id alone
- * would move only the main thread); never lowers one already above it. Not done off Linux. Never throws.
- */
-export function lowerConverterPriority(nice = CONVERTER_NICE, probe: NiceProbe = realNiceProbe): NiceReport {
-  if (probe.platform !== 'linux') return { checked: false, ok: true, reason: `platform=${probe.platform}` };
-  try {
-    const tids = probe.threads();
-    for (const tid of tids) if (probe.getPriority(tid) < nice) probe.setPriority(tid, nice);
-    const below = tids.filter((tid) => probe.getPriority(tid) < nice);
-    return below.length ? { checked: true, ok: false, reason: `threads ${below.join(',')} below nice ${nice}` } : { checked: true, ok: true };
-  } catch (err) {
-    return { checked: true, ok: false, reason: (err as Error).message };
-  }
-}
-
-/** Start serving: oom_score_adj, the priority, disconnect → exit, the canary, then the op loop. */
+/** Start serving: oom_score_adj, disconnect → exit, the canary, then the op loop. */
 export function bootConverterChild(): void {
   try {
     fs.writeFileSync('/proc/self/oom_score_adj', '1000');
   } catch {
     // Best effort: not Linux, or not permitted. The data cap is the bound; this is the last line of defense.
   }
-  const nice = lowerConverterPriority();
   process.on('disconnect', () => process.exit(0));
   const ops = childOps(process.env);
   const canary = rlimitCanary(Number(process.env[CONVERTER_DATA_CAP_ENV]));
@@ -124,7 +81,7 @@ export function bootConverterChild(): void {
     await new Promise<void>((resolve) => setImmediate(resolve));
     process.send?.(reply satisfies ChildMessage);
   });
-  process.send?.({ ready: true, canary, nice } satisfies ChildMessage);
+  process.send?.({ ready: true, canary } satisfies ChildMessage);
 }
 
 if (require.main === module && typeof process.send === 'function') bootConverterChild();

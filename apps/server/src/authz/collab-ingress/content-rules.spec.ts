@@ -415,7 +415,10 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     const verdict = await checkContentJsonSliced(big);
     done = true;
     expect(verdict).toBeNull();
-    expect(turns).toBeGreaterThanOrEqual(16); // a turn per slice at least; one block would allow none
+    // each walk yields once per JSON_WALK_SLICE_NODES nodes, and each yield is two event-loop turns (two setImmediate
+    // hops); a walk that stopped yielding would leave about half of these
+    const yields = 2 * Math.floor((8 * JSON_WALK_SLICE_NODES + 1) / JSON_WALK_SLICE_NODES);
+    expect(turns).toBeGreaterThanOrEqual(2 * yields - 2);
   });
 
   it('checks values and extents only: structure is left to the parser that built the JSON', () => {

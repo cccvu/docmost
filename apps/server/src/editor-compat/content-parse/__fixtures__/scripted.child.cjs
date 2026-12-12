@@ -4,9 +4,8 @@
 // `FIXTURE_MODE` in its env:
 //   'never-ready' never posts ready; 'throw-on-load' throws while loading; 'slow-ready:<ms>' posts ready after <ms>
 //   (a replacement that takes a while to load); 'canary-fail' posts ready with a failed data-cap canary;
-//   'primitive-ready' posts two messages that are not objects before its ready (wiki-v2 issue 1055); 'nice-fail' posts
-//   ready with a failed priority report (wiki-v2 #1119); anything else posts ready at once with a passing canary and
-//   priority report.
+//   'primitive-ready' posts two messages that are not objects before its ready (wiki-v2 issue 1055); anything else
+//   posts ready at once with a passing canary.
 'use strict';
 const mode = process.env.FIXTURE_MODE || 'normal';
 
@@ -82,11 +81,10 @@ process.on('message', (req) => {
 });
 
 const canary = mode === 'canary-fail' ? { checked: true, ok: false, reason: 'fixture' } : { checked: true, ok: true };
-const nice = mode === 'nice-fail' ? { checked: true, ok: false, reason: 'fixture' } : { checked: true, ok: true };
 const slow = /^slow-ready:(\d+)$/.exec(mode);
 if (mode === 'primitive-ready') {
   process.send(7);
   process.send(null);
 }
-if (slow) setTimeout(() => process.send({ ready: true, canary, nice }), Number(slow[1]));
-else if (mode !== 'never-ready') process.send({ ready: true, canary, nice });
+if (slow) setTimeout(() => process.send({ ready: true, canary }), Number(slow[1]));
+else if (mode !== 'never-ready') process.send({ ready: true, canary });

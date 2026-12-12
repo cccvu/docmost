@@ -15,12 +15,11 @@
  * the main thread's largest stall seen while the case was in flight, × 2.5 (production Graviton is ~2–2.5× slower
  * than a laptop), stays under 1 s. A stall is an event-loop gap minus ALL the time the thread waited in the run queue
  * for a CPU (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child
- * and threads (one child converts at a time, content-parse.child-process.spec.ts, and it runs below the engine's CPU
- * priority, content-parse.child.ts `CONVERTER_NICE`). Hypervisor steal is still charged. The raw wall-clock delay
- * (`monitorEventLoopDelay`) is reported beside it and must stay under RAW_WALL_BACKSTOP_MS (1 s), so a wait the
- * subtraction discounts is still bounded. Linux only: elsewhere the cases are skipped, saying why. Each case's figure
- * is an UPPER bound for that
- * case: it is sampled for the case's whole run, so it also sees the other cases' slices (one long slice fails every
+ * and threads (one child converts at a time, content-parse.child-process.spec.ts). The child shares the CPU at the
+ * engine's priority on purpose: below it, an honest import near its conversion deadline is killed under contention
+ * (wiki-v2 #1119). Hypervisor steal is still charged. The raw wall-clock delay (`monitorEventLoopDelay`) is reported
+ * beside it and must stay under RAW_WALL_BACKSTOP_MS (1 s), which bounds what the subtraction discounts. Linux only:
+ * elsewhere the cases are skipped, saying why. Each case's figure is an UPPER bound for that case: it is sampled for the case's whole run, so it also sees the other cases' slices (one long slice fails every
  * case in flight with it; the report's "gaps" lines say whose it was). Overall: the engine keeps converting afterwards
  * (the same process, no exit), and the main heap's peak stays bounded. The detector itself must flag a 450 ms CPU
  * hold and a 450 ms blocking wait.
