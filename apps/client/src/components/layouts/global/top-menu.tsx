@@ -37,7 +37,7 @@ import { PublicAuthButtons } from "@/features/public/components/public-auth-butt
 import { useFeedbackEntry } from "@/features/feedback/use-feedback-entry";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
 import { FeedbackMenuItem } from "@/features/feedback/feedback-menu-item";
-import { FeedbackModal } from "@/features/feedback/feedback-modal";
+import { FeedbackModal } from "@/features/feedback/feedback-modal-lazy";
 import { SourceCodeMenuItem } from "@/features/public/components/source-code-link.tsx";
 import useUserRole from "@/hooks/use-user-role.tsx";
 

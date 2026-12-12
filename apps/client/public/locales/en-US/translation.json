@@ -1469,5 +1469,6 @@
   "the import could not be completed": "the import could not be completed",
   "You can no longer edit this page": "You can no longer edit this page",
   "You can still view it.": "You can still view it.",
-  "Your latest edits were not saved.": "Your latest edits were not saved."
+  "Your latest edits were not saved.": "Your latest edits were not saved.",
+  "The feedback form could not be loaded. Reload the page and try again.": "The feedback form could not be loaded. Reload the page and try again."
 }
