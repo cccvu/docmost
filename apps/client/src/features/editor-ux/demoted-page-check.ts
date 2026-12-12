@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { usePageQuery } from "@/features/page/queries/page-query";
 import { getPageById } from "@/features/page/services/page-service";
@@ -22,17 +22,15 @@ export function useDemotedNoticeShown(
   const queryClient = useQueryClient();
   const { data: page } = usePageQuery({ pageId: slugId });
   const trashed = !!page?.deletedAt;
-  const [checked, setChecked] = useState(false);
+  // One token per demotion: a later demotion is checked afresh, and nothing is reset synchronously in the effect.
+  const demotion = useMemo(() => (demoted ? {} : null), [demoted]);
+  const [checkedFor, setCheckedFor] = useState<object | null>(null);
 
   useEffect(() => {
-    if (!demoted) {
-      setChecked(false);
-      return;
-    }
-    if (!slugId || trashed) return;
+    if (!demotion || !slugId || trashed) return;
     let current = true;
     const settle = () => {
-      if (current) setChecked(true);
+      if (current) setCheckedFor(demotion);
     };
     const timer = setTimeout(settle, DEMOTED_PAGE_CHECK_MS);
     getPageById({ pageId: slugId })
@@ -48,10 +46,10 @@ export function useDemotedNoticeShown(
       current = false;
       clearTimeout(timer);
     };
-  }, [demoted, slugId, trashed, queryClient]);
+  }, [demotion, slugId, trashed, queryClient]);
 
-  if (!demoted || trashed) return false;
-  return checked || !slugId;
+  if (!demotion || trashed) return false;
+  return checkedFor === demotion || !slugId;
 }
 
 function markTrashed(queryClient: QueryClient, slugId: string, fresh: IPage) {
