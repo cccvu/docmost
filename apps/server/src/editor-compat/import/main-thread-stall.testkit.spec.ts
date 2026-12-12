@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAIR_WINDOW_MS, parseSchedstat, readThreadSchedstat, startStallMonitor, type StallProbe } from './main-thread-stall.testkit';
 
-/** A probe that returns scripted readings in call order: each sample reads the clock, the counter, the clock. */
-function scripted(reads: Array<{ ms: number } | { runqMs: number }>): StallProbe {
+type Read = { ms: number } | { runqMs: number; cpuMs?: number };
+
+/** A probe that returns scripted readings in call order: each sample reads the clock, the counters, the clock. */
+function scripted(reads: Read[]): StallProbe {
   const next = () => {
     const r = reads.shift();
     if (!r) throw new Error('probe read past its script');
@@ -20,22 +22,22 @@ function scripted(reads: Array<{ ms: number } | { runqMs: number }>): StallProbe
       if (!('ms' in r)) throw new Error(`expected a clock read, got ${JSON.stringify(r)}`);
       return r.ms;
     },
-    runqNs: () => {
+    sched: () => {
       const r = next();
-      if (!('runqMs' in r)) throw new Error(`expected a run-queue read, got ${JSON.stringify(r)}`);
-      return r.runqMs * 1e6;
+      if (!('runqMs' in r)) throw new Error(`expected a schedstat read, got ${JSON.stringify(r)}`);
+      return { cpuNs: (r.cpuMs ?? 0) * 1e6, runqNs: r.runqMs * 1e6 };
     },
   };
 }
-const pair = (ms: number, runqMs: number) => [{ ms }, { runqMs }, { ms }];
+const pair = (ms: number, runqMs: number, cpuMs = 0): Read[] => [{ ms }, { runqMs, cpuMs }, { ms }];
 /** One gap measured by `stop()` alone (the interval never fires inside a synchronous test). */
-const oneGap = (reads: Array<{ ms: number } | { runqMs: number }>) => startStallMonitor({ intervalMs: 1e9, probe: scripted(reads) }).stop();
+const oneGap = (reads: Read[]) => startStallMonitor({ intervalMs: 1e9, probe: scripted(reads) }).stop();
 
 describe('wiki-v2 #1119: the stall kit', () => {
-  it('a stall is the gap minus the run-queue wait in it, and the gap is reported with both', () => {
-    const r = oneGap([...pair(0, 1_000), ...pair(600, 1_450)]);
+  it('a stall is the gap minus the run-queue wait in it, and the gap is reported with both and its CPU time', () => {
+    const r = oneGap([...pair(0, 1_000, 2_000), ...pair(600, 1_450, 2_120)]);
     expect(r.maxStallMs).toBeCloseTo(150, 6);
-    expect(r.gaps).toEqual([{ wallMs: 600, runqMs: 450, stallMs: 150, endMs: 600 }]);
+    expect(r.gaps).toEqual([{ wallMs: 600, runqMs: 450, stallMs: 150, cpuMs: 120, endMs: 600 }]);
   });
 
   it('a gap with no run-queue wait is all stall', () => {

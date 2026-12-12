@@ -6,7 +6,7 @@ jest.mock('../content-parse/content-parse.service', () => {
 import { TiptapTransformer } from '@hocuspocus/transformer';
 import * as Y from 'yjs';
 import { tiptapExtensions } from '../../collaboration/collaboration.util';
-import { ContentNotAllowedException } from '../../authz/collab-ingress/content-rules';
+import { ContentNotAllowedException, JSON_WALK_SLICE_NODES } from '../../authz/collab-ingress/content-rules';
 import { ContentTooComplexException, convertImportPage, runImportOp } from '../content-parse/content-parse.service';
 import { ImportTaskFailure, importTaskError } from '../content-parse/import-limits';
 import {
@@ -213,6 +213,24 @@ describe('wiki-v2 #1016 parseImportPage: an imported page is held to the content
     const other = Y.encodeStateAsUpdate(TiptapTransformer.toYdoc(table([cell(600), cell(600)]), 'default', tiptapExtensions));
     convert.mockResolvedValueOnce(reply({ type: 'doc', content: [p()] }, other));
     await expect(parseImportPage('<p>x</p>', queue)).resolves.toMatchObject({ prosemirrorJson: { type: 'doc' } });
+  });
+
+  it('wiki-v2 #1119: a large page is checked in slices, so the event loop runs while it is', async () => {
+    const content = { type: 'doc', content: Array.from({ length: 4 * JSON_WALK_SLICE_NODES }, (_, i) => p(`line ${i}`)) };
+    convert.mockResolvedValueOnce(reply(content));
+    let turns = 0;
+    let done = false;
+    const count = () => {
+      if (done) return;
+      turns++;
+      setImmediate(count);
+    };
+    const parsed = parseImportPage('<p>x</p>', queue);
+    await Promise.resolve(); // the reply is in hand; from here the check runs
+    setImmediate(count);
+    await expect(parsed).resolves.toMatchObject({ prosemirrorJson: content });
+    done = true;
+    expect(turns).toBeGreaterThanOrEqual(16); // one block would allow none
   });
 
   it('isImportPageRefusal: the converter refusals and the content rules pass through; anything else does not', () => {

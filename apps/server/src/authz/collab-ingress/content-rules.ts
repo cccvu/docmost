@@ -31,6 +31,7 @@ import * as Y from 'yjs';
 import { jsonToNode } from '../../collaboration/collaboration.util';
 import { ContentTooComplexException } from '../../editor-compat/content-parse/content-parse.service';
 import { serverSchema } from '../page-write/prelim-content';
+import { yieldToEventLoop } from '../page-write/yield-to-event-loop';
 
 /**
  * Value depth 16 and 10k entries (the editor's deepest honest value is depth 2, a mark's attrs holding an array), and
@@ -368,10 +369,27 @@ export class ContentNotAllowedException extends BadRequestException {
   }
 }
 
+/** A JSON walk that can be sliced pauses (yields) after this many nodes (a few ms of the main thread). */
+export const JSON_WALK_SLICE_NODES = 4_096;
+
+/** Runs a sliceable walk to its end in one go. */
+function drain<T>(steps: Generator<void, T>): T {
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
 /** The rules a collab frame is held to, over ProseMirror JSON, iteratively (no recursion before the depth is known). */
 function walkJson(json: unknown): Violation | null {
+  return drain(walkJsonSteps(json));
+}
+
+function* walkJsonSteps(json: unknown): Generator<void, Violation | null> {
   const stack: Array<[unknown, number]> = [[json, 0]];
+  let seen = 0;
   while (stack.length) {
+    if (++seen % JSON_WALK_SLICE_NODES === 0) yield;
     const [node, depth] = stack.pop()!;
     if (!node || typeof node !== 'object') continue;
     if (depth > COLLAB_LIMITS.elementDepth) return { rule: 'element-depth' };
@@ -487,10 +505,30 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
  * first violation, or null; `element-depth` is what the full twin answers 422.
  */
 export function checkContentJson(json: unknown): Violation | null {
-  const v = walkJson(json);
+  return drain(checkContentJsonSteps(json));
+}
+
+/**
+ * `checkContentJson`, yielding to the event loop every JSON_WALK_SLICE_NODES nodes (wiki-v2 #1119): an imported page
+ * can hold ~10^5 nodes, which in one block holds the engine's main thread for hundreds of ms on a slow core. The JSON
+ * must not change while it runs (an import's page is the caller's own reply object).
+ */
+export async function checkContentJsonSliced(json: unknown): Promise<Violation | null> {
+  const steps = checkContentJsonSteps(json);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+    await yieldToEventLoop();
+  }
+}
+
+function* checkContentJsonSteps(json: unknown): Generator<void, Violation | null> {
+  const v = yield* walkJsonSteps(json);
   if (v) return v;
   const stack: unknown[] = [json]; // depth already bounded by walkJson
+  let seen = 0;
   while (stack.length) {
+    if (++seen % JSON_WALK_SLICE_NODES === 0) yield;
     const node = stack.pop();
     if (!isObj(node) || !Array.isArray(node.content)) continue;
     if (node.type === 'table') {
