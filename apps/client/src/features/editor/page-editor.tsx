@@ -458,7 +458,6 @@ export default function PageEditor({
         passive={!(editable && currentPageEditMode === PageEditMode.Edit)}
         canEdit={editable}
         showsLocalCopy={!showStatic}
-        slugId={slugId}
         clearLocalCopy={() => clearLocalCollabCopy(providersRef.current?.local)}
       />
       {showStatic ? (

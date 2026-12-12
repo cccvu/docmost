@@ -1467,7 +1467,7 @@
   "the file is too large or complex to import; split it into smaller files": "the file is too large or complex to import; split it into smaller files",
   "the server is busy; try again later": "the server is busy; try again later",
   "the import could not be completed": "the import could not be completed",
-  "Your access changed": "Your access changed",
-  "You can view this page but no longer edit it.": "You can view this page but no longer edit it.",
-  "Edits you made after the change were not saved.": "Edits you made after the change were not saved."
+  "You can no longer edit this page": "You can no longer edit this page",
+  "You can still view it.": "You can still view it.",
+  "Your latest edits were not saved.": "Your latest edits were not saved."
 }

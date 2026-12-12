@@ -17,13 +17,6 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-// #536: the trash check before the demoted notice has its own test (demoted-page-check.test.tsx); here it passes
-const demotedNoticeShown = vi.hoisted(() => ({ fn: (demoted: boolean, _slugId?: string) => demoted }));
-vi.mock("./demoted-page-check", () => ({
-  useDemotedNoticeShown: (demoted: boolean, slugId?: string) =>
-    demotedNoticeShown.fn(demoted, slugId),
-}));
-
 import {
   CollabPageNotices,
   CollabRefusalNotice,
@@ -350,7 +343,7 @@ describe("CollabPageNotices (#827)", () => {
   function show(
     access: Partial<CollabAccessState>,
     compactedTo: number | null = null,
-    view: { passive?: boolean; canEdit?: boolean; showsLocalCopy?: boolean; slugId?: string } = {},
+    view: { passive?: boolean; canEdit?: boolean; showsLocalCopy?: boolean } = {},
   ) {
     const openCurrentVersion = vi.fn();
     const clearLocalCopy = vi.fn(async () => {});
@@ -416,9 +409,10 @@ describe("CollabPageNotices (#827)", () => {
     expect(clearLocalCopy).not.toHaveBeenCalled(); // never discarded without the confirm
   });
 
-  // #536: the revalidator narrowed a writer to a reader; the editor stops taking input, and this says why
+  // #536: the revalidator narrowed a writer to a reader (or the page went to the trash); the editor stops taking input, and this says so
   describe("demoted (#536)", () => {
-    const DEMOTED = "You can view this page but no longer edit it.";
+    const TITLE = "You can no longer edit this page";
+    const DEMOTED = "You can still view it.";
     const demoted = () => {
       const writer = nextCollabAccess(initialCollabAccess, { kind: "authenticated", scope: "read-write" }).state;
       return nextCollabAccess(writer, { kind: "authenticated", scope: "readonly" }).state;
@@ -434,7 +428,7 @@ describe("CollabPageNotices (#827)", () => {
       outside.focus();
       show(demoted());
       const alert = screen.getByRole("alert");
-      expect(alert.textContent).toBe(`Your access changed${DEMOTED}`); // title, then body
+      expect(alert.textContent).toBe(`${TITLE}${DEMOTED}`); // title, then body
       expect(colourOf(alert)).toBe("blue");
       expect(document.activeElement).toBe(outside);
       expect(screen.queryByRole("status")).toBeNull();
@@ -445,14 +439,14 @@ describe("CollabPageNotices (#827)", () => {
     it("passive (Read mode or no edit permission): the same notice as a status", () => {
       show(demoted(), null, { passive: true });
       const status = screen.getByRole("status");
-      expect(status.textContent).toBe(`Your access changed${DEMOTED}`);
+      expect(status.textContent).toBe(`${TITLE}${DEMOTED}`);
       expect(colourOf(status)).toBe("blue");
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
-    const UNSAVED = "Edits you made after the change were not saved.";
+    const UNSAVED = "Your latest edits were not saved.";
 
-    it("a clean copy: the access sentence alone", () => {
+    it("a clean copy: the view sentence alone", () => {
       show(demoted());
       expect(screen.getByRole("alert").textContent).not.toContain(UNSAVED);
     });
@@ -460,14 +454,14 @@ describe("CollabPageNotices (#827)", () => {
     it("a dirty copy: both sentences, in red, alert or status by the view, still with no action", () => {
       show({ ...demoted(), demotedUnsaved: true });
       const alert = screen.getByRole("alert");
-      expect(alert.textContent).toBe(`Your access changed${DEMOTED} ${UNSAVED}`);
+      expect(alert.textContent).toBe(`${TITLE}${DEMOTED} ${UNSAVED}`);
       expect(colourOf(alert)).toBe("red");
       expect(document.activeElement).not.toBe(alert);
       expect(screen.queryByRole("button")).toBeNull();
       cleanup();
       show({ ...demoted(), demotedUnsaved: true }, null, { passive: true });
       const status = screen.getByRole("status");
-      expect(status.textContent).toBe(`Your access changed${DEMOTED} ${UNSAVED}`);
+      expect(status.textContent).toBe(`${TITLE}${DEMOTED} ${UNSAVED}`);
       expect(colourOf(status)).toBe("red");
       expect(screen.queryByRole("alert")).toBeNull();
     });
@@ -480,20 +474,6 @@ describe("CollabPageNotices (#827)", () => {
       show(nextCollabAccess(demoted(), { kind: "authenticated", scope: "read-write" }).state);
       expect(screen.queryByRole("status")).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
-    });
-
-    // A page in the trash is also answered read-only: the trash check (demoted-page-check.ts) holds the notice back
-    it("asks the trash check with the page's slug, and shows nothing when it holds the notice back", () => {
-      const seen: Array<[boolean, string | undefined]> = [];
-      demotedNoticeShown.fn = (d, slug) => (seen.push([d, slug]), false);
-      try {
-        show(demoted(), null, { slugId: "abc123" });
-        expect(seen).toContainEqual([true, "abc123"]);
-        expect(screen.queryByRole("alert")).toBeNull();
-        expect(screen.queryByRole("status")).toBeNull();
-      } finally {
-        demotedNoticeShown.fn = (d) => d;
-      }
     });
 
     it("a refusal or a compaction takes its place (one notice at a time)", () => {

@@ -104,8 +104,8 @@ export interface CollabAccessState {
   /** #536: some authentication of this editor was read-write. */
   wasWritable: boolean;
   /**
-   * #536: authenticated read-only after a read-write authentication (cleared by the next read-write one). A page moved
-   * to the trash is also answered read-only; the notice checks for that (`demoted-page-check.ts`).
+   * #536: authenticated read-only after a read-write authentication (cleared by the next read-write one): narrowed
+   * access, or a page moved to the trash, which the server also answers read-only.
    */
   demoted: boolean;
   /**
