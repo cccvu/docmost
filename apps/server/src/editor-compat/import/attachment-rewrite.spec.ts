@@ -35,7 +35,7 @@ import { checkAttachmentsReply, maxImportUploads } from './import-replies';
 import { v7 } from 'uuid';
 import { sanitizeFileName } from '../../common/helpers/utils';
 import { runImportRefs } from './import-refs';
-import { startStallMonitor } from './main-thread-stall.testkit';
+import { describeGap, RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor } from './main-thread-stall.testkit';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
 import { buildAttachmentCandidates, resolveRelativeAttachmentPath } from '../../integrations/import/utils/import.utils';
@@ -582,7 +582,8 @@ describe('the references come from the DOM the pass loads; the engine only looks
     expect(keys.length).toBeLessThan(1_000); // 150,000 absent keys checked; under 1% pass the filter
   });
 
-  it('a 250,000-entry map: the filter build and the lookups never hold the event loop for long', async () => {
+  if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
+  (STALL_MEASURABLE ? it : it.skip)('a 250,000-entry map: the filter build and the lookups never hold the event loop for long', async () => {
     const map = new Map<string, string>();
     for (let i = 0; i < 250_000; i++) map.set(`dir/sub/${i}-${'x'.repeat(40)}.png`, `/abs/${i}`);
     const keys = [...map.keys()];
@@ -598,9 +599,9 @@ describe('the references come from the DOM the pass loads; the engine only looks
     delay.disable();
     expect(subset).toHaveLength(250_000);
     // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it. The stall
-    // nets out waits for a CPU (main-thread-stall.testkit.ts, wiki-v2 #1119); the raw wall-clock delay keeps a looser bound.
-    expect(stall.maxStallMs).toBeLessThan(250);
-    expect(delay.max / 1e6).toBeLessThan(1_000);
+    // nets out waits for a CPU (main-thread-stall.testkit.ts, wiki-v2 #1119); the raw wall-clock delay keeps the kit's backstop.
+    expect(stall.maxStallMs < 250 ? 'within budget' : [`max stall ${stall.maxStallMs.toFixed(0)} ms ≥ 250 ms:`, ...stall.gaps.map(describeGap)].join('\n')).toBe('within budget');
+    expect(delay.max / 1e6).toBeLessThan(RAW_WALL_BACKSTOP_MS);
   }, 60_000);
 });
 

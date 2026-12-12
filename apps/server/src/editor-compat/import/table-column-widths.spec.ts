@@ -12,7 +12,7 @@ import { load, type CheerioAPI } from 'cheerio';
 import { deriveColumnWidths, normalizeTableColumnWidths } from '../../integrations/import/utils/table-utils';
 import { loadImportHtml, importHtmlBudget } from './bounded-html';
 import { runImportFormat } from './import-prepass';
-import { startStallMonitor } from './main-thread-stall.testkit';
+import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor } from './main-thread-stall.testkit';
 import { COLLAB_LIMITS } from '../../authz/collab-ingress/content-rules';
 import { CELL_SPAN_LIMITS, parseCellSpan } from '../../../../../packages/editor-ext/src/lib/ccc/table/safe-spans';
 
@@ -234,7 +234,8 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
     }
   });
 
-  it('T12: 127 nested tables (the deepest the bounded loader admits) over 199,000 leaves are normalized quickly', () => {
+  if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
+  (STALL_MEASURABLE ? it : it.skip)('T12: 127 nested tables (the deepest the bounded loader admits) over 199,000 leaves are normalized quickly', () => {
     const LEVELS = 127; // html + body + 4 open elements per level, 510 of 512
     const html = '<table><tbody><tr><td>'.repeat(LEVELS) + '<b></b>'.repeat(199_000) + '</td></tr></tbody></table>'.repeat(LEVELS);
     const $ = loadImportHtml(html); // reachable: within the element and depth caps
@@ -245,7 +246,7 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
     normalizeTableColumnWidths($, $.root());
     const { maxStallMs } = monitor.stop();
     expect(maxStallMs).toBeLessThan(500);
-    expect(performance.now() - started).toBeLessThan(2_500);
+    expect(performance.now() - started).toBeLessThan(RAW_WALL_BACKSTOP_MS);
     let cell = $('body').children('table');
     const firstCell = (table: typeof cell) => table.children('tbody').children('tr').first().children('td').first();
     expect(firstCell(cell).attr('colwidth')).toBe('150');
