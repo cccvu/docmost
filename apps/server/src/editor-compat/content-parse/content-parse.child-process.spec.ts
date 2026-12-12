@@ -792,6 +792,23 @@ describe('wiki-v2 issue 1032 the data-cap canary', () => {
   });
 });
 
+describe('wiki-v2 #1119 the converter\'s CPU priority report', () => {
+  it('on Linux, a child that could not lower its priority is logged CONVERTER_NICE_UNSET once, and still serves everything', async () => {
+    const { pool } = makePool({ spareChildren: 0 }, 'nice-fail', 'linux');
+    await expect(pool.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
+    await expect(pool.parse('edit', 'html', q('user:E'))).resolves.toEqual({ type: 'doc', label: 'edit' });
+    expect(logs.warn.filter((l) => l.startsWith('CONVERTER_NICE_UNSET'))).toEqual([expect.stringMatching(/^CONVERTER_NICE_UNSET pid=\S+ reason=fixture: /)]);
+  });
+
+  it('a child at its priority, or off Linux, logs nothing', async () => {
+    const { pool } = makePool({ spareChildren: 0 }, 'normal', 'linux');
+    await expect(pool.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
+    const { pool: mac } = makePool({ spareChildren: 0 }, 'nice-fail', 'darwin');
+    await expect(mac.parse('x', 'html', iq('user:I'))).resolves.toEqual({ type: 'doc', label: 'x' });
+    expect(logs.warn.filter((l) => l.startsWith('CONVERTER_NICE_UNSET'))).toEqual([]);
+  });
+});
+
 describe('wiki-v2 issue 1032 small writes interleaved with repeated import exits', () => {
   it('each small write waits at most the one import op in flight (served by the spare, never behind a respawn)', async () => {
     const SMALL = (tag: string) => `sleep:5:${tag}`; // ≤ 12 bytes: small

@@ -15,9 +15,11 @@
  * the main thread's largest stall seen while the case was in flight, × 2.5 (production Graviton is ~2–2.5× slower
  * than a laptop), stays under 1 s. A stall is an event-loop gap minus ALL the time the thread waited in the run queue
  * for a CPU (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child
- * and threads (one child converts at a time, content-parse.child-process.spec.ts). Hypervisor steal is still charged.
- * The raw wall-clock delay (`monitorEventLoopDelay`) is reported beside it and must stay under 2.5 s, so a wait the
- * subtraction discounts is still bounded. Each case's figure is an UPPER bound for that
+ * and threads (one child converts at a time, content-parse.child-process.spec.ts, and it runs below the engine's CPU
+ * priority, content-parse.child.ts `CONVERTER_NICE`). Hypervisor steal is still charged. The raw wall-clock delay
+ * (`monitorEventLoopDelay`) is reported beside it and must stay under RAW_WALL_BACKSTOP_MS (1 s), so a wait the
+ * subtraction discounts is still bounded. Linux only: elsewhere the cases are skipped, saying why. Each case's figure
+ * is an UPPER bound for that
  * case: it is sampled for the case's whole run, so it also sees the other cases' slices (one long slice fails every
  * case in flight with it; the report's "gaps" lines say whose it was). Overall: the engine keeps converting afterwards
  * (the same process, no exit), and the main heap's peak stays bounded. The detector itself must flag a 450 ms CPU
@@ -91,7 +93,15 @@ import { ImportAttachmentService } from '../../integrations/import/services/impo
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
 import { ImportBacklinkSet, MAX_IMPORT_BACKLINKS } from './import-format-engine';
 import { MAX_IMPORT_PAGES } from './import-bounds';
-import { describeGap, readThreadSchedstat, startStallMonitor, type StallReport } from './main-thread-stall.testkit';
+import {
+  describeGap,
+  RAW_WALL_BACKSTOP_MS,
+  readThreadSchedstat,
+  STALL_MEASURABLE,
+  STALL_SKIP_REASON,
+  startStallMonitor,
+  type StallReport,
+} from './main-thread-stall.testkit';
 
 jest.setTimeout(600_000);
 
@@ -99,8 +109,6 @@ const FULL = process.env.IMPORT_LATENCY_FULL === '1';
 const REPORT = process.env.IMPORT_LATENCY_REPORT === '1' || FULL;
 const GRAVITON_FACTOR = 2.5;
 const SLICE_BUDGET_MS = 1_000;
-/** The raw wall-clock delay's own ceiling: a wedge fails even if the run-queue figure were wrong. */
-const RAW_BACKSTOP_MS = 2_500;
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
 const PIXEL_PNG = readFileSync(path.join(FIXTURES, 'zip-generic', 'assets', 'pixel.png'));
 
@@ -438,8 +446,8 @@ function stallVerdict(s: StallReport): string {
 }
 
 function rawVerdict(maxDelayMs: number, s: StallReport): string {
-  if (maxDelayMs < RAW_BACKSTOP_MS) return 'within backstop';
-  return withGaps(`max raw loop delay ${maxDelayMs.toFixed(0)} ms ≥ ${RAW_BACKSTOP_MS} ms`, s);
+  if (maxDelayMs < RAW_WALL_BACKSTOP_MS) return 'within backstop';
+  return withGaps(`max raw loop delay ${maxDelayMs.toFixed(0)} ms ≥ ${RAW_WALL_BACKSTOP_MS} ms`, s);
 }
 
 function classify(err: unknown): { outcome: Expect | 'other'; detail: string } {
@@ -571,7 +579,11 @@ const logs: string[] = [];
 let overall = { maxDelayMs: 0, p99DelayMs: 0, heapBefore: 0, heapPeak: 0, heapAfter: 0, rssPeak: 0, wallMs: 0 };
 let overallStall: StallReport = { maxStallMs: 0, gaps: [] };
 
+const describeStalls = STALL_MEASURABLE ? describe : describe.skip;
+if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
+
 beforeAll(async () => {
+  if (!STALL_MEASURABLE) return;
   for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
     jest.spyOn(Logger.prototype, level).mockImplementation((...args: unknown[]) => {
       logs.push(String(args[0]));
@@ -657,7 +669,7 @@ afterAll(async () => {
   jest.restoreAllMocks();
 });
 
-describe('wiki-v2 issue 1032: imports of large or unusual input never hold the engine’s main thread', () => {
+describeStalls('wiki-v2 issue 1032: imports of large or unusual input never hold the engine’s main thread', () => {
   it.each(ACTIVE.map((c) => [c.name, c] as const))('%s: the expected outcome, and max stall × 2.5 < 1 s', (_name, c) => {
     const r = results.get(c.name)!;
     expect((c.expect as string[]).includes(r.outcome) ? 'as expected' : `${r.outcome}: ${r.detail}`).toBe('as expected');
@@ -679,7 +691,7 @@ describe('wiki-v2 issue 1032: imports of large or unusual input never hold the e
   });
 });
 
-describe('wiki-v2 #1119: the stall detector flags a main-thread hold over budget', () => {
+describeStalls('wiki-v2 #1119: the stall detector flags a main-thread hold over budget', () => {
   const HOLD_MS = 450; // × 2.5 > 1 s
   const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
   async function stallAround(block: () => void): Promise<StallReport> {

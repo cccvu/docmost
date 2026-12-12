@@ -88,8 +88,18 @@ export interface RlimitCanary {
   reason?: string;
 }
 
-/** What the child sends: once `ready` (with its canary), then one reply per request. */
-export type ChildMessage = { ready: true; canary?: RlimitCanary } | ParseReply;
+/**
+ * wiki-v2 #1119: the child's boot step that lowers its own CPU priority below the engine's (content-parse.child.ts
+ * `lowerConverterPriority`). `checked` is false off Linux; `ok` is whether every thread of the child runs at it.
+ */
+export interface NiceReport {
+  checked: boolean;
+  ok: boolean;
+  reason?: string;
+}
+
+/** What the child sends: once `ready` (with its canary and priority report), then one reply per request. */
+export type ChildMessage = { ready: true; canary?: RlimitCanary; nice?: NiceReport } | ParseReply;
 
 /**
  * Upstream's export strip (from export.service.ts, #716): tables' `<colgroup>` has no Markdown form. editor-ext

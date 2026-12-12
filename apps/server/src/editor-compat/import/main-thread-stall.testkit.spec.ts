@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PAIR_WINDOW_MS, parseSchedstat, readThreadSchedstat, startStallMonitor, type StallProbe } from './main-thread-stall.testkit';
+import { PAIR_WINDOW_MS, parseSchedstat, readThreadSchedstat, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, type StallProbe } from './main-thread-stall.testkit';
 
 type Read = { ms: number } | { runqMs: number; cpuMs?: number };
 
@@ -87,7 +87,8 @@ describe('wiki-v2 #1119: the stall kit', () => {
     }
   });
 
-  it('reads this thread’s live schedstat (on a kernel without it, this and every stall measurement fail loudly)', () => {
+  if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
+  (STALL_MEASURABLE ? it : it.skip)('reads this thread’s live schedstat (on a kernel without it, this and every stall measurement fail loudly)', () => {
     const { cpuNs, runqNs } = readThreadSchedstat();
     expect(cpuNs).toBeGreaterThan(0);
     expect(runqNs).toBeGreaterThanOrEqual(0);

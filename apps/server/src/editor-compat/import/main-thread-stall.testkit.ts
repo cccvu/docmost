@@ -14,6 +14,21 @@ import { PerformanceObserver } from 'node:perf_hooks';
 
 const SCHEDSTAT = '/proc/thread-self/schedstat';
 
+/**
+ * Whether stalls can be measured here. Off Linux a spec skips its stall cases, saying why (`STALL_SKIP_REASON`); on
+ * Linux a missing schedstat still fails loudly, so a CI runner can never skip them silently.
+ */
+export const STALL_MEASURABLE = process.platform === 'linux';
+export const STALL_SKIP_REASON = `the main-thread stall cases are skipped on ${process.platform}: they read Linux per-thread schedstat`;
+
+/**
+ * The raw wall-clock bound beside every stall budget: a wedge fails even were the run-queue figure wrong. 2.5× the
+ * 400 ms raw bound these budgets had before, and ~4× the slowest CI runner's largest raw gap in the import harness
+ * (~245 ms: 2.46× the ~100 ms measured on a fast runner, wiki-v2 #1119), so that runner's own descheduling is not a
+ * failure.
+ */
+export const RAW_WALL_BACKSTOP_MS = 1_000;
+
 /** Parses a schedstat line into this thread's on-CPU time and run-queue wait, in ns. Throws on any other shape. */
 export function parseSchedstat(text: string, source = SCHEDSTAT): { cpuNs: number; runqNs: number } {
   const fields = text.trim().split(/\s+/);

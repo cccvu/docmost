@@ -81,7 +81,7 @@ import {
 import { ClsServiceManager } from 'nestjs-cls';
 import { OpSemaphore, OpSemaphoreTimeout } from '../../authz/page-write/op-semaphore';
 import { AUDIT_CONTEXT_KEY, type AuditContext } from '../../common/middlewares/audit-context.middleware';
-import type { DistributiveOmit, ParseFormat, ParseReply, ParseRequest } from './content-parse.worker';
+import type { DistributiveOmit, NiceReport, ParseFormat, ParseReply, ParseRequest } from './content-parse.worker';
 import {
   type BatchBudgetTurn,
   ConversionBudget,
@@ -1115,6 +1115,7 @@ export class ContentParsePool {
         child.isReady = true;
         child.canary = m.canary ?? null;
         this.reportCanary(child);
+        this.reportNice(child, m.nice);
         resolve(child);
       });
       const offExit = child.onExit((exit) =>
@@ -1163,6 +1164,17 @@ export class ContentParsePool {
     }
     this.logger.error(
       `CONVERTER_RLIMIT_MISSING pid=${child.pid} dataCapMb=${this.limits.dataCapMb} reason=${canary?.reason ?? 'no canary report'}: import-class conversions are refused 503 while this child is active; edits continue`,
+    );
+  }
+
+  /**
+   * wiki-v2 #1119: on Linux, CONVERTER_NICE_UNSET when the child could not lower its CPU priority below the engine's
+   * (content-parse.child.ts `lowerConverterPriority`): it then competes with the engine's main thread at equal weight.
+   */
+  private reportNice(child: ConverterChild, nice: NiceReport | undefined): void {
+    if (this.platform !== 'linux' || (nice?.checked === true && nice.ok === true)) return;
+    this.logger.warn(
+      `CONVERTER_NICE_UNSET pid=${child.pid} reason=${nice?.reason ?? 'no priority report'}: the converter competes with the engine's main thread for CPU at equal weight`,
     );
   }
 
