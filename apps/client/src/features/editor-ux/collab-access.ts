@@ -103,7 +103,10 @@ export interface CollabAccessState {
   epochChangedTo: number | null;
   /** #536: some authentication of this editor was read-write. */
   wasWritable: boolean;
-  /** #536: authenticated read-only after a read-write authentication (cleared by the next read-write one). */
+  /**
+   * #536: authenticated read-only after a read-write authentication (cleared by the next read-write one). A page moved
+   * to the trash is also answered read-only; the notice checks for that (`demoted-page-check.ts`).
+   */
   demoted: boolean;
   /**
    * #536: demoted, and this browser's copy is dirty: what was typed before the read-only authentication is never

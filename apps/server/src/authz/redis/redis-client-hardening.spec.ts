@@ -7,31 +7,30 @@ import Redis, { type RedisOptions } from 'ioredis';
 import type { EnvironmentService } from '../../integrations/environment/environment.service';
 import { QueueModule } from '../../integrations/queue/queue.module';
 import { RedisConfigService } from '../../integrations/redis/redis-config.service';
-import { createRetryStrategy } from '../../common/helpers';
 import {
   REDIS_CLIENT_HARDENING,
   REDIS_CONNECT_TIMEOUT_MS,
   REDIS_ERROR_LOG_INTERVAL_MS,
   describeRedisError,
   harden,
+  redisReconnectDelayMs,
 } from './redis-client-hardening';
 
 const logger = () => ({ warn: jest.fn(), log: jest.fn() });
 
-describe('createRetryStrategy (§115, wiki-v2 #724)', () => {
+describe('redisReconnectDelayMs (wiki-v2 #724)', () => {
   it('backs off min(n * 200, 2000) ms: reconnects within 2 s of a failover, never after 3-20 s', () => {
-    const retry = createRetryStrategy();
-    expect([1, 2, 5, 9, 10, 11, 50, 1000].map((n) => retry(n))).toEqual([
+    expect([1, 2, 5, 9, 10, 11, 50, 1000].map((n) => redisReconnectDelayMs(n))).toEqual([
       200, 400, 1000, 1800, 2000, 2000, 2000, 2000,
     ]);
   });
 });
 
 describe('REDIS_CLIENT_HARDENING (wiki-v2 #724)', () => {
-  it('bounds one connect attempt at 2 s and uses the §115 backoff', () => {
+  it('bounds one connect attempt at 2 s and uses the reconnect backoff', () => {
     expect(REDIS_CLIENT_HARDENING.connectTimeout).toBe(REDIS_CONNECT_TIMEOUT_MS);
     expect(REDIS_CONNECT_TIMEOUT_MS).toBe(2000);
-    expect(REDIS_CLIENT_HARDENING.retryStrategy!(3)).toBe(createRetryStrategy()(3));
+    expect(REDIS_CLIENT_HARDENING.retryStrategy).toBe(redisReconnectDelayMs);
   });
 
   it('reconnects only on a READONLY reply; other error replies go to the caller', () => {
@@ -122,7 +121,11 @@ describe('harden (wiki-v2 #724)', () => {
   });
 });
 
-/** Every ioredis client the fork constructs carries the options and the listener (a new one without them reds here). */
+/**
+ * Every ioredis client the fork constructs or duplicates carries the options and the listener, client by client (a new
+ * one without them reds here). A client is hardened when it is built inside `harden(` or assigned to a name that is
+ * passed to `harden(`.
+ */
 describe('fork Redis construction sites (wiki-v2 #724)', () => {
   const srcRoot = path.resolve(__dirname, '../..');
   const files = (dir: string): string[] =>
@@ -131,24 +134,46 @@ describe('fork Redis construction sites (wiki-v2 #724)', () => {
       if (statSync(full).isDirectory()) return files(full);
       return /\.ts$/.test(name) && !/\.(spec|test|testkit)\.ts$/.test(name) ? [full] : [];
     });
-  const constructs = /new\s+(Redis|RedisClient|IORedis)\s*\(/;
-  const sites = files(srcRoot)
-    .filter((f) => constructs.test(readFileSync(f, 'utf8')))
-    .map((f) => path.relative(srcRoot, f))
-    .sort();
+  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /** A client: `new Redis(`, `new RedisClient(`, `new IORedis(`, or `<x>.duplicate()` / `<x>.duplicate({`. */
+  const CLIENT = /new\s+(?:Redis|RedisClient|IORedis)\s*\(|[\w$.]+\.duplicate\(\s*(?:\)|\{)/g;
+  const clientsIn = (text: string) =>
+    [...text.matchAll(CLIENT)].map((m) => {
+      const before = text.slice(0, m.index);
+      const assigned = /([\w$.]+)\s*=\s*$/.exec(before)?.[1];
+      const hardened =
+        /\bharden\(\s*$/.test(before) ||
+        (assigned !== undefined && new RegExp(`\\bharden\\(\\s*${escape(assigned)}\\s*,`).test(text));
+      return { site: m[0].replace(/\s+/g, ''), hardened };
+    });
+  const clients = files(srcRoot)
+    .flatMap((f) => clientsIn(readFileSync(f, 'utf8')).map((c) => ({ ...c, rel: path.relative(srcRoot, f) })))
+    .sort((a, b) => a.rel.localeCompare(b.rel));
+  const constructionFiles = [...new Set(clients.filter((c) => c.site.startsWith('new')).map((c) => c.rel))];
 
-  it('finds the known sites (anti-vacuity: the scan sees them)', () => {
-    expect(sites).toEqual([
-      'collaboration/collaboration.gateway.ts',
-      'integrations/throttle/throttle.module.ts',
-      'ws/adapter/ws-redis.adapter.ts',
+  it('finds the known clients (anti-vacuity: the scan sees each one)', () => {
+    expect(clients.map((c) => `${c.rel} ${c.site}`)).toEqual([
+      'collaboration/collaboration.gateway.ts newRedisClient(',
+      'collaboration/extensions/redis-sync/redis-sync.extension.ts redis.duplicate()',
+      'collaboration/extensions/redis-sync/redis-sync.extension.ts redis.duplicate()',
+      'integrations/throttle/throttle.module.ts newRedis(',
+      'ws/adapter/ws-redis.adapter.ts newRedis(',
+      'ws/adapter/ws-redis.adapter.ts newRedis(',
     ]);
   });
 
-  it.each(sites)('%s spreads REDIS_CLIENT_HARDENING and hardens what it builds', (rel) => {
-    const text = readFileSync(path.join(srcRoot, rel), 'utf8');
-    expect(text).toContain('...REDIS_CLIENT_HARDENING');
-    expect(text).toMatch(/\bharden\(/);
+  it('every client is hardened, one by one', () => {
+    expect(clients.filter((c) => !c.hardened).map((c) => `${c.rel} ${c.site}`)).toEqual([]);
+  });
+
+  it('the scan tells a hardened client from a bare one (self-test)', () => {
+    const bare = clientsIn('const a = harden(new Redis(o), "a");\nconst b = new Redis(o);\nthis.p = r.duplicate();');
+    expect(bare.map((c) => c.hardened)).toEqual([true, false, false]);
+    expect(clientsIn('this.p = r.duplicate();\nharden(this.p, "p");').map((c) => c.hardened)).toEqual([true]);
+  });
+
+  it.each(constructionFiles)('%s spreads REDIS_CLIENT_HARDENING', (rel) => {
+    expect(readFileSync(path.join(srcRoot, rel), 'utf8')).toContain('...REDIS_CLIENT_HARDENING');
   });
 
   // A library that builds its client from our options (nestjs-ioredis, BullMQ) gets them from parseRedisUrl too.
@@ -168,8 +193,13 @@ describe('fork Redis construction sites (wiki-v2 #724)', () => {
     ]);
   });
 
-  it.each(optionSites)('%s spreads REDIS_CLIENT_HARDENING', (rel) => {
-    expect(readFileSync(path.join(srcRoot, rel), 'utf8')).toContain('...REDIS_CLIENT_HARDENING');
+  it.each(optionSites)('%s spreads REDIS_CLIENT_HARDENING last and sets none of its keys itself', (rel) => {
+    const text = readFileSync(path.join(srcRoot, rel), 'utf8');
+    const at = text.indexOf('...REDIS_CLIENT_HARDENING');
+    expect(at).toBeGreaterThan(-1);
+    // last among the ioredis options (nestjs-ioredis's `created` hook is not one)
+    expect(text.slice(at + '...REDIS_CLIENT_HARDENING'.length)).toMatch(/^,?\s*(?:\}|created:)/);
+    expect(text).not.toMatch(/\b(?:connectTimeout|retryStrategy|reconnectOnError)\s*:/);
   });
 });
 

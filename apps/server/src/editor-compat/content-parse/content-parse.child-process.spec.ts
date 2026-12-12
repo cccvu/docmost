@@ -532,8 +532,7 @@ describe('wiki-v2 issue 1094 the import exit breaker fences the offenders, never
   it('the principals it remembers are bounded: the oldest go first, and the trip is kept', async () => {
     const { pool } = makePool({ ...STRICT, importBreakerPrincipals: 2 }, 'normal', undefined, { importExitsMax: 3 });
     await importExits(pool, 'user:P1', 'user:P2', 'user:P3', 'user:P4', 'user:P5');
-    expect(pool.importExitPrincipals).toBe(3);
-    expect(pool.exitPolicy.breakerPrincipals()).toEqual(['user:P3', 'user:P4', 'user:P5']); // wiki-v2 issue 1105: the oldest went
+    expect(pool.importExitPrincipals).toBe(3); // which ones (the oldest went): import-exit-policy.spec.ts
     expect(pool.importBreakerWaitMs()).toBeGreaterThan(0);
     expect(openLines()).toEqual(['user:P1', 'user:P2', 'user:P3', 'user:P4', 'user:P5']); // all fenced all the same
     // Never below what the breaker reads: a bound of 1 still holds the N = 2 principals that trip it.

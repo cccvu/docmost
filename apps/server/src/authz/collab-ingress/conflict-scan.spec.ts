@@ -420,7 +420,7 @@ function referenceReplay(IY: typeof Y, item: Y.Item, tr: Y.Transaction, offset: 
 }
 
 describe('#848 the replay agrees with its pre-#848 form', () => {
-  it('item by item over the seeded corpus: the same step count, and a meter error only where the reference throws', () => {
+  it('item by item over the seeded corpus: the same step count, and no meter error', () => {
     const { IY } = instrumentedYjs();
     const meter = installConflictScanMeter(IY);
     const proto = IY.Item.prototype as any;
@@ -473,6 +473,9 @@ describe('#848 the replay agrees with its pre-#848 form', () => {
     expect(ref.prevHolds).toBeGreaterThan(1_000);
     expect(ref.prevMisses).toBeGreaterThan(100);
     expect(ref.heldElsewhere).toBe(0);
+    // No frame makes the reference throw: Yjs resolves an item's origin (getMissing) before it integrates and never
+    // drops a struct, so every origin the walk reads resolves. A yjs where that changes reds here.
+    expect(tally.refThrew).toBe(0);
   });
 });
 

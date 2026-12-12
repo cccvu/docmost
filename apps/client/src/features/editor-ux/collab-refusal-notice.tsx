@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { CollabAccessState, CollabRefusalKind } from "./collab-access";
 import { CollabEpochControl } from "./collab-epoch";
 import { collabRefusalCause, type CollabRefusalCause } from "./collab-refusal-cause";
+import { useDemotedNoticeShown } from "./demoted-page-check";
 
 /**
  * CCC fork addition (cccvu/wiki-v2#781) — shown once the server refused a collab frame from this editor
@@ -268,9 +269,11 @@ function refusalText(
  *   - refused: the refusal notice of its kind, its copy following the refused rule's cause. An epoch change shows it
  *     only for a dirty copy (`compactedTo`); a clean copy is switching to the new epoch, so nothing is shown while
  *     that is decided;
- *   - #536: demoted (read-only after read-write, `collab-access.ts`): an info status that the user can still view the
- *     page but no longer edit it, and, while this browser's copy is dirty (`demotedUnsaved`), that edits made after the
- *     change were not saved. No focus move and no action: nothing this browser does restores the access.
+ *   - #536: demoted (read-only after read-write, `collab-access.ts`): the user can still view the page but no longer
+ *     edit it, and, while this browser's copy is dirty (`demotedUnsaved`), edits made after the change were not saved.
+ *     Its role follows the rule above (an alert unless `passive`) and its colour the impact (red when edits were not
+ *     saved, else blue). No focus move and no action: nothing this browser does restores the access. Not shown for a
+ *     page in the trash, which the server also answers read-only (`demoted-page-check.ts`).
  */
 export function CollabPageNotices({
   access,
@@ -279,6 +282,7 @@ export function CollabPageNotices({
   passive = false,
   canEdit = true,
   showsLocalCopy = true,
+  slugId,
 }: {
   access: CollabAccessState;
   epoch: Pick<CollabEpochControl, "compactedTo" | "openCurrentVersion">;
@@ -289,8 +293,11 @@ export function CollabPageNotices({
   canEdit?: boolean;
   /** The page shows this browser's own copy (`CollabRefusalNotice`). */
   showsLocalCopy?: boolean;
+  /** #536: the page's slug id, for the trash check before the demoted notice (`demoted-page-check.ts`). */
+  slugId?: string;
 }) {
   const { t } = useTranslation();
+  const showDemoted = useDemotedNoticeShown(access.demoted, slugId);
   if (access.refused) {
     if (access.refusalKind !== "compacted") {
       return (
@@ -317,14 +324,20 @@ export function CollabPageNotices({
     );
   }
   if (!access.compacting) {
-    if (!access.demoted) return null;
+    if (!showDemoted) return null;
     return (
       <Alert
         variant="light"
-        color="blue"
-        icon={<IconInfoCircle aria-hidden />}
+        color={access.demotedUnsaved ? "red" : "blue"}
+        icon={
+          access.demotedUnsaved ? (
+            <IconAlertTriangle aria-hidden />
+          ) : (
+            <IconInfoCircle aria-hidden />
+          )
+        }
         title={t("Your access changed")}
-        role="status"
+        role={passive ? "status" : "alert"}
         mb="md"
       >
         <Text size="sm">

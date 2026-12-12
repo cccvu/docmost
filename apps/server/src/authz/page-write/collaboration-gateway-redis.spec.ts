@@ -12,12 +12,15 @@ jest.mock('@hocuspocus/server', () => ({
 jest.mock('ws', () => ({ __mockedForGatewaySpec: true }));
 
 const handleEvent = jest.fn((..._a: unknown[]) => 'ROUTED');
+const mockHarden = jest.fn((client: unknown, _label: string) => client);
 jest.mock('../../collaboration/extensions/redis-sync', () => ({
   __mockedForGatewaySpec: true,
-  RedisSyncExtension: jest.fn().mockImplementation(() => ({
-    onConfigure: jest.fn(),
-    handleEvent: (...a: unknown[]) => handleEvent(...a),
-  })),
+  // As the real one: RedisSync works on two duplicate()s of the client it is given.
+  RedisSyncExtension: jest.fn().mockImplementation((cfg: { redis: { duplicate: () => unknown } }) => {
+    cfg.redis.duplicate();
+    cfg.redis.duplicate();
+    return { onConfigure: jest.fn(), handleEvent: (...a: unknown[]) => handleEvent(...a) };
+  }),
 }));
 jest.mock('../../collaboration/extensions/redis-sync/redis-sync.types', () => ({
   __mockedForGatewaySpec: true,
@@ -59,11 +62,11 @@ jest.mock('../../common/helpers', () => ({
 jest.mock('ioredis', () => ({
   __esModule: true,
   __mockedForGatewaySpec: true,
-  default: jest.fn().mockImplementation(() => ({ disconnect: jest.fn() })),
+  default: jest.fn().mockImplementation(() => ({ disconnect: jest.fn(), duplicate: jest.fn(() => ({})) })),
 }));
 jest.mock('../redis/redis-client-hardening', () => ({
   __mockedForGatewaySpec: true,
-  harden: (client: unknown) => client,
+  harden: (client: unknown, label: string) => mockHarden(client, label),
   REDIS_CLIENT_HARDENING: {},
 }));
 jest.mock('msgpackr', () => ({ __mockedForGatewaySpec: true, pack: jest.fn(), unpack: jest.fn() }));
@@ -150,6 +153,29 @@ describe('CollaborationGateway.handleYjsEvent routing guard (#344)', () => {
       const gw = makeGateway(false);
       expect(gw.handleYjsEvent('updatePageContent', 'page.1', {} as never)).toBe('ROUTED');
       expect(handleEvent).toHaveBeenCalledWith('updatePageContent', 'page.1', {});
+    });
+  });
+
+  // wiki-v2 #724: the seed client only seeds RedisSync's duplicate()s, so the gateway hardens it and closes it after them.
+  describe('the RedisSync seed client (wiki-v2 #724)', () => {
+    it('is hardened, handed to RedisSync, and disconnected after RedisSync duplicated it', () => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const RedisClient = require('ioredis').default as jest.Mock;
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { RedisSyncExtension } = require('../../collaboration/extensions/redis-sync');
+      RedisClient.mockClear();
+      mockHarden.mockClear();
+      makeGateway(false);
+      expect(RedisClient).toHaveBeenCalledTimes(1);
+      const seed = RedisClient.mock.results[0].value as { disconnect: jest.Mock; duplicate: jest.Mock };
+      const calls = (RedisSyncExtension as jest.Mock).mock.calls;
+      expect(calls[calls.length - 1][0].redis).toBe(seed);
+      expect(mockHarden).toHaveBeenCalledWith(seed, 'collab-seed');
+      expect(seed.duplicate).toHaveBeenCalledTimes(2);
+      expect(seed.disconnect).toHaveBeenCalledTimes(1);
+      expect(seed.disconnect.mock.invocationCallOrder[0]).toBeGreaterThan(
+        Math.max(...seed.duplicate.mock.invocationCallOrder),
+      );
     });
   });
 

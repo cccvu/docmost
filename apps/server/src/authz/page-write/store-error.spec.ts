@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
 import { PostgresError } from 'postgres';
 import { logPostStoreFailure, logStoreFailure } from './collab-drift-log';
 import { storeErrorSummary, storeErrorTrace } from './store-error';
@@ -95,5 +97,76 @@ describe('content-free store-failure logs (wiki-v2 #397)', () => {
     expect(storeErrorTrace(err)).toBe(err.stack);
     expect(storeErrorSummary(err)).toBe('Error: connect ECONNREFUSED 10.0.0.5:5432');
     expect(storeErrorTrace(`raw ${CONTENT[0]}`)).toBe('non-Error value (string)');
+  });
+});
+
+/**
+ * wiki-v2 #397: in the collab store path's upstream files, a logger call inside a `catch (err)` passes `err` only
+ * through `storeErrorSummary`/`storeErrorTrace` (or `logStoreFailure`/`logPostStoreFailure`, which do). A raw `err`,
+ * `{ err }` or `err.message` there reds this scan.
+ */
+describe('store-failure log sites use the content-free formatter (wiki-v2 #397)', () => {
+  const srcRoot = path.resolve(__dirname, '../..');
+  const FILES = ['collaboration/collaboration.handler.ts', 'collaboration/extensions/persistence.extension.ts'];
+  /** Reasoned exemptions, `<file> <first words of the message>`. */
+  const EXEMPT = new Map([
+    [
+      'collaboration/extensions/persistence.extension.ts jsonToText',
+      "upstream's text extraction from the in-memory document: a converter error, never a database error",
+    ],
+  ]);
+
+  /** The text between the bracket at `open` and its match (strings are not parsed: the sites hold balanced ones). */
+  const balanced = (text: string, open: number): string => {
+    const [o, c] = text[open] === '(' ? ['(', ')'] : ['{', '}'];
+    let depth = 0;
+    for (let i = open; i < text.length; i++) {
+      if (text[i] === o) depth++;
+      else if (text[i] === c && --depth === 0) return text.slice(open + 1, i);
+    }
+    throw new Error(`unbalanced ${o} at ${open}`);
+  };
+
+  /** Every logger call inside a `catch (<id>)` block that mentions <id>, and whether it mentions it raw. */
+  const sitesIn = (source: string) => {
+    const text = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''); // comments log nothing
+    return [...text.matchAll(/catch\s*\(\s*(\w+)\s*\)\s*\{/g)].flatMap((c) => {
+      const id = c[1];
+      const block = balanced(text, c.index! + c[0].length - 1);
+      return [...block.matchAll(/\blogger\.(?:error|warn|log|debug|verbose|fatal)\(/g)].flatMap((l) => {
+        const args = balanced(block, l.index! + l[0].length - 1);
+        const mention = new RegExp(`\\b${id}\\b(?!\\s*:)`);
+        if (!mention.test(args)) return [];
+        const rest = args.replace(new RegExp(`\\bstoreError(?:Summary|Trace)\\(\\s*${id}\\s*\\)`, 'g'), '');
+        const label = /['`]([^'`$]*)/.exec(args)?.[1].trim().split(/\s+/).slice(0, 5).join(' ') ?? '';
+        return [{ label, raw: mention.test(rest) }];
+      });
+    });
+  };
+  const sites = FILES.flatMap((rel) =>
+    sitesIn(readFileSync(path.join(srcRoot, rel), 'utf8')).map((s) => ({ ...s, key: `${rel} ${s.label}` })),
+  );
+
+  it('finds the known sites (anti-vacuity: the scan sees each one)', () => {
+    expect(sites.map((s) => s.key)).toEqual([
+      'collaboration/collaboration.handler.ts flushPageContent failed for',
+      'collaboration/collaboration.handler.ts conditionalUpdatePageContent failed for',
+      'collaboration/extensions/persistence.extension.ts jsonToText',
+      'collaboration/extensions/persistence.extension.ts Failed to sync transclusions for',
+      'collaboration/extensions/persistence.extension.ts Failed to sync transclusion references',
+    ]);
+  });
+
+  it('every site passes the error only through the formatter', () => {
+    expect(sites.filter((s) => s.raw && !EXEMPT.has(s.key)).map((s) => s.key)).toEqual([]);
+  });
+
+  it('the scan tells a formatted error from a raw one (self-test)', () => {
+    const wrap = (call: string) => sitesIn(`try { x(); } catch (err) { ${call} }`).map((s) => s.raw);
+    expect(wrap('this.logger.warn(`failed: ${storeErrorSummary(err)}`);')).toEqual([false]);
+    expect(wrap("this.logger.error({ err: storeErrorTrace(err), pageId }, 'failed');")).toEqual([false]);
+    expect(wrap("this.logger.warn('failed: ' + err?.['message']);")).toEqual([true]);
+    expect(wrap("this.logger.error({ err, pageId }, 'failed');")).toEqual([true]);
+    expect(wrap("this.logger.error({ err: storeErrorTrace(err), cause: err }, 'failed');")).toEqual([true]);
   });
 });

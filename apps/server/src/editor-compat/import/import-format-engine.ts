@@ -14,6 +14,7 @@ import {
   CONTENT_PARSE_LIMITS,
   type ConversionQueue,
   convertImportPage,
+  ConverterImportUnattributedException,
   isContentParseRefusal,
   type ParseFormat,
   requestQueue,
@@ -128,10 +129,13 @@ export async function parseImportPage(
 
 /**
  * wiki-v2 #1016: the refusals an imported page's conversion answers as they are (the single-file import passes them
- * through, seam §147): the converter's own (`isContentParseRefusal`) and the content rules (400 `content_not_allowed`).
+ * through, seam §147): the converter's own (`isContentParseRefusal`, and its 500 for unattributed import work, wiki-v2
+ * #1105) and the content rules (400 `content_not_allowed`).
  */
 export function isImportPageRefusal(err: unknown): boolean {
-  return isContentParseRefusal(err) || err instanceof ContentNotAllowedException;
+  return (
+    isContentParseRefusal(err) || err instanceof ConverterImportUnattributedException || err instanceof ContentNotAllowedException
+  );
 }
 
 /** The most distinct page-to-page links (backlinks) one zip import may create. */

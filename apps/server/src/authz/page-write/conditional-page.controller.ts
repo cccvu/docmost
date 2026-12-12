@@ -184,6 +184,8 @@ export class ConditionalPageController {
       // asks the handler whether this key already applied (a retry of a write whose response was lost), the way an
       // over-cap keyed write does: only a duplicate replays, anything else answers the original 422. Never a replace
       // (no double apply there, and its snapshot needs the parse), and never a 503/429 refusal (a retry dedups).
+      // A growth-lock wait that runs out before the probe stays the lock's 503 `engine_busy`: the holder may be this
+      // key's own first attempt, which a same-key retry then finds as the duplicate.
       let parseRefusal: ContentTooComplexException | undefined;
       let prosemirrorJson: unknown;
       if (!overCap) {
@@ -237,11 +239,6 @@ export class ConditionalPageController {
           }
           throw err;
         }
-      }).catch((err: unknown) => {
-        // wiki-v2 #1093: the growth lock's wait ran out before the probe ran: still the caller's own 422, never a 503
-        // that invites a retry (and one more conversion) of content that will be refused again.
-        if (parseRefusal) throw parseRefusal;
-        throw err;
       });
       if (parseRefusal && result?.reason !== 'duplicate') throw parseRefusal;
 

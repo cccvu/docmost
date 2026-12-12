@@ -53,3 +53,12 @@ export function importErrorReason(
   if (status === 429 || status === 503) return t(IMPORT_BUSY_FALLBACK);
   return t(IMPORT_FAILED_FALLBACK);
 }
+
+/** The reason as a sentence of its own (capitalised, with its period), for a toast whose title already names the step. */
+export function importErrorSentence(
+  input: unknown,
+  translate: Translate = (key: string) => key,
+): string {
+  const reason = importErrorReason(input, translate);
+  return `${reason.charAt(0).toLocaleUpperCase()}${reason.slice(1)}.`;
+}

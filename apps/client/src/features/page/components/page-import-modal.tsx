@@ -37,8 +37,8 @@ import { queryClient } from "@/main.tsx";
 import { useQueryEmit } from "@/features/websocket/use-query-emit.ts";
 import bytes from "bytes";
 import { importFileSizeLimit } from "@docmost/editor-ext"; // CCC #716 I7
-import { importErrorReason } from "@/features/editor-ux/import-error-message"; // CCC #649/#1080/#1055
-import { importSummary } from "@/features/editor-ux/import-summary"; // CCC #1093
+import { importErrorReason, importErrorSentence } from "@/features/editor-ux/import-error-message"; // CCC #649/#1080/#1055
+import { importFailures, importSummary } from "@/features/editor-ux/import-summary"; // CCC #1093
 
 interface PageImportModalProps {
   spaceId: string;
@@ -157,10 +157,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
         id: "import",
         color: "red",
         title: t("Failed to upload import file"),
-        // CCC #649/#1093: the engine's reason, or a translated fallback when it sent none
-        message: t("Unable to upload the import file: {{reason}}.", {
-          reason: importErrorReason(err, t),
-        }),
+        message: importErrorSentence(err, t), // CCC #649/#1093: the engine's reason, or a translated fallback
         icon: <IconX size={18} />,
         loading: false,
         withCloseButton: true,
@@ -282,7 +279,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
 
     const pages: IPage[] = [];
     let pageCount = 0;
-    let lastError: unknown; // CCC #649: named in the toast when nothing imported
+    const failures = importFailures(); // CCC #649/#1093: the files and the last reason the summary toast names
 
     for (const file of selectedFiles) {
       try {
@@ -291,7 +288,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
         pageCount += 1;
       } catch (err) {
         console.log("Failed to import page", err);
-        lastError = err;
+        failures.add(file.name, err);
       }
     }
 
@@ -314,7 +311,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
     notifications.update({
       id: alert,
       loading: false,
-      ...importSummary(pageCount, selectedFiles.length, lastError, t),
+      ...importSummary(pageCount, selectedFiles.length, failures, t),
     });
   };
 

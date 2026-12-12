@@ -859,11 +859,13 @@ describe("page-editor wiring", () => {
     );
   });
 
-  it("the notices are told the access state, the epoch and how to clear the local copy", () => {
+  it("the notices are told the access state, the epoch, the page's slug and how to clear the local copy", () => {
     expect(source).toMatch(
-      /<CollabPageNotices[^>]*\s+access=\{collabAccess\}\s+epoch=\{collabEpoch\}\s+passive=\{[^}]*\}\s+canEdit=\{editable\}\s+showsLocalCopy=\{!showStatic\}\s+clearLocalCopy=\{\(\) => clearLocalCollabCopy\(providersRef\.current\?\.local\)\}/,
+      /<CollabPageNotices[^>]*\s+access=\{collabAccess\}\s+epoch=\{collabEpoch\}\s+passive=\{[^}]*\}\s+canEdit=\{editable\}\s+showsLocalCopy=\{!showStatic\}\s+slugId=\{slugId\}\s+clearLocalCopy=\{\(\) => clearLocalCollabCopy\(providersRef\.current\?\.local\)\}/,
     );
     expect(source).not.toMatch(/collabAccess\.refused &&/); // the notice decides what shows (a clean epoch switch shows none)
+    // #536: the slug is the route's, the key the page query (and the deleted-page banner) reads (demoted-page-check.ts)
+    expect(source).toMatch(/const slugId = extractPageSlugId\(pageSlug\);/);
   });
 
   // #827: the copy, the socket and the controller claim the same epoch, and a new epoch rebuilds all three.

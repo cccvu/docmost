@@ -1,17 +1,7 @@
 /**
- * wiki-v2 issues 1032 and 1094 — what an import-class converter exit costs its principal. Fork-owned.
- *
- * Extracted from `ContentParsePool` (wiki-v2 issue 1105) so it is tested on its own, against an injected clock, with no
- * child process. The pool decides WHEN an exit is charged here (an import-class op whose input ended the child); this
- * decides WHAT it costs:
- *   - strikes: the `exitStrikes`-th exit of one principal within `exitCooldownMs` starts that principal's exit
- *     cooldown (its import work answers 429 for `exitCooldownMs`); the strikes before it cost nothing;
- *   - the import breaker: tripped while `importBreakerPrincipals` DISTINCT principals have an exit within
- *     `importBreakerWindowMs` (one principal repeating meets only its own strikes). The exit that trips it fences every
- *     principal in the window, and while it stays tripped each exit fences its own principal at once. A fence is the
- *     exit cooldown, so it outlives the breaker; the breaker itself refuses nobody (#1094);
- *   - the shared `background` key is never struck or fenced (the pool also refuses its import-class work outright).
- * Every instant is on the injected monotonic clock (wiki-v2 #736), never the wall clock.
+ * wiki-v2 issues 1032, 1094, 1105: what an import-class converter exit costs its principal (strikes, exit cooldown,
+ * the import breaker's fence); the pool decides when an exit is charged. Fork-owned. Every instant is on the injected
+ * monotonic clock (wiki-v2 #736). Mechanism: wiki-v2 ADR 0046, which records the rules in one place.
  */
 import { Logger } from '@nestjs/common';
 

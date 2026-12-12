@@ -953,8 +953,9 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       }
     });
 
-    it('wiki-v2 #1093: when the page growth lock\'s wait runs out before the probe, the answer is still the original 422, not a 503', async () => {
-      // A first (unkeyed) append holds the page's growth lock inside its apply for longer than the lock's wait.
+    it('a growth-lock wait that runs out before the probe answers the lock\'s 503 engine_busy; the same-key retry then replays the duplicate', async () => {
+      // The lock's holder may be this key's own first attempt, still applying: a 422 here would say "not applied, split
+      // and add again" while that attempt commits. The 503 is true for this request, and the same-key retry dedups.
       let releaseFirst!: () => void;
       const firstHeld = new Promise<void>((r) => (releaseFirst = r));
       const t = build({});
@@ -967,15 +968,29 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       const first = t.controller.conditionalUpdate(dto({ operation: 'append', expectedContentHash: undefined }), USER);
       for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
       expect(applies).toBe(1);
-      const original = new ContentTooComplexException();
-      refuse(t, original);
+      refuse(t);
       const err = await t.controller
         .conditionalUpdate(dto({ operation: 'append', idempotencyKey: 'K', expectedContentHash: undefined }), USER)
         .catch((e) => e);
-      expect(err).toBe(original);
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect((err as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
       expect(applies).toBe(1); // the probe never ran
       releaseFirst();
       await first;
+
+      // The holder has finished: the same-key retry's conversion is refused again, its probe finds the key, 200.
+      refuse(t);
+      const res = await t.controller.conditionalUpdate(
+        dto({ operation: 'append', idempotencyKey: 'K', expectedContentHash: undefined }),
+        USER,
+      );
+      expect(res).toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: false } });
+      expect(applies).toBe(2);
+      expect(t.gateway.conditionalUpdatePageContent).toHaveBeenLastCalledWith(
+        'page-uuid-1',
+        expect.objectContaining({ prosemirrorJson: undefined, refuseOverCap: true, idempotencyKey: 'K' }),
+      );
+      expect(t.pageService.update).not.toHaveBeenCalled();
     }, 15_000);
 
     it.each<[string, Partial<ConditionalUpdatePageDto>, () => Error]>([

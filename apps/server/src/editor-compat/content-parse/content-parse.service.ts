@@ -313,6 +313,13 @@ export class ConverterImportsUnavailableException extends ContentParseBusyExcept
   }
 }
 
+/** wiki-v2 issue 1105: 500 for import-class work that names no principal (a code path lost its attribution). */
+export class ConverterImportUnattributedException extends InternalServerErrorException {
+  constructor() {
+    super('The import could not be attributed to an account; nothing was imported.');
+  }
+}
+
 /** A conversion refused on its bounds (422), its capacity (503) or its budget (429) — passed on as is, never relabeled. */
 export function isContentParseRefusal(
   err: unknown,
@@ -441,7 +448,7 @@ export class ContentParsePool {
   /** wiki-v2 issue 1032: no new spare before this (monotonic ms) after one failed to start. */
   private spareRetryAt = Number.NEGATIVE_INFINITY;
   /** wiki-v2 issues 1032, 1094: strikes, exit cooldowns and the import breaker's fence (import-exit-policy.ts). */
-  readonly exitPolicy: ImportExitPolicy;
+  private readonly exitPolicy: ImportExitPolicy;
   /**
    * wiki-v2 issue 1094: the active child's failed starts in a row, and no new launch before `startRetryAt` (monotonic
    * ms). Reset by a load.
@@ -769,7 +776,7 @@ export class ContentParsePool {
     if (cls !== 'import') return;
     if (principal === 'background') {
       this.logger.error(`CONVERTER_IMPORT_UNATTRIBUTED principal=background ${context}: import work names no principal; answered 500`);
-      throw new InternalServerErrorException('The import could not be attributed to an account; nothing was imported.');
+      throw new ConverterImportUnattributedException();
     }
     const cool = this.exitPolicy.cooldownLeft(principal);
     if (turn?.exited) {

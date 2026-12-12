@@ -1185,4 +1185,47 @@ describe("demoted through the real provider (#536)", () => {
     expect(await access.isCopyDirty()).toBe(false);
     expect(access.state.demotedUnsaved).toBe(false);
   });
+
+  // Only the latest dirty read applies: a slow marker read issued at the read-only authentication, before the Step2
+  // was acknowledged, must not land after the later reads and mark a clean copy unsaved.
+  it("a stale dirty read that resolves last is discarded: the copy stays clean", async () => {
+    const store = new Map<string, unknown>();
+    let holdNextRead = false;
+    let releaseHeld: ((marker: unknown) => void) | null = null;
+    const { access } = setup({
+      local: (doc) => ({
+        doc,
+        get: async (key: string) => {
+          if (!holdNextRead) return store.get(key);
+          holdNextRead = false;
+          return new Promise((resolve) => (releaseHeld = resolve));
+        },
+        set: async (key: string, value: number) => void store.set(key, value),
+      }),
+    });
+    const serverDoc = new Y.Doc();
+    serverDoc.getText("t").insert(0, "server content");
+    const first = await openLatest();
+    first.receive(serverFrames.authenticated(DOC));
+    first.receive(serverFrames.syncStep2(DOC, serverDoc));
+    first.receive(serverFrames.syncStatus(DOC));
+    await flush();
+    first.receive(serverFrames.close(DOC, "Server closed the connection"));
+    await flush();
+    const second = await openLatest();
+    holdNextRead = true; // the read the read-only authentication issues
+    second.receive(serverFrames.authenticated(DOC, "readonly"));
+    await flush();
+    expect(access.state.demoted).toBe(true);
+    expect(releaseHeld).not.toBeNull();
+    second.receive(serverFrames.syncStep1(DOC, serverDoc));
+    second.receive(serverFrames.syncStep2(DOC, serverDoc));
+    second.receive(serverFrames.syncStatus(DOC));
+    second.receive(serverFrames.syncStatus(DOC)); // later reads: clean
+    await flush();
+    expect(access.state.demotedUnsaved).toBe(false);
+    releaseHeld!(1); // the stale read answers dirty, last
+    await flush();
+    expect(access.state.demotedUnsaved).toBe(false);
+  });
 });

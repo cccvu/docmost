@@ -17,8 +17,8 @@ import { EnvironmentService } from '../../integrations/environment/environment.s
 import { RedisHealthIndicator } from '../../integrations/health/redis.health';
 
 /**
- * wiki-v2 #724 (§355): `/api/health` probes the app's shared client. It opens no client of its own (each failed
- * probe used to leave one reconnecting for the life of the task), and its answer is bounded while Redis is down.
+ * wiki-v2 #724 (§355): `/api/health` probes the app's shared client and opens no client of its own, and its answer is
+ * bounded while Redis is down.
  */
 describe('RedisHealthIndicator (wiki-v2 #724)', () => {
   type Client = { status: string; ping: jest.Mock };

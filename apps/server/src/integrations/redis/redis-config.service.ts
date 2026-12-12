@@ -20,13 +20,13 @@ export class RedisConfigService implements RedisOptionsFactory {
       readyLog: true,
       errorLog: false, // CCC #724: harden() logs errors, rate-limited (the library logs every failed attempt)
       config: {
-        ...REDIS_CLIENT_HARDENING,
         host: redisConfig.host,
         port: redisConfig.port,
         password: redisConfig.password,
         db: redisConfig.db,
         family: redisConfig.family,
         tls: redisConfig.tls, // #267: TLS for a rediss:// URL (undefined otherwise)
+        ...REDIS_CLIENT_HARDENING,
         created: (client) => harden(client, 'app'),
       },
     };

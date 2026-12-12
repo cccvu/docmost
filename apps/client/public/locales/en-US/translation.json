@@ -1461,10 +1461,13 @@
   "Source code": "Source code",
   "(opens in a new tab)": "(opens in a new tab)",
   "This table can't be changed right now, so nothing was changed. Try again later.": "This table can't be changed right now, so nothing was changed. Try again later.",
-  "Unable to upload the import file: {{reason}}.": "Unable to upload the import file: {{reason}}.",
   "Imported {{imported}} of {{total}} files": "Imported {{imported}} of {{total}} files",
-  "{{failed}} could not be imported. Last reason: {{reason}}.": "{{failed}} could not be imported. Last reason: {{reason}}.",
+  "{{failed}} could not be imported ({{names}}). Last reason: {{reason}}.": "{{failed}} could not be imported ({{names}}). Last reason: {{reason}}.",
+  "{{names}} and {{more}} more": "{{names}} and {{more}} more",
   "the file is too large or complex to import; split it into smaller files": "the file is too large or complex to import; split it into smaller files",
   "the server is busy; try again later": "the server is busy; try again later",
-  "the import could not be completed": "the import could not be completed"
+  "the import could not be completed": "the import could not be completed",
+  "Your access changed": "Your access changed",
+  "You can view this page but no longer edit it.": "You can view this page but no longer edit it.",
+  "Edits you made after the change were not saved.": "Edits you made after the change were not saved."
 }

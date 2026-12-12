@@ -187,6 +187,48 @@ describe('import page spill (wiki-v2 #1051)', () => {
     }
   });
 
+  it('wiki-v2 #1066: the cap is inclusive: a spill of exactly maxBytes is accepted, one byte over is refused', async () => {
+    const probe = await createImportPageSpill(logger());
+    let rowBytes: number;
+    try {
+      await probe.append('a.html', page(0));
+      rowBytes = (await fs.stat(pathOf(probe))).size;
+    } finally {
+      await probe.dispose();
+    }
+    const exact = await createImportPageSpill(logger(), { maxBytes: rowBytes });
+    try {
+      await exact.append('a.html', page(0));
+      expect(exact.written).toBe(1);
+      expect((await fs.stat(pathOf(exact))).size).toBe(rowBytes);
+    } finally {
+      await exact.dispose();
+    }
+    const under = await createImportPageSpill(logger(), { maxBytes: rowBytes - 1 });
+    try {
+      const err = await under.append('a.html', page(0)).catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toContain(`(${rowBytes - 1} bytes)`);
+      expect(under.written).toBe(0);
+    } finally {
+      await under.dispose();
+    }
+  });
+
+  it('wiki-v2 #1066: the production cap names itself in GB', async () => {
+    const spill = await createImportPageSpill(logger());
+    try {
+      // The bytes already held, set rather than written: the wording is the case, not 4 GiB of disk.
+      (spill as any).bytes = IMPORT_SPILL_MAX_BYTES - 1;
+      const err = await spill.append('a.html', page(0)).catch((e) => e);
+      expect(err).toBeInstanceOf(ImportTaskFailure);
+      expect(err.message).toContain('larger than an import may hold (4 GB).');
+      expect(spill.written).toBe(0);
+    } finally {
+      await spill.dispose();
+    }
+  });
+
   it('is read once, and refuses appends once read', async () => {
     const spill = await createImportPageSpill(logger());
     try {

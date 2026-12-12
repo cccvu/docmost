@@ -1,28 +1,32 @@
 /**
  * CCC fork integration — NOT upstream Docmost code (wiki-v2 #724).
  *
- * The failure policy for the fork's own ioredis clients (throttler, collab RedisSync, socket.io adapter). It mirrors
- * the platform's Redis client policy (#267, #311); a copy, because fork code never imports platform code.
- * - `connectTimeout`: one connect attempt to an address that stopped answering (a failover) is given up after 2 s,
- *   not ioredis's 10 s default, so the next attempt reaches the promoted primary sooner.
- * - `retryStrategy`: `createRetryStrategy` (§115), a reconnect backoff of `min(n * 200, 2000)` ms.
- * - `reconnectOnError`: reconnect (and resend the refused command) only on a READONLY reply, a write that reached a
- *   demoted primary; any other error reply goes to the caller.
- * `harden` adds the `error` listener: without one, ioredis prints "Unhandled error event" on every failed attempt.
+ * The failure policy for the fork's own ioredis clients. Its reconnect part (`retryStrategy`, `reconnectOnError`) is a
+ * copy of the platform's (wiki-v2 #267, #311), as fork code never imports platform code; the platform's command
+ * timeout, socket timeout and offline-queue switch are not copied, so a fork command on a dead socket waits for TCP.
  */
 import { Logger } from '@nestjs/common';
 import type { Redis, RedisOptions } from 'ioredis';
-import { createRetryStrategy } from '../../common/helpers';
 
+/** One connect attempt is given up after 2 s (ioredis: 10 s), so the next one reaches a promoted primary sooner. */
 export const REDIS_CONNECT_TIMEOUT_MS = 2000;
 
 /** At most one error line per client per interval; the next line counts the ones it held back. */
 export const REDIS_ERROR_LOG_INTERVAL_MS = 10_000;
 
-/** Spread into every fork ioredis client's options at construction (`duplicate()` copies them). */
+/** The reconnect backoff, `min(n * 200, 2000)` ms: a client reaches a promoted primary within 2 s of a failover. */
+export function redisReconnectDelayMs(times: number): number {
+  return Math.min(times * 200, 2000);
+}
+
+/**
+ * Spread last into every fork ioredis client's options at construction, so no per-site key overrides it
+ * (`duplicate()` copies them). `reconnectOnError` reconnects, and resends the refused command, only on a READONLY
+ * reply (a write that reached a demoted primary); any other error reply goes to the caller.
+ */
 export const REDIS_CLIENT_HARDENING: Pick<RedisOptions, 'connectTimeout' | 'retryStrategy' | 'reconnectOnError'> = {
   connectTimeout: REDIS_CONNECT_TIMEOUT_MS,
-  retryStrategy: createRetryStrategy(),
+  retryStrategy: redisReconnectDelayMs,
   reconnectOnError: (err: Error) => (/READONLY/.test(err.message) ? 2 : false),
 };
 
@@ -42,7 +46,8 @@ const hardened = new WeakSet<object>();
 
 /**
  * Attach the rate-limited `error` log and the recovery line (the first `ready` after an error) to `client`, once:
- * a second call on the same client adds nothing. A client made by `duplicate()` gets no listeners: harden it too.
+ * a second call on the same client adds nothing. Without an `error` listener ioredis prints "Unhandled error event" on
+ * every failed attempt. A client made by `duplicate()` gets no listeners: harden it too.
  */
 export function harden<T extends Listenable>(
   client: T,
