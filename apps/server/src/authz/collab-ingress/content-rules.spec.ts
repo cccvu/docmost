@@ -16,10 +16,12 @@ import {
   checkFormat,
   checkAttribute,
   checkContentJson,
+  checkContentJsonSliced,
   checkValue,
   checkYTable,
   COLLAB_LIMITS,
   INT_ATTRS,
+  JSON_WALK_SLICE_NODES,
   STRING_ATTRS,
 } from './content-rules';
 
@@ -376,12 +378,13 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     ['element depth 129', nested(129), { rule: 'element-depth' }],
   ];
 
-  it.each(refused)('%s: refused with the rule the full twin refuses it with', (_name, json, expected) => {
+  it.each(refused)('%s: refused with the rule the full twin refuses it with, sliced or not', async (_name, json, expected) => {
     expect(checkContentJson(json)).toEqual(expected);
+    expect(await checkContentJsonSliced(json)).toEqual(expected);
     expect(twin(json)).toEqual(expected);
   });
 
-  it('honest content is accepted: the largest accepted tables, every node and mark, the honest depth maximum', () => {
+  it('honest content is accepted: the largest accepted tables, every node and mark, the honest depth maximum', async () => {
     const accepted: unknown[] = [
       table([cell(1000)], ...Array.from({ length: 49 }, () => [cell(1)])), // exactly 50,000
       table(...Array.from({ length: 50 }, () => Array.from({ length: 1000 }, () => cell(1)))), // 1000 × 50
@@ -393,8 +396,29 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     ];
     for (const json of accepted) {
       expect(checkContentJson(json)).toBeNull();
+      expect(await checkContentJsonSliced(json)).toBeNull();
       expect(twin(json)).toBeNull();
     }
+  });
+
+  it('wiki-v2 #1119: the sliced check lets the event loop run every JSON_WALK_SLICE_NODES nodes', async () => {
+    // 4N paragraphs, each with a text node: 8N + 1 nodes, walked twice (values and depth, then tables)
+    const big = doc(...Array.from({ length: 4 * JSON_WALK_SLICE_NODES }, (_, i) => p(t(`line ${i}`))));
+    let turns = 0;
+    let done = false;
+    const count = () => {
+      if (done) return;
+      turns++;
+      setImmediate(count);
+    };
+    setImmediate(count);
+    const verdict = await checkContentJsonSliced(big);
+    done = true;
+    expect(verdict).toBeNull();
+    // each walk yields once per JSON_WALK_SLICE_NODES nodes, and each yield is two event-loop turns (two setImmediate
+    // hops); a walk that stopped yielding would leave about half of these
+    const yields = 2 * Math.floor((8 * JSON_WALK_SLICE_NODES + 1) / JSON_WALK_SLICE_NODES);
+    expect(turns).toBeGreaterThanOrEqual(2 * yields - 2);
   });
 
   it('checks values and extents only: structure is left to the parser that built the JSON', () => {
