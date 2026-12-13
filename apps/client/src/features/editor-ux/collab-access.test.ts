@@ -531,6 +531,18 @@ describe("collab token expiry (the refreshed token, not the one captured at moun
     expect(isCollabTokenExpired(undefined, now)).toBe(true);
     expect(isCollabTokenExpired("not-a-jwt", now)).toBe(true);
   });
+
+  it("the boundary: exp exactly now is expired, one millisecond earlier is not", () => {
+    expect(isCollabTokenExpired(jwt(now / 1000), now)).toBe(true);
+    expect(isCollabTokenExpired(jwt(now / 1000), now - 1)).toBe(false);
+    expect(isCollabTokenExpired(jwt(now / 1000 + 1), now)).toBe(false);
+  });
+
+  it("a non-numeric or missing exp is an expiry (refresh it, never read it as valid)", () => {
+    expect(isCollabTokenExpired(jwt("9999999999" as unknown as number), now)).toBe(true);
+    expect(isCollabTokenExpired(jwt(null as unknown as number), now)).toBe(true);
+    expect(isCollabTokenExpired("e30.e30.sig", now)).toBe(true); // an empty payload: no exp claim
+  });
 });
 
 // cccvu/wiki-v2#790 — the server's ws closes a socket whose frame exceeds its maxPayload with 1009. The provider would
