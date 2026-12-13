@@ -518,7 +518,9 @@ export class PageService {
       // CCC seam #121 (wiki-v2 #1083): the orphan pass runs after EVERY space write above, so the g1 guard judges the
       // root and each moved page before g2 judges an orphan's parent-only write. A refused move then answers g1's code
       // (one refusal code per move-to-space), never g2's, whose message points at a page the mover cannot see; g2 stays
-      // the backstop. Allowed moves end the same (same transaction, same rows).
+      // the backstop. One exception, at the depth bound: a moved page exactly LIFECYCLE_MAX_DEPTH below the re-rooted
+      // root leaves the orphan's g2 walk one step short, so g2 still answers (refused either way). Allowed moves end the
+      // same (same transaction, same rows).
       // Orphan inaccessible child pages (make them root pages in original space)
       for (const page of pagesToOrphan) {
         const orphanPosition = await this.nextPagePosition(
@@ -644,6 +646,9 @@ export class PageService {
   // CCC seam #121 (wiki-v2 #1072): lock every planned row FOR NO KEY UPDATE, in id order (the lock the trash, restore,
   // purge and conditional writes take, so they wait for the move or it for them), then walk again under the locks.
   // Any page added, removed, trashed, restored or re-parented since the plan → 409, nothing written (retry).
+  // Not covered, the create race's twin (wiki-v2 #527; creates are closed by `insertUnderLockedParent`): a same-space
+  // re-parent of a page outside the tree under a locked row after the re-walk. Its foreign-key check takes only
+  // `FOR KEY SHARE`, which this lock does not conflict with, so that page can stay live in the source space.
   private async lockMoveToSpaceTree(
     rootPage: Page,
     planned: Array<{ id: string; parentPageId: string | null; spaceId: string; deletedAt: Date | null }>,

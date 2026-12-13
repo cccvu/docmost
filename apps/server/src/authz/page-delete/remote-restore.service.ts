@@ -82,7 +82,8 @@ class RestoreDenied extends Error {
  *    space under a parent now in another one is a legacy strand (an older move, #870's case). `restorePage`
  *    detaches it to its own space's root, as upstream does; the `/v1` restore lands it there too. A move of the parent
  *    that races us is consistent either way: committed first, `restorePage` (reading after our locks) sees where it
- *    went; committed after, its lock-and-re-walk sees our page live under it and carries it. A strand under a restricted
+ *    went; committed after, its lock-and-re-walk sees our page live under it and the move answers 409
+ *    `move_subtree_changed` (nothing moved; its retry carries the page). A strand under a restricted
  *    parent stays locked: the PDP's `locked` follows `#parent` across spaces, so step 4 denies it, and g2 refuses the
  *    detach behind it.
  *    A g2 refusal (an unrestricted page leaving a restricted lineage) rolls the WHOLE restore back: 409
