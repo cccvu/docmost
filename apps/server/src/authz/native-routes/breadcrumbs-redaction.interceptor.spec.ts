@@ -174,6 +174,11 @@ describe('BreadcrumbsRedactionInterceptor (#574)', () => {
       expect(out.data.map((r) => r.id)).toEqual([id(4)]);
     });
 
+    it('identifies self by an UPPERCASE uuid too (Postgres compares uuids case-insensitively)', async () => {
+      const out = (await run(wrap(chain()), allow(1, 2), { request: req(id(4).toUpperCase()) })) as { data: any[] };
+      expect(out.data).toEqual([{ ...crumb(4, 3), parentPageId: null }]);
+    });
+
     it('a chain of one (a root page) passes through without a PDP call', async () => {
       const filter = allow();
       const body = wrap([crumb(4, null)]);
