@@ -91,6 +91,7 @@ function renderDetails(readOnly = false) {
 }
 
 const ARCHIVE_ONLY = /can't be permanently deleted here/i;
+const SPACE_ADMIN_ARCHIVES = /A space admin can archive this space instead/;
 
 describe("SpaceDetails — space delete gating (#502)", () => {
   it("remote mode, platform admin: no Delete button, archive-only note + console link", () => {
@@ -103,6 +104,11 @@ describe("SpaceDetails — space delete gating (#502)", () => {
     expect(screen.getByText(ARCHIVE_ONLY)).toBeTruthy();
     const link = screen.getByRole("link", { name: /Open the Admin Console/i });
     expect(link.getAttribute("href")).toBe("/console");
+    // The link opens a new tab, and its accessible name says so.
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.textContent).toMatch(/opens in a new tab/);
+    // Whoever sees this row is a space admin, who can archive the space.
+    expect(screen.getByText(SPACE_ADMIN_ARCHIVES)).toBeTruthy();
     // The Export row is untouched.
     expect(screen.getByRole("button", { name: "Export" })).toBeTruthy();
   });

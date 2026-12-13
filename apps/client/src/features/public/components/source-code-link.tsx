@@ -14,9 +14,10 @@ export const SOURCE_CODE_FOOTER_HEIGHT = HEADER_HEIGHT;
 
 /**
  * The AGPL-3.0 §13 Corresponding Source offer (wiki-v2 #973), one label ("Source code") and one target
- * (`SOURCE_CODE_URL`) on every surface. It opens in a new tab, so the accessible name says so (WCAG G201).
+ * (`SOURCE_CODE_URL`) on every surface. It opens in a new tab, so the accessible name says so (WCAG G201); the
+ * space settings' Admin Console links share the same hidden note.
  */
-function OpensInNewTab() {
+export function OpensInNewTab() {
   const { t } = useTranslation();
   return <VisuallyHidden> {t("(opens in a new tab)")}</VisuallyHidden>;
 }
