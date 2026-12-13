@@ -273,6 +273,22 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       expect409(await refusedWith(duplicate(remote, R, S2)), 'section');
     });
 
+    it('a copy to another space of a root re-parented under a restricted page after upstream read it (#674)', async () => {
+      // The root's `parentPageId` upstream read (X, open) is stale by the time the guard runs: the lineage is walked
+      // from the root's row as it is under the lock, not from that earlier read.
+      const Y = uuid(7);
+      await page(Y, null, 'Y restricted parent');
+      seeded.add(Y);
+      await restrict(Y);
+      duringPdp = async () => {
+        await side`update pages set parent_page_id = ${Y} where id = ${R}`;
+      };
+      // Not `refusedWith`: the re-parent writes its own outbox row. Nothing of the copy is written.
+      expect409(await duplicate(remote, R, S2).catch((e) => e), 'section');
+      expect(await copies()).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
     it('the PDP dropped the root (a PDP error fails closed by dropping pages) → 503, not an upstream crash', async () => {
       visible = new Set([C, D, G]);
       const e = await refusedWith(duplicate(remote, R));
@@ -360,6 +376,25 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       }
       expect((await copies()).map((r) => r.title)).toEqual(['C child', 'Copy of R root', 'D child', 'G grandchild']);
       expect((await pg`select 1 from page_access where page_id = ${C}`).length).toBe(1);
+    });
+
+    it('a lock wait past the bound in upstream\'s insert, after the guard, is a retryable 503 engine_busy too (#674)', async () => {
+      // The guard's bounds are transaction-wide, so they also cover the insert (no unbounded wait while holding the
+      // workspace lock); the seam answers a busy code from any statement of that transaction as engine_busy.
+      const holder = await side.reserve();
+      let e: unknown;
+      try {
+        await holder`begin`;
+        await holder`lock table pages in share mode`; // the insert (ROW EXCLUSIVE) waits; the guard's reads pass
+        const duplicating = refusedWith(duplicate(remote, R));
+        await waitForTableWaiter();
+        e = await duplicating;
+      } finally {
+        await holder`rollback`;
+        holder.release();
+      }
+      expect(e).toBeInstanceOf(ServiceUnavailableException);
+      expect((e as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
     });
 
     it('the workspace lock held elsewhere: the duplicate waits, then gives up with a retryable 503 engine_busy', async () => {
