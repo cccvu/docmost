@@ -409,6 +409,84 @@ describe("CollabPageNotices (#827)", () => {
     expect(clearLocalCopy).not.toHaveBeenCalled(); // never discarded without the confirm
   });
 
+  // #536: the revalidator narrowed a writer to a reader (or the page went to the trash); the editor stops taking input, and this says so
+  describe("demoted (#536)", () => {
+    const TITLE = "You can no longer edit this page";
+    const DEMOTED = "You can still view it.";
+    const demoted = () => {
+      const writer = nextCollabAccess(initialCollabAccess, { kind: "authenticated", scope: "read-write" }).state;
+      return nextCollabAccess(writer, { kind: "authenticated", scope: "readonly" }).state;
+    };
+
+    const colourOf = (el: HTMLElement) =>
+      /--mantine-color-(\w+)-light/.exec(el.getAttribute("style") ?? "")?.[1];
+
+    // The file header's rule: an alert when the editor was editable under the cursor, a status when passive
+    it("in Edit mode, a demoted editor shows a blue alert that says why it stopped (no focus move, no action)", () => {
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      outside.focus();
+      show(demoted());
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe(`${TITLE}${DEMOTED}`); // title, then body
+      expect(colourOf(alert)).toBe("blue");
+      expect(document.activeElement).toBe(outside);
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryAllByRole("button")).toEqual([outside]); // no action of its own
+      outside.remove();
+    });
+
+    it("passive (Read mode or no edit permission): the same notice as a status", () => {
+      show(demoted(), null, { passive: true });
+      const status = screen.getByRole("status");
+      expect(status.textContent).toBe(`${TITLE}${DEMOTED}`);
+      expect(colourOf(status)).toBe("blue");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    const UNSAVED = "Your latest edits were not saved.";
+
+    it("a clean copy: the view sentence alone", () => {
+      show(demoted());
+      expect(screen.getByRole("alert").textContent).not.toContain(UNSAVED);
+    });
+
+    it("a dirty copy: both sentences, in red, alert or status by the view, still with no action", () => {
+      show({ ...demoted(), demotedUnsaved: true });
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe(`${TITLE}${DEMOTED} ${UNSAVED}`);
+      expect(colourOf(alert)).toBe("red");
+      expect(document.activeElement).not.toBe(alert);
+      expect(screen.queryByRole("button")).toBeNull();
+      cleanup();
+      show({ ...demoted(), demotedUnsaved: true }, null, { passive: true });
+      const status = screen.getByRole("status");
+      expect(status.textContent).toBe(`${TITLE}${DEMOTED} ${UNSAVED}`);
+      expect(colourOf(status)).toBe("red");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("a reader read-only from the start sees nothing, and access restored clears it", () => {
+      show(nextCollabAccess(initialCollabAccess, { kind: "authenticated", scope: "readonly" }).state);
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      cleanup();
+      show(nextCollabAccess(demoted(), { kind: "authenticated", scope: "read-write" }).state);
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("a refusal or a compaction takes its place (one notice at a time)", () => {
+      show({ ...demoted(), refused: true, refusalKind: "page-full" });
+      expect(screen.getByRole("alert").textContent).toContain("at its size limit");
+      expect(document.body.textContent).not.toContain(DEMOTED);
+      cleanup();
+      show({ ...demoted(), compacting: true, tryLaterAttempts: 1 });
+      expect(screen.getByRole("status").textContent).toContain("This page is being optimized");
+      expect(document.body.textContent).not.toContain(DEMOTED);
+    });
+  });
+
   it("a refusal shows its kind's notice", () => {
     show({ refused: true, refusalKind: "page-full" });
     expect(screen.getByRole("alert").textContent).toContain(

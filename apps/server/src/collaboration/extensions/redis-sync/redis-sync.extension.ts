@@ -25,6 +25,8 @@ import {
   leaseLoadRefusal,
   leaseValue,
 } from '../../../authz/collab-ingress/collab-lease';
+// CCC §223 (wiki-v2 #724): the pub/sub clients log their errors, rate-limited.
+import { harden } from '../../../authz/redis/redis-client-hardening';
 import {
   ClientConnection,
   Configuration,
@@ -111,8 +113,8 @@ export class RedisSyncExtension<TCE extends CustomEvents> implements Extension {
       `${this.msgChannel}:${leaseValue(this.serverId)}`,
     );
     this.sub.on('messageBuffer', this.handleRedisMessage);
-    this.pub.on('error', () => {});
-    this.sub.on('error', () => {});
+    harden(this.pub, 'collab-pub');
+    harden(this.sub, 'collab-sub');
     this.leases = new CollabLeases({
       redis: this.pub,
       serverId: this.serverId,

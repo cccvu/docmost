@@ -26,9 +26,20 @@
   );
 }
 
-/* Node selection. The outer element's own outline is suppressed (media.css, embed-view.module.css; attachment here). */
+/* A read-only editor nested in an editable one (a synced block's content, transclusion-content.tsx) shows no
+ * feedback: every rule below paints only through these variables (wiki-v2 #1120). */
 .ProseMirror.ProseMirror[contenteditable="true"]
-  .react-renderer.node-attachment.ProseMirror-selectednode {
+  .ProseMirror[contenteditable="false"] {
+  --ccc-block-ring: transparent;
+  --ccc-range-tint: transparent;
+  --ccc-range-shadow: none;
+  --ccc-range-outline: none;
+}
+
+/* Node selection. The outer element's own outline is suppressed (media.css, embed-view.module.css; attachment and
+ * audio here). */
+.ProseMirror.ProseMirror[contenteditable="true"]
+  .react-renderer:is(.node-attachment, .node-audio).ProseMirror-selectednode {
   outline: none;
 }
 
@@ -40,7 +51,8 @@
     .node-pdf,
     .node-attachment,
     .node-excalidraw,
-    .node-drawio
+    .node-drawio,
+    .node-audio
   )
   .ProseMirror-selectednode {
   outline-color: var(--ccc-block-ring);
@@ -60,7 +72,8 @@
     .node-video,
     .node-attachment,
     .node-excalidraw,
-    .node-drawio
+    .node-drawio,
+    .node-audio
   ).react-renderer.ProseMirror-selectednode
   [data-node-view-wrapper]
   > div {
@@ -94,7 +107,8 @@
     .node-video,
     .node-attachment,
     .node-excalidraw,
-    .node-drawio
+    .node-drawio,
+    .node-audio
   ).react-renderer.ccc-range-selected
   [data-node-view-wrapper]
   > div {
@@ -115,7 +129,8 @@
     .node-video,
     .node-attachment,
     .node-excalidraw,
-    .node-drawio
+    .node-drawio,
+    .node-audio
   ).react-renderer.ccc-range-selected
   [data-node-view-wrapper]
   > div::after {

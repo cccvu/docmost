@@ -4,6 +4,7 @@ import {
   HttpCode,
   HttpStatus,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   Post,
   PreconditionFailedException,
@@ -111,6 +112,8 @@ export interface SnapshotOutcome {
 @UseGuards(JwtAuthGuard)
 @Controller('pages')
 export class ConditionalPageController {
+  private readonly logger = new Logger(ConditionalPageController.name);
+
   constructor(
     private readonly pageRepo: PageRepo,
     private readonly pageService: PageService,
@@ -181,6 +184,8 @@ export class ConditionalPageController {
       // asks the handler whether this key already applied (a retry of a write whose response was lost), the way an
       // over-cap keyed write does: only a duplicate replays, anything else answers the original 422. Never a replace
       // (no double apply there, and its snapshot needs the parse), and never a 503/429 refusal (a retry dedups).
+      // A growth-lock wait that runs out before the probe stays the lock's 503 `engine_busy`: the holder may be this
+      // key's own first attempt, which a same-key retry then finds as the duplicate.
       let parseRefusal: ContentTooComplexException | undefined;
       let prosemirrorJson: unknown;
       if (!overCap) {
@@ -218,14 +223,20 @@ export class ConditionalPageController {
             user,
             expectedContentHash: dto.expectedContentHash,
             idempotencyKey: dto.idempotencyKey,
-            // `refuseOverCap` is the handler's dedup-then-CAS-then-refuse probe: it never mutates.
+            // `refuseOverCap` is the handler's dedup-then-CAS-then-refuse probe: it never mutates. It also carries the
+            // #649 parse-refusal probe (no content: the handler can only find the key or refuse).
             ...(overCap || parseRefusal ? { refuseOverCap: true } : {}),
             // Typed from the handler's own return shape: `reason` is a literal union there, so renaming a
             // discriminator fails to compile at BOTH ends instead of silently changing what this branches on.
           })) as ConditionalUpdateOutcome | undefined;
         } catch (err) {
           // wiki-v2 #649: the probe's own failure (a cross-node rejection) reads as "not a duplicate".
-          if (parseRefusal) return undefined;
+          if (parseRefusal) {
+            this.logger.warn(
+              `CONTENT_REFUSAL_PROBE_FAILED page=${page.id} op=${operation}: the idempotency probe failed (${(err as Error)?.name ?? 'error'}); answered the original 422`,
+            );
+            return undefined;
+          }
           throw err;
         }
       });

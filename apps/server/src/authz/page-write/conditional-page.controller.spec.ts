@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   HttpException,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   PreconditionFailedException,
   ServiceUnavailableException,
@@ -266,7 +267,11 @@ describe('ConditionalPageController.conditionalUpdate', () => {
     const err = await controller.conditionalUpdate(dto({ title: 'New title' }), USER).catch((e) => e);
     expect(err).toBeInstanceOf(PageCompactingException);
     expect((err as HttpException).getStatus()).toBe(503);
-    expect((err as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
+    // wiki-v2 #1093: one neutral text for every cause (not only a compaction)
+    expect((err as HttpException).getResponse()).toEqual({
+      code: 'engine_busy',
+      message: 'this page cannot take writes right now; nothing was changed — retry shortly',
+    });
     expect(pageService.update).not.toHaveBeenCalled();
   });
 
@@ -928,6 +933,65 @@ describe('ConditionalPageController.conditionalUpdate', () => {
       expect((err as HttpException).getResponse()).toMatchObject({ code: 'content_too_complex' });
       expect(t.pageService.update).not.toHaveBeenCalled();
     });
+
+    it('wiki-v2 #1093: a probe that fails is logged (warn) and answers the original 422', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const t = build({});
+        const original = new ContentTooComplexException();
+        refuse(t, original);
+        t.gateway.conditionalUpdatePageContent.mockImplementationOnce(async () => Promise.reject(new TypeError('relay')));
+        const err = await t.controller
+          .conditionalUpdate(dto({ operation: 'append', idempotencyKey: 'K', expectedContentHash: undefined }), USER)
+          .catch((e) => e);
+        expect(err).toBe(original);
+        expect(warn).toHaveBeenCalledWith(
+          'CONTENT_REFUSAL_PROBE_FAILED page=page-uuid-1 op=append: the idempotency probe failed (TypeError); answered the original 422',
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('a growth-lock wait that runs out before the probe answers the lock\'s 503 engine_busy; the same-key retry then replays the duplicate', async () => {
+      // The lock's holder may be this key's own first attempt, still applying: a 422 here would say "not applied, split
+      // and add again" while that attempt commits. The 503 is true for this request, and the same-key retry dedups.
+      let releaseFirst!: () => void;
+      const firstHeld = new Promise<void>((r) => (releaseFirst = r));
+      const t = build({});
+      let applies = 0;
+      t.gateway.conditionalUpdatePageContent.mockImplementation(async () => {
+        applies++;
+        if (applies === 1) await firstHeld;
+        return { applied: false, reason: 'duplicate' };
+      });
+      const first = t.controller.conditionalUpdate(dto({ operation: 'append', expectedContentHash: undefined }), USER);
+      for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
+      expect(applies).toBe(1);
+      refuse(t);
+      const err = await t.controller
+        .conditionalUpdate(dto({ operation: 'append', idempotencyKey: 'K', expectedContentHash: undefined }), USER)
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect((err as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
+      expect(applies).toBe(1); // the probe never ran
+      releaseFirst();
+      await first;
+
+      // The holder has finished: the same-key retry's conversion is refused again, its probe finds the key, 200.
+      refuse(t);
+      const res = await t.controller.conditionalUpdate(
+        dto({ operation: 'append', idempotencyKey: 'K', expectedContentHash: undefined }),
+        USER,
+      );
+      expect(res).toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: false } });
+      expect(applies).toBe(2);
+      expect(t.gateway.conditionalUpdatePageContent).toHaveBeenLastCalledWith(
+        'page-uuid-1',
+        expect.objectContaining({ prosemirrorJson: undefined, refuseOverCap: true, idempotencyKey: 'K' }),
+      );
+      expect(t.pageService.update).not.toHaveBeenCalled();
+    }, 15_000);
 
     it.each<[string, Partial<ConditionalUpdatePageDto>, () => Error]>([
       ['an unkeyed append', { operation: 'append' }, () => new ContentTooComplexException()],

@@ -203,7 +203,9 @@ describe('#1017 y-tiptap first-text patch', () => {
 
   for (const [name, make] of Object.entries(SHAPES)) {
     // `renderLikeABrowser` loads this (patched) copy: a tab still on an older bundle merges and deletes its own sibling
-    // containers on render (ADR 0036, the #1017 amendment's mixed-bundle residual).
+    // containers on render (ADR 0036, the #1017 amendment's mixed-bundle residual). It renders with a fresh client id, and
+    // stock `mergeNextYText` merges only siblings its own client wrote, so this half cannot see a P1 revert: the
+    // `mergeNextYText` pin and P1 check above, and the SPA matrix (S3a, S3b, the fuzzes), catch one.
     it(`the ingress accepts it, legacy repair leaves it, a patched browser renders it without a delete: ${name}`, () => {
       const doc = make();
       const p = doc.getXmlFragment('default').get(1) as Y.XmlElement;

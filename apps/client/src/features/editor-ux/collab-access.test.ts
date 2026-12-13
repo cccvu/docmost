@@ -100,7 +100,7 @@ describe("nextCollabAccess", () => {
       kind: "authenticated",
       scope: "read-write",
     });
-    expect(ok.state).toEqual(initialCollabAccess);
+    expect(ok.state).toEqual({ ...initialCollabAccess, wasWritable: true });
     const later = nextCollabAccess(ok.state, {
       kind: "auth-failed",
       tokenExpired: false,
@@ -172,8 +172,78 @@ describe("nextCollabAccess", () => {
       { ...initialCollabAccess, lost: true, readOnly: true, refreshed: true },
       { kind: "authenticated", scope: "read-write" },
     );
-    expect(step.state).toEqual(initialCollabAccess);
+    expect(step.state).toEqual({ ...initialCollabAccess, wasWritable: true });
     expect(collabAllowsEditing(step.state)).toBe(true);
+  });
+});
+
+// cccvu/wiki-v2#536 — the revalidator closes a connection that lost edit access; the reconnect authenticates it
+// read-only. That editor says why it stopped taking input (`demoted`, shown by CollabPageNotices).
+describe("demoted (#536)", () => {
+  const auth = (state: CollabAccessState, scope: string | undefined) =>
+    nextCollabAccess(state, { kind: "authenticated", scope }).state;
+  const writer = auth(initialCollabAccess, "read-write");
+
+  it("a read-only authentication after a read-write one is a demotion, through the revalidator's close", () => {
+    const closed = nextCollabAccess(writer, {
+      kind: "server-close",
+      socketConnected: true,
+      reason: "Server closed the connection", // Hocuspocus's default for the revalidator's `connection.close()`
+    });
+    expect(closed.reconnect).toBe(true);
+    expect(closed.state).toBe(writer);
+    const demoted = auth(closed.state, "readonly");
+    expect(demoted).toEqual({
+      ...initialCollabAccess,
+      readOnly: true,
+      wasWritable: true,
+      demoted: true,
+    });
+    expect(collabAllowsEditing(demoted)).toBe(false);
+  });
+
+  it("a reader authenticated read-only from the start is not demoted, however often it re-authenticates", () => {
+    const reader = auth(auth(initialCollabAccess, "readonly"), "readonly");
+    expect(reader.readOnly).toBe(true);
+    expect(reader.wasWritable).toBe(false);
+    expect(reader.demoted).toBe(false);
+  });
+
+  it("stays demoted across further read-only authentications, and a read-write one (access restored) clears it", () => {
+    const demoted = auth(auth(writer, "readonly"), "readonly");
+    expect(demoted.demoted).toBe(true);
+    const restored = auth(demoted, "read-write");
+    expect(restored.demoted).toBe(false);
+    expect(restored.readOnly).toBe(false);
+    expect(collabAllowsEditing(restored)).toBe(true);
+    expect(auth(restored, "readonly").demoted).toBe(true); // demoted again
+  });
+
+  it("an authentication with no scope counts as read-write (the provider's default), so it never demotes", () => {
+    expect(auth(writer, undefined).demoted).toBe(false);
+  });
+
+  it("the copy's dirty marker sets demotedUnsaved only while demoted; a read-write authentication clears it", () => {
+    const demoted = auth(writer, "readonly");
+    const dirty = nextCollabAccess(demoted, { kind: "copy-dirty", dirty: true }).state;
+    expect(dirty.demotedUnsaved).toBe(true);
+    expect(nextCollabAccess(dirty, { kind: "copy-dirty", dirty: false }).state.demotedUnsaved).toBe(false);
+    const same = nextCollabAccess(dirty, { kind: "copy-dirty", dirty: true });
+    expect(same.state).toBe(dirty); // no re-render for an unchanged read
+    expect(nextCollabAccess(writer, { kind: "copy-dirty", dirty: true }).state.demotedUnsaved).toBe(false);
+    expect(auth(dirty, "readonly").demotedUnsaved).toBe(true); // kept until the controller re-reads it
+    expect(auth(dirty, "read-write").demotedUnsaved).toBe(false);
+  });
+
+  it("acks, syncs and a refetch keep it (only an authentication decides it)", () => {
+    const demoted = auth(writer, "readonly");
+    for (const event of [
+      { kind: "sync-acked" },
+      { kind: "synced" },
+      { kind: "auth-failed", tokenExpired: false },
+    ] as CollabAccessEvent[]) {
+      expect(nextCollabAccess(demoted, event).state.demoted).toBe(true);
+    }
   });
 });
 

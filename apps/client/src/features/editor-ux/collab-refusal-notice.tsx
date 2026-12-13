@@ -267,7 +267,12 @@ function refusalText(
  *   - compacting: a read-only banner while the editor waits out the compaction (it retries on its own);
  *   - refused: the refusal notice of its kind, its copy following the refused rule's cause. An epoch change shows it
  *     only for a dirty copy (`compactedTo`); a clean copy is switching to the new epoch, so nothing is shown while
- *     that is decided.
+ *     that is decided;
+ *   - #536: demoted (read-only after read-write, `collab-access.ts`): the user can still view the page but no longer
+ *     edit it, and, while this browser's copy is dirty (`demotedUnsaved`), that the latest edits were not saved.
+ *     Its role follows the rule above (an alert unless `passive`) and its colour the impact (red when edits were not
+ *     saved, else blue). No focus move and no action: nothing this browser does restores editing. The copy names no
+ *     cause: the server answers read-only both for narrowed access and for a page moved to the trash.
  */
 export function CollabPageNotices({
   access,
@@ -313,7 +318,31 @@ export function CollabPageNotices({
       />
     );
   }
-  if (!access.compacting) return null;
+  if (!access.compacting) {
+    if (!access.demoted) return null;
+    return (
+      <Alert
+        variant="light"
+        color={access.demotedUnsaved ? "red" : "blue"}
+        icon={
+          access.demotedUnsaved ? (
+            <IconAlertTriangle aria-hidden />
+          ) : (
+            <IconInfoCircle aria-hidden />
+          )
+        }
+        title={t("You can no longer edit this page")}
+        role={passive ? "status" : "alert"}
+        mb="md"
+      >
+        <Text size="sm">
+          {t("You can still view it.")}
+          {access.demotedUnsaved &&
+            ` ${t("Your latest edits were not saved.")}`}
+        </Text>
+      </Alert>
+    );
+  }
   return (
     <Alert
       variant="light"

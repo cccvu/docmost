@@ -8,11 +8,14 @@
  * the deploy (14b/14g). Keep these in sync with `LOG_TOKENS.fork` in that script.
  *
  * The logger is duck-typed (NestJS `Logger`) so this module pulls no framework import and stays trivially
- * testable. Each token is the FIRST word of the line — the metric filters match the bare token.
+ * testable. Each token is the FIRST word of the line — the metric filters match the bare token. A failure's error
+ * reaches the logger only as the content-free trace of `store-error.ts` (wiki-v2 #397), never as the error object.
  */
+import { storeErrorTrace } from './store-error';
+
 type LoggerLike = {
   warn: (message: string) => void;
-  error: (message: string, trace?: unknown) => void;
+  error: (message: string, trace?: string) => void;
 };
 
 /** A stale resident Y.Doc was reconciled against out-of-band row content before a store (the #390 recovery). */
@@ -26,7 +29,7 @@ export function logStoreFailure(
   pageId: string,
   err: unknown,
 ): void {
-  logger.error(`COLLAB_STORE_FAILED failed to persist page ${pageId}`, err);
+  logger.error(`COLLAB_STORE_FAILED failed to persist page ${pageId}`, storeErrorTrace(err));
 }
 
 /**
@@ -46,6 +49,6 @@ export function logPostStoreFailure(
 ): void {
   logger.error(
     `COLLAB_POST_STORE_FAILED post-store side effect '${sideEffect}' failed for page ${pageId} (content already persisted)`,
-    err,
+    storeErrorTrace(err),
   );
 }

@@ -117,7 +117,7 @@ describe("#145 seam call sites (#756)", () => {
 // Seam §292: the paragraph placeholder resolves `pos` only inside the document. A position past the end (or before
 // the start) must fall back to the default label, never throw from `doc.resolve` (#1002).
 describe("Placeholder bounds guard (seam §292, #1002)", () => {
-  it("a paragraph position outside the document gets the default label, and nothing throws", () => {
+  it("a paragraph position outside the document gets the default label, inside it the parent's, and nothing throws", () => {
     const placeholder = mainExtensions.find((e) => e.name === "placeholder");
     expect(placeholder).toBeDefined();
     const label = (
@@ -127,12 +127,23 @@ describe("Placeholder bounds guard (seam §292, #1002)", () => {
     ).placeholder;
     const schema = getSchema(mainExtensions);
     const paragraph = schema.nodes.paragraph.create();
-    const doc = schema.nodes.doc.create(null, [paragraph]);
-    const at = (pos: number) =>
-      label({ editor: { state: { doc } }, node: paragraph, pos });
+    const quoted = schema.nodes.paragraph.create();
+    // [paragraph 0..2][blockquote 2..6 [paragraph 3..5]]: size 6
+    const doc = schema.nodes.doc.create(null, [
+      paragraph,
+      schema.nodes.blockquote.create(null, [quoted]),
+    ]);
+    const at = (pos: number, node = paragraph) =>
+      label({ editor: { state: { doc } }, node, pos });
     const fallback = i18n.t('Write anything. Enter "/" for commands');
+    const size = doc.content.size;
+    expect(size).toBe(6);
     expect(at(0)).toBe(fallback); // inside: the parent is the doc
-    expect(at(doc.content.size + 4)).toBe(fallback);
+    // inside, resolved: the quoted paragraph's parent picks the short label (red if the bounds check never passes)
+    expect(at(3, quoted)).toBe(i18n.t("Write..."));
+    expect(at(size)).toBe(fallback); // the last valid position (the doc's end) resolves, to the doc
+    expect(at(size + 1)).toBe(fallback); // the first one past it does not resolve
+    expect(at(size + 4)).toBe(fallback);
     expect(at(-1)).toBe(fallback);
   });
 });

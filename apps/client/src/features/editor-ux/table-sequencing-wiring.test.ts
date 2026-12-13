@@ -40,6 +40,11 @@ describe("the refusal notice (#999)", () => {
     }
   });
 
+  it("stays up for 6 s (wiki-v2 #1092)", () => {
+    notifyTableRefused();
+    expect(show.mock.calls.at(-1)![0]).toMatchObject({ autoClose: 6000 });
+  });
+
   // #1020: a table can stay this way until someone edits inside it (one stored ragged, or one an older tab holds), so
   // the notice promises no wait; it says the change was not applied.
   it("promises no wait, says nothing was changed, and is in the en-US catalog", () => {

@@ -5,11 +5,7 @@ import { AuthenticationExtension } from './extensions/authentication.extension';
 import { PersistenceExtension } from './extensions/persistence.extension';
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { EnvironmentService } from '../integrations/environment/environment.service';
-import {
-  createRetryStrategy,
-  parseRedisUrl,
-  RedisConfig,
-} from '../common/helpers';
+import { parseRedisUrl, RedisConfig } from '../common/helpers';
 import { LoggerExtension } from './extensions/logger.extension';
 import {
   RedisSyncExtension,
@@ -39,6 +35,10 @@ import {
   runCollabDrain,
   type CollabDrainResult,
 } from '../authz/collab-ingress/collab-quiesce'; // CCC seam #3 (wiki-v2 #919)
+import {
+  harden,
+  REDIS_CLIENT_HARDENING,
+} from '../authz/redis/redis-client-hardening'; // CCC seam #3 (wiki-v2 #724)
 
 @Injectable()
 export class CollaborationGateway {
@@ -85,17 +85,22 @@ export class CollaborationGateway {
     bindCollabDrain(this.hocuspocus, this.collabSocketBounds);
 
     if (this.withRedis) {
-      // @ts-ignore
-      this.redisSync = new RedisSyncExtension({
-        redis: new RedisClient({
+      // CCC #724: RedisSync works only on its duplicate()s, which copy these options; the seed is closed below.
+      const seed = harden(
+        new RedisClient({
           host: this.redisConfig.host,
           port: this.redisConfig.port,
           password: this.redisConfig.password,
           db: this.redisConfig.db,
           family: this.redisConfig.family,
           tls: this.redisConfig.tls, // #267: TLS for a rediss:// URL (undefined otherwise)
-          retryStrategy: createRetryStrategy(),
+          ...REDIS_CLIENT_HARDENING,
         }),
+        'collab-seed',
+      );
+      // @ts-ignore
+      this.redisSync = new RedisSyncExtension({
+        redis: seed,
         serverId: `collab-${os?.hostname()}-${nanoid(10)}`,
         prefix: 'collab',
         pack,
@@ -103,6 +108,7 @@ export class CollaborationGateway {
         // @ts-ignore
         customEvents: this.collabEventsService.getHandlers(this.hocuspocus),
       });
+      seed.disconnect();
       this.hocuspocus.configuration.extensions.push(this.redisSync);
       // @ts-ignore
       this.redisSync.onConfigure({ instance: this.hocuspocus });

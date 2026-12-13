@@ -2,7 +2,8 @@
 // content-parse.child.ts's protocol, with behavior chosen by the request's content, so the pool's bounds can be tested
 // without loading the real parsers. Started through the real launcher (bash + ulimit + exec, an IPC channel), with
 // `FIXTURE_MODE` in its env:
-//   'never-ready' never posts ready; 'throw-on-load' throws while loading; 'slow-ready:<ms>' posts ready after <ms>
+//   'never-ready' never posts ready; 'throw-on-load' throws while loading; 'exit-after:<ms>' exits (code 1) after <ms>
+//   without posting ready (a load that fails late, wiki-v2 issue 1105); 'slow-ready:<ms>' posts ready after <ms>
 //   (a replacement that takes a while to load); 'canary-fail' posts ready with a failed data-cap canary;
 //   'primitive-ready' posts two messages that are not objects before its ready (wiki-v2 issue 1055); anything else
 //   posts ready at once with a passing canary.
@@ -82,9 +83,11 @@ process.on('message', (req) => {
 
 const canary = mode === 'canary-fail' ? { checked: true, ok: false, reason: 'fixture' } : { checked: true, ok: true };
 const slow = /^slow-ready:(\d+)$/.exec(mode);
+const exitAfter = /^exit-after:(\d+)$/.exec(mode);
+if (exitAfter) setTimeout(() => process.exit(1), Number(exitAfter[1]));
 if (mode === 'primitive-ready') {
   process.send(7);
   process.send(null);
 }
 if (slow) setTimeout(() => process.send({ ready: true, canary }), Number(slow[1]));
-else if (mode !== 'never-ready') process.send({ ready: true, canary });
+else if (mode !== 'never-ready' && !exitAfter) process.send({ ready: true, canary });

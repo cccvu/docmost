@@ -281,6 +281,29 @@ describe('CollaborationHandler.flushPageContent (content settle, issue 282)', ()
     }
   });
 
+  // wiki-v2 #397: a read settle (no digest requested) reads the same flag: the row is not authoritative either.
+  it('fails closed with reason:error on a read settle (withDigest:false) whose store failed', async () => {
+    const { doc } = makeDoc();
+    const hocuspocus = makeHocuspocus(doc, {
+      isDebounced: jest.fn(() => true),
+      executeNow: jest.fn(async () => {
+        recordStoreFailure(doc);
+      }),
+    });
+
+    try {
+      await expect(flushOf(hocuspocus)(DOC, { withDigest: false })).resolves.toEqual({
+        flushed: false,
+        reason: 'error',
+      });
+      await expect(flushOf(hocuspocus)(DOC)).resolves.toEqual({ flushed: false, reason: 'error' });
+      expect(hocuspocus.debouncer.executeNow).toHaveBeenCalledTimes(2);
+      expect(fromYdoc).not.toHaveBeenCalled();
+    } finally {
+      clearStoreFailure(doc);
+    }
+  });
+
   it('reports an ERROR outcome instead of throwing when the mutex drain rejects', async () => {
     const hocuspocus = makeHocuspocus({
       saveMutex: {

@@ -440,9 +440,7 @@ export function assertCollabSafeContent(json: unknown, opts: { strict?: boolean 
   if (!json || typeof json !== 'object' || (json as { type?: unknown }).type !== serverSchema().topNodeType.name) {
     throw new ContentNotAllowedException({ rule: 'schema' });
   }
-  const v = walkJson(json);
-  if (v?.rule === 'element-depth') throw new ContentTooComplexException();
-  if (v) throw new ContentNotAllowedException(v);
+  refuseViolation(walkJson(json));
   let node: PMNode;
   if (opts.strict) {
     node = PMNode.fromJSON(serverSchema(), json as never);
@@ -520,6 +518,20 @@ export async function checkContentJsonSliced(json: unknown): Promise<Violation |
     if (r.done) return r.value;
     await yieldToEventLoop();
   }
+}
+
+/**
+ * wiki-v2 #1093: the one place a JSON violation becomes an answer, as the HTTP twin gives it: `element-depth` is 422
+ * `content_too_complex` (not retryable unchanged), any other rule 400 `content_not_allowed` naming it.
+ */
+function refuseViolation(v: Violation | null): void {
+  if (v?.rule === 'element-depth') throw new ContentTooComplexException();
+  if (v) throw new ContentNotAllowedException(v);
+}
+
+/** wiki-v2 #1093: `checkContentJsonSliced` (#1119), answered as the HTTP twin answers it (`refuseViolation`). */
+export async function assertContentJson(json: unknown): Promise<void> {
+  refuseViolation(await checkContentJsonSliced(json));
 }
 
 function* checkContentJsonSteps(json: unknown): Generator<void, Violation | null> {

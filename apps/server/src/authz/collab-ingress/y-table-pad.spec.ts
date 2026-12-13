@@ -179,6 +179,77 @@ describe('#999 y-table-pad: the size rule', () => {
   });
 });
 
+// wiki-v2 #1092: padYTable stops after a built plan with no span fix, on the claim that applying only `missing` cells
+// leaves nothing the next build would find. One table per layer pins it above; this sweeps random ragged and spanning
+// tables (seeded, so a failure reproduces) for the claim and for the whole loop's outcome.
+describe('#1092 y-table-pad: a seeded sweep of ragged and spanning tables', () => {
+  const SEED = 0x1092;
+  const TABLES = 400;
+  /** mulberry32: a small deterministic PRNG. */
+  const prng = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const randomTable = (rand: () => number, id: number): TableSpec => {
+    const int = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
+    return Array.from({ length: int(1, 5) }, (_, r) => {
+      const header = rand() < 0.15;
+      return Array.from({ length: int(1, 4) }, (_, c) => ({
+        t: `t${id}.${r}.${c}`,
+        cs: rand() < 0.2 ? int(2, 3) : 1,
+        rs: rand() < 0.2 ? int(2, 3) : 1,
+        h: header || rand() < 0.1,
+      }));
+    });
+  };
+  const specs = (() => {
+    const rand = prng(SEED);
+    return Array.from({ length: TABLES }, (_, i) => randomTable(rand, i));
+  })();
+
+  it('after a missing-only built plan, the next build finds nothing (the early stop loses no problem)', () => {
+    let missingOnly = 0;
+    let spanningMissingOnly = 0;
+    for (const [i, spec] of specs.entries()) {
+      const table = tableOf(spec);
+      const doc = table.doc!;
+      for (let round = 0; round < 8; round++) {
+        const plan = planTablePad(table, { schema });
+        if (!plan) break;
+        doc.transact(() => applyTablePad(table, plan, opts));
+        if (!plan.built || plan.fixes.length) continue;
+        missingOnly++;
+        if (yTableShape(table).spans) spanningMissingOnly++;
+        expect({ table: i, next: planTablePad(table, { schema }) }).toEqual({ table: i, next: null });
+        break;
+      }
+    }
+    // not vacuous: the sweep holds missing-only plans, spanning tables among them
+    expect(missingOnly).toBeGreaterThan(TABLES / 4);
+    expect(spanningMissingOnly).toBeGreaterThan(TABLES / 10);
+  });
+
+  it('padYTable leaves every table without a TableMap problem, deletes nothing and keeps every text', () => {
+    let multiPlan = 0;
+    for (const [i, spec] of specs.entries()) {
+      const table = tableOf(spec);
+      const texts = textsOf(table);
+      const onBuild = jest.fn();
+      const planOpts = { schema, onBuild };
+      const r = pad(table, planOpts);
+      expect({ table: i, problems: problemsOf(table), deletes: r.deletes }).toEqual({ table: i, problems: null, deletes: 0 });
+      expect(textsOf(table)).toEqual(texts);
+      if (r.plans >= 2) multiPlan++;
+      // one build per plan, plus the final build that finds nothing unless the loop stopped early on purpose
+      expect(onBuild.mock.calls.length).toBeLessThanOrEqual(r.plans + 1);
+    }
+    // not vacuous: some tables need a second plan (a span fix the next build follows up)
+    expect(multiPlan).toBeGreaterThan(0);
+  });
+});
+
 describe('#999 y-table-pad: the seeded empty text passes the ADR 0036 rules', () => {
   it('a pad cell passes the guard element check and the load repair removes nothing', () => {
     const live = liveDoc(pageUpdate([['a', 'b'], ['c']]));

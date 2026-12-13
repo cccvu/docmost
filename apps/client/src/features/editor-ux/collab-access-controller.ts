@@ -257,8 +257,23 @@ export function createCollabAccessController(
       reason,
     });
   };
-  const onAuthenticated = ({ scope }: { scope?: string } = {}) =>
+  // #536: while demoted, re-read the copy's dirty marker after each authentication and acknowledgement count. Deferred
+  // a microtask so the copy tracker's own listener on the same event has run; only the latest read is applied.
+  let dirtyRead = 0;
+  const readDirtyIfDemoted = () => {
+    if (!state.demoted || !copy) return;
+    const tracker = copy;
+    const read = ++dirtyRead;
+    void Promise.resolve()
+      .then(() => tracker.isDirty())
+      .then((dirty) => {
+        if (read === dirtyRead) handle({ kind: "copy-dirty", dirty });
+      });
+  };
+  const onAuthenticated = ({ scope }: { scope?: string } = {}) => {
     handle({ kind: "authenticated", scope });
+    readDirtyIfDemoted();
+  };
   // The provider's `close` carries both a raw socket close (its own code) and a per-document CLOSE (always 1000; the
   // reason is the signal). The socket's status tells them apart: a document CLOSE leaves it connected.
   const onClose = ({
@@ -272,6 +287,7 @@ export function createCollabAccessController(
     });
   const onUnsyncedChanges = ({ number }: { number?: number } = {}) => {
     if (number === 0) handle({ kind: "sync-acked" });
+    readDirtyIfDemoted();
   };
   // #827: the page loaded and the server answered: the try-later wait (and a compaction) is over.
   const onSynced = ({ state: synced }: { state?: boolean } = {}) => {

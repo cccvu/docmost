@@ -2,7 +2,7 @@ import { BadRequestException, CallHandler, ExecutionContext, Injectable, NestInt
 import { Observable, throwError } from 'rxjs';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
 import { CollabQuiescedException } from '../collab-ingress/collab-quiesce';
-import { isRelativePositionJSON } from '../collab-ingress/relative-position';
+import { isAnchorHeadJSON } from '../collab-ingress/relative-position';
 
 /** The upstream route whose inline variant this checks (`Controller.handler`). */
 export const INLINE_COMMENT_CREATE_ROUTE = 'CommentController.create';
@@ -17,7 +17,10 @@ export const INLINE_COMMENT_CREATE_ROUTE = 'CommentController.create';
  * collab-ingress, the rule the collab guard holds awareness cursors to), or the request is a 400 and nothing is
  * written. The mark resolves both on the live document, where any root name but `default` would add that root to it.
  * The editor sends `getRelativeSelection` output, which always passes. Checked in every state, ahead of the quiesce:
- * a permanent answer outranks a retryable one.
+ * a permanent answer outranks a retryable one. The 400 covers only what Yjs cannot resolve or what names another root
+ * (`isAnchorHeadJSON`, the cursor's check). Upstream's `yjsSelectionSchema`, applied after the insert, is narrower (it
+ * requires a `type` and present `tname` and `item`): a selection that passes here and fails it, such as a position at
+ * the root, gets a 200 and a comment with no highlight, as upstream answers it (wiki-v2 #1092).
  *
  * #919: while collab is quiesced (authz/collab-ingress/collab-quiesce.ts), such a create is refused 503. Upstream's
  * `CommentService.create` inserts the row first and then writes the mark through the collab document, catching every
@@ -41,15 +44,8 @@ export class InlineCommentQuiesceInterceptor implements NestInterceptor {
     const body = context.switchToHttp().getRequest<{ body?: { yjsSelection?: unknown } }>().body;
     const selection = body?.yjsSelection;
     if (!selection) return next.handle();
-    if (!isSelectionJSON(selection)) return throwError(() => new BadRequestException('Invalid yjsSelection'));
+    if (!isAnchorHeadJSON(selection)) return throwError(() => new BadRequestException('Invalid yjsSelection'));
     if (!this.gateway.isQuiesced()) return next.handle();
     return throwError(() => new CollabQuiescedException());
   }
-}
-
-/** A `yjsSelection` object whose `anchor` and `head` are both RelativePosition JSON (#1002). */
-function isSelectionJSON(v: unknown): boolean {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
-  const { anchor, head } = v as { anchor?: unknown; head?: unknown };
-  return isRelativePositionJSON(anchor) && isRelativePositionJSON(head);
 }

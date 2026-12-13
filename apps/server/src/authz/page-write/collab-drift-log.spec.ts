@@ -18,20 +18,20 @@ describe('collab-drift-log (#390 alarm tokens)', () => {
     expect(logger.warn.mock.calls[0][0]).toContain('page-123');
   });
 
-  it('logStoreFailure emits the COLLAB_STORE_FAILED token as an error and forwards the cause', () => {
+  it('logStoreFailure emits the COLLAB_STORE_FAILED token as an error and forwards the cause as a trace', () => {
     const logger = { warn: jest.fn(), error: jest.fn() };
     const err = new Error('db down');
     logStoreFailure(logger, 'page-456', err);
     expect(logger.error).toHaveBeenCalledTimes(1);
     expect(logger.error.mock.calls[0][0]).toMatch(/^COLLAB_STORE_FAILED\b/);
     expect(logger.error.mock.calls[0][0]).toContain('page-456');
-    expect(logger.error.mock.calls[0][1]).toBe(err);
+    expect(logger.error.mock.calls[0][1]).toBe(err.stack);
   });
 
   // #345: a post-store (post-commit) best-effort side effect failed. Content is durable, so this is a DISTINCT
   // token from COLLAB_STORE_FAILED (data-durability) — but it still pages, else a systematic enqueue/broadcast
   // failure is silent (onStoreDocument never re-throws it, to avoid poisoning the debouncer).
-  it('logPostStoreFailure emits the COLLAB_POST_STORE_FAILED token, names the side effect, and forwards the cause', () => {
+  it('logPostStoreFailure emits the COLLAB_POST_STORE_FAILED token, names the side effect, and forwards the cause as a trace', () => {
     const logger = { warn: jest.fn(), error: jest.fn() };
     const err = new Error('redis down');
     logPostStoreFailure(logger, 'ai-queue', 'page-789', err);
@@ -39,6 +39,6 @@ describe('collab-drift-log (#390 alarm tokens)', () => {
     expect(logger.error.mock.calls[0][0]).toMatch(/^COLLAB_POST_STORE_FAILED\b/);
     expect(logger.error.mock.calls[0][0]).toContain('ai-queue');
     expect(logger.error.mock.calls[0][0]).toContain('page-789');
-    expect(logger.error.mock.calls[0][1]).toBe(err);
+    expect(logger.error.mock.calls[0][1]).toBe(err.stack);
   });
 });

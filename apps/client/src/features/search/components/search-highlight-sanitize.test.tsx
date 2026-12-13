@@ -111,6 +111,8 @@ function expectOnlyAllowlistedMarkup(el: HTMLElement) {
     }
   }
   expect(el.querySelector("script, img, a, style, iframe, svg")).toBeNull();
+  // Cannot fail under jsdom (it runs no script inserted as HTML, loads no image, follows no link): the exact
+  // innerHTML pin above is the check (wiki-v2 #1092). Kept for a test environment that does execute them.
   expect((window as { __ran?: number }).__ran).toBeUndefined();
 }
 

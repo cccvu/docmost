@@ -130,7 +130,7 @@ describe('#999 CollabLeases', () => {
     expect(book.holds(DOC)).toBe(true);
   });
 
-  it('a refused claim is logged COLLAB_LEASE_REFUSED with its reason, at most once a minute per document (#1020)', async () => {
+  it('a refused claim is logged COLLAB_LEASE_REFUSED with its reason, at most once a minute per document and reason (#1020)', async () => {
     bus.write('collabLock:' + DOC, 'v2:other', 10 * 60_000);
     const { book, lines } = leases(bus.client());
     await expect(book.acquire(DOC)).resolves.toBe(false);
@@ -140,16 +140,39 @@ describe('#999 CollabLeases', () => {
     await jest.advanceTimersByTimeAsync(60_000); // the window ends: one summary line for the one held back
     expect(lines.filter(refused)).toEqual([
       `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'other_owner' })}`,
-      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, suppressed: 1 })}`,
+      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'other_owner', suppressed: 1 })}`,
     ]);
 
     const down = leases({ eval: () => Promise.reject(new Error('ECONNRESET')) });
     await expect(down.book.acquire(DOC)).resolves.toBe(false);
     expect(down.lines).toEqual([`COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'redis_unavailable' })}`]);
 
+    // wiki-v2 #1092: an answer the script never gives is its own reason, never "Redis unavailable"
+    for (const odd of [2, 'OK', null, -1]) {
+      const strange = leases({ eval: () => Promise.resolve(odd) });
+      await expect(strange.book.acquire(DOC)).resolves.toBe(false);
+      expect(strange.lines).toEqual([`COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'unexpected_reply' })}`]);
+    }
+
     const held = leases(new FakeRedisBus().client());
     await expect(held.book.acquire(DOC)).resolves.toBe(true);
     expect(held.lines).toEqual([]); // a granted claim writes nothing
+  });
+
+  // wiki-v2 #1092: one document's window holds back each reason apart, and each summary names its reason.
+  it('a window summary names the reason it held back, one summary per reason', async () => {
+    let reply: () => Promise<unknown> = () => Promise.resolve(0);
+    const { book, lines } = leases({ eval: () => reply() });
+    for (let i = 0; i < 3; i++) await book.acquire(DOC);
+    reply = () => Promise.reject(new Error('ETIMEDOUT'));
+    for (let i = 0; i < 2; i++) await book.acquire(DOC);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(lines).toEqual([
+      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'other_owner' })}`,
+      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'redis_unavailable' })}`,
+      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'other_owner', suppressed: 2 })}`,
+      `COLLAB_LEASE_REFUSED ${JSON.stringify({ documentName: DOC, reason: 'redis_unavailable', suppressed: 1 })}`,
+    ]);
   });
 
   it('a lease whose document is neither loaded nor loading is released at its next tick (a load that failed after its claim)', async () => {

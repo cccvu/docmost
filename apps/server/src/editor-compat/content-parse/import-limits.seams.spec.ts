@@ -9,7 +9,15 @@
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
-import { NotFoundException, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ClsServiceManager } from 'nestjs-cls';
+import { defer, lastValueFrom } from 'rxjs';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -95,6 +103,7 @@ import {
 } from './content-parse.service';
 import { ConversionBudgetExhaustedException } from './conversion-budget';
 import { CONVERTER_TEST_OPS_ENV } from './converter-protocol';
+import { withImporter } from './content-parse.testkit';
 import { IMPORT_LIMITS, ImportTaskFailure, MAX_IMPORT_METADATA_BYTES } from './import-limits';
 import { ImportService } from '../../integrations/import/services/import.service';
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
@@ -105,6 +114,8 @@ import { ImportBudget } from '../import/import-budget';
 import { NotionFolderIndex } from '../import/notion-folder-index';
 import { importAttachmentsRunner } from '../import/attachment-engine';
 import { IMPORT_DEADLINE_MESSAGE, ImportDeadline } from '../import/import-deadline';
+import { AuditContextMiddleware } from '../../common/middlewares/audit-context.middleware';
+import { AuditActorInterceptor } from '../../common/interceptors/audit-actor.interceptor';
 
 jest.setTimeout(180_000);
 afterAll(() => closeContentParser());
@@ -148,7 +159,9 @@ describe('#643 single-file import (seam #147)', () => {
   const service = new ImportService(pageRepo as any, {} as any, db as any, {} as any, {} as any);
   const upload = (filename: string, buffer: Buffer, truncated = false) =>
     Promise.resolve({ filename, file: { truncated }, toBuffer: async () => buffer } as any);
-  const importPage = (file: Promise<any>) => service.importPage(file, 'user-1', 'space-1', 'ws-1');
+  // wiki-v2 issue 1105: as the request's actor, the importer (the pool refuses import work under `background`)
+  const importPage = (file: Promise<any>) => withImporter(() => service.importPage(file, 'user-1', 'space-1', 'ws-1'), 'user-1');
+  const processHTML = (html: string) => withImporter(() => service.processHTML(html), 'user-1');
 
   it.each(['big.md', 'big.html'])('%s one byte over the cap is a 413 naming the cap, before it is decoded', async (name) => {
     const buffer = Buffer.alloc(CAP + 1, 97);
@@ -182,7 +195,7 @@ describe('#643 single-file import (seam #147)', () => {
     expect(page).toMatchObject({ id: 'page-1' });
     // wiki-v2 issue 1032: one import-class queue for the import's every conversion and DOM pass
     const queue = toHtml.mock.calls[0][1];
-    expect(queue).toMatchObject({ principal: 'background', class: 'import' });
+    expect(queue).toMatchObject({ principal: 'user:user-1', class: 'import' });
     expect(toHtml).toHaveBeenCalledWith(expect.any(String), queue, { maxChars: 2 * CAP });
     expect(importOp).toHaveBeenCalledWith('import-format', expect.objectContaining({ html: '<p>hi</p>' }), queue);
     expect(parse).toHaveBeenCalledWith('<p>hi</p>', 'html', queue);
@@ -211,7 +224,7 @@ describe('#643 single-file import (seam #147)', () => {
   });
 
   it('wiki-v2 issue 1032: no DOM is built here — the normalize pass is the child op, then its output is converted', async () => {
-    const out = await service.processHTML('<p>x</p>');
+    const out = await processHTML('<p>x</p>');
     expect(out).toBeDefined();
     expect(importOp).toHaveBeenCalledTimes(1);
     const [op, payload, queue] = importOp.mock.calls[0];
@@ -224,15 +237,48 @@ describe('#643 single-file import (seam #147)', () => {
 
   it('wiki-v2 issue 1032: through the REAL converter child — the pre-pass output is what is converted', async () => {
     importOp.mockImplementation((...a: unknown[]) => actual.runImportOp(...a));
-    const json = await service.processHTML('<div><p>a <b>b</b></p></div>');
+    const json = await processHTML('<div><p>a <b>b</b></p></div>');
     expect(importOp).toHaveBeenCalledTimes(1);
     expect(parse.mock.calls[0][0]).toBe('<html><head></head><body><div><p>a <b>b</b></p></div></body></html>');
     expect(JSON.stringify(json)).toContain('"text":"b"');
   });
 
+  // wiki-v2 issue 1105: a request's import is attributed by the audit context (AuditContextMiddleware creates it, the
+  // AuditActorInterceptor names the signed-in user), not by `withImporter`. Both run here, in a real CLS context.
+  describe('attributed through the request audit context, as in production', () => {
+    const cls = ClsServiceManager.getClsService();
+    const asRequest = <T>(userId: string | undefined, fn: () => Promise<T>): Promise<T> =>
+      cls.run(async () => {
+        new AuditContextMiddleware(cls).use({ headers: {} } as any, {} as any, () => undefined);
+        const request = { user: userId ? { user: { id: userId } } : undefined };
+        const ctx = { switchToHttp: () => ({ getRequest: () => request }) } as any;
+        return lastValueFrom(new AuditActorInterceptor(cls).intercept(ctx, { handle: () => defer(fn) }));
+      });
+
+    it("the signed-in user's import converts on their own key", async () => {
+      const page = await asRequest('user-1', () => service.importPage(upload('a.md', Buffer.from('# T\n\nhi')), 'user-1', 'space-1', 'ws-1'));
+      expect(page).toMatchObject({ id: 'page-1' });
+      expect(toHtml.mock.calls[0][1]).toMatchObject({ principal: 'user:user-1', class: 'import' });
+      expect(parse.mock.calls[0][2]).toMatchObject({ principal: 'user:user-1', class: 'import' });
+    });
+
+    it('a request with no signed-in user is refused 500 CONVERTER_IMPORT_UNATTRIBUTED, nothing converted', async () => {
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      try {
+        const err = await asRequest(undefined, () => service.importPage(upload('a.md', Buffer.from('hi')), undefined as unknown as string, 'space-1', 'ws-1')).catch((e) => e);
+        expect(err).toBeInstanceOf(InternalServerErrorException); // passed through as is, never relabeled 400
+        expect(error).toHaveBeenCalledWith(expect.stringMatching(/^CONVERTER_IMPORT_UNATTRIBUTED principal=background /));
+        expect(toHtml).toHaveBeenCalledTimes(1); // refused at the converter's gate: no conversion ran
+        expect(parse).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+      }
+    });
+  });
+
   it('wiki-v2 issue 1032: a refusal in the child op is the 422 it always was, and nothing is converted', async () => {
     importOp.mockImplementation((...a: unknown[]) => actual.runImportOp(...a));
-    const err = await service.processHTML('<div>'.repeat(600)).catch((e) => e); // depth 512 in the bounded loader
+    const err = await processHTML('<div>'.repeat(600)).catch((e) => e); // depth 512 in the bounded loader
     expect(err).toBeInstanceOf(ContentTooComplexException);
     expect(err.getResponse()).toMatchObject({ code: 'content_too_complex' });
     expect(parse).not.toHaveBeenCalled();
@@ -1028,6 +1074,23 @@ describe('#643 zip import (seam #176)', () => {
     expect(t.logger.warn).toHaveBeenCalledWith(expect.stringContaining('IMPORT_SPILL_CLEANUP_FAILED step=dispose'));
   });
 
+  it.each<[string, 'failed' | 'ok', (t: ReturnType<typeof setup>) => void]>([
+    ['a page that fails to convert (phase 1)', 'failed', () => void parse.mockRejectedValueOnce(new Error('conversion failed'))],
+    ['an insert that fails (phase 2)', 'failed', (t) => t.failInsert(1)],
+    ['a COMMIT whose outcome is unknown', 'failed', (t) => t.failCommit(new Error('Connection terminated unexpectedly'))],
+    ['a committed import (control)', 'ok', () => undefined],
+  ])('wiki-v2 #1066: the spill file is removed after %s', async (_name, outcome, arm) => {
+    write('docs/a.html', '<p>a</p>');
+    write('docs/b.html', '<p>b</p>');
+    const t = setup();
+    arm(t);
+    const before = mockTmpPaths.length;
+    expect(await t.run().then(() => 'ok', () => 'failed')).toBe(outcome);
+    const spills = mockTmpPaths.slice(before).filter((p) => /docmost-import-spill-/.test(p));
+    expect(spills).toHaveLength(1);
+    expect(existsSync(spills[0])).toBe(false);
+  });
+
   it('wiki-v2 #1051: a spill that reads back short fails the import before COMMIT (no partial import), all N queued', async () => {
     write('docs/a.html', '<p>a</p>');
     write('docs/b.html', '<p>b</p>');
@@ -1176,6 +1239,7 @@ describe('#643 zip import task, end to end: what the file task stores', () => {
       { delete: jest.fn() } as any,
       {} as any,
       taskDb as any,
+      { add: jest.fn() } as any,
     );
     (processor as any).logger = { error: jest.fn(), log: jest.fn(), debug: jest.fn() };
     /**

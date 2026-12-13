@@ -64,8 +64,8 @@ function isUnkeyedCreate(req: FastifyRequest | undefined): boolean {
 
 /**
  * wiki-v2 issue 1032: an exception's own `retryAfterSeconds`, when it carries a usable one (a finite number ≥ 1, rounded up
- * to whole seconds), else undefined. `ConversionBudgetExhaustedException` (429) and
- * `ConverterImportsUnavailableException` (503) carry one.
+ * to whole seconds), else undefined. `ConversionBudgetExhaustedException` (429) and any `ContentParseBusyException`
+ * (503, including `ConverterImportsUnavailableException`) can carry one.
  */
 export function ownRetryAfterSec(exception: unknown): number | undefined {
   const own = (exception as { retryAfterSeconds?: unknown } | null)?.retryAfterSeconds;

@@ -9,12 +9,12 @@
  * The types from the child modules are erased at compile time; the engine never loads them.
  */
 import type { InsertableBacklink } from '@docmost/db/types/entity.types';
-import { checkContentJsonSliced, ContentNotAllowedException } from '../../authz/collab-ingress/content-rules';
+import { assertContentJson, ContentNotAllowedException } from '../../authz/collab-ingress/content-rules';
 import {
   CONTENT_PARSE_LIMITS,
-  ContentTooComplexException,
   type ConversionQueue,
   convertImportPage,
+  ConverterImportUnattributedException,
   isContentParseRefusal,
   type ParseFormat,
   requestQueue,
@@ -105,7 +105,7 @@ export const MAX_IMPORT_YDOC_BYTES = 4 * CONTENT_PARSE_LIMITS.maxChars;
  * Yjs bytes are copied, after the reply is checked.
  *
  * wiki-v2 #1016: the page is then held to the content rules every other content write meets (ADR 0036's HTTP twin,
- * its JSON half: attribute values, element depth, table extent; `checkContentJson`, here sliced so a page of ~10^5
+ * its JSON half: attribute values, element depth, table extent; `assertContentJson`, sliced so a page of ~10^5
  * nodes never holds the main thread in one block, wiki-v2 #1119), on both import paths, before
  * anything is stored: depth past the bound is 422 `content_too_complex`, any other rule 400 `content_not_allowed`.
  * The structure is the parser's, valid by construction, so it is not walked again here. The Yjs state is built by the
@@ -124,18 +124,19 @@ export async function parseImportPage(
     // the converter caps the characters of every string; the text adds a separator per block
     maxTextChars: CONTENT_PARSE_LIMITS.maxChars + 2 * CONTENT_PARSE_LIMITS.maxNodes,
   });
-  const violation = await checkContentJsonSliced(checked.prosemirrorJson);
-  if (violation?.rule === 'element-depth') throw new ContentTooComplexException();
-  if (violation) throw new ContentNotAllowedException(violation);
+  await assertContentJson(checked.prosemirrorJson);
   return checked;
 }
 
 /**
  * wiki-v2 #1016: the refusals an imported page's conversion answers as they are (the single-file import passes them
- * through, seam §147): the converter's own (`isContentParseRefusal`) and the content rules (400 `content_not_allowed`).
+ * through, seam §147): the converter's own (`isContentParseRefusal`, and its 500 for unattributed import work, wiki-v2
+ * #1105) and the content rules (400 `content_not_allowed`).
  */
-export function isImportPageRefusal(err: unknown): boolean {
-  return isContentParseRefusal(err) || err instanceof ContentNotAllowedException;
+export function isImportPagePassThrough(err: unknown): boolean {
+  return (
+    isContentParseRefusal(err) || err instanceof ConverterImportUnattributedException || err instanceof ContentNotAllowedException
+  );
 }
 
 /** The most distinct page-to-page links (backlinks) one zip import may create. */

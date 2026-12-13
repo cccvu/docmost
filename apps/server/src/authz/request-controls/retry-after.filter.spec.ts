@@ -79,11 +79,11 @@ class ProbeController {
     throw new ConversionBudgetExhaustedException(17);
   }
   @Get('imports-paused') importsPaused(): never {
-    throw new ConverterImportsUnavailableException(420, 'rlimit'); // wiki-v2 issue 1032: the import fence's own seconds (wiki-v2 issue 1094: its one cause)
+    throw new ConverterImportsUnavailableException(420); // wiki-v2 issue 1032: the import fence's own seconds (wiki-v2 issue 1094: its one cause)
   }
   @Get('imports-paused-preset') importsPausedPreset(@Res({ passthrough: true }) res: FastifyReply): never {
     res.header('Retry-After', '30');
-    throw new ConverterImportsUnavailableException(420, 'rlimit');
+    throw new ConverterImportsUnavailableException(420);
   }
   @Get('not-found') nf(): never {
     throw new NotFoundException('gone');
@@ -218,7 +218,7 @@ describe('RetryAfterFilter (wiki-v2#696): every engine 503 says when to come bac
   });
 
   it('wiki-v2 issue 1032: only a usable own value counts (finite, ≥ 1, whole seconds rounded up); else the default', () => {
-    expect(ownRetryAfterSec(new ConverterImportsUnavailableException(60, 'rlimit'))).toBe(60);
+    expect(ownRetryAfterSec(new ConverterImportsUnavailableException(60))).toBe(60);
     expect(ownRetryAfterSec(new ConversionBudgetExhaustedException(17))).toBe(17);
     expect(ownRetryAfterSec({ retryAfterSeconds: 2.1 })).toBe(3);
     for (const bad of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, '30', undefined]) {

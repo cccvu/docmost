@@ -37,6 +37,7 @@ import {
   type Violation,
 } from '../../authz/collab-ingress/content-rules';
 import { closeContentParser, ContentTooComplexException } from '../content-parse/content-parse.service';
+import { withImporter } from '../content-parse/content-parse.testkit';
 import { ImportTaskFailure } from '../content-parse/import-limits';
 import { ImportService } from '../../integrations/import/services/import.service';
 import { FileImportTaskService } from '../../integrations/import/services/file-import-task.service';
@@ -83,7 +84,8 @@ describe('wiki-v2 #1016 single-file import: refused as /v1 refuses it, nothing s
   const service = new ImportService(pageRepo as any, {} as any, db as any, {} as any, {} as any);
   const upload = (filename: string, content: string) =>
     Promise.resolve({ filename, file: { truncated: false }, toBuffer: async () => Buffer.from(content) } as any);
-  const importPage = (name: string, content: string) => service.importPage(upload(name, content), 'user-1', 'space-1', 'ws-1');
+  const importPage = (name: string, content: string) =>
+    withImporter(() => service.importPage(upload(name, content), 'user-1', 'space-1', 'ws-1'), 'user-1');
   beforeEach(() => pageRepo.insertPage.mockClear());
 
   it.each(PAST_THE_RULES)('$name: 400 content_not_allowed naming the rule, not "Error processing file content"', async ({ html, body }) => {

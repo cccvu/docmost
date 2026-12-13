@@ -6,6 +6,7 @@ import {
   IMPORT_FAILED_FALLBACK,
   IMPORT_TOO_LARGE_FALLBACK,
   importErrorReason,
+  importErrorSentence,
 } from "./import-error-message";
 
 /**
@@ -75,6 +76,15 @@ describe("importErrorReason", () => {
     expect(IMPORT_BUSY_FALLBACK).toMatch(/try again later/);
   });
 
+  it("translates a fallback through t, never the engine's own reason", () => {
+    const t = (key: string) => `«${key}»`;
+    expect(importErrorReason({ response: { status: 422 } }, t)).toBe(
+      `«${IMPORT_TOO_LARGE_FALLBACK}»`,
+    );
+    expect(importErrorReason(undefined, t)).toBe(`«${IMPORT_FAILED_FALLBACK}»`);
+    expect(importErrorReason("Engine said no.", t)).toBe("Engine said no");
+  });
+
   it("never reads 'undefined': no response, no input, or a non-string message", () => {
     for (const input of [
       undefined,
@@ -91,23 +101,45 @@ describe("importErrorReason", () => {
   });
 });
 
+describe("importErrorSentence", () => {
+  it("is the reason as a sentence: capitalised, one period", () => {
+    const refusal = { response: { status: 422, data: { message: "The content is too large." } } };
+    expect(importErrorSentence(refusal)).toBe("The content is too large.");
+    expect(importErrorSentence(new Error("Network Error"))).toBe("The import could not be completed.");
+    expect(importErrorSentence({ response: { status: 503 } }, (k) => `<${k}>`)).toBe(
+      `<${IMPORT_BUSY_FALLBACK}>.`,
+    );
+  });
+});
+
 describe("import modal call sites (seam §73)", () => {
   const src = readFileSync(
     join(__dirname, "../page/components/page-import-modal.tsx"),
     "utf8",
   );
 
-  it("the zip upload, task and status-poll toasts read their reason through importErrorReason", () => {
-    expect(src).toMatch(/message:\s*importErrorReason\(\s*err\s*\)/);
+  it("the zip upload, task and status-poll toasts read their reason through importErrorReason, translated", () => {
+    // The upload failure's title names the step; its body is the reason as a sentence, never the bare fragment.
     expect(src).toMatch(
-      /reason:\s*importErrorReason\(\s*fileTask\.errorMessage\s*\)/,
+      /title:\s*t\("Failed to upload import file"\),\s*message:\s*importErrorSentence\(\s*err,\s*t\s*\),/,
     );
-    expect(src).toMatch(/reason:\s*importErrorReason\(\s*err\s*\)/);
+    expect(src).not.toMatch(/Unable to upload the import file/);
+    expect(src).toMatch(
+      /reason:\s*importErrorReason\(\s*fileTask\.errorMessage,\s*t\s*\)/,
+    );
+    expect(src.match(/reason:\s*importErrorReason\(\s*err,\s*t\s*\)/g)).toHaveLength(1);
+    expect(src).not.toMatch(/message:\s*importErrorReason\(/);
+    expect(src).not.toMatch(/importErrorReason\(\s*[\w.]+\s*\)/);
     expect(src).not.toMatch(/err\?\.response\.data\.message/);
   });
 
-  it("a single-file import that imported nothing names its last refusal", () => {
-    expect(src).toMatch(/lastError\s*=\s*err\s*;/);
-    expect(src).toMatch(/reason:\s*importErrorReason\(\s*lastError\s*\)/);
+  it("a page-file import ends in one importSummary toast: partial and failed outcomes stay open (#1093)", () => {
+    // FE-2: every failed file's name reaches the toast
+    expect(src).toMatch(/const failures = importFailures\(\);/);
+    expect(src).toMatch(/catch \(err\) \{[^}]*failures\.add\(file\.name,\s*err\);\s*\}/);
+    expect(src).toMatch(
+      /\.\.\.importSummary\(\s*pageCount,\s*selectedFiles\.length,\s*failures,\s*t\s*\)/,
+    );
+    expect(src).not.toMatch(/autoClose:\s*5000/);
   });
 });

@@ -4,6 +4,7 @@ import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { DOMParser, DOMSerializer, Fragment, Slice } from "@tiptap/pm/model";
 import { find } from "linkifyjs";
 import { markdownToHtml, htmlToMarkdown } from "@docmost/editor-ext";
+import { PASTE_COLWIDTH_BUDGET, pasteTableShape, type PasteTableShape } from "@/features/editor-ux/paste-table-bounds"; // CCC (wiki-v2 #1037, #1093)
 
 export const MarkdownClipboard = Extension.create({
   name: "markdownClipboard",
@@ -142,35 +143,6 @@ function elementFromString(value) {
 
 const DEFAULT_PASTE_COL_WIDTH_PX = 150;
 
-// CCC (wiki-v2 #1037): pasted table spans are bounded as the server import pre-pass bounds them
-// (integrations/import/utils/table-utils.ts). A span reads as editor-ext's parseCellSpan reads it (1 when missing,
-// not a finite number or below 1, at most HTML's 1000); a table wider than 1000 columns keeps the schema default;
-// one paste writes at most 20,000 widths, and the first table that would pass that ends normalization.
-const MAX_PASTE_TABLE_COLUMNS = 1000;
-const MAX_PASTE_COLWIDTH_ENTRIES = 20_000;
-
-function spanOf(cell: Element): number {
-  const n = parseInt(cell.getAttribute("colspan") || "1", 10);
-  if (!Number.isFinite(n) || n < 1) return 1;
-  return Math.min(n, MAX_PASTE_TABLE_COLUMNS);
-}
-
-function rowCells(row: Element): Element[] {
-  return Array.from(row.children).filter(
-    (c) => c.tagName === "TD" || c.tagName === "TH",
-  );
-}
-
-// The first row's column count, summed only until it passes MAX_PASTE_TABLE_COLUMNS.
-function firstRowColumnCount(firstRow: Element): number {
-  let count = 0;
-  for (const cell of rowCells(firstRow)) {
-    count += spanOf(cell);
-    if (count > MAX_PASTE_TABLE_COLUMNS) break;
-  }
-  return count;
-}
-
 function parsePixelWidth(el: Element): number | null {
   const attr = el.getAttribute("width");
   if (attr) {
@@ -194,28 +166,22 @@ function getFirstRow(table: Element): Element | null {
   return table.querySelector(":scope > tr");
 }
 
-function deriveColumnWidths(table: Element): (number | null)[] | null {
-  const cols = table.querySelectorAll(":scope > colgroup > col");
-  if (cols.length > MAX_PASTE_TABLE_COLUMNS) return null; // CCC #1037
+// CCC #1037/#1093: reads the bounded shape (its <col>s, first-row cells and spans), read once per table.
+function deriveColumnWidths({ cols, cells, spans }: PasteTableShape): (number | null)[] | null {
   if (cols.length > 0) {
     const widths: (number | null)[] = [];
     cols.forEach((col) => widths.push(parsePixelWidth(col)));
     if (widths.some((w) => w !== null)) return widths;
   }
 
-  const firstRow = getFirstRow(table);
-  if (!firstRow) return null;
-
   const widths: (number | null)[] = [];
-  // CCC #1037: a for…of, so a table wider than 1000 columns returns before it builds an array.
-  for (const cell of rowCells(firstRow)) {
-    const colspan = spanOf(cell);
-    if (widths.length + colspan > MAX_PASTE_TABLE_COLUMNS) return null;
+  cells.forEach((cell, k) => {
+    const colspan = spans[k];
     const w = parsePixelWidth(cell);
     for (let i = 0; i < colspan; i++) {
       widths.push(w !== null ? Math.round(w / colspan) : null);
     }
-  }
+  });
   if (widths.length === 0 || widths.every((w) => w === null)) return null;
   return widths;
 }
@@ -226,24 +192,19 @@ function deriveColumnWidths(table: Element): (number | null)[] | null {
 // letting .tableWrapper's overflow-x: auto scroll.
 export function normalizeTableColumnWidths(root: Element): void {
   // CCC #1037: a for…of (forEach cannot stop), so the table that would pass the budget ends normalization.
-  let budget = MAX_PASTE_COLWIDTH_ENTRIES;
+  let budget = PASTE_COLWIDTH_BUDGET;
   for (const table of Array.from(root.querySelectorAll("table"))) {
     const firstRow = getFirstRow(table);
     if (!firstRow) continue;
 
-    // CCC #1037: checked before any width array is built.
-    if (
-      table.querySelectorAll(":scope > colgroup > col").length >
-      MAX_PASTE_TABLE_COLUMNS
-    )
-      continue;
-    const count = firstRowColumnCount(firstRow);
-    if (count > MAX_PASTE_TABLE_COLUMNS) continue;
+    // CCC #1037/#1093: null past the column limit, before any width array is built.
+    const shape = pasteTableShape(table, firstRow);
+    if (!shape) continue;
 
-    let colWidths = deriveColumnWidths(table);
+    let colWidths = deriveColumnWidths(shape);
     if (!colWidths) {
-      if (count === 0) continue;
-      colWidths = new Array(count).fill(DEFAULT_PASTE_COL_WIDTH_PX);
+      if (shape.columns === 0) continue;
+      colWidths = new Array(shape.columns).fill(DEFAULT_PASTE_COL_WIDTH_PX);
     }
 
     // CCC #1037: charged before anything is written.
@@ -251,19 +212,17 @@ export function normalizeTableColumnWidths(root: Element): void {
     budget -= colWidths.length;
 
     let col = 0;
-    Array.from(firstRow.children)
-      .filter((c) => c.tagName === "TD" || c.tagName === "TH")
-      .forEach((cell) => {
-        if (cell.getAttribute("colwidth")) {
-          col += spanOf(cell);
-          return;
-        }
-        const colspan = spanOf(cell);
-        const slice = colWidths!.slice(col, col + colspan);
+    shape.cells.forEach((cell, i) => {
+      const colspan = shape.spans[i];
+      if (cell.getAttribute("colwidth")) {
         col += colspan;
-        if (slice.length === 0 || slice.every((w) => w === null)) return;
-        const values = slice.map((w) => (w == null ? 100 : w));
-        cell.setAttribute("colwidth", values.join(","));
-      });
+        return;
+      }
+      const slice = colWidths!.slice(col, col + colspan);
+      col += colspan;
+      if (slice.length === 0 || slice.every((w) => w === null)) return;
+      const values = slice.map((w) => (w == null ? 100 : w));
+      cell.setAttribute("colwidth", values.join(","));
+    });
   }
 }

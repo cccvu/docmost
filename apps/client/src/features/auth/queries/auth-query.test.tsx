@@ -5,6 +5,7 @@ import type { AxiosError } from "axios";
 import type { ReactNode } from "react";
 import {
   COLLAB_TOKEN_MAX_RETRIES,
+  COLLAB_TOKEN_RETRY_AFTER_MAX_SEC,
   shouldRetryCollabToken,
   collabTokenRetryDelay,
   useCollabToken,
@@ -109,19 +110,39 @@ describe("collabTokenRetryDelay (#385)", () => {
   });
 
   it("falls back to capped exponential backoff when there is no usable Retry-After", () => {
-    // The backoff branch has no jitter, so the pinned Math.random does not affect it.
-    expect(collabTokenRetryDelay(0, httpError(503))).toBe(1_000);
-    expect(collabTokenRetryDelay(1, httpError(503))).toBe(2_000);
-    expect(collabTokenRetryDelay(2, networkError())).toBe(4_000);
+    // Equal jitter (#421): half the step plus a random half; the pinned 0.5 gives three quarters of the step.
+    expect(collabTokenRetryDelay(0, httpError(503))).toBe(750);
+    expect(collabTokenRetryDelay(1, httpError(503))).toBe(1_500);
+    expect(collabTokenRetryDelay(2, networkError())).toBe(3_000);
     // A garbage header is not a finite positive number -> backoff, never NaN/negative.
     expect(
       collabTokenRetryDelay(0, httpError(429, { "retry-after": "soon" })),
-    ).toBe(1_000);
+    ).toBe(750);
   });
 
   it("caps the backoff at 30s for large failure counts", () => {
-    expect(collabTokenRetryDelay(20, httpError(503))).toBe(30_000);
+    expect(collabTokenRetryDelay(20, httpError(503))).toBe(22_500);
+    expect(collabTokenRetryDelay(20, networkError())).toBe(22_500);
+  });
+
+  it("jitters the backoff over [half the step, the step] (#421: tabs failed together do not retry in lockstep)", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    expect(collabTokenRetryDelay(1, httpError(503))).toBe(1_000);
+    expect(collabTokenRetryDelay(20, networkError())).toBe(15_000);
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    expect(collabTokenRetryDelay(1, httpError(503))).toBe(2_000);
     expect(collabTokenRetryDelay(20, networkError())).toBe(30_000);
+  });
+
+  it("caps an honored Retry-After at 24 h, so setTimeout never reads it as an immediate retry (#421)", () => {
+    const max = COLLAB_TOKEN_RETRY_AFTER_MAX_SEC * 1000 + 7_500;
+    expect(COLLAB_TOKEN_RETRY_AFTER_MAX_SEC).toBe(86_400);
+    expect(collabTokenRetryDelay(0, httpError(429, { "retry-after": "86400" }))).toBe(max);
+    for (const huge of ["86401", "1e12", "1e306"]) {
+      const delay = collabTokenRetryDelay(0, httpError(429, { "retry-after": huge }));
+      expect(delay).toBe(max);
+      expect(delay).toBeLessThanOrEqual(2 ** 31 - 1); // setTimeout's largest delay
+    }
   });
 
   it("treats a finite non-positive or non-numeric Retry-After as unusable (pins the `> 0` guard)", () => {
@@ -129,11 +150,11 @@ describe("collabTokenRetryDelay (#385)", () => {
     // value must fall back to the capped backoff — never a zero/negative/immediate delay. Deleting the
     // `> 0` sub-condition would make "0"/"-5" honor a jittered (0) or negative delay, so these assertions
     // pin it. HTTP-date form is intentionally unsupported (delta-seconds only) and must degrade to backoff.
-    expect(collabTokenRetryDelay(0, httpError(429, { "retry-after": "0" }))).toBe(1_000);
-    expect(collabTokenRetryDelay(0, httpError(429, { "retry-after": "-5" }))).toBe(1_000);
+    expect(collabTokenRetryDelay(0, httpError(429, { "retry-after": "0" }))).toBe(750);
+    expect(collabTokenRetryDelay(0, httpError(429, { "retry-after": "-5" }))).toBe(750);
     expect(
       collabTokenRetryDelay(0, httpError(503, { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" })),
-    ).toBe(1_000);
+    ).toBe(750);
   });
 });
 

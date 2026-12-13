@@ -6,6 +6,11 @@ import { EnvironmentModule } from '../environment/environment.module';
 import { parseRedisUrl } from '../../common/helpers';
 import { AUTH_THROTTLER, AI_CHAT_THROTTLER } from './throttler-names';
 import Redis from 'ioredis';
+// CCC seam §118 (wiki-v2 #724): connect timeout, reconnect policy and the rate-limited error log.
+import {
+  harden,
+  REDIS_CLIENT_HARDENING,
+} from '../../authz/redis/redis-client-hardening';
 
 @Module({
   imports: [
@@ -21,15 +26,19 @@ import Redis from 'ioredis';
           ],
           errorMessage: 'Too many requests',
           storage: new ThrottlerStorageRedisService(
-            new Redis({
-              host: redisConfig.host,
-              port: redisConfig.port,
-              password: redisConfig.password,
-              db: redisConfig.db,
-              family: redisConfig.family,
-              tls: redisConfig.tls, // #267: TLS for a rediss:// URL (undefined otherwise)
-              keyPrefix: 'throttle:',
-            }),
+            harden(
+              new Redis({
+                host: redisConfig.host,
+                port: redisConfig.port,
+                password: redisConfig.password,
+                db: redisConfig.db,
+                family: redisConfig.family,
+                tls: redisConfig.tls, // #267: TLS for a rediss:// URL (undefined otherwise)
+                keyPrefix: 'throttle:',
+                ...REDIS_CLIENT_HARDENING,
+              }),
+              'throttle',
+            ),
           ),
         };
       },

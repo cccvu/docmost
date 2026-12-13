@@ -148,7 +148,7 @@ export function endImportRun(fileTaskId: string): boolean {
 export async function deferStallOfRunningImport(
   fileTaskId: string,
   failedReason: string | undefined | null,
-  queue: ImportStallReconcileQueue | undefined,
+  queue: ImportStallReconcileQueue,
   logger: { warn(message: unknown, ...rest: unknown[]): void; error(message: unknown, ...rest: unknown[]): void },
 ): Promise<boolean> {
   if (!isStallReason(failedReason)) return false;
@@ -160,7 +160,6 @@ export async function deferStallOfRunningImport(
   );
   // the deferral is durable: if this process dies before the run ends, the reconcile job settles the task
   try {
-    if (!queue) throw new Error('no file-task queue');
     await queue.add(
       IMPORT_STALL_RECONCILE_JOB,
       { fileTaskId },

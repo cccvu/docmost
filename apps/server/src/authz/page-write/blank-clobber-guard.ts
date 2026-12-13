@@ -32,6 +32,9 @@ function isEmptyNode(node: unknown): boolean {
  * True when the ProseMirror JSON carries no meaningful content (empty, or only empty paragraphs).
  * `null`/`undefined` is blank (an unset row). A non-null value that is NOT recognizable ProseMirror JSON
  * (e.g. a bare string) is treated as NON-blank — fail safe: never let an unrecognized row be blank-clobbered.
+ * Not a duplicate of `isEmptyParagraphDoc` (collaboration/collaboration.util.ts), whose contract differs on purpose:
+ * that one is true only for a doc of exactly one empty paragraph and false for `null`; merging the two would change
+ * which rows this guard protects (wiki-v2 #397).
  */
 export function isBlankProseMirror(json: unknown): boolean {
   if (json == null) return true;

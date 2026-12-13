@@ -17,15 +17,22 @@
  *
  * Pinned (#1002): the installed y-tiptap version, whose failure message is the re-verify checklist for a bump.
  *
+ * Pinned (wiki-v2 #1092): every named case's selection is the editor's own `getRelativeSelection` output, sent as
+ * JSON, and passes the server's input checks before it is marked: the inline comment interceptor's 400 check
+ * (`isAnchorHeadJSON`), `isRelativePositionJSON` on each end, and upstream's `yjsSelectionSchema`. Every position the
+ * sweep marks passes `isRelativePositionJSON` too.
+ *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/editor-compat …`).
  */
 import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { getSchema } from '@tiptap/core';
 import { Node as PMNode } from '@tiptap/pm/model';
+import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { Transform } from '@tiptap/pm/transform';
 import {
   absolutePositionToRelativePosition,
+  getRelativeSelection,
   initProseMirrorDoc,
   prosemirrorJSONToYDoc,
   yXmlFragmentToProseMirrorRootNode,
@@ -33,6 +40,11 @@ import {
 import * as Y from 'yjs';
 import { tiptapExtensions } from '../collaboration/collaboration.util';
 import { setYjsMark, YjsSelection } from '../collaboration/yjs.util';
+import { yjsSelectionSchema } from '../core/comment/dto/create-comment.dto';
+import {
+  isAnchorHeadJSON,
+  isRelativePositionJSON,
+} from '../authz/collab-ingress/relative-position';
 
 const schema = getSchema(tiptapExtensions);
 const MARK = { commentId: 'c-1', resolved: false };
@@ -88,9 +100,34 @@ const relativeOf = (doc: Y.Doc) => {
     );
 };
 
-const selectionOf = (doc: Y.Doc, from: number, to: number): YjsSelection => {
-  const rel = relativeOf(doc);
-  return { anchor: rel(from), head: rel(to) };
+/**
+ * The selection the editor sends for an inline comment (readonly-bubble-menu.tsx): y-tiptap's `getRelativeSelection`
+ * on its binding and state, `anchor` and `head` serialized as JSON. Asserted to pass every server input check first.
+ */
+const selectionOf = (
+  doc: Y.Doc,
+  anchor: number,
+  head: number,
+): YjsSelection => {
+  const fragment = doc.getXmlFragment('default');
+  const { doc: pmDoc, mapping } = initProseMirrorDoc(fragment, schema);
+  const state = EditorState.create({
+    doc: pmDoc,
+    selection: TextSelection.create(pmDoc, anchor, head),
+  });
+  // The two binding fields it reads (`type`, `mapping`); the rest of a ProsemirrorBinding needs a view.
+  const binding = { type: fragment, mapping } as unknown as Parameters<
+    typeof getRelativeSelection
+  >[0];
+  const relative = getRelativeSelection(binding, state);
+  const sent = JSON.parse(
+    JSON.stringify({ anchor: relative.anchor, head: relative.head }),
+  );
+  expect(isAnchorHeadJSON(sent)).toBe(true);
+  expect(isRelativePositionJSON(sent.anchor)).toBe(true);
+  expect(isRelativePositionJSON(sent.head)).toBe(true);
+  expect(yjsSelectionSchema.safeParse(sent).success).toBe(true);
+  return sent;
 };
 
 /** The absolute position of the first character of `needle`, found in the document's text nodes. */
@@ -185,7 +222,8 @@ const RE_VERIFY = [
   '   keep-invalid-content mode (`onInvalidContent`) stays off. Any new delete in the build path needs a rule.',
   "2. It writes no root other than 'default' (collab-roots.test.ts on the client goes red otherwise), and no",
   '   server-owned root uses its `__tiptap_position_migrations:` prefix.',
-  '3. The awareness cursor it reads is still RelativePosition JSON (authz/collab-ingress/relative-position.ts).',
+  '3. The awareness cursor it reads, and the inline comment `yjsSelection` the editor sends (`getRelativeSelection`),',
+  '   are still RelativePosition JSON (authz/collab-ingress/relative-position.ts; `selectionOf` here asserts it).',
   '4. Re-run this spec: the comment mark on the real y-tiptap, and the oracle sweep.',
   'Keep y-tiptap off 3.0.7-3.0.12.',
 ].join('\n');
@@ -364,6 +402,8 @@ describe('setYjsMark agrees with ProseMirror addMark on every selection of a mix
     const relAt = Array.from({ length: pmDoc.content.size + 1 }, (_, pos) =>
       rel(pos),
     );
+    // wiki-v2 #1092: every position the editor can name is one the server's input checks accept.
+    expect(relAt.filter((r) => !isRelativePositionJSON(r))).toEqual([]);
     const comment = schema.marks.comment.create(MARK);
 
     let pairs = 0;

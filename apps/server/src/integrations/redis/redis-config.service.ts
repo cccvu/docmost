@@ -3,8 +3,13 @@ import {
   RedisModuleOptions,
   RedisOptionsFactory,
 } from '@nestjs-labs/nestjs-ioredis';
-import { createRetryStrategy, parseRedisUrl } from '../../common/helpers';
+import { parseRedisUrl } from '../../common/helpers';
 import { EnvironmentService } from '../environment/environment.service';
+// CCC seam §116 (wiki-v2 #724): connect timeout, reconnect policy and the rate-limited error log.
+import {
+  harden,
+  REDIS_CLIENT_HARDENING,
+} from '../../authz/redis/redis-client-hardening';
 
 @Injectable()
 export class RedisConfigService implements RedisOptionsFactory {
@@ -13,6 +18,7 @@ export class RedisConfigService implements RedisOptionsFactory {
     const redisConfig = parseRedisUrl(this.environmentService.getRedisUrl());
     return {
       readyLog: true,
+      errorLog: false, // CCC #724: harden() logs errors, rate-limited (the library logs every failed attempt)
       config: {
         host: redisConfig.host,
         port: redisConfig.port,
@@ -20,7 +26,8 @@ export class RedisConfigService implements RedisOptionsFactory {
         db: redisConfig.db,
         family: redisConfig.family,
         tls: redisConfig.tls, // #267: TLS for a rediss:// URL (undefined otherwise)
-        retryStrategy: createRetryStrategy(),
+        ...REDIS_CLIENT_HARDENING,
+        created: (client) => harden(client, 'app'),
       },
     };
   }

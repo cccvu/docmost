@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { isCursorJSON, isRelativePositionJSON } from './relative-position';
+import { isAnchorHeadJSON, isCursorJSON, isRelativePositionJSON } from './relative-position';
 
 /**
  * wiki-v2 #1002: the RelativePosition JSON shape a peer's awareness cursor and an inline comment's `yjsSelection` are
@@ -111,5 +111,26 @@ describe('#1002 isCursorJSON', () => {
     ['a head naming another root', { anchor: rel, head: { ...rel, item: null, tname: 'other' } }],
   ])('refuses %s', (_name, cursor) => {
     expect(isCursorJSON(cursor)).toBe(false);
+  });
+});
+
+// wiki-v2 #1092: the one anchor/head check shared by the guard's cursor and the inline comment's `yjsSelection`.
+describe('isAnchorHeadJSON', () => {
+  const { text } = docWithText();
+  const rel = json(Y.createRelativePositionFromTypeIndex(text, 2));
+
+  it('accepts an honest anchor and head, ignoring unknown keys (the editor also sends `type` and `absAnchor`)', () => {
+    expect(isAnchorHeadJSON({ anchor: rel, head: rel })).toBe(true);
+    expect(isAnchorHeadJSON({ type: 'text', anchor: rel, head: rel, absAnchor: 3, absHead: 3 })).toBe(true);
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['null', null],
+    ['an array', [rel, rel]],
+    ['no anchor', { head: rel }],
+    ['a head naming another root', { anchor: rel, head: { ...rel, item: null, tname: 'other' } }],
+  ])('refuses %s (unlike a cursor, a selection is never optional here)', (_name, v) => {
+    expect(isAnchorHeadJSON(v)).toBe(false);
   });
 });

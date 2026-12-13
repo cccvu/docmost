@@ -2,6 +2,8 @@
 jest.mock('../../integrations/import/services/file-import-task.service', () => ({ FileImportTaskService: class {} }));
 
 import 'reflect-metadata';
+import { EventEmitter } from 'node:events';
+import { Worker } from 'bullmq';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { WORKER_METADATA } from '@nestjs/bullmq/dist/bull.constants';
@@ -9,6 +11,7 @@ import { FileTaskProcessor } from '../../integrations/import/processors/file-tas
 import { QueueJob } from '../../integrations/queue/constants';
 import {
   BULLMQ_STALLED_REASON,
+  endImportRun,
   IMPORT_INTERRUPTED_MESSAGE,
   IMPORT_JOB_LOCK_MS,
   IMPORT_STALL_RECONCILE_DELAY_MS,
@@ -101,6 +104,17 @@ describe('wiki-v2 issue 1032: the stored failure message', () => {
 });
 
 describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
+  // wiki-v2 issue 1105: the import-run registry is module state shared by every case: each case has its own task id, and
+  // its run is ended after it, so one failing case can never leave a run behind for the next.
+  let id = '';
+  let seq = 0;
+  beforeEach(() => {
+    id = `t${++seq}`;
+  });
+  afterEach(() => {
+    endImportRun(id);
+  });
+
   it('its worker is registered with maxStalledCount 0, a 120 s lock and concurrency 2: a stalled import is failed, never run twice', () => {
     // wiki-v2 issue 1094: two imports at once, so a stalled job can be fetched while this process still runs it (the
     // deferral below)
@@ -133,19 +147,30 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
     return { p, t, storage, logger, queue };
   };
 
-  const stalled = { name: QueueJob.IMPORT_TASK, data: { fileTaskId: 't1' }, failedReason: BULLMQ_STALLED_REASON } as any;
-  const importJob = { name: QueueJob.IMPORT_TASK, data: { fileTaskId: 't1' } } as any;
+  const stalled = {
+    name: QueueJob.IMPORT_TASK,
+    get data() {
+      return { fileTaskId: id };
+    },
+    failedReason: BULLMQ_STALLED_REASON,
+  } as any;
+  const importJob = {
+    name: QueueJob.IMPORT_TASK,
+    get data() {
+      return { fileTaskId: id };
+    },
+  } as any;
 
   // wiki-v2 issue 1055: BullMQ fails a stalled job only when a worker next fetches it (after this run, at concurrency
   // 1), and a run that lost its lock cannot move its own job to failed, so no `failed` event carries its reason
   it('a run that throws records its own reason before any failed event, and a later stall changes nothing', async () => {
-    const { p, t, storage } = processor({ id: 't1', status: 'processing', errorMessage: null }, async () => {
+    const { p, t, storage } = processor({ id: id, status: 'processing', errorMessage: null }, async () => {
       throw new Error('Import failed: x');
     });
     await expect(p.process(importJob)).rejects.toThrow('Import failed: x');
     expect(t.row).toMatchObject({ status: 'failed', errorMessage: 'Import failed: x' });
     expect(t.statements[0].where).toEqual([
-      ['id', '=', 't1'],
+      ['id', '=', id],
       ['status', '=', 'processing'],
     ]);
     expect(storage.delete).not.toHaveBeenCalled();
@@ -156,7 +181,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
   });
 
   it('a failure write that fails is logged and never replaces the run’s own error', async () => {
-    const { p, logger } = processor({ id: 't1', status: 'processing', errorMessage: null }, async () => {
+    const { p, logger } = processor({ id: id, status: 'processing', errorMessage: null }, async () => {
       throw new Error('Import failed: x');
     });
     (p as any).db = {
@@ -166,13 +191,13 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
     };
     await expect(p.process(importJob)).rejects.toThrow('Import failed: x');
     expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining('IMPORT_FAILURE_RECORD_FAILED fileTaskId=t1'),
+      expect.stringContaining(`IMPORT_FAILURE_RECORD_FAILED fileTaskId=${id}`),
       expect.anything(),
     );
   });
 
   it('a run that throws a non-Error stores upstream’s text', async () => {
-    const { p, t } = processor({ id: 't1', status: 'processing', errorMessage: null }, async () => {
+    const { p, t } = processor({ id: id, status: 'processing', errorMessage: null }, async () => {
       throw 'nope';
     });
     await expect(p.process(importJob)).rejects.toBe('nope');
@@ -180,44 +205,44 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
   });
 
   it('a run that succeeds writes nothing to the task', async () => {
-    const { p, t } = processor({ id: 't1', status: 'processing', errorMessage: null });
+    const { p, t } = processor({ id: id, status: 'processing', errorMessage: null });
     await p.process(importJob);
     expect(t.statements).toHaveLength(0);
   });
 
   it('a PDF export that throws writes nothing to the task from process()', async () => {
-    const { p, t } = processor({ id: 't1', status: 'processing', errorMessage: null });
+    const { p, t } = processor({ id: id, status: 'processing', errorMessage: null });
     (p as any).getPdfExportService = () => ({
       generateAndStorePdf: async () => {
         throw new Error('export failed');
       },
     });
-    await expect(p.process({ name: QueueJob.PDF_EXPORT_TASK, data: { fileTaskId: 't1' } } as any)).rejects.toThrow(
+    await expect(p.process({ name: QueueJob.PDF_EXPORT_TASK, data: { fileTaskId: id } } as any)).rejects.toThrow(
       'export failed',
     );
     expect(t.statements).toHaveLength(0);
   });
 
   it('recordImportRunFailure stores what the failed event would (the stall sentence, upstream’s fallback)', async () => {
-    const t = fakeDb({ id: 't1', status: 'processing', errorMessage: null });
-    await recordImportRunFailure(t.db as any, 't1', new Error(BULLMQ_STALLED_REASON), { error: jest.fn() });
+    const t = fakeDb({ id: id, status: 'processing', errorMessage: null });
+    await recordImportRunFailure(t.db as any, id, new Error(BULLMQ_STALLED_REASON), { error: jest.fn() });
     expect(t.row).toMatchObject({ status: 'failed', errorMessage: IMPORT_INTERRUPTED_MESSAGE });
-    const done = fakeDb({ id: 't1', status: 'success', errorMessage: null });
-    await recordImportRunFailure(done.db as any, 't1', new Error('Import failed: late'), { error: jest.fn() });
-    expect(done.row).toEqual({ id: 't1', status: 'success', errorMessage: null });
+    const done = fakeDb({ id: id, status: 'success', errorMessage: null });
+    await recordImportRunFailure(done.db as any, id, new Error('Import failed: late'), { error: jest.fn() });
+    expect(done.row).toEqual({ id: id, status: 'success', errorMessage: null });
   });
 
   it('a stalled import job stores the interrupted message on a processing task', async () => {
-    const { p, t, storage } = processor({ id: 't1', status: 'processing', errorMessage: null });
-    await p.onFailed({ name: QueueJob.IMPORT_TASK, data: { fileTaskId: 't1' }, failedReason: BULLMQ_STALLED_REASON } as any);
+    const { p, t, storage } = processor({ id: id, status: 'processing', errorMessage: null });
+    await p.onFailed({ name: QueueJob.IMPORT_TASK, data: { fileTaskId: id }, failedReason: BULLMQ_STALLED_REASON } as any);
     expect(t.row).toMatchObject({ status: 'failed', errorMessage: IMPORT_INTERRUPTED_MESSAGE });
     expect(storage.delete).toHaveBeenCalledWith('ws/imports/t1/a.zip');
   });
 
   it('a failed event for an import that already committed leaves its success in place', async () => {
-    const { p, t } = processor({ id: 't1', status: 'success', errorMessage: null });
-    await p.onFailed({ name: QueueJob.IMPORT_TASK, data: { fileTaskId: 't1' }, failedReason: BULLMQ_STALLED_REASON } as any);
-    expect(t.row).toEqual({ id: 't1', status: 'success', errorMessage: null });
+    const { p, t } = processor({ id: id, status: 'success', errorMessage: null });
+    await p.onFailed({ name: QueueJob.IMPORT_TASK, data: { fileTaskId: id }, failedReason: BULLMQ_STALLED_REASON } as any);
+    expect(t.row).toEqual({ id: id, status: 'success', errorMessage: null });
   });
 
   // wiki-v2 issue 1094: at concurrency 2 a free slot of THIS worker fetches the stalled job and emits `failed` while
@@ -233,7 +258,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
 
     it('marks nothing and deletes nothing during the run; the run’s success stands and its end deletes the archive', async () => {
       const held = heldRun();
-      const row = { id: 't1', status: 'processing', errorMessage: null };
+      const row = { id: id, status: 'processing', errorMessage: null };
       const { p, t, storage, logger } = processor(row, held.run);
       const running = p.process(importJob);
       await flush();
@@ -241,7 +266,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       expect(t.statements).toHaveLength(0);
       expect(t.row).toMatchObject({ status: 'processing', errorMessage: null });
       expect(storage.delete).not.toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('IMPORT_STALL_DEFERRED fileTaskId=t1'));
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(`IMPORT_STALL_DEFERRED fileTaskId=${id}`));
       row.status = 'success'; // the run commits (its own write, not compared)
       held.end();
       await running;
@@ -252,7 +277,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
 
     it('a run that then throws stores its own reason, never the interrupted message', async () => {
       const held = heldRun();
-      const { p, t, storage } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+      const { p, t, storage } = processor({ id: id, status: 'processing', errorMessage: null }, held.run);
       const running = p.process(importJob);
       await flush();
       await p.onFailed(stalled);
@@ -267,7 +292,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       let stallDelivered = false;
       const order: string[] = [];
       const r = processor(
-        { id: 't1', status: 'processing', errorMessage: null },
+        { id: id, status: 'processing', errorMessage: null },
         async () => {
           throw new Error('Import failed: x');
         },
@@ -288,7 +313,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
     });
 
     it('a stall after the run has ended goes through the compare-and-set and the delete, as before', async () => {
-      const { p, t, storage, logger } = processor({ id: 't1', status: 'processing', errorMessage: null });
+      const { p, t, storage, logger } = processor({ id: id, status: 'processing', errorMessage: null });
       await p.process(importJob); // ended, task left processing (the run wrote nothing)
       expect(storage.delete).not.toHaveBeenCalled();
       await p.onFailed(stalled);
@@ -299,7 +324,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
 
     it('a failure that is not a stall is handled as before, even while a run of the task is live', async () => {
       const held = heldRun();
-      const { p, t, storage } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+      const { p, t, storage } = processor({ id: id, status: 'processing', errorMessage: null }, held.run);
       const running = p.process(importJob);
       await flush();
       await p.onFailed({ ...importJob, failedReason: 'Import failed: y' });
@@ -311,7 +336,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
     });
 
     it('a normal failure: the run records its reason, its end deletes nothing, the failed event deletes the archive', async () => {
-      const { p, t, storage, logger } = processor({ id: 't1', status: 'processing', errorMessage: null }, async () => {
+      const { p, t, storage, logger } = processor({ id: id, status: 'processing', errorMessage: null }, async () => {
         throw new Error('Import failed: x');
       });
       await expect(p.process(importJob)).rejects.toThrow('Import failed: x');
@@ -324,7 +349,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
 
     it('a deferred archive delete that fails is logged and never changes the run’s outcome', async () => {
       const held = heldRun();
-      const { p, storage, logger } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+      const { p, storage, logger } = processor({ id: id, status: 'processing', errorMessage: null }, held.run);
       storage.delete.mockRejectedValue(new Error('s3 down'));
       const running = p.process(importJob);
       await flush();
@@ -332,16 +357,16 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       held.end();
       await expect(running).resolves.toBeUndefined();
       expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('IMPORT_ARCHIVE_DELETE_FAILED fileTaskId=t1'),
+        expect.stringContaining(`IMPORT_ARCHIVE_DELETE_FAILED fileTaskId=${id}`),
         expect.anything(),
       );
     });
 
     it('a PDF export job is never bracketed: its stall-shaped failure goes the export way', async () => {
       const held = heldRun();
-      const { p, t } = processor({ id: 't1', status: 'processing', errorMessage: null });
+      const { p, t } = processor({ id: id, status: 'processing', errorMessage: null });
       (p as any).getPdfExportService = () => ({ generateAndStorePdf: held.run });
-      const running = p.process({ name: QueueJob.PDF_EXPORT_TASK, data: { fileTaskId: 't1' } } as any);
+      const running = p.process({ name: QueueJob.PDF_EXPORT_TASK, data: { fileTaskId: id } } as any);
       await flush();
       await p.onFailed(stalled); // an import job for the same id: not in flight as an import
       expect(t.row).toMatchObject({ status: 'failed', errorMessage: IMPORT_INTERRUPTED_MESSAGE });
@@ -352,11 +377,16 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
     // a deferral is the job's last trace (the queue removes a failed job): if this process dies before the run ends,
     // the delayed reconcile job settles the task
     describe('the deferral queues a delayed reconcile, which settles the task if the run’s process died', () => {
-      const reconcileJob = { name: IMPORT_STALL_RECONCILE_JOB, data: { fileTaskId: 't1' } } as any;
+      const reconcileJob = {
+        name: IMPORT_STALL_RECONCILE_JOB,
+        get data() {
+          return { fileTaskId: id };
+        },
+      } as any;
 
       it('the deferral queues the reconcile job on the file-task queue, after the run’s deadline', async () => {
         const held = heldRun();
-        const { p, queue, t } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+        const { p, queue, t } = processor({ id: id, status: 'processing', errorMessage: null }, held.run);
         const running = p.process(importJob);
         await flush();
         expect(queue.add).not.toHaveBeenCalled();
@@ -364,8 +394,9 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
         expect(queue.add).toHaveBeenCalledTimes(1);
         expect(queue.add).toHaveBeenCalledWith(
           'ccc-import-stall-reconcile',
-          { fileTaskId: 't1' },
-          expect.objectContaining({ delay: IMPORT_STALL_RECONCILE_DELAY_MS }),
+          { fileTaskId: id },
+          // wiki-v2 issue 1105: the whole options object: a reconcile that fails to run is retried, spaced out
+          { delay: IMPORT_STALL_RECONCILE_DELAY_MS, attempts: 3, backoff: { type: 'exponential', delay: 60_000 } },
         );
         expect(IMPORT_STALL_RECONCILE_JOB).toBe('ccc-import-stall-reconcile');
         // 42 min: past the run's 30 min deadline (from the run's start, before the deferral), one lock and 10 min more
@@ -377,20 +408,20 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       });
 
       it('a stall that is not deferred queues no reconcile', async () => {
-        const { p, queue } = processor({ id: 't1', status: 'processing', errorMessage: null });
+        const { p, queue } = processor({ id: id, status: 'processing', errorMessage: null });
         await p.onFailed(stalled);
         expect(queue.add).not.toHaveBeenCalled();
       });
 
       it('a reconcile that cannot be queued is logged and the deferral stands', async () => {
         const held = heldRun();
-        const { p, t, storage, logger, queue } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+        const { p, t, storage, logger, queue } = processor({ id: id, status: 'processing', errorMessage: null }, held.run);
         queue.add.mockRejectedValue(new Error('redis down'));
         const running = p.process(importJob);
         await flush();
         await p.onFailed(stalled);
         expect(logger.error).toHaveBeenCalledWith(
-          expect.stringContaining('IMPORT_STALL_RECONCILE_UNQUEUED fileTaskId=t1'),
+          expect.stringContaining(`IMPORT_STALL_RECONCILE_UNQUEUED fileTaskId=${id}`),
           expect.anything(),
         );
         expect(t.statements).toHaveLength(0);
@@ -402,28 +433,28 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       });
 
       it('on a task still processing that no run here holds: marks it interrupted, deletes the archive, logs', async () => {
-        const { p, t, storage, logger } = processor({ id: 't1', status: 'processing', errorMessage: null });
+        const { p, t, storage, logger } = processor({ id: id, status: 'processing', errorMessage: null });
         await p.process(reconcileJob);
         expect(t.row).toMatchObject({ status: 'failed', errorMessage: IMPORT_INTERRUPTED_MESSAGE });
         expect(t.statements[0].where).toEqual([
-          ['id', '=', 't1'],
+          ['id', '=', id],
           ['status', '=', 'processing'],
         ]);
         expect(storage.delete).toHaveBeenCalledTimes(1);
         expect(storage.delete).toHaveBeenCalledWith('ws/imports/t1/a.zip');
-        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('IMPORT_STALL_RECONCILED fileTaskId=t1'));
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(`IMPORT_STALL_RECONCILED fileTaskId=${id}`));
       });
 
       it('on a task this process still runs: writes nothing and deletes nothing (the run’s end does)', async () => {
         const held = heldRun();
-        const { p, t, storage, logger } = processor({ id: 't1', status: 'processing', errorMessage: null }, held.run);
+        const { p, t, storage, logger } = processor({ id: id, status: 'processing', errorMessage: null }, held.run);
         const running = p.process(importJob);
         await flush();
         await p.process(reconcileJob);
         expect(t.statements).toHaveLength(0);
         expect(storage.delete).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
-          expect.stringContaining('IMPORT_STALL_RECONCILE_STILL_RUNNING fileTaskId=t1'),
+          expect.stringContaining(`IMPORT_STALL_RECONCILE_STILL_RUNNING fileTaskId=${id}`),
         );
         held.end();
         await running;
@@ -431,9 +462,9 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       });
 
       it.each(['success', 'failed'])('on a task already %s: changes nothing and deletes nothing', async (status) => {
-        const { p, t, storage, logger } = processor({ id: 't1', status, errorMessage: 'kept' });
+        const { p, t, storage, logger } = processor({ id: id, status, errorMessage: 'kept' });
         await p.process(reconcileJob);
-        expect(t.row).toEqual({ id: 't1', status, errorMessage: 'kept' });
+        expect(t.row).toEqual({ id: id, status, errorMessage: 'kept' });
         expect(storage.delete).not.toHaveBeenCalled();
         expect(logger.warn).not.toHaveBeenCalled();
       });
@@ -441,7 +472,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       it('never enters the import-run bracket: a stall reported during a reconcile is not deferred', async () => {
         let p!: FileTaskProcessor;
         let delivered = false;
-        const r = processor({ id: 't1', status: 'success', errorMessage: null }, undefined, async () => {
+        const r = processor({ id: id, status: 'success', errorMessage: null }, undefined, async () => {
           if (delivered) return;
           delivered = true;
           await p.onFailed(stalled); // while the reconcile's compare-and-set is in flight
@@ -454,7 +485,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
       });
 
       it('a reconcile whose write fails rethrows (the queue retries it)', async () => {
-        const { p } = processor({ id: 't1', status: 'processing', errorMessage: null });
+        const { p } = processor({ id: id, status: 'processing', errorMessage: null });
         (p as any).db = {
           updateTable: () => {
             throw new Error('db down');
@@ -504,6 +535,35 @@ describe('wiki-v2 issue 1094: FileTaskProcessor never holds the collab drain beh
     await waiting;
     expect(done).toBe(true);
     expect(worker.close).toHaveBeenCalledTimes(2); // the same close: BullMQ returns its `closing` promise
+  });
+
+  it('wiki-v2 issue 1105: against the installed BullMQ Worker.close, the second close waits for the first (no second close)', async () => {
+    // The real method on a worker whose running jobs end when the case says so; everything it closes after them is
+    // inert. BullMQ returns its in-flight `closing` from a second call: beforeApplicationShutdown depends on that.
+    let finish!: () => void;
+    const jobsDone = new Promise<void>((r) => (finish = r));
+    const worker = Object.assign(Object.create(Worker.prototype) as Record<string, unknown>, {
+      opts: {},
+      name: 'file-task',
+      whenCurrentJobsFinished: jest.fn(() => jobsDone),
+      lockManager: { close: jest.fn(async () => undefined) },
+      blockingConnection: { close: jest.fn(async () => undefined) },
+      connection: { close: jest.fn(async () => undefined) },
+    });
+    EventEmitter.call(worker);
+    const p = new FileTaskProcessor({} as any, {} as any, {} as any, {} as any, {} as any);
+    Object.defineProperty(p, 'worker', { get: () => worker });
+    await p.onModuleDestroy();
+    let done = false;
+    const waiting = p.beforeApplicationShutdown().then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(done).toBe(false);
+    finish();
+    await waiting;
+    expect(done).toBe(true);
+    expect((worker as any).whenCurrentJobsFinished).toHaveBeenCalledTimes(1);
+    expect((worker as any).connection.close).toHaveBeenCalledTimes(1);
+    expect(worker.closed).toBe(true);
   });
 
   it('a close that fails is logged, and rejects neither hook', async () => {
