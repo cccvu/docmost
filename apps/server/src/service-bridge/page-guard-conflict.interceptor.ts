@@ -7,7 +7,7 @@ export const PAGE_GUARD_CONFLICTS: Readonly<Record<string, string>> = {
   ccc_page_no_cycle: 'A page cannot be moved under itself or one of its sub-pages.',
   // #1072: a move-to-space carries the trashed sub-pages too, so a restricted one in the trash refuses it as well.
   [RESTRICTED_SPACE_MOVE]:
-    'A restricted page, a page in a restricted section, or a page with a restricted sub-page (including one in the trash) cannot be moved to another space. Remove the restriction first.',
+    'A restricted page, a page in a restricted section, or a page with a restricted sub-page (including one in the trash) cannot be moved to another space. Remove the restriction first, or, for a restricted sub-page in the trash, restore or permanently delete that sub-page.',
   [RESTRICTION_STRIP]:
     'This move would take the page out of its restricted section. Restrict the page itself first, or move it within the section.',
   [ARCHIVED_SPACE_MOVE]:
