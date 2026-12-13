@@ -69,7 +69,9 @@ const logger = new Logger('CopyRestrictionGuard');
  *     projected yet (a stale PDP allow) is refused too.
  *  4. A copy to ANOTHER space whose root sits in a restricted section (its ancestor walk, trashed ancestors included,
  *     finds a restriction or cannot finish) → 409. The walk starts at the root's row as read under the lock, never at
- *     the `parentPageId` upstream read before it. A same-space copy keeps the root's parent, so it inherits.
+ *     the `parentPageId` upstream read before it. A same-space copy keeps the root's parent, so it inherits: the
+ *     parent upstream read before the lock, so a re-parent of the root that commits in between leaves the copy where
+ *     the root was when the copy started.
  *
  * No PDP call here: the set comes from upstream's single PDP evaluation, made after the handler's `validateCanView`,
  * so the set holds only pages the copier can see (no oracle) and a hidden page's subtree is never in it. A refusal
