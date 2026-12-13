@@ -201,10 +201,10 @@ export class PageRestrictionService {
     private readonly spaceAbility: SpaceAbilityFactory,
     @Inject(AUTHZ_MODE) private readonly mode: AuthzMode,
     private readonly authz: HttpAuthzClient,
-    // #501: the socket.io plane caches "does this space have ANY restriction" (Redis, 30 s) to decide whether
-    // a tree/comment event may go to the whole space room. A space's FIRST restriction must drop that entry,
-    // or the newly restricted page's titles and comment bodies keep going to every member for up to 30 s.
-    // Optional only so the unit specs can omit it; the @Global WsModule always provides it in the app.
+    // #501: `settle` drops the socket.io plane's "does this space have ANY restriction" cache entry (see there).
+    // Optional because the collaboration app (CollabAppModule) reaches this module through DatabaseModule →
+    // AuthzModule but mounts no WsModule, so a required token would break collab boot; the web app's @Global
+    // WsModule always provides it (page-restriction.module.spec.ts compiles the module without it).
     @Optional() private readonly wsService?: WsService,
     // #503: the domain-audit sink. Optional because the collaboration app (CollabAppModule) reaches this module
     // through DatabaseModule → AuthzModule but mounts no audit module, so a required token would break collab boot.
@@ -508,7 +508,8 @@ export class PageRestrictionService {
    * carries its own restriction (409 `exposes_subpages`): an unrestricted child of a restricted page is locked
    * through its parent and cannot hold grants of its own, so nobody can see it — lifting the parent would expose it.
    * Direct children suffice: a deeper page is unlocked only via an unrestricted chain, whose top is a direct
-   * child. Trashed children count (they can be restored). The child check runs inside the transaction.
+   * child. Trashed children count (they can be restored). The child check runs inside the transaction. A page that
+   * is not restricted is a no-op before A3, as restrict's already-restricted one is (#703).
    */
   async unrestrict(pageId: string, user: User, opts: AclWriteOptions = {}): Promise<AclWriteResult> {
     return this.write('unrestrict', { expectedVersion: opts.expectedVersion }, (run) =>
@@ -518,6 +519,11 @@ export class PageRestrictionService {
 
   private async runUnrestrict(pageId: string, user: User, run: RunOptions): Promise<AclRun> {
     const page = await this.authorize(pageId, user, run);
+    if (run.expectedVersion === undefined && !(await this.pagePermissionRepo.findPageAccessByPageId(pageId))) {
+      // Not restricted (e.g. a retry after a lost 200): nothing is written, and A3 is not run against its sub-pages.
+      const { state, version } = await this.committedAcl(page.id, page.workspaceId);
+      return { outcome: 'noop', version, versionBefore: version, effect: noEffect(state), page };
+    }
     if (!(await this.actorCanEdit(page, user))) {
       throw refusal(
         new ForbiddenException('you can only remove the restriction from a page you can edit'),
@@ -528,6 +534,9 @@ export class PageRestrictionService {
       const before = await readAclState(trx, page.id, page.workspaceId);
       const versionBefore = aclVersionOf(page.id, before);
       assertExpectedVersion(run.expectedVersion, versionBefore);
+      if (!before.restricted) {
+        return { outcome: 'noop' as const, version: versionBefore, versionBefore, effect: noEffect(before), page };
+      }
       const exposed = await trx
         .selectFrom('pages as c')
         .select('c.id')
@@ -763,9 +772,10 @@ export class PageRestrictionService {
   }
 
   /**
-   * After the COMMIT: the socket.io plane's "does this space have any restriction" cache. Dropped only after a
-   * restrict actually committed — inside the transaction a concurrent reader could re-cache the pre-commit answer —
-   * and never for a preview (which never reaches here). A cache failure never fails the write (the entry expires).
+   * After the COMMIT of a restrict (never a preview, which never reaches here): drop the socket.io plane's "does this
+   * space have any restriction" cache entry. Belt-and-braces only: that cache is positive-only (`ws.service.ts`
+   * `spaceHasRestrictions`, #540), so a stale "no restrictions" is never trusted and there is nothing unsafe to drop.
+   * A cache failure never fails the write.
    * Then the write's one domain-audit row (#503), for an applied write only: emitted here, after the commit, so a
    * row never describes a write that rolled back. Fire-and-forget (`emitAudit`) — a sink that throws or rejects is
    * logged, never surfaced: the write has already committed.

@@ -220,6 +220,19 @@ d('PageRestrictionService self-dealing SQL on real Postgres (#486)', () => {
       expect(await isRestricted(P)).toBe(false);
     });
 
+    it('an already-unrestricted page is a no-op, with or without a version: a retry is not refused by its ordinary sub-pages (#703)', async () => {
+      await page(P, null);
+      await page(C1, P); // an ordinary (unrestricted) sub-page: A3's 409 would fire if it ran
+      const { version } = await svc.preview({ pageId: P, action: 'unrestrict' } as never, actor);
+      await expect(svc.unrestrict(P, actor)).resolves.toMatchObject({ version, effect: { restrictedAfter: false } });
+      await expect(svc.unrestrict(P, actor, { expectedVersion: version })).resolves.toMatchObject({ version });
+      await expect(svc.preview({ pageId: P, action: 'unrestrict' } as never, actor)).resolves.toMatchObject({
+        outcome: 'noop',
+        version,
+      });
+      expect(await isRestricted(P)).toBe(false);
+    });
+
     it('refuses (403) when the actor cannot edit the page, before looking at children', async () => {
       pdpAnswer = [false];
       await page(P, null);
