@@ -32,6 +32,7 @@ import {
   readPageLineage,
 } from '../../service-bridge/page-lineage';
 import { isSessionLive } from '../ws-connection/ws-connection-live';
+import { isUserDisabled } from '../../common/helpers';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (#501).
@@ -44,8 +45,8 @@ import { isSessionLive } from '../ws-connection/ws-connection-live';
  *
  * Two triggers, one pass:
  *   - the fast path: the platform signals `POST /api/collab/revalidate` right after it projects a narrowing
- *     change (the relay, the reconciler, admin demote); a trailing pass 2 s later catches a connection whose
- *     connect-time decision raced the projection;
+ *     change (the relay, the reconciler, admin demote); a trailing pass at least 2 s after each signal catches a
+ *     connection whose connect-time decision raced the projection;
  *   - the sweep: every `LIVE_ACCESS_SWEEP_INTERVAL_MS` (default 60 s, 0 = off), on EVERY node. It is the
  *     bound for anything the fast path missed (a lost signal, a dead-lettered event later repaired, another
  *     node's documents, a native deactivate that emits no event).
@@ -204,6 +205,8 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
   private lastPassEndedAt = Number.NEGATIVE_INFINITY;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
   private trailingTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The latest signal's TRAILING_PASS_MS mark: a trailing pass must start at or after it. */
+  private trailingDueAt = Number.NEGATIVE_INFINITY;
   private stopped = false;
   /** -Infinity, never 0: `performance.now()` starts near 0, so a 0 here would silence every
    *  LIVE_ACCESS_REVALIDATE_FAILED (an alarmed token) in a process's first FAILED_LOG_THROTTLE_MS (wiki-v2 #736). */
@@ -266,16 +269,27 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
     return this.queued;
   }
 
-  /** A fast-path signal: a pass now, and a trailing pass shortly after (one pending trailing timer at most). */
+  /**
+   * A fast-path signal: a pass now, and a trailing pass at least TRAILING_PASS_MS after it. One trailing timer is
+   * pending at most; when it fires and a later signal is still owed its pass, one more timer is armed for the time
+   * left, so a signal is never served early and steady signalling never postpones a pass by more than
+   * TRAILING_PASS_MS.
+   */
   signal(source: RevalidateSource): Promise<LiveAccessSummary> {
-    if (!this.trailingTimer && !this.stopped) {
-      this.trailingTimer = setTimeout(() => {
-        this.trailingTimer = null;
-        void this.request('trailing').catch(() => undefined);
-      }, TRAILING_PASS_MS);
-      (this.trailingTimer as unknown as { unref?: () => void }).unref?.();
-    }
+    this.trailingDueAt = monotonicNow() + TRAILING_PASS_MS;
+    if (!this.trailingTimer) this.armTrailing(TRAILING_PASS_MS);
     return this.request(source);
+  }
+
+  private armTrailing(ms: number): void {
+    if (this.stopped) return;
+    this.trailingTimer = setTimeout(() => {
+      this.trailingTimer = null;
+      void this.request('trailing').catch(() => undefined);
+      const left = this.trailingDueAt - monotonicNow();
+      if (left > 0) this.armTrailing(left);
+    }, ms);
+    (this.trailingTimer as unknown as { unref?: () => void }).unref?.();
   }
 
   private start(source: RevalidateSource): Promise<LiveAccessSummary> {
@@ -502,10 +516,7 @@ export class LiveAccessRevalidator implements OnModuleInit, OnModuleDestroy {
       async (group, read) => {
         const { userId, workspaceId } = group[0];
         const user = await users.get(userId, workspaceId, read);
-        if (
-          user !== 'error' &&
-          (!user || user.deactivatedAt || user.deletedAt)
-        ) {
+        if (user !== 'error' && (!user || isUserDisabled(user))) {
           for (const e of group) {
             e.socket.disconnect(true);
             s.disconnected++;
