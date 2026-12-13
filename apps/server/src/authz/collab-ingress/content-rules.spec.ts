@@ -401,6 +401,14 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     }
   });
 
+  /** Nodes in a ProseMirror JSON tree (every object with a `type`), or only those of `type`. */
+  function countNodes(json: unknown, type?: string): number {
+    if (!json || typeof json !== 'object') return 0;
+    const node = json as { type?: unknown; content?: unknown[] };
+    const own = typeof node.type === 'string' && (type === undefined || node.type === type) ? 1 : 0;
+    return own + (Array.isArray(node.content) ? node.content.reduce<number>((n, c) => n + countNodes(c, type), 0) : 0);
+  }
+
   /** The sliced check's verdict, and how many event-loop turns other work got while it ran. */
   async function slicedWithTurns(json: unknown): Promise<{ verdict: unknown; turns: number }> {
     let turns = 0;
@@ -436,7 +444,8 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     const grid = () => table(...Array.from({ length: rows }, () => Array.from({ length: width }, () => cell(1)))).content[0];
     const big = doc(...Array.from({ length: tables }, grid));
     const cells = tables * JSON_WALK_SLICE_NODES;
-    const nodes = 1 + tables * (1 + rows) + 3 * cells;
+    const nodes = countNodes(big);
+    expect(countNodes(big, 'tableCell') + countNodes(big, 'tableHeader')).toBe(cells);
     const { verdict, turns } = await slicedWithTurns(big);
     expect(verdict).toBeNull();
     expect(checkContentJson(big)).toBeNull();
@@ -450,6 +459,16 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     // the violation sits past several JSON_WALK_SLICE_NODES yields, so the sliced walk is compared after it resumed
     const lead = Array.from({ length: 3 * JSON_WALK_SLICE_NODES }, (_, i) => p(t(`line ${i}`)));
     const late = doc(...lead, ...(json as { content: unknown[] }).content);
+    expect(checkContentJson(late)).toEqual(expected);
+    expect(await checkContentJsonSliced(late)).toEqual(expected);
+  });
+
+  it.each(refused)('%s, after 3 tables of one slice of cells each: the same verdict sliced or not', async (_name, json, expected) => {
+    // each table's cell map crosses a slice boundary, so the sliced walk is compared after it resumed from a cell yield
+    const width = 64;
+    const rows = JSON_WALK_SLICE_NODES / width;
+    const grid = () => table(...Array.from({ length: rows }, () => Array.from({ length: width }, () => cell(1)))).content[0];
+    const late = doc(...Array.from({ length: 3 }, grid), ...(json as { content: unknown[] }).content);
     expect(checkContentJson(late)).toEqual(expected);
     expect(await checkContentJsonSliced(late)).toEqual(expected);
   });
