@@ -76,7 +76,7 @@ d('PageAuthzStateService on real Postgres', () => {
     await pg?.end({ timeout: 5 });
   });
 
-  it('aligns its bound with the cycle guard (a tree the guard lets a move build is never read as incomplete)', () => {
+  it('uses the cycle guard’s bound (the guard walks from the new parent, this walk from the page itself, so the deepest page a move may build reads incomplete)', () => {
     expect(LIFECYCLE_MAX_DEPTH).toBe(CYCLE_GUARD_MAX_DEPTH);
   });
 
@@ -134,6 +134,8 @@ d('PageAuthzStateService on real Postgres', () => {
     });
 
     it('is bounded at LIFECYCLE_MAX_DEPTH: a 1025-page chain reaches its root, a 1026-page chain is incomplete', async () => {
+      // The cycle guard lets a move place a page under a 1025-page chain (its walk starts at the parent), so the moved
+      // page is the 1026th: its own walk stops one short and reads incomplete (restricted) — the safe side.
       const ok = await chain(5000, LIFECYCLE_MAX_DEPTH + 1);
       const tooDeep = await chain(7000, LIFECYCLE_MAX_DEPTH + 2);
       const s = byId((await svc.read({ pageIds: [ok, tooDeep] })).pages);

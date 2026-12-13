@@ -16,8 +16,10 @@ import { KyselyDB } from '@docmost/db/types/kysely.types';
  * Bound on every tree walk. Real page trees are a handful of levels deep; a walk that reaches this bound — or
  * meets a cycle, or a parent it cannot read — is reported as INCOMPLETE, and every caller treats an incomplete
  * lineage as restricted (fail closed). Nothing here ever reports "unrestricted" for a lineage it did not finish.
- * The same number as the cycle guard's bound (`CYCLE_GUARD_MAX_DEPTH`, pinned equal by a spec), so a tree the guard
- * lets a move build is not read as incomplete — and so as locked — by the PDP's `lineage_restricted` marker (#545).
+ * The same number as the cycle guard's bound (`CYCLE_GUARD_MAX_DEPTH`, pinned equal by a spec). The guard walks from
+ * the new PARENT and this walk from the page itself, so they sit one level apart: the deepest page the guard lets a
+ * move build (a 1026-page chain) is read as incomplete — and so as locked — by the PDP's `lineage_restricted` marker
+ * (#545). That is the safe side; every shallower tree reads complete.
  */
 export const LIFECYCLE_MAX_DEPTH = 1024;
 
