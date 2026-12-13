@@ -401,9 +401,8 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     }
   });
 
-  it('wiki-v2 #1119: the sliced check lets the event loop run every JSON_WALK_SLICE_NODES nodes', async () => {
-    // 4N paragraphs, each with a text node: 8N + 1 nodes, walked twice (values and depth, then tables)
-    const big = doc(...Array.from({ length: 4 * JSON_WALK_SLICE_NODES }, (_, i) => p(t(`line ${i}`))));
+  /** The sliced check's verdict, and how many event-loop turns other work got while it ran. */
+  async function slicedWithTurns(json: unknown): Promise<{ verdict: unknown; turns: number }> {
     let turns = 0;
     let done = false;
     const count = () => {
@@ -412,12 +411,38 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
       setImmediate(count);
     };
     setImmediate(count);
-    const verdict = await checkContentJsonSliced(big);
+    const verdict = await checkContentJsonSliced(json);
     done = true;
+    return { verdict, turns };
+  }
+
+  it('wiki-v2 #1119: the sliced check lets the event loop run every JSON_WALK_SLICE_NODES nodes', async () => {
+    // 4N paragraphs, each with a text node: 8N + 1 nodes, walked twice (values and depth, then tables)
+    const big = doc(...Array.from({ length: 4 * JSON_WALK_SLICE_NODES }, (_, i) => p(t(`line ${i}`))));
+    const { verdict, turns } = await slicedWithTurns(big);
     expect(verdict).toBeNull();
     // each walk yields once per JSON_WALK_SLICE_NODES nodes, and each yield is two event-loop turns (two setImmediate
     // hops); a walk that stopped yielding would leave about half of these
     const yields = 2 * Math.floor((8 * JSON_WALK_SLICE_NODES + 1) / JSON_WALK_SLICE_NODES);
+    expect(turns).toBeGreaterThanOrEqual(2 * yields - 2);
+  });
+
+  it('wiki-v2 #1119: a table\'s cells count toward the slice, so a document of tables yields for them too', async () => {
+    // 8 tables of exactly N cells (each with a paragraph and a text node): each table's map is one step over its N
+    // cells, crossing exactly one slice boundary
+    const tables = 8;
+    const width = 64;
+    const rows = JSON_WALK_SLICE_NODES / width;
+    const grid = () => table(...Array.from({ length: rows }, () => Array.from({ length: width }, () => cell(1)))).content[0];
+    const big = doc(...Array.from({ length: tables }, grid));
+    const cells = tables * JSON_WALK_SLICE_NODES;
+    const nodes = 1 + tables * (1 + rows) + 3 * cells;
+    const { verdict, turns } = await slicedWithTurns(big);
+    expect(verdict).toBeNull();
+    expect(checkContentJson(big)).toBeNull();
+    // the values walk yields once per JSON_WALK_SLICE_NODES nodes, the table walk once per JSON_WALK_SLICE_NODES nodes
+    // plus cells; were the cells not counted, the table walk would yield `tables` fewer times (2 turns each)
+    const yields = Math.floor(nodes / JSON_WALK_SLICE_NODES) + Math.floor((nodes + cells) / JSON_WALK_SLICE_NODES);
     expect(turns).toBeGreaterThanOrEqual(2 * yields - 2);
   });
 
