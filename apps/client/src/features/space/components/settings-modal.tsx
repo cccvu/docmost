@@ -24,6 +24,7 @@ import { useTranslation } from "react-i18next";
 import { useSpaceSecurityAvailable } from "@/features/feature-availability/feature-gate.tsx";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode.ts";
 import { usePlatformAdminContext } from "@/features/admin-entry/use-platform-admin-context.ts";
+import { OpensInNewTab } from "@/features/public/components/source-code-link.tsx";
 
 interface SpaceSettingsModalProps {
   spaceId: string;
@@ -191,6 +192,7 @@ function RemoteMembersNote({ canManageMembers }: { canManageMembers: boolean }) 
           )}{" "}
           <Anchor href="/console" target="_blank" rel="noopener noreferrer">
             {t("Open the Admin Console")}
+            <OpensInNewTab />
           </Anchor>
         </>
       ) : (

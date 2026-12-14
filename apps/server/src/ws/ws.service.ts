@@ -166,15 +166,19 @@ export class WsService {
   private async spaceHasRestrictions(spaceId: string): Promise<boolean> {
     const cacheKey = `${WS_SPACE_RESTRICTION_CACHE_PREFIX}${spaceId}`;
 
+    // CCC seam #356: the cache is positive-only. A cached `false` could be written by a
+    // reader that read before a restrict committed, so "no restrictions" is always a live read.
     const cached = await this.cacheManager.get<boolean>(cacheKey);
-    if (cached !== undefined && cached !== null) {
-      return cached;
+    if (cached === true) {
+      return true;
     }
 
     const hasRestrictions =
       await this.pagePermissionRepo.hasRestrictedPagesInSpace(spaceId);
 
-    await this.cacheManager.set(cacheKey, hasRestrictions, WS_CACHE_TTL_MS);
+    if (hasRestrictions) {
+      await this.cacheManager.set(cacheKey, true, WS_CACHE_TTL_MS);
+    }
 
     return hasRestrictions;
   }

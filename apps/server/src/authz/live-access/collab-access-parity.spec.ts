@@ -205,8 +205,8 @@ for (const [role, space] of roles) {
   for (const locked of [false, true]) {
     for (const pageView of [false, true]) {
       for (const pageEdit of [false, true]) {
-        // Edit implies view in the schema (#542): `role_binding.can_edit` requires `grants_view` too, so no
-        // binding (space or page scope) yields page#edit without page#view.
+        // Edit implies view in the schema (#542): `space#edit` and `page#edit` are each `… & view`, so no binding
+        // (space or page scope) yields page#edit without page#view.
         if (pageEdit && !pageView) continue;
         for (const lineage of ['open', 'restricted'] as const) {
           cases.push({

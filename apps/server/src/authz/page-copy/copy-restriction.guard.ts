@@ -15,7 +15,7 @@ export const RESTRICTED_COPY_MESSAGES = {
   /** A page in the copied set has its own restriction. */
   own:
     'This page or one of its sub-pages is restricted. A copy would not keep the restriction, so nothing was copied. ' +
-    'Duplicate the unrestricted pages individually.',
+    'Only a page with no restricted page in its tree can be duplicated.',
   /** A copy to another space would lift the restriction the root only inherits. */
   section:
     'This page is in a restricted section. A copy in another space would not keep the restriction, so nothing was ' +
@@ -63,12 +63,15 @@ const logger = new Logger('CopyRestrictionGuard');
  *     lock order matches the ACL writes (workspace lock, then the FK's `FOR KEY SHARE` on a parent row during the
  *     insert), so it cannot cycle with a mover holding `FOR NO KEY UPDATE`. A wait past the bound, a deadlock or a
  *     statement timeout here is a retryable 503 `engine_busy`. The bounds are `SET LOCAL`, so they also cover the
- *     insert that follows (no unbounded wait while holding the workspace lock); a timeout THERE surfaces from
- *     upstream as a plain error, and the transaction still rolls back with nothing written.
+ *     insert that follows (no unbounded wait while holding the workspace lock); a timeout there is a 503
+ *     `engine_busy` too (seam #121 maps the transaction's busy codes), and nothing is written.
  *  3. Any page in the set with its OWN `page_access` row → 409. Local truth, so a restriction the PDP has not
  *     projected yet (a stale PDP allow) is refused too.
  *  4. A copy to ANOTHER space whose root sits in a restricted section (its ancestor walk, trashed ancestors included,
- *     finds a restriction or cannot finish) → 409. A same-space copy keeps the root's parent, so it inherits.
+ *     finds a restriction or cannot finish) → 409. The walk starts at the root's row as read under the lock, never at
+ *     the `parentPageId` upstream read before it. A same-space copy keeps the root's parent, so it inherits: the
+ *     parent upstream read before the lock, so a re-parent of the root that commits in between leaves the copy where
+ *     the root was when the copy started.
  *
  * No PDP call here: the set comes from upstream's single PDP evaluation, made after the handler's `validateCanView`,
  * so the set holds only pages the copier can see (no oracle) and a hidden page's subtree is never in it. A refusal
@@ -95,9 +98,10 @@ export async function assertCopyKeepsRestrictions(trx: KyselyTransaction, args: 
       .executeTakeFirst();
     if (own) {
       refusal = 'own';
-    } else if (crossSpace && rootPage.parentPageId) {
-      const lineage = await readPageLineage(trx, rootPage.parentPageId, {
-        includeSelf: true,
+    } else if (crossSpace) {
+      // From the root's row as it is now, under the lock: `rootPage.parentPageId` was read before it (#674).
+      const lineage = await readPageLineage(trx, rootPage.id, {
+        includeSelf: false,
         workspaceId: rootPage.workspaceId,
       });
       if (lineageRestricted(lineage)) refusal = 'section';

@@ -134,7 +134,7 @@ describe('#542 — the collab connect takes the strict PDP space role', () => {
     );
   });
 
-  it('refuses an edit-only binding without space view', async () => {
+  it('refuses administer + edit without space view', async () => {
     await expect(
       extension({ 'space:administer': true, 'space:edit': true }).onAuthenticate(payload()),
     ).rejects.toBeInstanceOf(UnauthorizedException);

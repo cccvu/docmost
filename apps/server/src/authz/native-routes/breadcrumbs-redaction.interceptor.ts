@@ -114,7 +114,9 @@ export class BreadcrumbsRedactionInterceptor implements NestInterceptor {
   private chainFromSelf(rows: Crumb[], pageId: string | undefined): Crumb[] {
     if (pageId === undefined) throw this.unexpected('no requested pageId');
     const byUuid = isValidUUID(pageId);
-    const matches = rows.filter((r) => (byUuid ? r.id === pageId : r.slugId === pageId));
+    // A uuid is matched case-insensitively, as Postgres resolved it; a slug exactly.
+    const want = byUuid ? pageId.toLowerCase() : pageId;
+    const matches = rows.filter((r) => (byUuid ? r.id.toLowerCase() === want : r.slugId === want));
     if (matches.length !== 1) throw this.unexpected('requested page is not exactly one row');
     const self = matches[0];
     if (rows.some((r) => r.parentPageId === self.id)) throw this.unexpected('requested page is not the leaf');

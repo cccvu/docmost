@@ -268,7 +268,7 @@ describe('PageRestrictionService — who may restrict a page (space-admin gate)'
 
   // Invariant: only a space admin may remove a restriction; a reader is Forbidden and nothing is deleted.
   it('lets a space admin unrestrict a page', async () => {
-    const { service, pagePermissionRepo } = makeService({ role: 'admin' });
+    const { service, pagePermissionRepo } = makeService({ role: 'admin', accessSeq: [{ id: ACCESS_ID }] });
     await expect(
       service.unrestrict(PAGE_ID, userOf(ADMIN_ID)),
     ).resolves.toEqual(WRITTEN);
@@ -751,8 +751,9 @@ describe('PageRestrictionService — A3: every unrestrict is covered, on every p
   // #673: A3 is unconditional — never gated on a CLIENT flag (`requireActorCoverage` is accepted and ignored), or a
   // raw native call without it would let any space admin, even a view-less one, lift a restriction on a page they
   // cannot edit. These go through the real controller so the body a native caller sends is what is under test.
+  // The page is restricted unless a test says otherwise (an unrestricted one is a no-op before A3, #703).
   const unrestrictAs = (opts: Parameters<typeof makeService>[0]) =>
-    makeService({ role: 'admin', mode: 'remote', ...opts });
+    makeService({ role: 'admin', mode: 'remote', accessSeq: [{ id: ACCESS_ID }], ...opts });
   const PAGE_EDIT = [{ permission: 'edit', resourceType: 'page', resourceId: PAGE_ID }];
   const ME = { provider: 'docmost', externalId: ADMIN_ID };
   const BODIES = [
@@ -828,6 +829,19 @@ describe('PageRestrictionService — A3: every unrestrict is covered, on every p
   it('native mode refuses an exposed sub-page too (409), with no flag', async () => {
     const { service, pagePermissionRepo } = unrestrictAs({ mode: 'native', darkChild: true });
     await expect(service.unrestrict(PAGE_ID, userOf(ADMIN_ID))).rejects.toThrow(ConflictException);
+    expect(pagePermissionRepo.deletePageAccess).not.toHaveBeenCalled();
+  });
+
+  it('an unrestricted page is a no-op before A3: no PDP page#edit, no child probe, nothing deleted (#703)', async () => {
+    const { service, pagePermissionRepo, contentChecks, spy } = unrestrictAs({ accessSeq: undefined, pdp: [false], darkChild: true });
+    await expect(service.unrestrict(PAGE_ID, userOf(ADMIN_ID))).resolves.toMatchObject({
+      effect: { restrictedBefore: false, restrictedAfter: false },
+    });
+    await expect(
+      service.preview({ pageId: PAGE_ID, action: 'unrestrict' } as RestrictionPreviewDto, userOf(ADMIN_ID)),
+    ).resolves.toMatchObject({ outcome: 'noop' });
+    expect(contentChecks()).toHaveLength(0);
+    expect(spy.calls.some((c) => c.sql.includes('from "pages" as "c"'))).toBe(false);
     expect(pagePermissionRepo.deletePageAccess).not.toHaveBeenCalled();
   });
 

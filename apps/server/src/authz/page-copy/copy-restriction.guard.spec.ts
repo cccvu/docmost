@@ -123,11 +123,13 @@ describe('assertCopyKeepsRestrictions', () => {
   });
 
   describe('cross-space: the root lineage', () => {
-    const open = [{ id: 'parent', parentPageId: null, depth: 0, restricted: false }];
+    // #674: the walk starts at the root's own row (read under the lock), not at the `parentPageId` read before it.
+    const root = (parentPageId: string | null) => ({ id: 'r', parentPageId, depth: 0, restricted: false });
+    const open = [root('parent'), { id: 'parent', parentPageId: null, depth: 1, restricted: false }];
     it('restricted lineage → 409 (section text)', async () => {
       const { outcome } = await run(
         { targetSpaceId: S2 },
-        { lineage: [{ id: 'parent', parentPageId: null, depth: 0, restricted: true }] },
+        { lineage: [root('parent'), { id: 'parent', parentPageId: null, depth: 1, restricted: true }] },
       );
       expect((outcome as ConflictException).getResponse()).toEqual({
         message: RESTRICTED_COPY_MESSAGES.section,
@@ -138,22 +140,33 @@ describe('assertCopyKeepsRestrictions', () => {
     it('incomplete lineage (walk did not reach a root) → 409', async () => {
       const { outcome } = await run(
         { targetSpaceId: S2 },
-        { lineage: [{ id: 'parent', parentPageId: 'gone', depth: 0, restricted: false }] },
+        { lineage: [root('parent'), { id: 'parent', parentPageId: 'gone', depth: 1, restricted: false }] },
       );
       expect(outcome).toBeInstanceOf(ConflictException);
       expect((await run({ targetSpaceId: S2 }, { lineage: [] })).outcome).toBeInstanceOf(ConflictException);
     });
 
-    it('open lineage → allowed; the walk is pinned to the root workspace', async () => {
+    it('open lineage → allowed; the walk starts at the root and is pinned to the root workspace', async () => {
       const { outcome, calls } = await run({ targetSpaceId: S2 }, { lineage: open });
       expect(outcome).toBe('ok');
       expect(calls.some((s) => /with recursive anc/.test(s) && /p\.workspace_id = \$\d/.test(s))).toBe(true);
     });
 
-    it('a root at the space root has no lineage to walk', async () => {
-      const { outcome, calls } = await run({ targetSpaceId: S2, rootPage: { ...ROOT, parentPageId: null } });
+    it('the walk ignores a stale `parentPageId`: a root read at the space root is walked from its row', async () => {
+      const { outcome, calls } = await run(
+        { targetSpaceId: S2, rootPage: { ...ROOT, parentPageId: null } },
+        { lineage: [root('moved-under'), { id: 'moved-under', parentPageId: null, depth: 1, restricted: true }] },
+      );
+      expect(outcome).toBeInstanceOf(ConflictException);
+      expect(calls.some((s) => /with recursive anc/.test(s))).toBe(true);
+    });
+
+    it('a root at the space root: its own row ends the walk (its own restriction is the `own` check)', async () => {
+      const { outcome } = await run(
+        { targetSpaceId: S2, rootPage: { ...ROOT, parentPageId: null } },
+        { lineage: [{ id: 'r', parentPageId: null, depth: 0, restricted: true }] },
+      );
       expect(outcome).toBe('ok');
-      expect(calls.some((s) => /with recursive anc/.test(s))).toBe(false);
     });
   });
 

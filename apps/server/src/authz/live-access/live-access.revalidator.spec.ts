@@ -1094,6 +1094,64 @@ describe('LiveAccessRevalidator — scheduling', () => {
   });
 });
 
+describe('LiveAccessRevalidator — trailing pass after a signal (#540, fake timers)', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['performance'] }));
+  afterEach(() => jest.useRealTimers());
+  const T0 = 1_000_000; // the mocked monotonic clock's start (top-level beforeEach)
+
+  /** Drive `svc` from T0 to `until` (ms), signalling at each `signals` offset; answers the trailing passes' offsets. */
+  async function trailingPasses(signals: number[], until: number): Promise<number[]> {
+    const { svc } = build({});
+    const at: number[] = [];
+    const request = svc.request.bind(svc);
+    jest.spyOn(svc, 'request').mockImplementation((source) => {
+      if (source === 'trailing') at.push(clock - T0);
+      return request(source);
+    });
+    for (let t = 0; t <= until; t += 100) {
+      if (t > 0) {
+        clock += 100;
+        await jest.advanceTimersByTimeAsync(100);
+      }
+      if (signals.includes(t)) void svc.signal('signal');
+    }
+    svc.onModuleDestroy();
+    return at;
+  }
+
+  it('signals at 0 and 1900 ms get trailing passes at 2000 and 3900 ms (never one early for the later signal)', async () => {
+    expect(await trailingPasses([0, 1900], 6000)).toEqual([2000, 3900]);
+  });
+
+  it('a signal every second for 10 s: every signal gets a pass 2-4 s later, passes come every <=2 s, then they stop', async () => {
+    const signals = Array.from({ length: 11 }, (_, i) => i * 1000);
+    const at = await trailingPasses(signals, 16_000);
+    for (const s of signals) expect(at.some((t) => t >= s + 2000 && t <= s + 4000)).toBe(true);
+    for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeLessThanOrEqual(2000);
+    expect(at[0]).toBe(2000);
+    expect(at[at.length - 1]).toBe(12_000);
+  });
+});
+
+describe('LiveAccessRevalidator — the lineage is re-read every pass (#546)', () => {
+  it('a connection on an unplaced page stays while its lineage is open, and closes the pass after it turns restricted', async () => {
+    const c = conn(true);
+    const opts: Parameters<typeof build>[0] = {
+      docs: [doc('p1', [c])],
+      grants: unplacedWriter,
+      lineage: 'open',
+    };
+    const { svc, lineageDb } = build(opts);
+    await svc.request('signal');
+    expect(c.close).not.toHaveBeenCalled();
+    opts.lineage = 'restricted';
+    const s = await svc.request('signal');
+    expect(c.close).toHaveBeenCalledTimes(1);
+    expect(s).toMatchObject({ closed: 1, unknown: 0 });
+    expect(lineageDb.calls).toHaveLength(2);
+  });
+});
+
 describe('LiveAccessRevalidator never widens (static)', () => {
   // Code only: the doc comments state the invariant in the same words.
   const src = fs

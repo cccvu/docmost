@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/responsive-settings-row.tsx";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode.ts";
 import { usePlatformAdminContext } from "@/features/admin-entry/use-platform-admin-context.ts";
+import { OpensInNewTab } from "@/features/public/components/source-code-link.tsx";
 
 
 interface SpaceDetailsProps {
@@ -122,7 +123,7 @@ export default function SpaceDetails({ spaceId, readOnly }: SpaceDetailsProps) {
                   <Text size="sm" c="dimmed">
                     {spaceDeleteArchiveOnly
                       ? t(
-                          "Spaces can't be permanently deleted here. A workspace admin can archive this space instead; archived spaces can be restored.",
+                          "Spaces can't be permanently deleted here. A space admin can archive this space instead; a workspace admin can restore an archived space.",
                         )
                       : t("Delete this space with all its pages and data.")}
                   </Text>
@@ -140,6 +141,7 @@ export default function SpaceDetails({ spaceId, readOnly }: SpaceDetailsProps) {
                         rel="noopener noreferrer"
                       >
                         {t("Open the Admin Console")}
+                        <OpensInNewTab />
                       </Anchor>
                     </ResponsiveSettingsControl>
                   )

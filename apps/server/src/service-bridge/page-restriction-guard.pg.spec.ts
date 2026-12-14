@@ -62,6 +62,8 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
   /** What the move handed the (stubbed) attachment repo and AI queue (#1072: attachments follow the trash too). */
   const attachmentMoves: string[][] = [];
   const aiJobs: { job: string; pageIds?: string[] }[] = [];
+  /** What the move handed the (stubbed) watcher service: the ids and the target space. */
+  const watcherMoves: { pageIds: string[]; spaceId: string }[] = [];
   /** #1072: runs once inside the access filter — between the move's plan and its locks — to change the tree. */
   let duringPlan: (() => Promise<void>) | null = null;
   /** One trash call's stamp, so pages trashed "together" form one batch (as `PageRepo.removePage` writes them). */
@@ -109,9 +111,9 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
     side = mkReadModelPg(SCHEMA, 1);
     db = mkReadModelDb(appPg);
     // The Docmost tables these paths (and the outbox capture) touch, with the migrations' RI cascades.
-    await pg`create table users (id uuid primary key, email varchar, role varchar, deleted_at timestamptz)`;
+    await pg`create table users (id uuid primary key, email varchar, name varchar, avatar_url varchar, role varchar, deleted_at timestamptz)`;
     await pg`create table groups (id uuid primary key, name varchar)`;
-    await pg`create table spaces (id uuid primary key, name varchar, workspace_id uuid not null, deleted_at timestamptz)`;
+    await pg`create table spaces (id uuid primary key, name varchar, slug varchar, workspace_id uuid not null, deleted_at timestamptz)`;
     await pg`
       create table space_members (
         id uuid primary key default gen_random_uuid(), user_id uuid, group_id uuid,
@@ -127,7 +129,8 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
         parent_page_id uuid references pages (id) on delete cascade, creator_id uuid, last_updated_by_id uuid,
         space_id uuid not null references spaces (id) on delete cascade, workspace_id uuid not null,
         is_locked boolean not null default false, is_base boolean not null default false, contributor_ids uuid[],
-        content jsonb, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+        content jsonb, text_content text, ydoc bytea,
+        created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
         deleted_at timestamptz, deleted_by_id uuid
       )`;
     await pg`
@@ -180,7 +183,10 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       queue as never,
       events as never,
       {} as never,
-      { movePageWatchersToSpace: async () => undefined } as never,
+      {
+        movePageWatchersToSpace: async (pageIds: string[], spaceId: string) =>
+          void watcherMoves.push({ pageIds: [...pageIds].sort(), spaceId }),
+      } as never,
       {} as never,
     );
   });
@@ -190,6 +196,7 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
     emitted.length = 0;
     attachmentMoves.length = 0;
     aiJobs.length = 0;
+    watcherMoves.length = 0;
     duringPlan = null;
     for (const t of ['shares', 'comments', 'page_verifications', 'notifications', 'page_history']) {
       await pg.unsafe(`delete from ${t}`);
@@ -319,6 +326,8 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
         expect(await sideRowSpaces(id)).toEqual(Object.fromEntries(tables.map((t) => [t, S2])));
       }
       expect(attachmentMoves).toEqual([[uuid(1), uuid(2), uuid(3)]]);
+      // The watchers follow every carried page, live and trashed, into the target space.
+      expect(watcherMoves).toEqual([{ pageIds: [uuid(1), uuid(2), uuid(3)], spaceId: S2 }]);
       expect(aiJobs).toEqual([{ job: expect.any(String), pageIds: [uuid(1), uuid(2)] }]);
     });
 
@@ -439,19 +448,22 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       await page(uuid(2), uuid(1));
       const x = await side.reserve();
       let moving!: Promise<Error | null>;
+      let sawWaiter = false;
       try {
         await x`begin`;
         await x`update pages set deleted_at = now(), deleted_by_id = ${USER} where id = ${uuid(2)}`;
         moving = moveError(moveToSpace(uuid(1), S2));
-        for (let i = 0; i < 150; i++) {
+        for (let i = 0; i < 150 && !sawWaiter; i++) {
           const [{ c }] = await pg<{ c: number }[]>`select count(*)::int as c from pg_locks where not granted`;
-          if (c > 0) break;
-          await new Promise((r) => setTimeout(r, 20));
+          if (c > 0) sawWaiter = true;
+          else await new Promise((r) => setTimeout(r, 20));
         }
         await x`commit`;
       } finally {
         x.release();
       }
+      // The move really parked on the held row lock (a pass that never waited would prove nothing).
+      expect(sawWaiter).toBe(true);
       expect(await moving).toBeInstanceOf(ConflictException);
       expect(await row(uuid(1))).toMatchObject({ spaceId: S1 });
       expect(await row(uuid(2))).toMatchObject({ spaceId: S1, deletedAt: expect.any(Date) });
@@ -574,6 +586,20 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       expect(await outboxCount()).toBe(outboxBefore);
     });
 
+    it('refuses the move when the mover cannot see a child (the orphan pass follows the space writes): the archived-space code, nothing changes', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1)); // hidden, live
+      await page(uuid(3), uuid(1), { trashed: STAMP }); // hidden, trashed
+      await page(uuid(4), uuid(1)); // visible
+      hidden.add(uuid(2)).add(uuid(3));
+      await archive(S1);
+      const before = JSON.stringify(await pg`select id, space_id, parent_page_id, position, deleted_at from pages order by id`);
+      const outboxBefore = await outboxCount();
+      expect(await outcome(moveToSpace(uuid(1), S2))).toBe(ARCHIVED_SPACE_MOVE);
+      expect(JSON.stringify(await pg`select id, space_id, parent_page_id, position, deleted_at from pages order by id`)).toBe(before);
+      expect(await outboxCount()).toBe(outboxBefore);
+    });
+
     it('refuses a raw space_id change too (every write path, not just the engine’s)', async () => {
       await page(uuid(1), null);
       await archive(S1);
@@ -650,6 +676,23 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       expect(await outcome(move(uuid(4), null))).toBe('resolved'); // restricted itself
     });
 
+    it('an unfinished walk AFTER the move counts as unrestricted: a page cannot be moved from under a restriction into a legacy cycle', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2));
+      await page(uuid(4), null);
+      await page(uuid(5), uuid(4));
+      await restrict(uuid(4));
+      // 5 sits under the restricted 4. 1 ↔ 2 is a legacy cycle (no root, no restriction), built past the guards.
+      await pg`alter table pages disable trigger user`;
+      await pg`update pages set parent_page_id = ${uuid(2)} where id = ${uuid(1)}`;
+      await pg`alter table pages enable trigger user`;
+      expect(await outcome(move(uuid(5), uuid(1)))).toBe(RESTRICTION_STRIP); // after = unfinished and no restriction
+      expect((await row(uuid(5))).parentPageId).toBe(uuid(4));
+      expect(await outcome(move(uuid(5), uuid(3)))).toBe(RESTRICTION_STRIP); // the same, one step deeper in the cycle
+      expect(await outcome(move(uuid(5), null))).toBe(RESTRICTION_STRIP); // control: out to the root
+    });
+
     it('a restore that would detach an unrestricted page from its trashed RESTRICTED parent is refused, and NOTHING changes (#556)', async () => {
       await page(uuid(1), null, { trashed: true });
       await page(uuid(2), uuid(1), { trashed: true });
@@ -712,11 +755,103 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
     });
   });
 
+  // g1 fires on every UPDATE that SETS space_id, so a title edit in a restricted section stays lock-free only while the
+  // real write payloads leave space_id out. These drive the real `PageService.update` and the collab store's
+  // `PageRepo.updatePage` payload against a page under a restricted ancestor, with the workspace lock held elsewhere.
+  describe('the ordinary write paths never take the guards’ lock (no spaceId in their payloads)', () => {
+    /** 'done' when `write` finishes while another session holds the per-workspace lock; 'blocked' when it parks on it. */
+    const underHeldWorkspaceLock = async (write: () => Promise<unknown>): Promise<'done' | 'blocked'> => {
+      const holder = await side.reserve();
+      let writing: Promise<unknown> | undefined;
+      try {
+        await holder`begin`;
+        await holder`select pg_advisory_xact_lock(${CYCLE_LOCK_CLASS}, hashtext(${WS}::text))`;
+        writing = write();
+        const raced = await Promise.race([
+          writing.then(() => 'done' as const),
+          new Promise<'blocked'>((r) => setTimeout(() => r('blocked'), 1500)),
+        ]);
+        return raced;
+      } finally {
+        await holder`rollback`;
+        holder.release();
+        await writing?.catch(() => undefined);
+      }
+    };
+    const seedRestrictedSection = async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await restrict(uuid(1));
+    };
+
+    it('PageService.update (title, icon) on a page under a restricted ancestor', async () => {
+      await seedRestrictedSection();
+      const target = await fresh(uuid(2));
+      expect(await underHeldWorkspaceLock(() => pages.update(target, { pageId: uuid(2), title: 't', icon: 'i' } as never, { id: USER } as never))).toBe('done');
+      expect(await row(uuid(2))).toMatchObject({ spaceId: S1, parentPageId: uuid(1) });
+      expect((await pg`select title, icon from pages where id = ${uuid(2)}`)[0]).toMatchObject({ title: 't', icon: 'i' });
+    });
+
+    it('the collab store’s PageRepo.updatePage payload (content, text, ydoc, contributors)', async () => {
+      await seedRestrictedSection();
+      expect(
+        await underHeldWorkspaceLock(() =>
+          pageRepo.updatePage(
+            {
+              content: { type: 'doc', content: [] },
+              textContent: 'x',
+              ydoc: Buffer.from([1, 2, 3]),
+              lastUpdatedById: USER,
+              contributorIds: [USER],
+            } as never,
+            uuid(2),
+          ),
+        ),
+      ).toBe('done');
+      expect((await pg`select text_content from pages where id = ${uuid(2)}`)[0]).toMatchObject({ text_content: 'x' });
+    });
+
+    it('control: a write that sets spaceId parks on the same lock (the harness can see a block)', async () => {
+      await seedRestrictedSection();
+      expect(await underHeldWorkspaceLock(() => pageRepo.updatePage({ spaceId: S1, title: 't' } as never, uuid(2)))).toBe('blocked');
+    });
+  });
+
   describe('g0 + the per-workspace lock: a restrict and a move serialize', () => {
     it('g0 takes page_access.space_id from the page, never from a stale caller read', async () => {
       await page(uuid(1), null, { space: S2 });
       await permRepo.insertPageAccess({ pageId: uuid(1), workspaceId: WS, spaceId: S1, accessLevel: 'members' } as never);
       expect(await accessRows()).toEqual([{ pageId: uuid(1), spaceId: S2 }]);
+    });
+
+    it('an UPDATE of a restriction row takes space_id from the page too, never from the written value', async () => {
+      await page(uuid(1), null);
+      await restrict(uuid(1));
+      await pg`update page_access set space_id = ${S2}, access_level = 'members' where page_id = ${uuid(1)}`;
+      expect(await accessRows()).toEqual([{ pageId: uuid(1), spaceId: S1 }]);
+    });
+
+    it('an UPDATE of a restriction row takes the per-workspace lock (the guard fires on update, not only on insert)', async () => {
+      await page(uuid(1), null);
+      await restrict(uuid(1));
+      const holder = await side.reserve();
+      try {
+        await holder`begin`;
+        await holder`select pg_advisory_xact_lock(${CYCLE_LOCK_CLASS}, hashtext(${WS}::text))`;
+        const outcomeUnderLock = await pg
+          .begin(async (tx) => {
+            await tx.unsafe(`set local lock_timeout = '500ms'`);
+            await tx.unsafe(`update page_access set access_level = 'members' where page_id = $1`, [uuid(1)]);
+          })
+          .then(
+            () => 'no wait',
+            (e) => ((e as { code?: string }).code === '55P03' ? 'waited on the lock' : `unexpected: ${(e as Error).message}`),
+          );
+        expect(outcomeUnderLock).toBe('waited on the lock');
+      } finally {
+        await holder`rollback`;
+        holder.release();
+      }
     });
 
     it('restrict committed first ⇒ a racing move-to-space (real upstream path) waits, then is refused', async () => {

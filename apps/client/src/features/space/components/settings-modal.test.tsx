@@ -141,6 +141,9 @@ describe("SpaceSettingsModal — members management gating", () => {
     expect(screen.getByText(/managed in the Admin Console/i)).toBeTruthy();
     const link = screen.getByRole("link", { name: /Open the Admin Console/i });
     expect(link.getAttribute("href")).toBe("/console");
+    // The link opens a new tab, and its accessible name says so.
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.textContent).toMatch(/opens in a new tab/);
 
     expect(screen.queryByTestId("add-members")).toBeNull();
     // The server refuses the native member read in remote mode (directoryRead, 404), so the
