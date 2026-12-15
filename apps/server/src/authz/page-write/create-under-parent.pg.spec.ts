@@ -57,6 +57,11 @@ d('PageService.create under a parent that another transaction holds', () => {
   /** Runs inside the create's transaction right after the page row is inserted (when set). */
   let afterInsert: (() => Promise<void>) | null = null;
   const queued: Array<{ job: string; visible: boolean }> = [];
+  /** The service queues without awaiting and the fake `add` reads before it records: settle before reading `queued`. */
+  const adds: Promise<void>[] = [];
+  const settleQueue = async () => {
+    await Promise.all(adds.splice(0));
+  };
 
   const outcome = (p: Promise<unknown>): Promise<string> =>
     p.then(
@@ -123,9 +128,13 @@ d('PageService.create under a parent that another transaction holds', () => {
       noQueue as never,
       noQueue as never,
       {
-        add: async (job: string, data: { pageId: string }) => {
-          const seen = await pg`select 1 from pages where id = ${data.pageId}`;
-          queued.push({ job, visible: seen.length === 1 });
+        add: (job: string, data: { pageId: string }) => {
+          const added = (async () => {
+            const seen = await pg`select 1 from pages where id = ${data.pageId}`;
+            queued.push({ job, visible: seen.length === 1 });
+          })();
+          adds.push(added);
+          return added;
         },
       } as never,
       emitter as never,
@@ -136,6 +145,7 @@ d('PageService.create under a parent that another transaction holds', () => {
   });
 
   beforeEach(async () => {
+    await settleQueue(); // a late add from the previous test must not record into this one
     await pg`delete from pages`;
     await pg`insert into pages (id, title, position, space_id, workspace_id) values (${PARENT}, 'Parent', 'a0', ${S1}, ${WS})`;
     queued.length = 0;
@@ -143,6 +153,7 @@ d('PageService.create under a parent that another transaction holds', () => {
   });
 
   afterAll(async () => {
+    await settleQueue();
     await db?.destroy();
     await pg?.end({ timeout: 5 });
   });
@@ -172,6 +183,7 @@ d('PageService.create under a parent that another transaction holds', () => {
     }
     expect(await created).toBe('404:');
     expect(await children()).toEqual([]);
+    await settleQueue();
     expect(queued).toEqual([]);
   });
 
@@ -201,6 +213,7 @@ d('PageService.create under a parent that another transaction holds', () => {
     expect(seenUnderLock).toEqual([page.id]);
     expect(await children()).toEqual([{ id: page.id, spaceId: S1 }]);
     // Queued after the commit: the job's own connection already sees the page.
+    await settleQueue();
     expect(queued).toEqual([{ job: 'add-page-watchers', visible: true }]);
   });
 
@@ -244,6 +257,7 @@ d('PageService.create under a parent that another transaction holds', () => {
       await writer;
     }
     expect(await children()).toEqual([]);
+    await settleQueue();
     expect(queued).toEqual([]);
   }, 15_000);
 
@@ -253,6 +267,7 @@ d('PageService.create under a parent that another transaction holds', () => {
     const rows = await pg<{ id: string; position: string }[]>`
       select id, position from pages where parent_page_id = ${PARENT} order by position collate "C"`;
     expect(rows.map((r) => r.id)).toEqual([first.id, second.id]);
+    await settleQueue();
     expect(queued).toEqual([
       { job: 'add-page-watchers', visible: true },
       { job: 'add-page-watchers', visible: true },
