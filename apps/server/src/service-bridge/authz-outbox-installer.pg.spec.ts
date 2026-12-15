@@ -1,10 +1,10 @@
 import * as postgres from 'postgres';
 import { Logger } from '@nestjs/common';
-import { CamelCasePlugin, Kysely } from 'kysely';
-import { PostgresJSDialect } from 'kysely-postgres-js';
+import { Kysely } from 'kysely';
 import { AuthzOutboxInstaller } from './authz-outbox.installer';
 import { AuthzChangeFeedService } from './authz-change-feed.service';
 import { AuthzChangeEvent, isExpectedSkip } from './authz-change-event';
+import { PG_URL, uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
 /**
  * Real-Postgres proof of the fork-owned outbox INSTALLER (Group D, issues #171 / #174). Three things a spy
@@ -31,53 +31,18 @@ import { AuthzChangeEvent, isExpectedSkip } from './authz-change-event';
  * owns a private schema (search_path), but the commit-safety spec assumes a quiet cluster
  * (`pg_snapshot_xmin` is cluster-wide, not schema-isolated), so the pg specs must not share the engine concurrently.
  */
-const PG_URL = process.env.AUTHZ_TEST_PG_URL;
-const d = PG_URL ? describe : describe.skip;
-
-// Anti-vacuity: under AUTHZ_REQUIRE_PG=1 (docmost-authz-pg job) a missing AUTHZ_TEST_PG_URL fails, never skips green.
-describe('real-PG installer gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('installer');
 
 const SCHEMA = 'authz_installer_pg_spec';
-
-/** Deterministic, readable UUIDs for fixtures. */
-const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger chain)', () => {
-  // Mirror the production Kysely config (database.module.ts): int8/numeric parse to number, xid8 stays a
-  // string, CamelCasePlugin on the result keys. The `connection.search_path` pins every unqualified name
-  // (the installer's DDL, the feed's reads, the trigger function's `page_access` lookup) to this spec's schema.
-  // `Sql<{ bigint: number }>`, not the bare `postgres.Sql` (= `Sql<{}>`): the custom `types.bigint`
-  // passed below is part of the returned type, so the bare annotation is a genuine mismatch. It only
-  // surfaces where the SPEC files are type-checked (ts-jest) — `tsconfig.build.json` excludes them —
-  // which is why it sat latent until a CI lane compiled them.
-  const mkPg = (max: number): postgres.Sql<{ bigint: number }> =>
-    postgres(PG_URL as string, {
-      max,
-      onnotice: () => {},
-      connection: { search_path: SCHEMA },
-      types: {
-        bigint: {
-          to: 20,
-          from: [20, 1700],
-          serialize: (v: number) => v.toString(),
-          parse: (v: string) => Number.parseInt(v),
-        },
-      },
-    });
-
   const ENV = ['AUTHZ_OUTBOX_INSTALL_MAX_ATTEMPTS', 'AUTHZ_OUTBOX_INSTALL_RETRY_MS'] as const;
   const savedEnv: Record<string, string | undefined> = {};
 
-  let pg: postgres.Sql<{ bigint: number }>;
-  let appPg: postgres.Sql<{ bigint: number }>;
+  let pg: postgres.Sql;
+  let appPg: postgres.Sql;
   let db: Kysely<any>;
   let installer: AuthzOutboxInstaller;
   let feed: AuthzChangeFeedService;
@@ -183,20 +148,12 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
     process.env.AUTHZ_OUTBOX_INSTALL_MAX_ATTEMPTS = '1';
     process.env.AUTHZ_OUTBOX_INSTALL_RETRY_MS = '0';
 
-    const bootstrap = postgres(PG_URL as string, {
-      max: 1,
-      onnotice: () => {},
-    });
-    await bootstrap`drop schema if exists ${bootstrap(SCHEMA)} cascade`;
-    await bootstrap`create schema ${bootstrap(SCHEMA)}`;
-    await bootstrap.end({ timeout: 5 });
-
-    pg = mkPg(4);
-    appPg = mkPg(2);
-    db = new Kysely<any>({
-      dialect: new PostgresJSDialect({ postgres: appPg }),
-      plugins: [new CamelCasePlugin()],
-    });
+    await bootstrapSchema(SCHEMA);
+    // The production Kysely config; the `search_path` pins every unqualified name (the installer's DDL, the feed's
+    // reads, the trigger function's `page_access` lookup) to this spec's schema.
+    pg = mkReadModelPg(SCHEMA, 4);
+    appPg = mkReadModelPg(SCHEMA, 2);
+    db = mkReadModelDb(appPg);
     installer = new AuthzOutboxInstaller(db as any, 'remote' as any);
     feed = new AuthzChangeFeedService(db as any, { getDatabaseURL: () => PG_URL } as any, 'remote' as any);
   });

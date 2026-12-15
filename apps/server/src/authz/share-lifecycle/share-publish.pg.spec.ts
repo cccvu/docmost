@@ -382,7 +382,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
     });
 
     it('refuses before its transaction: a row lock held elsewhere does not delay the 403 (no engine_busy)', async () => {
-      const hold = postgres(PG_URL as string, { max: 1, onnotice: () => {}, connection: { search_path: SCHEMA } });
+      const hold = mkReadModelPg(SCHEMA, 1);
       let release!: () => void;
       const released = new Promise<void>((r) => (release = r));
       let lockedNow!: () => void;

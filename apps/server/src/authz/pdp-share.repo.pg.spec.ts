@@ -424,7 +424,7 @@ d('PdpShareRepo on real Postgres (#660, #335)', () => {
     };
     /** Hold P's publish lock on a separate connection until `release`; resolves `held` once it is granted. */
     const holdPublishLock = () => {
-      const hold = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
+      const hold = mkReadModelPg(SCHEMA, 1);
       const release = deferred();
       const held = deferred();
       const holder = hold.begin(async (t) => {

@@ -1,7 +1,7 @@
 import * as postgres from 'postgres';
-import { CamelCasePlugin, Kysely } from 'kysely';
-import { PostgresJSDialect } from 'kysely-postgres-js';
+import { Kysely } from 'kysely';
 import { AuthzChangeFeedService, maxCommittedPosition } from './authz-change-feed.service';
+import { PG_URL, requirePg, mkReadModelPg, mkReadModelDb } from './read-model-pg.testkit';
 
 /**
  * Real-Postgres two-connection proof of the R2 commit-safe watermark (Group D, issue #171) — the security
@@ -19,63 +19,32 @@ import { AuthzChangeFeedService, maxCommittedPosition } from './authz-change-fee
  * the local compose PG); otherwise it self-skips so the Docker-less unit lane stays green. The dedicated
  * `docmost-authz-pg` CI job provisions Postgres and sets the URL so this gate always runs there.
  */
-const PG_URL = process.env.AUTHZ_TEST_PG_URL;
-const d = PG_URL ? describe : describe.skip;
-
-// Anti-vacuity: under AUTHZ_REQUIRE_PG=1 (docmost-authz-pg job) a missing AUTHZ_TEST_PG_URL fails, never skips green.
-describe('real-PG commit-safety gate', () => {
-  it('is not vacuous — runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('commit-safety');
 
 d('AuthzChangeFeedService — real-Postgres commit-safety (Group D R2)', () => {
-  // Mirror the production Kysely config so id parses to number and xid8 stays a string (see database.module).
-  // `Sql<{ bigint: number }>`, not the bare `postgres.Sql` (= `Sql<{}>`): the custom `types.bigint`
-  // passed below is part of the returned type, so the bare annotation is a genuine mismatch. It only
-  // surfaces where the SPEC files are type-checked (ts-jest) — `tsconfig.build.json` excludes them —
-  // which is why it sat latent until a CI lane compiled them.
-  const mkPg = (max: number): postgres.Sql<{ bigint: number }> =>
-    postgres(PG_URL as string, {
-      max,
-      onnotice: () => {},
-      types: {
-        bigint: {
-          to: 20,
-          from: [20, 1700],
-          serialize: (v: number) => v.toString(),
-          parse: (v: string) => Number.parseInt(v),
-        },
-      },
-    });
-
-  let admin: postgres.Sql<{ bigint: number }>;
-  let feedPg: postgres.Sql<{ bigint: number }>;
+  let admin: postgres.Sql;
+  let feedPg: postgres.Sql;
   let db: Kysely<any>;
   let feed: AuthzChangeFeedService;
-  let a: postgres.ReservedSql<{ bigint: number }>;
-  let b: postgres.ReservedSql<{ bigint: number }>;
+  let a: postgres.ReservedSql;
+  let b: postgres.ReservedSql;
 
   // Store a REAL jsonb object, exactly as the capture trigger's jsonb_build_object does. Never pass a
   // pre-stringified JSON string to a ::jsonb parameter: postgres.js infers json for it and stringifies it AGAIN,
   // storing a jsonb STRING scalar that reads back as a string, while production's object reads back as an
   // object whose nested keys the app Kysely camelCases (the fixture defect that hid #181).
   const memberPayload = (space: string) => ({ space_id: space, user_id: 'u', group_id: null, role: 'reader' });
-  const insertMember = (conn: postgres.Sql<{ bigint: number }> | postgres.ReservedSql<{ bigint: number }>, space: string) =>
+  const insertMember = (conn: postgres.Sql | postgres.ReservedSql, space: string) =>
     conn`
       insert into authz_outbox (op, table_name, payload)
       values ('INSERT', 'space_members', ${admin.json(memberPayload(space))})
     `;
 
   beforeAll(async () => {
-    admin = mkPg(4);
-    feedPg = mkPg(2);
-    db = new Kysely<any>({
-      dialect: new PostgresJSDialect({ postgres: feedPg }),
-      plugins: [new CamelCasePlugin()],
-    });
+    // The production Kysely config: id parses to number, xid8 stays a string. The tables live in the default schema.
+    admin = mkReadModelPg(null, 4);
+    feedPg = mkReadModelPg(null, 2);
+    db = mkReadModelDb(feedPg);
     feed = new AuthzChangeFeedService(db as any, { getDatabaseURL: () => PG_URL } as any, 'remote' as any);
 
     // The installer DDL subset the feed needs: the outbox with the xact_id (xid8, pg_current_xact_id default)

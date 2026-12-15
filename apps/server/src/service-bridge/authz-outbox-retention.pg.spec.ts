@@ -1,9 +1,9 @@
 import * as postgres from 'postgres';
 import { Logger } from '@nestjs/common';
-import { CamelCasePlugin, Kysely } from 'kysely';
-import { PostgresJSDialect } from 'kysely-postgres-js';
+import { Kysely } from 'kysely';
 import { AuthzOutboxInstaller } from './authz-outbox.installer';
 import { AuthzChangeFeedService, StaleCursorError } from './authz-change-feed.service';
+import { PG_URL, uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
 /**
  * Real-Postgres proof of the change feed's RETENTION contract (Group D R2, issues #171 / #174): the hourly
@@ -26,17 +26,7 @@ import { AuthzChangeFeedService, StaleCursorError } from './authz-change-feed.se
  * Docker-less unit lane stays green. The `docmost-authz-pg` CI job provisions Postgres and sets the URL. The
  * spec owns a private schema (search_path) so it can share one database with the sibling pg specs.
  */
-const PG_URL = process.env.AUTHZ_TEST_PG_URL;
-const d = PG_URL ? describe : describe.skip;
-
-// Anti-vacuity: under AUTHZ_REQUIRE_PG=1 (docmost-authz-pg job) a missing AUTHZ_TEST_PG_URL fails, never skips green.
-describe('real-PG retention gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('retention');
 
 const SCHEMA = 'authz_retention_pg_spec';
 
@@ -45,8 +35,6 @@ const RETENTION_DAYS = (() => {
   const n = Number.parseInt(process.env.AUTHZ_OUTBOX_RETENTION_DAYS ?? '', 10);
   return Number.isFinite(n) && n > 0 ? n : 7;
 })();
-
-const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 interface Tuple {
   xactId: string;
@@ -58,27 +46,8 @@ const tupleGt = (a: Tuple, b: Tuple): boolean =>
   BigInt(a.xactId) !== BigInt(b.xactId) ? BigInt(a.xactId) > BigInt(b.xactId) : a.id > b.id;
 
 d('AuthzChangeFeedService retention on real Postgres (gc sweep + stale-cursor mark)', () => {
-  // `Sql<{ bigint: number }>`, not the bare `postgres.Sql` (= `Sql<{}>`): the custom `types.bigint`
-  // passed below is part of the returned type, so the bare annotation is a genuine mismatch. It only
-  // surfaces where the SPEC files are type-checked (ts-jest) — `tsconfig.build.json` excludes them —
-  // which is why it sat latent until a CI lane compiled them.
-  const mkPg = (max: number): postgres.Sql<{ bigint: number }> =>
-    postgres(PG_URL as string, {
-      max,
-      onnotice: () => {},
-      connection: { search_path: SCHEMA },
-      types: {
-        bigint: {
-          to: 20,
-          from: [20, 1700],
-          serialize: (v: number) => v.toString(),
-          parse: (v: string) => Number.parseInt(v),
-        },
-      },
-    });
-
-  let pg: postgres.Sql<{ bigint: number }>;
-  let appPg: postgres.Sql<{ bigint: number }>;
+  let pg: postgres.Sql;
+  let appPg: postgres.Sql;
   let db: Kysely<any>;
   let feed: AuthzChangeFeedService;
   let warnSpy: jest.SpyInstance;
@@ -94,7 +63,7 @@ d('AuthzChangeFeedService retention on real Postgres (gc sweep + stale-cursor ma
     role: 'reader',
     deleted_at: null,
   });
-  const insertRow = (conn: postgres.Sql<{ bigint: number }> | postgres.ReservedSql<{ bigint: number }>, n: number) =>
+  const insertRow = (conn: postgres.Sql | postgres.ReservedSql, n: number) =>
     conn`insert into authz_outbox (op, table_name, payload) values ('INSERT', 'space_members', ${pg.json(memberPayload(n))})`;
 
   const outboxRows = async (): Promise<Tuple[]> => {
@@ -114,20 +83,10 @@ d('AuthzChangeFeedService retention on real Postgres (gc sweep + stale-cursor ma
     pg`update authz_outbox set created_at = now() - make_interval(days => ${RETENTION_DAYS + 1}) where id = any(${ids}::bigint[])`;
 
   beforeAll(async () => {
-    const bootstrap = postgres(PG_URL as string, {
-      max: 1,
-      onnotice: () => {},
-    });
-    await bootstrap`drop schema if exists ${bootstrap(SCHEMA)} cascade`;
-    await bootstrap`create schema ${bootstrap(SCHEMA)}`;
-    await bootstrap.end({ timeout: 5 });
-
-    pg = mkPg(4);
-    appPg = mkPg(2);
-    db = new Kysely<any>({
-      dialect: new PostgresJSDialect({ postgres: appPg }),
-      plugins: [new CamelCasePlugin()],
-    });
+    await bootstrapSchema(SCHEMA);
+    pg = mkReadModelPg(SCHEMA, 4);
+    appPg = mkReadModelPg(SCHEMA, 2);
+    db = mkReadModelDb(appPg);
     feed = new AuthzChangeFeedService(db as any, { getDatabaseURL: () => PG_URL } as any, 'remote' as any);
 
     // The REAL installer DDL (outbox + xact_id default + gc singleton + triggers) over the minimal base tables

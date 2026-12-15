@@ -2,9 +2,9 @@ import * as postgres from 'postgres';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { CamelCasePlugin, Kysely } from 'kysely';
-import { PostgresJSDialect } from 'kysely-postgres-js';
+import { Kysely } from 'kysely';
 import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
+import { uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * wiki-v2 #1051 on real Postgres: the zip import holds a transaction id only for its insert phase (seam #176).
@@ -27,14 +27,7 @@ import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres and runs the pg specs in band
  * (`pg_snapshot_xmin` is cluster-wide).
  */
-const PG_URL = process.env.AUTHZ_TEST_PG_URL;
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG import spill gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('import spill');
 
 // ── converter doubles (the child process is not spawned): each page runs `mockProbe` at its two converter calls ──
 type Probe = (stage: 'format' | 'parse', file: string) => Promise<void>;
@@ -83,7 +76,6 @@ jest.setTimeout(60_000);
 
 const SCHEMA = 'import_spill_pg_spec';
 const APP = 'import-1051-app'; // the importer's pool, found by application_name in pg_stat_activity
-const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const WS = uuid(1);
 const SPACE = uuid(2);
 const IMPORTER = uuid(3);
@@ -91,14 +83,7 @@ const OTHER = uuid(4);
 const REFUSED = 'Import failed: the importing user can no longer create pages in this space; nothing was imported';
 
 d('zip import on real Postgres: the transaction id is held only for the insert phase (wiki-v2 #1051)', () => {
-  const mkPg = (max: number, app: string): postgres.Sql =>
-    postgres(PG_URL as string, {
-      max,
-      onnotice: () => {},
-      connection: { search_path: SCHEMA, application_name: app },
-      types: { bigint: { to: 20, from: [20, 1700], serialize: (v: number) => v.toString(), parse: (v: string) => Number.parseInt(v) } },
-    }) as unknown as postgres.Sql;
-  const mkDb = (sql: postgres.Sql) => new Kysely<any>({ dialect: new PostgresJSDialect({ postgres: sql }), plugins: [new CamelCasePlugin()] });
+  const mkPg = (max: number, app: string) => mkReadModelPg(SCHEMA, max, { connection: { application_name: app } });
 
   let admin: postgres.Sql;
   let appPg: postgres.Sql;
@@ -182,15 +167,12 @@ d('zip import on real Postgres: the transaction id is held only for the insert p
   const importedPages = () => admin`select id, title, position, parent_page_id from pages where creator_id = ${IMPORTER} order by position collate "C"`;
 
   beforeAll(async () => {
-    const b = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
-    await b`drop schema if exists ${b(SCHEMA)} cascade`;
-    await b`create schema ${b(SCHEMA)}`;
-    await b.end({ timeout: 5 });
+    await bootstrapSchema(SCHEMA);
     admin = mkPg(4, 'import-1051-admin');
     appPg = mkPg(3, APP);
     feedPg = mkPg(2, 'import-1051-feed');
-    db = mkDb(appPg);
-    feedDb = mkDb(feedPg);
+    db = mkReadModelDb(appPg);
+    feedDb = mkReadModelDb(feedPg);
     await admin.unsafe(`
       create table users (id uuid primary key, email varchar, role varchar, workspace_id uuid,
         deactivated_at timestamptz, deleted_at timestamptz);

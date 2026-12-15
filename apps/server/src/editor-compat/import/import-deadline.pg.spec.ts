@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { performance } from 'node:perf_hooks';
-import { CamelCasePlugin, Kysely, sql } from 'kysely';
+import { Kysely, sql } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
+import { uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * wiki-v2 issue 1035 on real Postgres: the zip import's insert transaction never commits past the import's deadline
@@ -23,14 +24,7 @@ import { PostgresJSDialect } from 'kysely-postgres-js';
  *
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres and runs the pg specs in band.
  */
-const PG_URL = process.env.AUTHZ_TEST_PG_URL;
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG import deadline gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('import deadline');
 
 jest.mock('../content-parse/content-parse.service', () => {
   const actual = jest.requireActual('../content-parse/content-parse.service');
@@ -68,18 +62,13 @@ jest.setTimeout(60_000);
 
 const SCHEMA = 'import_deadline_pg_spec';
 const APP = 'import-1035-app'; // the importer's pool, found by application_name in pg_stat_activity
-const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const WS = uuid(1);
 const SPACE = uuid(2);
 const IMPORTER = uuid(3);
 
 d('zip import on real Postgres: Postgres ends the insert transaction at the deadline (wiki-v2 #1035)', () => {
-  const mkPg = (max: number, app: string): postgres.Sql =>
-    postgres(PG_URL as string, {
-      max,
-      onnotice: () => {},
-      connection: { search_path: SCHEMA, application_name: app },
-    }) as unknown as postgres.Sql;
+  // postgres.js's own parsers (int8 reads as a string), not the production bigint parser.
+  const mkPg = (max: number, app: string) => mkReadModelPg(SCHEMA, max, { connection: { application_name: app }, types: {} });
 
   let admin: postgres.Sql;
   let appPg: postgres.Sql;
@@ -154,13 +143,10 @@ d('zip import on real Postgres: Postgres ends the insert transaction at the dead
   };
 
   beforeAll(async () => {
-    const b = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
-    await b`drop schema if exists ${b(SCHEMA)} cascade`;
-    await b`create schema ${b(SCHEMA)}`;
-    await b.end({ timeout: 5 });
+    await bootstrapSchema(SCHEMA);
     admin = mkPg(4, 'import-1035-admin');
     appPg = mkPg(3, APP);
-    db = new Kysely<any>({ dialect: new PostgresJSDialect({ postgres: appPg }), plugins: [new CamelCasePlugin()] });
+    db = mkReadModelDb(appPg);
     await admin.unsafe(`
       create table users (id uuid primary key, email varchar, role varchar, workspace_id uuid,
         deactivated_at timestamptz, deleted_at timestamptz);

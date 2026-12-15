@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { performance } from 'node:perf_hooks';
-import { CamelCasePlugin, Kysely, Migrator, type Migration } from 'kysely';
+import { Kysely, Migrator, type Migration } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
+import { uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * wiki-v2 issue 1035 on real Postgres, on the REAL Docmost schema (every migration in src/database/migrations, run here)
@@ -23,14 +24,7 @@ import { PostgresJSDialect } from 'kysely-postgres-js';
  *
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres and runs the pg specs in band.
  */
-const PG_URL = process.env.AUTHZ_TEST_PG_URL;
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG import on the real schema gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('import on the real schema');
 
 // The converter (the child process) is a double: each page's content is sized like an ordinary page.
 const TEXT = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(36); // ~2 KB of text a page
@@ -82,7 +76,6 @@ jest.setTimeout(600_000);
 
 const SCHEMA = 'import_real_schema_pg_spec';
 const MIGRATIONS = join(__dirname, '..', '..', 'database', 'migrations');
-const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const WS = uuid(1);
 const SPACE = uuid(2);
 const IMPORTER = uuid(3);
@@ -91,21 +84,15 @@ d('zip import on the real Docmost schema (wiki-v2 #1035)', () => {
   let admin: postgres.Sql;
   let appPg: postgres.Sql;
   let db: Kysely<any>;
-  const mkPg = (max: number, app: string): postgres.Sql =>
-    postgres(PG_URL as string, {
-      max,
-      onnotice: () => {},
-      connection: { search_path: `${SCHEMA}, public`, application_name: app },
-    }) as unknown as postgres.Sql;
+  // postgres.js's own parsers (int8 reads as a string), not the production bigint parser.
+  const mkPg = (max: number, app: string) =>
+    mkReadModelPg(`${SCHEMA}, public`, max, { connection: { application_name: app }, types: {} });
 
   beforeAll(async () => {
-    const b = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
-    await b`drop schema if exists ${b(SCHEMA)} cascade`;
-    await b`create schema ${b(SCHEMA)}`;
-    await b.end({ timeout: 5 });
+    await bootstrapSchema(SCHEMA);
     admin = mkPg(2, 'import-real-schema-admin');
     appPg = mkPg(3, 'import-real-schema-app');
-    db = new Kysely<any>({ dialect: new PostgresJSDialect({ postgres: appPg }), plugins: [new CamelCasePlugin()] });
+    db = mkReadModelDb(appPg);
 
     // every Docmost migration, in name order, exactly as `migrate.ts` runs them (without the CamelCasePlugin)
     const migrationDb = new Kysely<any>({ dialect: new PostgresJSDialect({ postgres: mkPg(1, 'import-real-schema-migrate') }) });
