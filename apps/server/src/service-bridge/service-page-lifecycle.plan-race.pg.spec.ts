@@ -7,7 +7,7 @@ import {
   RESTRICTED_SPACE_MOVE,
   RESTRICTION_STRIP,
 } from './page-restriction-guard.installer';
-import { PG_URL, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
+import { requirePg, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
 /**
  * The plan-then-write race of the lifecycle facts (wiki-v2 #521): an integrator reads these FACTS, decides, and only
@@ -21,13 +21,7 @@ import { PG_URL, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mk
  * against the same guards are covered in `page-restriction-guard.pg.spec.ts`. Self-skips without
  * AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG lifecycle plan-race gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('lifecycle plan-race');
 
 const SCHEMA = 'page_lifecycle_plan_race_pg_spec';
 const WS = uuid(100);

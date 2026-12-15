@@ -7,7 +7,7 @@ import { ShareExpirySweeper } from './share-expiry.sweeper';
 import { ShareExpiryController, SHARE_EXPIRY_UPDATED } from './share-expiry.controller';
 import { createShareTables } from './share-pg.testkit';
 import { PublicDiscoveryRepo } from '../public-discovery/public-discovery.repo';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * CCC share lifecycle test — NOT upstream Docmost code (#335, ADR 0032).
@@ -39,13 +39,7 @@ const clearShareRows = async (pg: postgres.Sql): Promise<void> => {
   await pg`delete from workspaces`;
 };
 
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG share lifecycle', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('share lifecycle');
 
 const SCHEMA = 'share_lifecycle_pg_spec';
 const WS = uuid(100);

@@ -15,7 +15,7 @@ import { AuthenticationExtension } from '../../collaboration/extensions/authenti
 import { COLLAB_INVALID_TOKEN_REASON } from '../collab-ingress/auth-refusal';
 import { CollabSocketBounds } from '../collab-ingress/socket-bounds';
 import {
-  PG_URL,
+  requirePg,
   bootstrapSchema,
   createReadModelTables,
   mkReadModelDb,
@@ -35,15 +35,7 @@ import {
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane sets
  * AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard reds if that wiring regresses.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG collab session binding lane (#537)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('collab session binding lane (#537)');
 
 const SCHEMA = 'collab_session_bound_pg_spec';
 const WS = uuid(100);

@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { bootstrapSchema, mkReadModelDb, mkReadModelPg, PG_URL, uuid } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, bootstrapSchema, mkReadModelDb, mkReadModelPg, uuid } from '../../service-bridge/read-model-pg.testkit';
 import { kyselyContentSource, loadExportContent } from './export-content';
 import { ExportTooLargeException } from './export-limits';
 
@@ -10,13 +10,8 @@ import { ExportTooLargeException } from './export-limits';
  * without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job (`src/(service-bridge|authz|editor-compat)`) provides
  * Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
+const d = requirePg('export content bound');
 
-describe('real-PG export content bound', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
 const SCHEMA = 'editor_compat_export_content_pg_spec';
 
 const para = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });

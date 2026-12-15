@@ -9,7 +9,7 @@ import { HttpAuthzClient } from '../http-authz.client';
 import { AuthzOutboxInstaller } from '../../service-bridge/authz-outbox.installer';
 import { CYCLE_LOCK_CLASS, PageCycleGuardInstaller } from '../../service-bridge/page-cycle-guard.installer';
 import { PageRestrictionGuardInstaller } from '../../service-bridge/page-restriction-guard.installer';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import { RESTRICTED_COPY, RESTRICTED_COPY_MESSAGES } from './copy-restriction.guard';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; duplicate never touches it.
@@ -25,13 +25,7 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  * answer (#716, on any chunk) is a 503 with nothing written, never a copy of part of the tree. Self-skips without
  * AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG duplicate restriction gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('duplicate restriction');
 
 const SCHEMA = 'duplicate_restriction_pg_spec';
 const WS = uuid(100);

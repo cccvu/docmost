@@ -7,7 +7,7 @@ import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { tiptapExtensions } from '../../collaboration/collaboration.util';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import * as driftLog from './collab-drift-log';
 import { resetStoreNormalizedLogForTests, storeNormalizedLogSink } from './heal-image';
 import { hasStoreFailure } from './store-failure-registry';
@@ -23,13 +23,7 @@ import { drainHocuspocus } from './hocuspocus-drain.testkit';
  * real Postgres. Only the queues, the contributor history and the transclusion service are fakes.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG collab store of lone surrogates and NUL (#773)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('collab store of lone surrogates and NUL (#773)');
 
 const SCHEMA = 'persistence_store_unicode_pg_spec';
 const PAGE_ID = uuid(773);

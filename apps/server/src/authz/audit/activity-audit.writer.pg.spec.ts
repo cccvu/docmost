@@ -5,7 +5,7 @@ import { AuditLogPayload } from '../../common/events/audit-events';
 import { up as createUuidV7Fn } from '../../database/migrations/20240324T085400-uuid_v7_fn';
 import { up as createAuditTable } from '../../database/migrations/20260228T223532-audit';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -34,13 +34,7 @@ import { PlatformAuditService } from './platform-audit.service';
  *
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz-pg` CI job provides Postgres); owns a private schema.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG activity audit gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('activity audit');
 
 const SCHEMA = 'activity_audit_pg_spec';
 const WS = uuid(100);

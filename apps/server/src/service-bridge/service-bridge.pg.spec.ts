@@ -4,7 +4,7 @@ import { ServiceBridgeService } from './service-bridge.service';
 import { WorkspaceResolver } from './workspace-resolver';
 import { shadowEmailFor } from './shadow-user';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -30,15 +30,7 @@ import {
  * Postgres and sets AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard below reds if that wiring regresses.
  * Full case inventory: the #50 test plan.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG provisioning lane', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('provisioning lane');
 
 const SCHEMA = 'service_bridge_provision_pg_spec';
 const DEFAULT_WS = uuid(100);

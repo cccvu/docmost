@@ -6,7 +6,7 @@ import { TiptapTransformer } from '@hocuspocus/transformer';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import * as driftLog from '../page-write/collab-drift-log';
 import { hasStoreFailure } from '../page-write/store-failure-registry';
 import { authFrame, FakeSocket, MSG, RemoteClient, SYNC, syncFrame } from './collab-ingress.testkit';
@@ -23,13 +23,7 @@ import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
  * the next lifetime repairs the same row again, and a writer's store persists exactly one repaired copy.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG collab legacy repair (#781)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('collab legacy repair (#781)');
 
 const SCHEMA = 'collab_legacy_repair_pg_spec';
 const PAGE_ID = uuid(782);

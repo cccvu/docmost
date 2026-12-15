@@ -7,7 +7,7 @@ import { CYCLE_LOCK_CLASS, PageCycleGuardInstaller } from '../../service-bridge/
 import { PageRestrictionGuardInstaller } from '../../service-bridge/page-restriction-guard.installer';
 import { ServiceContentService } from '../../service-bridge/service-content.service';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -32,13 +32,7 @@ import { PAGE_ACL_LOCK_CLASS, PageRestrictionService } from './page-restriction.
  *     revalidation can follow), and it reports exactly the effect the real write then has.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG versioned page ACL gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('versioned page ACL');
 
 const SCHEMA = 'page_restriction_versioned_pg_spec';
 const WS = uuid(100);

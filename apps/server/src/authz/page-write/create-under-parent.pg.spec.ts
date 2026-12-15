@@ -3,7 +3,7 @@ import { Kysely } from 'kysely';
 import { HttpException } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; create never touches it.
 jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGateway: class {} }));
@@ -26,13 +26,7 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  * Deterministic: every ordering is a promise handoff, and a wait is observed through a bounded `pg_locks` poll; the
  * pass path never sleeps for a fixed time. Self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG create-under-parent gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('create-under-parent');
 
 const SCHEMA = 'create_under_parent_pg_spec';
 const WS = uuid(100);

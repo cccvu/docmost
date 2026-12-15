@@ -3,7 +3,7 @@ import { Kysely } from 'kysely';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ServiceContentService } from './service-content.service';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   fakeWorkspaceResolver,
   mkReadModelPg,
@@ -24,13 +24,7 @@ import {
  * never named and never counted, and an activity event on a page outside `ids` (or in another workspace) never
  * appears. Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG content knowledge-read gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('content knowledge-read');
 
 const SCHEMA = 'service_content_knowledge_pg_spec';
 const WS = uuid(100);

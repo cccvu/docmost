@@ -4,7 +4,7 @@ import { Logger } from '@nestjs/common';
 import { AuthzOutboxInstaller } from './authz-outbox.installer';
 import { CYCLE_GUARD_INSTALL_LOCK_KEY, PageCycleGuardInstaller } from './page-cycle-guard.installer';
 import { PageRestrictionGuardInstaller } from './page-restriction-guard.installer';
-import { PG_URL, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
+import { requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
 /**
  * Real-Postgres proof of the shared installer protocol (`versioned-installer.ts`) through all three installers:
@@ -13,13 +13,7 @@ import { PG_URL, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-mo
  * the installed definitions; the next boot restores them. And a replica that waited on the install lock re-checks
  * under it and runs no DDL. Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG versioned installer gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('versioned installer');
 
 const SCHEMA = 'versioned_installer_pg_spec';
 

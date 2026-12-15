@@ -8,7 +8,7 @@ import { TiptapTransformer } from '@hocuspocus/transformer';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import { COMPACTION_ARM_DELAY_MS, COMPACTION_MIN_INTERVAL_MS } from './doc-bounds';
 import { isReloadStable } from './order-parity';
 import { authFrame, FakeSocket, MSG, RemoteClient, renderLikeABrowser, step1Frame, SYNC, syncFrame } from './collab-ingress.testkit';
@@ -36,13 +36,7 @@ import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
  * restart serves live's pre-crash content with 0 deletes.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG #840 order heal end to end', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('#840 order heal end to end');
 
 const SCHEMA = 'order_heal_pg_spec';
 const USERS: Record<string, { id: string; name: string; readOnly?: boolean }> = {

@@ -5,7 +5,7 @@ import { PageAuthzState, PageAuthzStateService } from './page-authz-state.servic
 import { LIFECYCLE_MAX_DEPTH, lineageRestricted, readPageLineage } from './page-lineage';
 import { CYCLE_GUARD_MAX_DEPTH } from './page-cycle-guard.installer';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -21,13 +21,7 @@ import {
  * response never mixes two committed trees. Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job
  * provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG page authz state gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('page authz state');
 
 const SCHEMA = 'page_authz_state_pg_spec';
 const WS = uuid(100);

@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { PG_URL, bootstrapSchema, mkReadModelDb, mkReadModelPg } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, bootstrapSchema, mkReadModelDb, mkReadModelPg } from '../../service-bridge/read-model-pg.testkit';
 import { IdempotencyLedgerInstaller } from './idempotency-ledger.installer';
 import { IdempotencyLedgerSweeper } from './idempotency-ledger.sweeper';
 import {
@@ -23,13 +23,7 @@ import {
  *   - the sweep deletes only rows older than 24h, and skips a row a replay is reading.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG idempotency ledger gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('idempotency ledger');
 
 const SCHEMA = 'idempotency_ledger_pg_spec';
 const FP = 'a'.repeat(64);

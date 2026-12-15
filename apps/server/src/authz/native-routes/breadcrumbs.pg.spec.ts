@@ -5,7 +5,7 @@ import { lastValueFrom, of } from 'rxjs';
 import { PageService } from '../../core/page/services/page.service';
 import type { HttpAuthzClient } from '../http-authz.client';
 import { BreadcrumbsRedactionInterceptor } from './breadcrumbs-redaction.interceptor';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; the path driven here
 // never touches it (the same stub the other PageService pg specs use).
@@ -18,13 +18,7 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  * self row or the chain the query returns is caught here, not only against hand-written fixtures. Self-skips without
  * AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG breadcrumbs redaction gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('breadcrumbs redaction');
 
 const SCHEMA = 'native_routes_breadcrumbs_pg_spec';
 const WS = uuid(100);

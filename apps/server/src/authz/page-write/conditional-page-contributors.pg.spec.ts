@@ -2,7 +2,7 @@ import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 // PageService and the controller import the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; the
 // gateway is a double here (the same stub the other page-write pg specs use).
@@ -19,13 +19,7 @@ import { ConditionalPageController, ConditionalUpdatePageDto } from './condition
  * collab apply is a double that stores the way the content store does (the same merge, through the same repo call).
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG conditional content write contributors', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('conditional content write contributors');
 
 const SCHEMA = 'conditional_page_contributors_pg_spec';
 const WS = uuid(100);

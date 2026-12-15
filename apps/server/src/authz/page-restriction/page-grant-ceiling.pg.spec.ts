@@ -6,7 +6,7 @@ import { PageRestrictionService } from './page-restriction.service';
 import { listRestrictedPagesWithGroupGrants } from './grant-ceiling';
 import { ACL_ADMIN_OVERRIDE_EVENT } from './acl-audit';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -30,13 +30,7 @@ import {
  * The upstream `PagePermissionRepo` is the real one; the platform is a fake that models what the fence relies on.
  * Lives in the `docmost-authz-pg` lane; self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG page grant ceilings', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('page grant ceilings');
 
 const SCHEMA = 'page_grant_ceiling_pg_spec';
 const WS = uuid(100);

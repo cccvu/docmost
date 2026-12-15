@@ -10,7 +10,7 @@ import {
   PageRestrictionGuardInstaller,
   RESTRICTED_SPACE_MOVE,
 } from '../../service-bridge/page-restriction-guard.installer';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; the paths driven here
 // never touch it (the same stub the guard pg spec uses).
@@ -34,13 +34,7 @@ import { pageEtagOpaque } from './page-etag';
  *   - under the caller's transaction `forceDelete` queues no attachment job; the controller queues it after commit.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG conditional page operations gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('conditional page operations');
 
 const SCHEMA = 'conditional_page_ops_pg_spec';
 const WS = uuid(100);

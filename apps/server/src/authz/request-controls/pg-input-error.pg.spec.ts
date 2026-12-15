@@ -10,7 +10,7 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
 import { CommentRepo } from '@docmost/db/repos/comment/comment.repo';
 import { CommentService } from '../../core/comment/comment.service';
 import { CreateCommentDto } from '../../core/comment/dto/create-comment.dto';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import { isUnstorableInputError } from './pg-input-error.filter';
 import { StorableTextModule } from './storable-text.module';
 
@@ -23,13 +23,7 @@ import { StorableTextModule } from './storable-text.module';
  * interceptor, it only becomes NUL inside the service — is refused by Postgres and answered 400 by the filter, where
  * neither is a 500. Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG storable-text backstop (#781)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('storable-text backstop (#781)');
 
 const SCHEMA = 'storable_text_backstop_pg_spec'; // never pg_*: Postgres reserves the prefix
 const PAGE = { id: uuid(781), spaceId: uuid(782), workspaceId: uuid(783) };

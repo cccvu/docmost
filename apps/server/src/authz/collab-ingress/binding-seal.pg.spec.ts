@@ -8,7 +8,7 @@ import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { tiptapExtensions } from '../../collaboration/collaboration.util';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import * as bindingSeal from '../page-write/binding-seal';
 import { sealLifetimeOf, setSealBarrierMsForTests } from '../page-write/binding-seal';
 import { kyselyCompactionStore } from '../page-write/compaction';
@@ -29,13 +29,7 @@ import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
  * client id V; M is another editor of the page; A is a co-editor holding live's state.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG binding seal (#793)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('binding seal (#793)');
 
 const SCHEMA = 'binding_seal_pg_spec';
 const PAGE_ID = uuid(793);

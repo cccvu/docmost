@@ -6,7 +6,7 @@ import { ServiceSpaceService } from './service-space.service';
 import { ServiceBridgeService } from './service-bridge.service';
 import { shadowEmailFor } from './shadow-user';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   fakeWorkspaceResolver,
   mkReadModelPg,
@@ -36,15 +36,7 @@ import { allowAllCeiling } from './space-grant-ceiling.testkit';
  *
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG space mutation gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('space mutation');
 
 const SCHEMA = 'service_space_mutations_pg_spec';
 const WS = uuid(100);

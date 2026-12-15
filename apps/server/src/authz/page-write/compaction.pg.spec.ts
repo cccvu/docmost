@@ -8,7 +8,7 @@ import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { tiptapExtensions } from '../../collaboration/collaboration.util';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import { deadlineExceeded, overrideDeadlineForTests } from '../collab-ingress/deadline';
 import { COMPACTION_ARM_DELAY_MS, COMPACTION_MIN_INTERVAL_MS } from '../collab-ingress/doc-bounds';
 import { kyselyCompactionStore, ledgerOfDoc, PageCompactingException, readRowLineage, resetLoadTripsForTests } from './compaction';
@@ -36,13 +36,7 @@ import { drainHocuspocus } from './hocuspocus-drain.testkit';
  * queues, the contributor history and the transclusion service are fakes.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG compaction (#827)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('compaction (#827)');
 
 const SCHEMA = 'compaction_pg_spec';
 const USER = { id: uuid(900), name: 'Editor' } as never;

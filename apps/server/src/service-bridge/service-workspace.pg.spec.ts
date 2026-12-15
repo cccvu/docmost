@@ -3,7 +3,7 @@ import { Kysely } from 'kysely';
 import { NotFoundException } from '@nestjs/common';
 import { ServiceWorkspaceService } from './service-workspace.service';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   fakeWorkspaceResolver,
   mkReadModelPg,
@@ -21,15 +21,7 @@ import {
  *
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG workspace-settings gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('workspace-settings');
 
 const SCHEMA = 'service_workspace_pg_spec';
 const WS_ID = uuid(100);
