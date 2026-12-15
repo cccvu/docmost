@@ -1,7 +1,7 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
 import { Readable } from 'stream';
-import { PG_URL, bootstrapSchema, mkReadModelDb, mkReadModelPg } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, bootstrapSchema, mkReadModelDb, mkReadModelPg } from '../../service-bridge/read-model-pg.testkit';
 
 // import.service statically imports import-formatter, which pulls an ESM-only package jest does not transform (as in
 // import.service.spec.ts); importZip never uses it.
@@ -22,7 +22,7 @@ import {
  * concurrent imports by the same user, through the real `ImportService.importZip`. Self-skips without
  * AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
+const d = requirePg('import admission');
 const SCHEMA = 'import_admission_pg_spec';
 
 d('import queue limits on real Postgres (wiki-v2 #1035)', () => {

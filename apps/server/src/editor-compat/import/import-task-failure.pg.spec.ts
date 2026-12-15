@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { PG_URL, bootstrapSchema, mkReadModelDb, mkReadModelPg } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, bootstrapSchema, mkReadModelDb, mkReadModelPg } from '../../service-bridge/read-model-pg.testkit';
 import { markImportTaskFailed } from './import-task-failure';
 
 /**
@@ -9,7 +9,7 @@ import { markImportTaskFailed } from './import-task-failure';
  * a `success` committed before the failure event is never overwritten. Self-skips without AUTHZ_TEST_PG_URL; the
  * `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
+const d = requirePg('import task failure');
 const SCHEMA = 'import_task_failure_pg_spec';
 
 d('the failed-import compare-and-set on real Postgres (wiki-v2 issue 1032)', () => {
