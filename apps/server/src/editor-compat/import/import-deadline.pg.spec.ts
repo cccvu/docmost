@@ -210,7 +210,11 @@ d('zip import on real Postgres: Postgres ends the insert transaction at the dead
     const stalled = new Promise<void>((r) => (unstall = r));
     let left = 0;
     pdp.before = async (call) => {
-      if (call === 1) (leave(LEFT), (left = performance.now())); // right before the transaction: 1.5 s left
+      if (call === 1) {
+        // right before the transaction: 1.5 s left
+        leave(LEFT);
+        left = performance.now();
+      }
       if (call === 2) {
         // inside the transaction, after every insert: the PDP does not answer (until the spec lets it)
         openDuringCheck = await openImportTransactions();
@@ -242,7 +246,10 @@ d('zip import on real Postgres: Postgres ends the insert transaction at the dead
       const LEFT = 1_000;
       let left = 0;
       pdp.before = async (call) => {
-        if (call === 1) (leave(LEFT), (left = performance.now()));
+        if (call === 1) {
+          leave(LEFT);
+          left = performance.now();
+        }
       };
       const err = await run().catch((e) => e);
       const ended = performance.now() - left;
