@@ -8,7 +8,7 @@ import { TiptapTransformer } from '@hocuspocus/transformer';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import { basePage, rawUpdate } from '../collab-ingress/conflict-scan.testkit';
 import { deadlineExceeded, overrideDeadlineForTests } from '../collab-ingress/deadline';
 import { COMPACTION_ARM_DELAY_MS, COMPACTION_MIN_INTERVAL_MS } from '../collab-ingress/doc-bounds';
@@ -37,13 +37,7 @@ import { drainHocuspocus } from './hocuspocus-drain.testkit';
  *   I4 atomic writes: the raw bytes and the heal row commit together or not at all.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG heal image crash matrix (#840)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('heal image crash matrix (#840)');
 
 const SCHEMA = 'heal_image_pg_spec';
 const USER = { id: uuid(900), name: 'Editor' } as never;

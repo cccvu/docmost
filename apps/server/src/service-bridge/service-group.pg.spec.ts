@@ -5,7 +5,7 @@ import { UserRepo } from '@docmost/db/repos/user/user.repo';
 import { ServiceBridgeService } from './service-bridge.service';
 import { ServiceGroupService } from './service-group.service';
 import { shadowEmailFor } from './shadow-user';
-import { PG_URL, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
+import { requirePg, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 import { createGroupTables, truncateGroupTables } from './groups-pg.testkit';
 
 /**
@@ -81,13 +81,7 @@ const insertGroupPageGrant = async (
 };
 
 
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG group control plane gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('group control plane');
 
 const SCHEMA = 'service_group_pg_spec';
 const WS = uuid(100);

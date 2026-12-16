@@ -3,17 +3,30 @@ import { CamelCasePlugin, Kysely } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
 
 /**
- * Shared real-Postgres harness for the read-model service-bridge pg specs (issue #174 remainder): the
- * content keyset read model, the space control-plane reads, and the workspace-settings JSONB merge. It
- * mirrors the production Kysely config the installer/retention pg specs already use (postgres.js +
- * PostgresJSDialect + CamelCasePlugin + the bigint->number parser), so a raw-sql read comes back with the
- * SAME camelCased result keys the services rely on. Each spec owns a private schema (search_path) so the
- * pg specs share one database under `--runInBand`.
+ * Shared real-Postgres harness for the fork's pg specs (issue #174 remainder): the gate,
+ * pools, schema bootstrap and Kysely. It mirrors the production Kysely config (postgres.js + PostgresJSDialect +
+ * CamelCasePlugin + the bigint->number parser), so a raw-sql read comes back with the SAME camelCased result keys
+ * the services rely on. Each spec owns a private schema (search_path) so the pg specs share one database under
+ * `--runInBand`.
  *
  * NOT a jest suite: the `.testkit.ts` suffix keeps it out of the runtime image (tsconfig.build.json) and out
  * of the jest testRegex (only `*.spec.ts` is collected), exactly like `kysely-spy.testkit.ts`.
  */
 export const PG_URL = process.env.AUTHZ_TEST_PG_URL;
+
+/**
+ * The real-PG gate for a pg spec file (call once, at the top level): returns `describe` with AUTHZ_TEST_PG_URL set and
+ * `describe.skip` without, and adds an anti-vacuity case that fails under AUTHZ_REQUIRE_PG=1 (the `docmost-authz-pg`
+ * lane) when the URL is missing, so that lane never skips green.
+ */
+export const requirePg = (name: string): jest.Describe => {
+  describe(`real-PG ${name} gate`, () => {
+    it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
+      if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
+    });
+  });
+  return PG_URL ? describe : describe.skip;
+};
 
 /** A stable, ordered uuid: `id::text` sorts by `n`, so keyset tiebreak ordering is predictable in tests. */
 export const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -26,22 +39,34 @@ export const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).
 export const fakeWorkspaceResolver = (workspaceId: string) =>
   ({ resolveDefaultWorkspaceId: async () => workspaceId }) as unknown as any;
 
-/** A postgres.js pool pinned to `schema`, with the same bigint->number parser as production Kysely. The
- *  custom `types` narrows postgres.js's inferred generic; cast back to the plain `postgres.Sql` the callers
- *  use (the same widening the sibling authz-outbox pg specs do inline). */
-export const mkReadModelPg = (schema: string, max: number): postgres.Sql =>
+/** Production Kysely's postgres.js bigint parser (database.module.ts): int8 and numeric read as JS numbers. */
+export const bigintTypes = {
+  bigint: {
+    to: 20,
+    from: [20, 1700],
+    serialize: (v: number) => v.toString(),
+    parse: (v: string) => Number.parseInt(v),
+  },
+};
+
+export interface ReadModelPgOptions {
+  /** Extra connection parameters, e.g. `application_name`. */
+  connection?: Record<string, string>;
+  /** postgres.js custom types; `{}` keeps postgres.js's own parsers (int8 reads as a string). */
+  types?: typeof bigintTypes | Record<string, never>;
+}
+
+/**
+ * A postgres.js pool with `search_path` set to `schema` (one schema or a list such as `s, public`; `null`: the server
+ * default) and, unless `options.types` says otherwise, the production bigint parser. The custom `types` narrows postgres.js's inferred generic; cast back to the
+ * plain `postgres.Sql` the callers use.
+ */
+export const mkReadModelPg = (schema: string | null, max: number, options: ReadModelPgOptions = {}): postgres.Sql =>
   postgres(PG_URL as string, {
     max,
     onnotice: () => {},
-    connection: { search_path: schema },
-    types: {
-      bigint: {
-        to: 20,
-        from: [20, 1700],
-        serialize: (v: number) => v.toString(),
-        parse: (v: string) => Number.parseInt(v),
-      },
-    },
+    connection: { ...(schema === null ? {} : { search_path: schema }), ...options.connection },
+    types: options.types ?? bigintTypes,
   }) as unknown as postgres.Sql;
 
 /** Drop+recreate the private schema on a throwaway connection (call once in beforeAll). */

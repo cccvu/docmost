@@ -8,7 +8,7 @@ import { SessionRevokeOthersService } from './session-revoke-others.service';
 import { WorkspaceResolver } from './workspace-resolver';
 import { shadowEmailFor } from './shadow-user';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -25,15 +25,7 @@ import {
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane sets
  * AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard reds if that wiring regresses.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG revoke-others lane (#818)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('revoke-others lane (#818)');
 
 const SCHEMA = 'session_revoke_others_pg_spec';
 const WS = uuid(100);

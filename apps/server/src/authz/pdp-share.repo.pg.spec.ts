@@ -9,7 +9,7 @@ import { PdpSpaceMemberRepo } from './pdp-space-member.repo';
 import { LABEL_SCAN } from './pdp-label.repo';
 import { ShareExpiryInstaller } from './share-lifecycle/share-expiry.installer';
 import { createShareTables } from './share-lifecycle/share-pg.testkit';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../service-bridge/read-model-pg.testkit';
 
 /**
  * CCC authorization integration test — NOT upstream Docmost code.
@@ -43,13 +43,7 @@ const clearShareRows = async (pg: postgres.Sql): Promise<void> => {
   await pg`delete from workspaces`;
 };
 
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG PdpShareRepo', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('PdpShareRepo');
 
 const SCHEMA = 'pdp_share_repo_pg_spec';
 const WS = uuid(100);
@@ -424,7 +418,7 @@ d('PdpShareRepo on real Postgres (#660, #335)', () => {
     };
     /** Hold P's publish lock on a separate connection until `release`; resolves `held` once it is granted. */
     const holdPublishLock = () => {
-      const hold = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
+      const hold = mkReadModelPg(SCHEMA, 1);
       const release = deferred();
       const held = deferred();
       const holder = hold.begin(async (t) => {

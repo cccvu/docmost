@@ -9,7 +9,7 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({
 
 import { CommentRepo } from '@docmost/db/repos/comment/comment.repo';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -28,15 +28,7 @@ import { CommentResolutionService } from './comment-resolution.service';
  * socket, the queue and the audit sink are stubs. Lives in the `docmost-authz-pg` CI lane, which collects
  * `src/(service-bridge|authz)/**.pg.spec.ts`; self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG comment resolution', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('comment resolution');
 
 const SCHEMA = 'comment_resolution_pg_spec';
 const WS = uuid(100);

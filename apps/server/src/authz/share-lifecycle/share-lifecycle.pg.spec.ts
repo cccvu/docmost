@@ -7,7 +7,7 @@ import { ShareExpirySweeper } from './share-expiry.sweeper';
 import { ShareExpiryController, SHARE_EXPIRY_UPDATED } from './share-expiry.controller';
 import { createShareTables } from './share-pg.testkit';
 import { PublicDiscoveryRepo } from '../public-discovery/public-discovery.repo';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * CCC share lifecycle test — NOT upstream Docmost code (#335, ADR 0032).
@@ -39,13 +39,7 @@ const clearShareRows = async (pg: postgres.Sql): Promise<void> => {
   await pg`delete from workspaces`;
 };
 
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG share lifecycle', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('share lifecycle');
 
 const SCHEMA = 'share_lifecycle_pg_spec';
 const WS = uuid(100);
@@ -146,7 +140,7 @@ d('share lifecycle on real Postgres (#335)', () => {
     it('two concurrent installers: exactly one creates and backfills, the other sees it present', async () => {
       await share(uuid(210), uuid(10));
       // Hold the install lock so both installers are provably inside their transaction, waiting, at once.
-      const hold = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
+      const hold = mkReadModelPg(SCHEMA, 1);
       const release = deferred();
       const held = deferred();
       const holder = hold.begin(async (t) => {
@@ -300,7 +294,7 @@ d('share lifecycle on real Postgres (#335)', () => {
       it('a row another transaction holds (a renewal in flight) is skipped, and a committed renewal survives', async () => {
         await share(uuid(210), uuid(10), { createdAgo: 100 });
         await share(uuid(211), uuid(11), { createdAgo: 100 });
-        const renew = postgres(PG_URL as string, { max: 1, onnotice: () => {}, connection: { search_path: SCHEMA } });
+        const renew = mkReadModelPg(SCHEMA, 1);
         const release = deferred();
         const locked = deferred();
         // The expiry API's write, paused before commit: the shares row FOR UPDATE, then the expiry upsert.
@@ -571,7 +565,7 @@ d('share lifecycle on real Postgres (#335)', () => {
 
       it('set: a lock held past lock_timeout is a retryable 503 engine_busy', async () => {
         await share(uuid(210), uuid(10));
-        const hold = postgres(PG_URL as string, { max: 1, onnotice: () => {}, connection: { search_path: SCHEMA } });
+        const hold = mkReadModelPg(SCHEMA, 1);
         const release = deferred();
         const locked = deferred();
         const holder = hold.begin(async (t) => {

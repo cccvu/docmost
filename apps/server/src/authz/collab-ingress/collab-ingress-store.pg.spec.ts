@@ -7,7 +7,7 @@ import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { tiptapExtensions } from '../../collaboration/collaboration.util';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import * as driftLog from '../page-write/collab-drift-log';
 import { hasStoreFailure } from '../page-write/store-failure-registry';
 import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey, WRITE_IDEM_MAP } from '../page-write/write-idem';
@@ -24,13 +24,7 @@ import { drainHocuspocus } from '../page-write/hocuspocus-drain.testkit';
  * a store that succeeds, the row intact, and a client that replays its refused state (y-indexeddb) refused again.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG collab ingress guard (#781)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('collab ingress guard (#781)');
 
 const SCHEMA = 'collab_ingress_store_pg_spec';
 const PAGE_ID = uuid(781);

@@ -7,7 +7,7 @@ import { PageService } from '../../core/page/services/page.service';
 import { AuthzOutboxInstaller } from '../../service-bridge/authz-outbox.installer';
 import { PageCycleGuardInstaller } from '../../service-bridge/page-cycle-guard.installer';
 import { PageRestrictionGuardInstaller } from '../../service-bridge/page-restriction-guard.installer';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; the paths driven here
 // never touch it (the same stub the purge pg spec uses).
@@ -29,13 +29,7 @@ import { RemoteTrashService } from './remote-trash.service';
  *  - the delegated service account is decided under the same locks; a lock past lock_timeout is a 503.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG remote trash gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('remote trash');
 
 const SCHEMA = 'remote_trash_pg_spec';
 const WS = uuid(100);

@@ -4,7 +4,7 @@ import { NotFoundException } from '@nestjs/common';
 import { ServicePageLifecycleService } from './service-page-lifecycle.service';
 import { CYCLE_GUARD_MAX_DEPTH, PageCycleGuardInstaller } from './page-cycle-guard.installer';
 import { LIFECYCLE_MAX_DEPTH, readPageLineage } from './page-lineage';
-import { PG_URL, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
+import { requirePg, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
 /**
  * Real-Postgres proof of the #485 lifecycle FACTS and the DB cycle guard. The properties that matter are ones a
@@ -13,13 +13,7 @@ import { PG_URL, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mk
  * SQL before the LIMIT; and the trigger refuses a cycle — including two concurrent moves that would each be fine
  * alone. Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG page lifecycle gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('page lifecycle');
 
 const SCHEMA = 'page_lifecycle_pg_spec';
 const WS = uuid(100);

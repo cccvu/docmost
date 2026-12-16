@@ -7,7 +7,7 @@ import { PdpLabelRepo } from './pdp-label.repo';
 import { PdpPagePermissionRepo } from './pdp-page-permission.repo';
 import { PdpSpaceMemberRepo } from './pdp-space-member.repo';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -26,13 +26,7 @@ import {
  * byte for byte (parity with the stock repo when everything is viewable), and a same-millisecond keyset edge.
  * Lives in the `docmost-authz-pg` CI lane; self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG label lists', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('label lists');
 
 const SCHEMA = 'pdp_label_repo_pg_spec';
 const WS = uuid(100);

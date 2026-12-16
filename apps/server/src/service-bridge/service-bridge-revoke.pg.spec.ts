@@ -6,7 +6,7 @@ import { shadowEmailFor } from './shadow-user';
 import { UserRepo } from '@docmost/db/repos/user/user.repo';
 import { UserSessionRepo } from '@docmost/db/repos/session/user-session.repo';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -25,15 +25,7 @@ import {
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane sets
  * AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard reds if that wiring regresses.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG revoke lane (#455)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('revoke lane (#455)');
 
 const SCHEMA = 'service_bridge_revoke_pg_spec';
 const DEFAULT_WS = uuid(100);

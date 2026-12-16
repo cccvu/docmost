@@ -5,7 +5,7 @@ import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
 import { PdpSearchService, SearchCandidateFilters, SearchLimits } from './pdp-search.service';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -25,13 +25,7 @@ import {
  * stand-in for Docmost's unaccent wrapper. The PDP legs are stubs (a denied set per leg). Self-skips without
  * AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG permission-aware search filters', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('permission-aware search filters');
 
 const SCHEMA = 'pdp_search_pg_spec';
 const WS = uuid(100);

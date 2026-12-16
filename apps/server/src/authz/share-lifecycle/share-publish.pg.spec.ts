@@ -44,7 +44,7 @@ import { ShareExpiryInstaller } from './share-expiry.installer';
 import { ShareExpiryController } from './share-expiry.controller';
 import { SharePublishGate, SHARE_NOT_PERMITTED_MESSAGE } from './share-publish.gate';
 import { SharePublishInterceptor } from './share-publish.interceptor';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * Real-Postgres, real-HTTP proof of the share publish gate (wiki-v2 #704) — NOT upstream Docmost code.
@@ -70,13 +70,7 @@ import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../
  *  - share delete stays edit-only; native mode is unchanged (no PDP call, the edit-only editor publishes).
  * Lives in the `docmost-authz-pg` CI lane; self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG share publish gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('share publish');
 
 const SCHEMA = 'share_publish_pg_spec';
 const WS = uuid(100);
@@ -382,7 +376,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
     });
 
     it('refuses before its transaction: a row lock held elsewhere does not delay the 403 (no engine_busy)', async () => {
-      const hold = postgres(PG_URL as string, { max: 1, onnotice: () => {}, connection: { search_path: SCHEMA } });
+      const hold = mkReadModelPg(SCHEMA, 1);
       let release!: () => void;
       const released = new Promise<void>((r) => (release = r));
       let lockedNow!: () => void;

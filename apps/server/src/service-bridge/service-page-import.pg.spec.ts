@@ -2,7 +2,7 @@ import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
 import { HttpException } from '@nestjs/common';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   fakeWorkspaceResolver,
   mkReadModelPg,
@@ -27,13 +27,7 @@ import { PageService } from '../core/page/services/page.service';
  *   validate-content — through the real create parser; writes nothing.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG page-import helpers gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('page-import helpers');
 
 const SCHEMA = 'service_page_import_pg_spec';
 const WS = uuid(100);

@@ -3,7 +3,7 @@ import { Kysely } from 'kysely';
 import { ServiceSpaceService } from './service-space.service';
 import { SpaceGrantCeiling } from './space-grant-ceiling';
 import { shadowEmailFor } from './shadow-user';
-import { PG_URL, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
+import { requirePg, uuid, fakeWorkspaceResolver, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 import { createGroupTables, truncateGroupTables } from './groups-pg.testkit';
 
 /**
@@ -85,13 +85,7 @@ const insertGroupPageGrant = async (
 };
 
 
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG space grant ceiling gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('space grant ceiling');
 
 const SCHEMA = 'space_grant_ceiling_pg_spec';
 const WS = uuid(100);

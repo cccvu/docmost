@@ -10,7 +10,7 @@ import { SessionService } from '../../core/session/session.service';
 import { ServiceBridgeService } from '../../service-bridge/service-bridge.service';
 import { WorkspaceResolver } from '../../service-bridge/workspace-resolver';
 import {
-  PG_URL,
+  requirePg,
   bootstrapSchema,
   createReadModelTables,
   mkReadModelDb,
@@ -31,15 +31,7 @@ import { RemoteStepUpInterceptor } from './remote-step-up.interceptor';
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane sets
  * AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard reds if that wiring regresses.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG step-up freshness lane (#713)', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('step-up freshness lane (#713)');
 
 const SCHEMA = 'step_up_freshness_pg_spec';
 const DEFAULT_WS = uuid(100);

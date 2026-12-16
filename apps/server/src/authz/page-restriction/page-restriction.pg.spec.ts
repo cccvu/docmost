@@ -10,7 +10,7 @@ import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo'
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageRestrictionService } from './page-restriction.service';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -36,15 +36,7 @@ import {
  * ability and the page lookup are stubs. Lives in the `docmost-authz-pg` CI lane, which collects
  * `src/(service-bridge|authz)/**.pg.spec.ts`; self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG page-restriction gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') {
-      expect(PG_URL).toBeTruthy();
-    }
-  });
-});
+const d = requirePg('page-restriction');
 
 const SCHEMA = 'page_restriction_pg_spec';
 const WS = uuid(100);

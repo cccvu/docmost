@@ -4,7 +4,7 @@ import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common'
 import { PdpPagePermissionRepo } from './pdp-page-permission.repo';
 import { PageAccessService } from '../core/page/page-access/page-access.service';
 import {
-  PG_URL,
+  requirePg,
   uuid,
   mkReadModelPg,
   bootstrapSchema,
@@ -24,13 +24,7 @@ import { LIFECYCLE_MAX_DEPTH } from '../service-bridge/page-lineage';
  * finish as restricted. The PDP is a stub. Lives in the `docmost-authz-pg` CI lane (collects
  * `src/(service-bridge|authz)/**.pg.spec.ts`); self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG page lineage gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('page lineage');
 
 const SCHEMA = 'pdp_page_permission_pg_spec';
 const WS = uuid(100);

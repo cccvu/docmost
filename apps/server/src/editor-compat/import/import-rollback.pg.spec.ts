@@ -1,7 +1,7 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
 import {
-  PG_URL,
+  requirePg,
   bootstrapSchema,
   mkReadModelDb,
   mkReadModelPg,
@@ -15,13 +15,7 @@ import {
  *     reaches the caller AFTER the callback returned, with the flag set — the case that must delete nothing.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG import rollback classification gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('import rollback classification');
 
 const SCHEMA = 'import_rollback_pg_spec';
 

@@ -14,7 +14,7 @@ import {
   RESTRICTION_STRIP,
 } from './page-restriction-guard.installer';
 import { toPageGuardConflict } from './page-guard-conflict.interceptor';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; the paths driven here
 // never touch it (the same stub the collab specs use).
@@ -28,13 +28,7 @@ jest.mock('../collaboration/collaboration.gateway', () => ({ CollaborationGatewa
  * restrict against a move serialize on the per-workspace lock, and the real driver error maps to the 409.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG page restriction guard gate', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('page restriction guard');
 
 const SCHEMA = 'page_restriction_guard_pg_spec';
 const WS = uuid(100);

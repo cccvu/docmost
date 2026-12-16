@@ -54,7 +54,7 @@ import { searchServiceProvider } from '../search/search.provider';
 import { PdpSearchService } from '../search/pdp-search.service';
 import { PdpShareRepo } from '../pdp-share.repo';
 import { ShareExpiryInstaller } from './share-expiry.installer';
-import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * Real-Postgres proof of the #660/#334 "publicly readable now" choke point — NOT upstream Docmost code.
@@ -76,13 +76,7 @@ import { PG_URL, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../
  * Each deny case that the stock code would have served carries a "control" that neutralizes the CCC predicate and
  * shows the same request would have answered, so no row here is vacuous. Self-skips without AUTHZ_TEST_PG_URL.
  */
-const d = PG_URL ? describe : describe.skip;
-
-describe('real-PG public share choke point', () => {
-  it('is not vacuous: runs against a real Postgres when the CI lane requires it', () => {
-    if (process.env.AUTHZ_REQUIRE_PG === '1') expect(PG_URL).toBeTruthy();
-  });
-});
+const d = requirePg('public share choke point');
 
 const SCHEMA = 'public_share_pg_spec';
 const SECRET = 'public-share-pg-spec-secret';
