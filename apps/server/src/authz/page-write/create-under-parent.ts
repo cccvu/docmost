@@ -1,6 +1,11 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { sql } from 'kysely';
+import { ClsServiceManager } from 'nestjs-cls';
 import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version';
+import { lineageRestricted, readPageLineage } from '../../service-bridge/page-lineage';
+import { AuthzMode } from '../mode/authz-mode';
+import { PAGE_ACL_LOCK_CLASS } from '../page-restriction/page-restriction.service';
 
 /**
  * CCC integration — NOT upstream Docmost code. Called from `PageService.create` (seam #121).
@@ -22,11 +27,119 @@ import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version'
  *
  * `PageService.duplicatePage` in the same space places the copy under the original's parent, so it takes the same
  * parent lock (`lockParentForInsert`) first in its own copy transaction, and maps busy the same way.
+ *
+ * Restricted sections (remote mode only, #625/#1172; ADR 0059 §1b). A page's own restriction replaces its ancestors',
+ * so a page created without one under a restricted (or unwalkable: fails closed) lineage would be visible to nobody.
+ * Such a create also restricts the new page and grants its creator writer, in the same transaction:
+ *   - Lock order: bounded waits (keyed: the ledger reserve) → the parent's page-ACL lock, which every ACL write on the
+ *     parent takes first → the parent `FOR SHARE` → the lineage walk → the insert → the child's `page_access` (g0 takes
+ *     the per-workspace lock) → the grant. A restrict/unrestrict of the parent is seen by the walk or sees the child.
+ *     No guard takes the ACL lock, and a mover takes its rows before the workspace lock as this does: no wait cycle.
+ *   - Only a creator with a writer grant of their OWN on the parent (a user row; never a group's or a role binding's)
+ *     keeps writer (an A2-style retention); anyone else gets `409 restricted_section_needs_grant`, nothing created.
+ *   - After the COMMIT, outside any transaction, the bound `RestrictedCreatePort` settles the PDP and audits; under a
+ *     caller transaction the caller does both after its commit. The outcome is left in the request's CLS
+ *     (`takeRestrictedCreate`) for `RestrictedCreateInterceptor` and the keyed create.
+ * Native mode keeps upstream's behaviour: none of this runs.
  */
 export interface CreateParent {
   parentPageId: string;
   spaceId: string;
   workspaceId: string;
+}
+
+/** The fields of the inserted row this module reads. */
+export interface CreatedPageRow {
+  id: string;
+  creatorId: string | null;
+}
+
+export type Propagation = 'confirmed' | 'pending';
+
+/** A page this request created restricted, because its parent's lineage is restricted (or could not be walked). */
+export interface RestrictedCreate {
+  pageId: string;
+  spaceId: string;
+  workspaceId: string;
+  creatorId: string;
+  /** The committed row exactly as the insert returned it (what a create answers). */
+  row: unknown;
+  /** The after-commit settle's verdict. Unset under a caller transaction until that caller settles. */
+  propagation?: Propagation;
+}
+
+/**
+ * The after-commit half, bound at boot by `RestrictedCreateModule` (it holds the PDP client and the audit sink, which
+ * this DI-free function cannot). Neither method throws.
+ */
+export interface RestrictedCreatePort {
+  readonly mode: AuthzMode;
+  /** Settle the PDP to everything committed now (bounded): `confirmed` only when the platform confirmed it. */
+  settle(): Promise<Propagation>;
+  /** The one `page.restricted` row (`metadata.reason: 'created_in_restricted_section'`), fire-and-forget. */
+  audit(created: RestrictedCreate): void;
+}
+
+export const RESTRICTED_SECTION_NEEDS_GRANT = 'restricted_section_needs_grant';
+export const RESTRICTED_CREATE_CLS_KEY = 'ccc.restrictedCreate';
+export const RESTRICTED_CREATE_REASON = 'created_in_restricted_section';
+
+const logger = new Logger('RestrictedCreate');
+let port: RestrictedCreatePort | undefined;
+
+/** Called once at boot (and by specs); `undefined` unbinds. */
+export function bindRestrictedCreatePort(p: RestrictedCreatePort | undefined): void {
+  port = p;
+}
+
+/**
+ * The bound mode; unbound (a harness, or a process that never mounted the module), the same server-controlled setting
+ * `AuthzModeModule` reads, where only an exact `remote` turns the section rule on.
+ */
+function createMode(): AuthzMode {
+  if (port) return port.mode;
+  return process.env.AUTHZ_MODE?.trim().toLowerCase() === 'remote' ? 'remote' : 'native';
+}
+
+/** Settle after a restricted create's commit; `pending` when nothing is bound to settle with. */
+export async function settleRestrictedCreate(): Promise<Propagation> {
+  if (!port) {
+    logger.error('RESTRICTED_CREATE_UNWIRED: no settle is bound; the restricted page is answered as pending');
+    return 'pending';
+  }
+  return port.settle();
+}
+
+/** The audit row of a restricted create, after its commit (never on a replay). */
+export function auditRestrictedCreate(created: RestrictedCreate): void {
+  if (!port) {
+    logger.error(`RESTRICTED_CREATE_UNWIRED: no audit sink is bound; page=${created.pageId} restricted unaudited`);
+    return;
+  }
+  port.audit(created);
+}
+
+function recordRestrictedCreate(created: RestrictedCreate): void {
+  try {
+    const cls = ClsServiceManager.getClsService();
+    if (cls?.isActive()) cls.set(RESTRICTED_CREATE_CLS_KEY, created);
+  } catch {
+    // No request scope: nothing reads it.
+  }
+}
+
+/** The restricted create this request made (for `pageId`, when given), removed from the request's CLS. */
+export function takeRestrictedCreate(pageId?: string): RestrictedCreate | undefined {
+  try {
+    const cls = ClsServiceManager.getClsService();
+    if (!cls?.isActive()) return undefined;
+    const created = cls.get<RestrictedCreate | undefined>(RESTRICTED_CREATE_CLS_KEY);
+    if (!created || (pageId !== undefined && created.pageId !== pageId)) return undefined;
+    cls.set(RESTRICTED_CREATE_CLS_KEY, undefined);
+    return created;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -52,27 +165,129 @@ async function readParentForShare(trx: KyselyTransaction, parent: CreateParent):
   }
 }
 
+/** The page-ACL lock every ACL write on `pageId` takes first (`PageRestrictionService.aclTx`, #616). */
+export async function lockPageAcl(trx: KyselyTransaction, pageId: string): Promise<void> {
+  await sql`select pg_advisory_xact_lock(${sql.lit(PAGE_ACL_LOCK_CLASS)}, hashtext(${pageId}::text))`.execute(trx);
+}
+
 /** A busy SQLSTATE from a transaction that rolled back → the retryable 503 `engine_busy`; anything else unchanged. */
 export function busyAsEngineBusy(err: unknown): unknown {
   return asEngineBusy(err) ?? err;
 }
 
-export async function insertUnderLockedParent<T>(
+/** The `restricted_section_needs_grant` texts: the parent has an access list the creator is not an editor on, or none. */
+export const RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES = {
+  notOnList:
+    'This page is in a restricted section, and only people who can edit it through its own access list can add ' +
+    "sub-pages to it. Ask someone who can manage this page's access to add you to its access list as an editor.",
+  noList:
+    'This page is in a restricted section but has no access list of its own, so no one can add sub-pages to it. ' +
+    'Ask someone who manages access to pages in this space to restrict this page and add you to its access list.',
+} as const;
+
+export const restrictedSectionNeedsGrant = (parentHasList = true) =>
+  new ConflictException({
+    code: RESTRICTED_SECTION_NEEDS_GRANT,
+    message: RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES[parentHasList ? 'notOnList' : 'noList'],
+  });
+
+/**
+ * Under the parent's ACL lock, in the create's transaction, after the insert: the creator must hold a writer grant of
+ * their own on the parent (else 409, and the transaction rolls back); then the new page's restriction and the
+ * creator's writer grant, written as `PageRestrictionService.runRestrict` writes them.
+ */
+async function restrictCreatedPage(
+  trx: KyselyTransaction,
+  parent: CreateParent,
+  page: CreatedPageRow,
+): Promise<RestrictedCreate> {
+  const creatorId = page.creatorId;
+  const own = creatorId
+    ? await trx
+        .selectFrom('pagePermissions as pp')
+        .innerJoin('pageAccess as pa', 'pa.id', 'pp.pageAccessId')
+        .select('pp.id')
+        .where('pa.pageId', '=', parent.parentPageId)
+        .where('pp.userId', '=', creatorId)
+        .where('pp.role', '=', 'writer')
+        .executeTakeFirst()
+    : undefined;
+  if (!creatorId || !own) {
+    // Only on the refusal: whether the parent has a list at all decides what the person can be told to do.
+    const parentList = await trx
+      .selectFrom('pageAccess')
+      .select('id')
+      .where('pageId', '=', parent.parentPageId)
+      .executeTakeFirst();
+    throw restrictedSectionNeedsGrant(!!parentList);
+  }
+  const access = await trx
+    .insertInto('pageAccess')
+    .values({
+      pageId: page.id,
+      workspaceId: parent.workspaceId,
+      spaceId: parent.spaceId,
+      accessLevel: 'members',
+      creatorId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  await trx
+    .insertInto('pagePermissions')
+    .values({ pageAccessId: access.id, userId: creatorId, role: 'writer', addedById: creatorId })
+    .execute();
+  return {
+    pageId: page.id,
+    spaceId: parent.spaceId,
+    workspaceId: parent.workspaceId,
+    creatorId,
+    row: page,
+  };
+}
+
+export async function insertUnderLockedParent<T extends CreatedPageRow>(
   db: KyselyDB,
   callerTrx: KyselyTransaction | undefined,
   parent: CreateParent,
   insert: (trx: KyselyTransaction) => Promise<T>,
 ): Promise<T> {
+  const remote = createMode() === 'remote';
+  let restricted: RestrictedCreate | undefined;
   const run = async (trx: KyselyTransaction, ownTransaction: boolean): Promise<T> => {
+    restricted = undefined;
     if (ownTransaction) await boundWaits(trx);
+    if (remote) await lockPageAcl(trx, parent.parentPageId);
     await readParentForShare(trx, parent);
-    return insert(trx);
+    const inSection =
+      remote &&
+      lineageRestricted(
+        await readPageLineage(trx as unknown as KyselyDB, parent.parentPageId, {
+          includeSelf: true,
+          workspaceId: parent.workspaceId,
+        }),
+      );
+    const page = await insert(trx);
+    if (inSection) restricted = await restrictCreatedPage(trx, parent, page);
+    return page;
   };
 
-  if (callerTrx) return run(callerTrx, false);
+  if (callerTrx) {
+    const page = await run(callerTrx, false);
+    // The caller settles and audits after ITS commit (it may still roll back).
+    if (restricted) recordRestrictedCreate(restricted);
+    return page;
+  }
+  let page: T;
   try {
-    return await db.transaction().execute((trx) => run(trx, true));
+    page = await db.transaction().execute((trx) => run(trx, true));
   } catch (err) {
     throw busyAsEngineBusy(err);
   }
+  if (restricted) {
+    const created = restricted;
+    created.propagation = await settleRestrictedCreate();
+    auditRestrictedCreate(created);
+    recordRestrictedCreate(created);
+  }
+  return page;
 }

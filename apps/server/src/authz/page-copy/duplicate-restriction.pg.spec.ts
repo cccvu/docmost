@@ -20,7 +20,8 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  * (the PDP stubbed at `HttpAuthzClient.tryFilterResources`), with the REAL #485/#545 guard DDL installed so the
  * per-workspace lock is the one g0/g1/g2 take. A copy that would drop a restriction is refused inside the insert's
  * transaction — zero pages, zero outbox rows, no PAGE_CREATED — including when the restriction lands after upstream
- * read the tree (a stale PDP allow, or a restrict committed while the duplicate is in flight). A copy that keeps
+ * read the tree (a stale PDP allow, or a restrict committed while the duplicate is in flight), and a same-space copy
+ * whose target parent is in a restricted section (#1172), even one restricted after upstream read it. A copy that keeps
  * every restriction it could see still works, and never carries a page the PDP hid. A page filter the PDP could not
  * answer (#716, on any chunk) is a 503 with nothing written, never a copy of part of the tree. Self-skips without
  * AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
@@ -275,12 +276,37 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       seeded.add(Y);
       await restrict(Y);
       duringPdp = async () => {
-        await side`update pages set parent_page_id = ${Y} where id = ${R}`;
+        // Legacy data: g2 refuses an open page entering a restricted section (#625), so the re-parent bypasses the
+        // triggers (no table lock, unlike `disable trigger`, which would wait on the copy's transaction).
+        await side.begin(async (tx) => {
+          await tx.unsafe('set local session_replication_role = replica');
+          await tx.unsafe('update pages set parent_page_id = $1 where id = $2', [Y, R]);
+        });
       };
       // Not `refusedWith`: the re-parent writes its own outbox row. Nothing of the copy is written.
       expect409(await duplicate(remote, R, S2).catch((e) => e), 'section');
       expect(await copies()).toEqual([]);
       expect(events).toEqual([]);
+    });
+
+    it('#1172 a SAME-space copy under a parent in a restricted section (the copy would be visible to nobody)', async () => {
+      await restrict(X);
+      visible = new Set([R, C, D, G]); // a stale PDP allow: R, open under a restricted X, is visible to nobody
+      expect409(await refusedWith(duplicate(remote, R)), 'target');
+    });
+
+    it('#1172 a same-space copy whose parent is restricted AFTER upstream read it (the root moved out first)', async () => {
+      // Upstream read R under X (open). While the copy is built, R moves to the space root and X is restricted (legal:
+      // X then has no open sub-page). The copy still targets X: under the lock its walk sees X restricted.
+      duringPdp = async () => {
+        await side`update pages set parent_page_id = null where id = ${R}`;
+        await restrict(X, side);
+      };
+      // Not `refusedWith`: the move writes its own outbox row. Nothing of the copy is written.
+      expect409(await duplicate(remote, R).catch((e) => e), 'target');
+      expect(await copies()).toEqual([]);
+      expect(events).toEqual([]);
+      expect(await pg`select 1 from pages where parent_page_id = ${X}`).toHaveLength(0);
     });
 
     it('the PDP dropped the root (a PDP error fails closed by dropping pages) → 503, not an upstream crash', async () => {
@@ -438,12 +464,6 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       expect(made.find((r) => r.title === 'R root')!.parentPageId).toBeNull();
     });
 
-    it('control: a SAME-space copy of a root under a restricted parent works — it keeps the parent, so it inherits', async () => {
-      await restrict(X);
-      visible = new Set([R, C, D, G]);
-      expect(await refusedWith(duplicate(remote, R))).toBe('ok');
-      expect((await copies()).find((r) => r.title === 'Copy of R root')!.parentPageId).toBe(X);
-    });
   });
 
   it('native mode (the stock repo has no guard): upstream duplicate, unchanged — a granted restricted root copies', async () => {

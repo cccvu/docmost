@@ -1,17 +1,19 @@
 import { useEffect } from "react";
 import { socketAtom } from "@/features/websocket/atoms/socket-atom.ts";
-import { useAtom } from "jotai";
+import { useAtom, useStore } from "jotai"; // CCC #1172: useStore
 import { treeDataAtom } from "@/features/page/tree/atoms/tree-data-atom.ts";
 import { WebSocketEvent } from "@/features/websocket/types";
 import { SpaceTreeNode } from "@/features/page/tree/types.ts";
 import { useQueryClient } from "@tanstack/react-query";
 import { treeModel } from "@/features/page/tree/model/tree-model";
 import localEmitter from "@/lib/local-emitter.ts";
+import { reconcileTreeAccess } from "@/features/page-restriction/tree-access-reconcile"; // CCC #1172
 
 export const useTreeSocket = () => {
   const [socket] = useAtom(socketAtom);
   const [, setTreeData] = useAtom(treeDataAtom);
   const queryClient = useQueryClient();
+  const store = useStore(); // CCC #1172
 
   useEffect(() => {
     const updateNodeName = (event) => {
@@ -141,6 +143,11 @@ export const useTreeSocket = () => {
             }
             return next;
           });
+          break;
+        // CCC #1172: the root refetch merge only appends, so this re-reads the
+        // space's loaded lists and drops pages they no longer return, at any depth.
+        case "refetchRootTreeNodeEvent":
+          void reconcileTreeAccess(queryClient, event.spaceId, store);
           break;
       }
     });

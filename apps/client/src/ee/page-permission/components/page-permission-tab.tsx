@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Box,
   Button,
@@ -11,8 +11,7 @@ import {
   ThemeIcon,
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
-import { Link, useParams } from "react-router-dom";
-import { IconArrowRight, IconLock, IconShieldLock } from "@tabler/icons-react";
+import { IconShieldLock } from "@tabler/icons-react";
 import { MultiMemberSelect } from "@/features/space/components/multi-member-select";
 import {
   IPageRestrictionInfo,
@@ -27,7 +26,13 @@ import { pagePermissionRoleData } from "@/ee/page-permission/types/page-permissi
 import { GeneralAccessSelect } from "@/ee/page-permission";
 import { PagePermissionList } from "@/ee/page-permission";
 import classes from "./page-permission.module.css";
-import { buildPageUrl } from "@/features/page/page.utils";
+// CCC #1172: which access changes the server would refuse, and the confirm before opening a page.
+import {
+  blockerReason,
+  confirmUnrestrict,
+  restrictBlocker,
+  unrestrictBlocker,
+} from "@/features/page-restriction/page-restriction-ux";
 
 type PagePermissionTabProps = {
   pageId: string;
@@ -39,23 +44,42 @@ export function PagePermissionTab({
   restrictionInfo,
 }: PagePermissionTabProps) {
   const { t } = useTranslation();
-  const { spaceSlug } = useParams();
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [role, setRole] = useState<string>(PagePermissionRole.WRITER);
 
   const restrictMutation = useRestrictPageMutation();
   const unrestrictMutation = useUnrestrictPageMutation();
   const addPermissionMutation = useAddPagePermissionMutation();
+  const accessRef = useRef<HTMLButtonElement>(null); // CCC #1172: where focus goes after an unrestrict
 
   const hasInheritedRestriction = restrictionInfo.hasInheritedRestriction;
   const hasDirectRestriction = restrictionInfo.hasDirectRestriction;
   const canManage = restrictionInfo.userAccess.canManage;
+  const restrictReason = blockerReason(restrictBlocker(restrictionInfo), t);
+  const unrestrictReason = blockerReason(unrestrictBlocker(restrictionInfo), t);
+
+  // CCC #1172: every mutation reports its own outcome (toast + re-read), so a rejection is caught here silently.
+  const unrestrict = async () => {
+    if (unrestrictReason || !(await confirmUnrestrict(t))) return;
+    try {
+      await unrestrictMutation.mutateAsync(pageId);
+    } catch {
+      /* reported by the mutation */
+    }
+    // CCC #1172: "Remove all" leaves with the access list, so focus goes to the access select, never to <body>.
+    accessRef.current?.focus();
+  };
 
   const handleDirectAccessChange = async (value: "open" | "restricted") => {
     if (value === "restricted" && !hasDirectRestriction) {
-      await restrictMutation.mutateAsync(pageId);
+      if (restrictReason) return;
+      try {
+        await restrictMutation.mutateAsync(pageId);
+      } catch {
+        /* reported by the mutation */
+      }
     } else if (value === "open" && hasDirectRestriction) {
-      await unrestrictMutation.mutateAsync(pageId);
+      await unrestrict();
     }
   };
 
@@ -70,22 +94,24 @@ export function PagePermissionTab({
       .filter((id) => id.startsWith("group-"))
       .map((id) => id.replace("group-", ""));
 
-    await addPermissionMutation.mutateAsync({
-      pageId,
-      role: role as PagePermissionRole,
-      ...(userIds.length > 0 && { userIds }),
-      ...(groupIds.length > 0 && { groupIds }),
-    });
-
-    setMemberIds([]);
+    try {
+      await addPermissionMutation.mutateAsync({
+        pageId,
+        role: role as PagePermissionRole,
+        ...(userIds.length > 0 && { userIds }),
+        ...(groupIds.length > 0 && { groupIds }),
+      });
+      setMemberIds([]);
+    } catch {
+      /* CCC #1172: reported by the mutation; the selection is kept for a retry */
+    }
   };
 
-  const handleRemoveAll = async () => {
-    await unrestrictMutation.mutateAsync(pageId);
-  };
+  const handleRemoveAll = unrestrict;
 
   return (
     <Stack gap="md">
+      {/* CCC #1172: no ancestor is named (the read carries none); a page's own list replaces its parent's. */}
       {hasInheritedRestriction && (
         <Paper className={classes.inheritedSection} p="sm" radius="sm">
           <Group gap="sm" wrap="nowrap">
@@ -99,30 +125,13 @@ export function PagePermissionTab({
             </ThemeIcon>
             <Box style={{ flex: 1 }}>
               <Text size="sm" fw={500}>
-                {t("Inherited restriction")}
+                {t("A parent page is restricted")}
               </Text>
-              <Group gap={4}>
-                <Text size="xs" c="dimmed">
-                  {t("Access limited by")}
-                </Text>
-                {restrictionInfo.inheritedFrom && (
-                  <Link
-                    to={buildPageUrl(
-                      spaceSlug,
-                      restrictionInfo.inheritedFrom.slugId,
-                      restrictionInfo.inheritedFrom.title,
-                    )}
-                    style={{ textDecoration: "none" }}
-                  >
-                    <Group gap={2}>
-                      <Text size="xs" fw={500} c="blue">
-                        {restrictionInfo.inheritedFrom.title || t("Untitled")}
-                      </Text>
-                      <IconArrowRight size={12} color="var(--mantine-color-blue-6)" />
-                    </Group>
-                  </Link>
+              <Text size="xs" c="dimmed">
+                {t(
+                  "A page's own access list replaces its parent's, so only the people listed on this page can open it.",
                 )}
-              </Group>
+              </Text>
             </Box>
           </Group>
         </Paper>
@@ -130,20 +139,25 @@ export function PagePermissionTab({
 
       <Box>
         <GeneralAccessSelect
+          targetRef={accessRef}
           value={hasDirectRestriction ? "restricted" : "open"}
           onChange={handleDirectAccessChange}
           disabled={!canManage}
           hasInheritedRestriction={hasInheritedRestriction}
+          openDisabledReason={unrestrictReason}
+          restrictDisabledReason={restrictReason}
         />
-        {!hasDirectRestriction && !hasInheritedRestriction && (
-          <Text size="xs" c="dimmed" mt={4}>
-            {t("Restrict access to control who can view and edit this page")}
+        {/* CCC #1172: the reason the other setting is unavailable, outside the menu so it is always read. */}
+        {(hasDirectRestriction ? unrestrictReason : restrictReason) ? (
+          <Text size="xs" c="dimmed" mt={4} data-testid="access-blocked-reason">
+            {hasDirectRestriction ? unrestrictReason : restrictReason}
           </Text>
-        )}
-        {!hasDirectRestriction && hasInheritedRestriction && (
-          <Text size="xs" c="dimmed" mt={4}>
-            {t("Add additional restrictions specific to this page")}
-          </Text>
+        ) : (
+          !hasDirectRestriction && (
+            <Text size="xs" c="dimmed" mt={4}>
+              {t("Restrict this page to choose who can open it")}
+            </Text>
+          )
         )}
       </Box>
 
@@ -159,9 +173,11 @@ export function PagePermissionTab({
                   value={memberIds}
                   onChange={setMemberIds}
                   includeGroups={false}
+                  description={t("Grantees must also be members of this space.")}
                 />
               </Box>
               <Select
+                aria-label={t("Role")}
                 data={pagePermissionRoleData.map((r) => ({
                   label: t(r.label),
                   value: r.value,
@@ -186,6 +202,7 @@ export function PagePermissionTab({
             pageId={pageId}
             canManage={canManage}
             onRemoveAll={handleRemoveAll}
+            removeAllDisabled={!!unrestrictReason}
           />
         </>
       )}

@@ -30,6 +30,11 @@ import {
 } from "@/features/page/types/page.types";
 import { notifications } from "@mantine/notifications";
 import { refusalMessage } from "@/features/request-errors/request-error";
+// CCC #625: a create in a restricted section may answer before its access is in place everywhere.
+import {
+  notifyIfPendingCreate,
+  pendingCreateRetry,
+} from "@/features/page-restriction/pending-create";
 import { IPagination, QueryParams } from "@/lib/types.ts";
 import { queryClient } from "@/main.tsx";
 import { buildTree } from "@/features/page/tree/utils";
@@ -50,6 +55,7 @@ export function usePageQuery(
     queryFn: () => getPageById(pageInput),
     enabled: !!pageInput.pageId,
     staleTime: 5 * 60 * 1000,
+    ...pendingCreateRetry(pageInput.pageId), // CCC #625: only this client's pending create retries a 403
   });
 
   useEffect(() => {
@@ -71,9 +77,14 @@ export function useCreatePageMutation() {
     mutationFn: (data) => createPage(data),
     onSuccess: (data) => {
       invalidateOnCreatePage(data);
+      notifyIfPendingCreate(data, t); // CCC #625
     },
     onError: (error) => {
-      notifications.show({ message: t("Failed to create page"), color: "red" });
+      // CCC #625: a coded refusal (409 restricted_section_needs_grant) shows the server's sentence.
+      notifications.show({
+        message: refusalMessage(error, t, t("Failed to create page")),
+        color: "red",
+      });
     },
   });
 }

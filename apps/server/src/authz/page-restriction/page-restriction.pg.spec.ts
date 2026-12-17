@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { GroupRepo } from '@docmost/db/repos/group/group.repo';
 import { PageRestrictionService } from './page-restriction.service';
 import {
   requirePg,
@@ -30,7 +31,11 @@ import {
  *   - A1: a grant or re-role naming a group the actor belongs to is refused, found through `group_users`;
  *   - A2: restricting under a restricted ancestor keeps the actor nothing (upstream's recursive
  *     `hasRestrictedAncestor`, read-only), and asks the PDP nothing;
- *   - `updatePermission`: a subject with no grant is a 404; a grant is re-roled in place.
+ *   - `updatePermission`: a subject with no grant is a 404; a grant is re-roled in place;
+ *   - #1172: no restrict or unrestrict leaves a page visible to nobody — restrict 409s `hides_subpages` over an
+ *     unrestricted direct child (trashed included), unrestrict 409s `hides_page` under a restricted or unwalkable
+ *     lineage; the Access tab's read answers the same predicates (parity over a set of tree shapes); bottom-up
+ *     restrict then top-down unrestrict goes through.
  *
  * The upstream `PagePermissionRepo` is the real one (its SQL is part of what is under test); the PDP, the space
  * ability and the page lookup are stubs. Lives in the `docmost-authz-pg` CI lane, which collects
@@ -118,6 +123,9 @@ d('PageRestrictionService self-dealing SQL on real Postgres (#486)', () => {
         if (checks.length === 1 && c.permission === 'administer' && c.resourceType === 'space') return [true];
         // #797 INV-4's ceiling (space view + workspace admin_cascade, then the settled page check) is not under test
         // here either (page-grant-ceiling.pg.spec.ts is): it allows, outside `pdpCalls`/`pdpAnswer`.
+        // #1172: the Access tab read's `userAccess` (page view + edit, one bulk read) is not under test here either.
+        const pageRead = checks.length === 2 && checks.every((x) => (x as { resourceType: string }).resourceType === 'page');
+        if (pageRead) return [true, true];
         const ceiling = checks.some((x) => (x as { permission: string }).permission === 'admin_cascade');
         if (ceiling || (checks.length === 1 && c.resourceType === 'page' && c.permission === 'view')) {
           return checks.map(() => true);
@@ -391,6 +399,180 @@ d('PageRestrictionService self-dealing SQL on real Postgres (#486)', () => {
           actor,
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+  describe('#1172: no restrict or unrestrict leaves a page visible to nobody', () => {
+    const A = uuid(600);
+    const P = uuid(601);
+    const C = uuid(602);
+    const C2 = uuid(603);
+    const G = uuid(604);
+    const OTHER_WS_PARENT = uuid(605);
+    const codeOf = (p: Promise<unknown>) =>
+      p.then(
+        () => 'applied',
+        (e) => `${(e as { getStatus?: () => number }).getStatus?.() ?? 'error'}:${(e as { getResponse?: () => { code?: string } }).getResponse?.()?.code ?? ''}`,
+      );
+
+    describe('restrict → 409 hides_subpages', () => {
+      it('refuses over an unrestricted direct child, and writes nothing', async () => {
+        await page(P, null);
+        await page(C, P);
+        expect(await codeOf(svc.restrict(P, actor))).toBe('409:hides_subpages');
+        expect(await isRestricted(P)).toBe(false);
+        expect(await pg`select 1 from page_permissions`).toHaveLength(0);
+      });
+
+      it('counts a TRASHED unrestricted child (a restore would bring it back dark)', async () => {
+        await page(P, null);
+        await page(C, P, { trashed: true });
+        expect(await codeOf(svc.restrict(P, actor))).toBe('409:hides_subpages');
+        expect(await isRestricted(P)).toBe(false);
+      });
+
+      it('applies when every direct child carries its own restriction — whatever lies deeper', async () => {
+        await page(P, null);
+        await page(C, P);
+        await page(G, C); // unrestricted, but behind C's own restriction
+        await restrictRow(C);
+        expect(await codeOf(svc.restrict(P, actor))).toBe('applied');
+        expect(await isRestricted(P)).toBe(true);
+      });
+
+      it('ignores other pages’ children (the probe is correlated to THIS page)', async () => {
+        await page(P, null);
+        await page(A, null);
+        await page(C, A);
+        expect(await codeOf(svc.restrict(P, actor))).toBe('applied');
+      });
+    });
+
+    describe('unrestrict → 409 hides_page', () => {
+      it('refuses a nested restricted page under a restricted ancestor (any depth), and deletes nothing', async () => {
+        await page(A, null);
+        await page(C2, A);
+        await page(P, C2);
+        await restrictRow(A);
+        await restrictRow(C2);
+        await restrictRow(P);
+        expect(await codeOf(svc.unrestrict(P, actor))).toBe('409:hides_page');
+        // C2's parent A is restricted too: the refusal is about any restricted ancestor, not just the parent.
+        await pg`delete from page_access where page_id = ${C2}`;
+        expect(await codeOf(svc.unrestrict(P, actor))).toBe('409:hides_page');
+        expect(await isRestricted(P)).toBe(true);
+      });
+
+      it.each([
+        ['a missing parent row', async () => page(P, uuid(699))],
+        [
+          'a parent in another workspace (the walk never leaves the page’s workspace)',
+          async () => {
+            await pg`insert into pages (id, space_id, parent_page_id, workspace_id) values (${OTHER_WS_PARENT}, ${SPACE}, null, ${uuid(101)})`;
+            await page(P, OTHER_WS_PARENT);
+          },
+        ],
+        [
+          'a cycle',
+          async () => {
+            await page(P, A);
+            await page(A, P);
+          },
+        ],
+      ])('fails closed on an incomplete lineage walk: %s', async (_n, setup) => {
+        await setup();
+        await restrictRow(P);
+        expect(await codeOf(svc.unrestrict(P, actor))).toBe('409:hides_page');
+        expect(await isRestricted(P)).toBe(true);
+        await expect(svc.restrictionInfo(P, actor)).resolves.toMatchObject({ hasInheritedRestriction: true });
+      });
+
+      it('applies once the ancestor is lifted (control)', async () => {
+        await page(A, null);
+        await page(P, A);
+        await restrictRow(A);
+        await restrictRow(P);
+        expect(await codeOf(svc.unrestrict(A, actor))).toBe('applied');
+        expect(await codeOf(svc.unrestrict(P, actor))).toBe('applied');
+      });
+    });
+
+    describe('parity: hasUnrestrictedSubpages ⇔ restrict 409 hides_subpages ⇔ unrestrict 409 exposes_subpages', () => {
+      const SHAPES: Array<[string, () => Promise<void>]> = [
+        ['a leaf', async () => undefined],
+        ['an open child', async () => void (await page(C, P))],
+        ['a trashed open child', async () => void (await page(C, P, { trashed: true }))],
+        ['a restricted child', async () => (await page(C, P), void (await restrictRow(C)))],
+        ['a restricted child with an open grandchild', async () => (await page(C, P), await page(G, C), void (await restrictRow(C)))],
+        ['one restricted and one open child', async () => (await page(C, P), await page(C2, P), void (await restrictRow(C)))],
+        ['an open child of another page', async () => (await page(A, null), void (await page(C, A)))],
+      ];
+
+      it.each(SHAPES)('%s', async (_n, shape) => {
+        await page(P, null);
+        await shape();
+        const info = await svc.restrictionInfo(P, actor);
+        const restrict = await codeOf(svc.restrict(P, actor));
+        expect(restrict).toBe(info.hasUnrestrictedSubpages ? '409:hides_subpages' : 'applied');
+        if (!(await isRestricted(P))) await restrictRow(P);
+        const after = await svc.restrictionInfo(P, actor);
+        expect(after.hasUnrestrictedSubpages).toBe(info.hasUnrestrictedSubpages);
+        expect(after.hasDirectRestriction).toBe(true);
+        const unrestrict = await codeOf(svc.unrestrict(P, actor));
+        expect(unrestrict).toBe(info.hasUnrestrictedSubpages ? '409:exposes_subpages' : 'applied');
+      });
+
+      it('hasInheritedRestriction ⇔ unrestrict 409 hides_page', async () => {
+        await page(A, null);
+        await page(P, A);
+        await restrictRow(P);
+        for (const ancestorRestricted of [false, true]) {
+          if (ancestorRestricted) await restrictRow(A);
+          const info = await svc.restrictionInfo(P, actor);
+          expect(info.hasInheritedRestriction).toBe(ancestorRestricted);
+          const preview = await svc.preview({ pageId: P, action: 'unrestrict' } as never, actor);
+          expect(preview.outcome === 'refused' && preview.code === 'hides_page').toBe(ancestorRestricted);
+        }
+      });
+    });
+
+    it('bottom-up restrict, then top-down unrestrict, goes through — and the wrong order is refused at each step', async () => {
+      // A ─ B(C2) ─ C
+      //   └ P
+      await page(A, null);
+      await page(C2, A);
+      await page(C, C2);
+      await page(P, A);
+      expect(await codeOf(svc.restrict(A, actor))).toBe('409:hides_subpages');
+      expect(await codeOf(svc.restrict(C2, actor))).toBe('409:hides_subpages');
+      for (const id of [C, C2, P]) expect([id, await codeOf(svc.restrict(id, actor))]).toEqual([id, 'applied']);
+      expect(await codeOf(svc.restrict(A, actor))).toBe('applied');
+
+      expect(await codeOf(svc.unrestrict(C, actor))).toBe('409:hides_page');
+      expect(await codeOf(svc.unrestrict(C2, actor))).toBe('409:hides_page');
+      expect(await codeOf(svc.unrestrict(A, actor))).toBe('applied');
+      for (const id of [C2, P, C]) expect([id, await codeOf(svc.unrestrict(id, actor))]).toEqual([id, 'applied']);
+      expect(await pg`select 1 from page_access`).toHaveLength(0);
+    });
+  });
+
+  describe('#1172: the Access tab’s grant list', () => {
+    const P = uuid(700);
+    it('lists only the page’s own grants, without e-mail or member count; empty without a restriction of its own', async () => {
+      await pg`create table if not exists users (id uuid primary key, name varchar, email varchar, avatar_url varchar)`;
+      await pg`create table if not exists groups (id uuid primary key, name varchar, is_default boolean not null default false)`;
+      await pg`insert into users (id, name, email) values (${OTHER}, 'Other', 'other@shadow.example') on conflict do nothing`;
+      // The upstream list query selects the group member count through the real GroupRepo (this spec's repo has none).
+      (svc as unknown as { pagePermissionRepo: { groupRepo: unknown } }).pagePermissionRepo.groupRepo = new GroupRepo(db as never);
+      await page(P, null);
+      expect((await svc.listGrants({ pageId: P } as never, actor)).items).toEqual([]);
+      await restrictRow(P);
+      await pg`insert into page_permissions (page_access_id, user_id, role)
+               select id, ${OTHER}, 'reader' from page_access where page_id = ${P}`;
+      const res = await svc.listGrants({ pageId: P, limit: 1 } as never, actor);
+      expect(res.items).toEqual([
+        { id: OTHER, name: 'Other', avatarUrl: null, type: 'user', role: 'reader', createdAt: expect.any(Date) },
+      ]);
+      expect(JSON.stringify(res)).not.toContain('shadow.example');
     });
   });
 });

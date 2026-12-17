@@ -8,8 +8,10 @@ import {
   Logger,
   NotFoundException,
   Post,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { InjectKysely } from 'nestjs-kysely';
 import { AuthUser } from '../../common/decorators/auth-user.decorator';
 import { AuthWorkspace } from '../../common/decorators/auth-workspace.decorator';
@@ -30,12 +32,37 @@ import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { OpSemaphore } from '../page-write/op-semaphore';
 import { toEngineBusy } from '../page-write/conditional-page-ops.controller';
 import {
+  auditRestrictedCreate,
+  Propagation,
+  settleRestrictedCreate,
+  takeRestrictedCreate,
+} from '../page-write/create-under-parent';
+import { AUTHZ_PROPAGATION_HEADER } from '../page-write/restricted-create.interceptor';
+import {
   boundLedgerTx,
   IdempotencyLedgerService,
   idempotencyKeyReused,
   userPrincipal,
 } from './idempotency-ledger.service';
 import { IsIdempotencyKey, IsIdempotencyNamespace, IsRequestFingerprint } from './idempotency-dto';
+
+/**
+ * A replayed page still where its create put it — live, in the requested space, directly under the requested parent,
+ * made by this caller — so the preamble's edit check on that parent is the authority the first answer rested on.
+ */
+function isUnmovedCreate(
+  page: { creatorId?: string | null; spaceId: string; parentPageId?: string | null; deletedAt?: Date | null },
+  dto: CreatePageDto,
+  userId: string,
+): boolean {
+  return (
+    page.creatorId === userId &&
+    !page.deletedAt &&
+    page.spaceId === dto.spaceId &&
+    !!dto.parentPageId &&
+    page.parentPageId === dto.parentPageId
+  );
+}
 
 /** Keyed creates in flight per fork process, and how long a request waits for a slot before a retryable 503. */
 export const IDEMPOTENT_CREATE_MAX_CONCURRENT = 2;
@@ -74,6 +101,17 @@ export class IdempotentCreatePageDto extends CreatePageDto {
  *   extra connections.
  * - The view check and the audit run after the commit, exactly as the native route orders them (the PDP's #524 lineage
  *   read needs the committed page). The replayed page is the page's CURRENT state, re-authorized for this caller.
+ * - A create under a restricted section (#625/#1172, `create-under-parent.ts`) restricts the new page in this same
+ *   transaction. After the commit, outside it, the create settles the PDP and writes its one `page.restricted` audit
+ *   row, then answers `Authz-Propagation`; when the settle is not confirmed it skips the view check (which could only
+ *   refuse a page the PDP has not placed) and answers the committed row with `permissions { canEdit: true,
+ *   hasRestriction: true }` (the creator's writer grant written with it) and `pending`, never a 403 for a page that
+ *   exists. A replay of a restricted page settles too (no audit), so the view check — and the platform's own replay
+ *   check after it — read the projected page; a replay is still refused when that check refuses. One exception, the
+ *   replay of the caller's OWN restricted create while the settle is still pending: when the page is unmoved
+ *   (`isUnmovedCreate`) and its restriction is still the one that create wrote (`replayAcl`: the caller restricted it
+ *   and holds their own writer grant), it answers as the first time did (`pending`, no view check), never a 403 for a
+ *   page that exists. Anything else changed since is view-checked.
  *
  * A NORMAL relayed route under `JwtAuthGuard` as the caller's own (shadow) user, like `conditional-update`; 404 unless
  * `AUTHZ_MODE=remote` (the ledger exists only there). Keeps the upstream `{ data, success }` envelope; the body is the
@@ -102,6 +140,7 @@ export class IdempotentPageCreateController {
     @Body() dto: IdempotentCreatePageDto,
     @AuthUser() user: User,
     @AuthWorkspace() workspace: Workspace,
+    @Res({ passthrough: true }) reply?: FastifyReply,
   ) {
     // Transport fields never reach PageService.create.
     const { idempotencyKey, idempotencyNamespace, fingerprint, ...createPageDto } = dto;
@@ -148,9 +187,30 @@ export class IdempotentPageCreateController {
       return { page: created, replayed: false };
     });
 
-    const { canEdit, hasRestriction } = await this.pageAccessService.validateCanViewWithPermissions(page, user);
+    // #625/#1172: after the commit, never inside the transaction (an awaited fence holding an xid stalls the relay).
+    const restricted = replayed ? undefined : takeRestrictedCreate(page.id);
+    let propagation: Propagation | undefined;
+    let ownPendingReplay = false;
+    if (restricted) {
+      propagation = await settleRestrictedCreate();
+      auditRestrictedCreate(restricted);
+    } else if (replayed) {
+      const acl = await this.replayAcl(page.id, user.id);
+      if (acl) {
+        propagation = await settleRestrictedCreate();
+        ownPendingReplay =
+          propagation === 'pending' && acl.ownRestrictedCreate && isUnmovedCreate(page, createPageDto, user.id);
+      }
+    }
+    if (propagation && reply && !reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, propagation);
 
-    const permissions = { canEdit, hasRestriction };
+    const permissions =
+      (restricted && propagation === 'pending') || ownPendingReplay
+        ? { canEdit: true, hasRestriction: true }
+        : await this.pageAccessService.validateCanViewWithPermissions(page, user).then(({ canEdit, hasRestriction }) => ({
+            canEdit,
+            hasRestriction,
+          }));
 
     if (replayed) {
       this.logger.log(`IDEMPOTENT_CREATE_REPLAYED page=${page.id}: returned the page this key created; nothing re-run`);
@@ -173,6 +233,33 @@ export class IdempotentPageCreateController {
     // a MiB, a DOM per call), and the only caller (the platform) reads the page back instead. The content answered is
     // the canonical JSON that was stored, whatever `format` the request was written in.
     return { ...page, permissions, replayed };
+  }
+
+  /**
+   * The replayed page's own restriction now (read on the pool, after the commit), or `undefined` when it has none.
+   * `ownRestrictedCreate`: the restriction is still the one this caller's restricted create wrote — they restricted it
+   * and still hold their own writer grant on it.
+   */
+  private async replayAcl(pageId: string, userId: string): Promise<{ ownRestrictedCreate: boolean } | undefined> {
+    const row = await this.db
+      .selectFrom('pageAccess as pa')
+      .select((eb) => [
+        'pa.creatorId',
+        eb
+          .exists(
+            eb
+              .selectFrom('pagePermissions as pp')
+              .select('pp.id')
+              .whereRef('pp.pageAccessId', '=', 'pa.id')
+              .where('pp.userId', '=', userId)
+              .where('pp.role', '=', 'writer'),
+          )
+          .as('ownWriter'),
+      ])
+      .where('pa.pageId', '=', pageId)
+      .executeTakeFirst();
+    if (!row) return undefined;
+    return { ownRestrictedCreate: row.creatorId === userId && !!row.ownWriter };
   }
 
   /**

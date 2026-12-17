@@ -16,6 +16,7 @@ import { executeTx } from '@docmost/db/utils';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { InsertablePagePermission, Page, User } from '@docmost/db/types/entity.types';
+import { PaginationOptions } from '@docmost/db/pagination/pagination-options';
 import SpaceAbilityFactory from '../../core/casl/abilities/space-ability.factory';
 import {
   SpaceCaslAction,
@@ -26,11 +27,18 @@ import { HttpAuthzClient } from '../http-authz.client';
 import { WsService } from '../../ws/ws.service';
 import {
   AddPagePermissionDto,
+  DEFAULT_GRANT_PAGE,
+  ListPageGrantsDto,
   PageGrantRole,
   RemovePagePermissionDto,
   RestrictionPreviewDto,
   UpdatePagePermissionDto,
 } from './dto';
+import { ancestorLineageRestricted, firstUnrestrictedChild } from './restriction-predicates';
+import {
+  CursorPaginationResult,
+  emptyCursorPaginationResult,
+} from '@docmost/db/pagination/cursor-pagination';
 import {
   asEngineBusy,
   assertExpectedVersion,
@@ -64,7 +72,9 @@ import {
   roleRank,
 } from './grant-ceiling';
 import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
+import { CYCLE_LOCK_CLASS } from '../../service-bridge/page-cycle-guard.installer';
 import { UserRole } from '../../common/helpers/types/permission';
+import { afterNarrowingSettle } from '../live-access/after-narrowing-settle';
 
 /** A1 (#486): the 403 body carries a machine-readable `code`, the same one rule M uses on the bridge. */
 const selfGrant = () =>
@@ -84,6 +94,23 @@ const selfGrant = () =>
  * `hashtext` only serialize; a transaction never takes two of these, so a collision cannot deadlock.
  */
 export const PAGE_ACL_LOCK_CLASS = 616616;
+
+/** #1172: the Access tab's restriction summary (`POST /api/pages/permission-info`). */
+export interface PageRestrictionInfo {
+  /** The page carries a `page_access` row of its own. */
+  hasDirectRestriction: boolean;
+  /** An ancestor is restricted, or the lineage walk could not finish (fails closed). Never names the ancestor. */
+  hasInheritedRestriction: boolean;
+  /** The caller's own page access (one strict PDP read); `canManage` is what `authorize` just proved. */
+  userAccess: { canView: boolean; canEdit: boolean; canManage: true };
+  /** A direct child (trashed included) has no restriction of its own: restrict answers 409 `hides_subpages`. */
+  hasUnrestrictedSubpages: boolean;
+}
+
+/** #1172: one grant as the Access tab lists it — no e-mail address, no group member count. */
+export type PageGrantView =
+  | { id: string; name: string; avatarUrl: string | null; type: 'user'; role: string; createdAt: Date }
+  | { id: string; name: string; isDefault: boolean; type: 'group'; role: string; createdAt: Date };
 
 /** `expectedVersion` for an ACL write: the page ACL version (`GET …/permissions` `version`), or `"*"`. */
 export interface AclWriteOptions {
@@ -153,6 +180,14 @@ interface AclRun {
  *     client flag: `requireActorCoverage` is accepted and ignored (dto.ts). There is no admin bypass — a space
  *     admin is not a page editor; otherwise any space admin, even a view-less one, could declassify a page they
  *     cannot see to the whole space (#673).
+ * No restrict or unrestrict leaves a page visible to nobody (#1172). A page's own restriction replaces its ancestors'
+ * (grants are page-local), so a page without one under a restricted lineage has no grant that can open it:
+ *   - restrict is refused (409 `hides_subpages`) while a direct sub-page, trashed included, has no restriction of its
+ *     own — restrict bottom-up;
+ *   - unrestrict is refused (409 `hides_page`) while an ancestor is restricted or the lineage walk is incomplete —
+ *     lift top-down.
+ * Both are decided in the write's transaction under its lock, by `restriction-predicates.ts`, which the Access tab's
+ * read (`restrictionInfo`) and A3's `exposes_subpages` share.
  * Recovering a page nobody can manage is a two-identity re-grant, never a one-admin lift: a space or workspace
  * admin grants writer to a DIFFERENT admin (A1 refuses a self-grant), who lifts or edits it under A3; the binding is
  * removed afterwards, and every step is audited (ADR 0025, #673/#504 amendment).
@@ -380,7 +415,12 @@ export class PageRestrictionService {
    *
    * Native (no PDP): upstream's CASL rule, `Manage` on space Settings, unchanged.
    */
-  private async authorize(pageId: string, user: User, run: RunOptions): Promise<Page> {
+  private async authorize(
+    pageId: string,
+    user: User,
+    run: RunOptions,
+    unavailable = 'authorization is unavailable; the page restrictions were not changed — retry',
+  ): Promise<Page> {
     const page = await this.pageRepo.findById(pageId);
     if (!page) throw new NotFoundException('page not found');
     if (this.mode === 'remote') {
@@ -388,9 +428,7 @@ export class PageRestrictionService {
         { permission: 'administer', resourceType: 'space', resourceId: page.spaceId },
       ]);
       if (!res) {
-        throw new ServiceUnavailableException(
-          'authorization is unavailable; the page restrictions were not changed — retry',
-        );
+        throw new ServiceUnavailableException(unavailable);
       }
       if (res[0] !== true) throw new ForbiddenException('only a space admin may manage page restrictions');
       run.page = page;
@@ -414,7 +452,8 @@ export class PageRestrictionService {
   /**
    * #616: one transaction per ACL write, serialized per page. Lock order (never a cycle with the #545 guards): this
    * page's ACL lock `(PAGE_ACL_LOCK_CLASS, hashtext(pageId))` FIRST — the only lock no guard takes — then, only if the
-   * write inserts or updates `page_access`, g0's per-workspace `(CYCLE_LOCK_CLASS, hashtext(ws))`, then the foreign-key
+   * write inserts or updates `page_access` (or is an unrestrict, which takes it itself, #1172), the per-workspace
+   * `(CYCLE_LOCK_CLASS, hashtext(ws))` g0 takes, then the foreign-key
    * `FOR KEY SHARE` on the page row, which never conflicts with the `FOR NO KEY UPDATE` a mover holds while it waits
    * for that workspace lock inside g1/g2. Nobody takes the ACL lock after the workspace lock (the guards never take
    * it), so no two transactions can wait on each other in a circle; the pg spec runs a restrict against a concurrent
@@ -454,6 +493,12 @@ export class PageRestrictionService {
   /**
    * Make a page restricted, granting the actor the access they already had (A2) so they don't lock themselves
    * out — and nothing more. The role is decided BEFORE any lock or write.
+   *
+   * #1172 `hides_subpages` (409): refused while a direct child (trashed included) has no restriction of its own. The
+   * child's access would come from this page's lock, which no grant on the child can open: nobody could see it.
+   * Restrict bottom-up instead. The probe runs AFTER this write's own `page_access` insert, whose g0 trigger takes the
+   * per-workspace lock that a re-parent (g2) and the duplicate's copy guard also take, so a child moved or copied in
+   * concurrently has either committed (and is seen here) or waits for this transaction; a refusal rolls the insert back.
    */
   async restrict(pageId: string, user: User, opts: AclWriteOptions = {}): Promise<AclWriteResult> {
     return this.write('restrict', { expectedVersion: opts.expectedVersion }, (run) => this.runRestrict(pageId, user, run));
@@ -484,6 +529,7 @@ export class PageRestrictionService {
         },
         trx,
       );
+      if (await firstUnrestrictedChild(trx, page.id)) throw hidesSubpages();
       if (retained && access) {
         await this.pagePermissionRepo.insertPagePermissions(
           [{ pageAccessId: access.id, userId: user.id, role: retained, addedById: user.id }],
@@ -510,6 +556,12 @@ export class PageRestrictionService {
    * Direct children suffice: a deeper page is unlocked only via an unrestricted chain, whose top is a direct
    * child. Trashed children count (they can be restored). The child check runs inside the transaction. A page that
    * is not restricted is a no-op before A3, as restrict's already-restricted one is (#703).
+   *
+   * #1172 `hides_page` (409): refused while an ancestor is restricted or the lineage walk is incomplete — the page
+   * would be locked through that ancestor with no grant of its own: visible to nobody. Lift the ancestor first.
+   * Refusal order (deterministic, and the cheapest disclosure first): `actor_cannot_edit` before the lock, from the
+   * actor's own access alone, so an actor who may not lift the page learns nothing about its tree; then, under the
+   * lock, `hides_page` (the page's own position), then `exposes_subpages` (its children).
    */
   async unrestrict(pageId: string, user: User, opts: AclWriteOptions = {}): Promise<AclWriteResult> {
     return this.write('unrestrict', { expectedVersion: opts.expectedVersion }, (run) =>
@@ -537,21 +589,16 @@ export class PageRestrictionService {
       if (!before.restricted) {
         return { outcome: 'noop' as const, version: versionBefore, versionBefore, effect: noEffect(before), page };
       }
-      const exposed = await trx
-        .selectFrom('pages as c')
-        .select('c.id')
-        .where('c.parentPageId', '=', page.id)
-        .where((eb) =>
-          eb.not(eb.exists(eb.selectFrom('pageAccess as pa').select('pa.id').whereRef('pa.pageId', '=', 'c.id'))),
-        )
-        .limit(1)
-        .executeTakeFirst();
-      if (exposed) {
-        throw refusal(
-          new ConflictException(
-            'the page has sub-pages that are not restricted; unrestricting it would expose them — restrict those sub-pages first',
-          ),
+      // #1172: the per-workspace lock g0 (restrict), g2 (a move) and the copy guard take, taken here because deleting a
+      // `page_access` row fires no guard. Under it an ancestor's concurrent restrict, or a move of this page into a
+      // restricted section, has either committed (and the walk sees it) or waits for this transaction (and then sees
+      // this page unrestricted: its own refusal). Taken after the ACL lock, as g0 is for restrict, so never a cycle.
+      await sql`select pg_advisory_xact_lock(${sql.lit(CYCLE_LOCK_CLASS)}, hashtext(${page.workspaceId}::text))`.execute(trx);
+      if (await ancestorLineageRestricted(trx, page)) throw hidesPage();
+      if (await firstUnrestrictedChild(trx, page.id)) {
+        throw conflict(
           'exposes_subpages',
+          'the page has sub-pages that are not restricted; unrestricting it would expose them — restrict those sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently',
         );
       }
       await this.pagePermissionRepo.deletePageAccess(page.id, trx);
@@ -688,6 +735,70 @@ export class PageRestrictionService {
   }
 
   /**
+   * #1172: the Access tab's summary of one page — remote mode only (the controller's RemoteOnlyGuard; checked here too,
+   * since `userAccess` needs the PDP). Gated exactly as the writes are (`authorize`: missing page 404, no
+   * `space#administer` 403, PDP unknown 503), as `/v1`'s ACL read is. The three tree facts come from one snapshot and
+   * from the same predicates the writes refuse on; `userAccess` is ONE strict bulk read (no answer → 503, never a
+   * guess). Nothing here names an ancestor.
+   */
+  async restrictionInfo(pageId: string, user: User): Promise<PageRestrictionInfo> {
+    this.requireRemote();
+    const page = await this.authorize(pageId, user, {}, READ_UNAVAILABLE);
+    const tree = await this.db
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .execute(async (trx) => ({
+        hasDirectRestriction: !!(await trx
+          .selectFrom('pageAccess')
+          .select('id')
+          .where('pageId', '=', page.id)
+          .executeTakeFirst()),
+        hasInheritedRestriction: await ancestorLineageRestricted(trx, page),
+        hasUnrestrictedSubpages: !!(await firstUnrestrictedChild(trx, page.id)),
+      }));
+    const res = await this.authz.tryCheckBulk(this.subject(user), [
+      { permission: 'view', resourceType: 'page', resourceId: page.id },
+      { permission: 'edit', resourceType: 'page', resourceId: page.id },
+    ]);
+    if (!res || res.length !== 2) throw new ServiceUnavailableException(READ_UNAVAILABLE);
+    return {
+      hasDirectRestriction: tree.hasDirectRestriction,
+      hasInheritedRestriction: tree.hasInheritedRestriction,
+      userAccess: { canView: res[0] === true, canEdit: res[1] === true, canManage: true },
+      hasUnrestrictedSubpages: tree.hasUnrestrictedSubpages,
+    };
+  }
+
+  /**
+   * #1172: one page of the page's OWN grants (empty when it has no restriction of its own — an ancestor's grants never
+   * apply to it), gated as `restrictionInfo` is. Users come back without `email` (in remote mode it is a synthetic
+   * shadow address that is never shown) and groups without `memberCount` (the group directory is closed, #797).
+   */
+  async listGrants(dto: ListPageGrantsDto, user: User): Promise<CursorPaginationResult<PageGrantView>> {
+    this.requireRemote();
+    const limit = dto.limit ?? DEFAULT_GRANT_PAGE;
+    if (dto.cursor !== undefined && !isGrantCursor(dto.cursor)) throw new BadRequestException('invalid cursor');
+    const page = await this.authorize(dto.pageId, user, {}, READ_UNAVAILABLE);
+    const access = await this.pagePermissionRepo.findPageAccessByPageId(page.id);
+    if (!access) return emptyCursorPaginationResult<PageGrantView>(limit);
+    const res = await this.pagePermissionRepo.getPagePermissionsPaginated(access.id, {
+      limit,
+      cursor: dto.cursor,
+    } as PaginationOptions);
+    const items = res.items.map((m): PageGrantView =>
+      m.type === 'user'
+        ? { id: m.id, name: m.name, avatarUrl: m.avatarUrl, type: 'user', role: m.role, createdAt: m.createdAt }
+        : { id: m.id, name: m.name, isDefault: m.isDefault, type: 'group', role: m.role, createdAt: m.createdAt },
+    );
+    return { items, meta: res.meta };
+  }
+
+  /** The reads ask the PDP for the caller's own page access; a native deployment has no PDP. */
+  private requireRemote(): void {
+    if (this.mode !== 'remote') throw new NotFoundException();
+  }
+
+  /**
    * #616: what one of the five ACL writes WOULD do. It runs the real write — same authorization, same PDP reads, same
    * refusals, same locks, same triggers — inside a transaction it then rolls back, so nothing survives: no row, no
    * outbox row (so no SpiceDB write and no live-session revalidation), no notification-cache invalidation. The
@@ -779,12 +890,17 @@ export class PageRestrictionService {
    * Then the write's one domain-audit row (#503), for an applied write only: emitted here, after the commit, so a
    * row never describes a write that rolled back. Fire-and-forget (`emitAudit`) — a sink that throws or rejects is
    * logged, never surfaced: the write has already committed.
+   * #1172: then the space room's data-free `refetchRootTreeNodeEvent`, so every open client in the space re-reads its
+   * page tree through the re-authorized API (fire-and-forget, never inside the transaction). It goes out only after the
+   * route's narrowing settle (`afterNarrowingSettle`): sent at the commit, a narrowed member's re-read reached the PDP
+   * before the relay and kept the page.
    */
   private async settle(action: AclAuditAction, run: AclRun): Promise<AclWriteResult> {
     if (run.outcome === 'applied' && run.invalidateSpace) {
       await this.wsService?.invalidateSpaceRestrictionCache(run.invalidateSpace).catch(() => undefined);
     }
     if (run.outcome === 'applied') this.emitAudit(action, aclAuditPayload(action, run.page, run.effect));
+    if (run.outcome === 'applied') this.emitTreeRefetch(action, run.page.spaceId);
     if (run.outcome === 'applied' && run.ceiling?.basis === 'admin_override' && (action === 'add' || action === 'update')) {
       // #797: a workspace admin reached into a restricted page they could not view/edit themselves — always visible.
       const unconfirmed = run.ceiling.pageAccessUnconfirmed === true;
@@ -795,6 +911,33 @@ export class PageRestrictionService {
       this.emitAudit(action, aclAdminOverridePayload(action, run.page, run.effect, run.ceiling.role, unconfirmed));
     }
     return { version: run.version, effect: run.effect };
+  }
+
+  /**
+   * #1172: tell the space's open clients to re-read their page tree. The event carries only the space id; what each
+   * client then sees is decided by the API it re-reads, so it waits for this request's narrowing settle, whatever its
+   * verdict (all five writes are narrowing routes; outside a settled request it goes now). On `pending` the re-read may
+   * still see the old tree until the client's next one; the API enforces the change either way. A missing socket plane
+   * (the collaboration app) or a failed emit is logged, never surfaced: the write has already committed.
+   */
+  private emitTreeRefetch(action: AclAuditAction, spaceId: string): void {
+    if (!this.wsService) return;
+    afterNarrowingSettle(() => this.sendTreeRefetch(action, spaceId));
+  }
+
+  private sendTreeRefetch(action: AclAuditAction, spaceId: string): void {
+    if (!this.wsService) return;
+    try {
+      void Promise.resolve(
+        this.wsService.emitToSpaceExceptUsers(spaceId, [], { operation: 'refetchRootTreeNodeEvent', spaceId }),
+      ).catch((err) => this.treeRefetchFailed(action, err));
+    } catch (err) {
+      this.treeRefetchFailed(action, err);
+    }
+  }
+
+  private treeRefetchFailed(action: AclAuditAction, err: unknown): void {
+    this.logger.warn(`PAGE_ACL_TREE_REFETCH_FAILED action=${action}: ${(err as Error)?.message ?? String(err)}`);
   }
 
   /** Hand one row to the sink, fire-and-forget: a sink that throws or rejects is logged, never surfaced. */
@@ -814,3 +957,36 @@ export class PageRestrictionService {
 
 /** A1/#486-style refusal: the page carries no restriction, so it has no grants to change. */
 const notRestricted = () => refusal(new BadRequestException('page is not restricted'), 'not_restricted');
+
+/** A coded 409: the machine `code` rides in the body (for the relay and clients) and on the refusal marker. */
+const conflict = (code: string, message: string) => refusal(new ConflictException({ code, message }), code);
+
+/** #1172: restrict refused — an unrestricted direct sub-page would be visible to nobody. */
+const hidesSubpages = () =>
+  conflict(
+    'hides_subpages',
+    'a sub-page of this page has no restriction of its own, so restricting this page would hide it from everyone — ' +
+      'restrict its sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently',
+  );
+
+/** #1172: unrestrict refused — the page sits under a restricted page, so without its own restriction nobody could see it. */
+const hidesPage = () =>
+  conflict(
+    'hides_page',
+    'this page is inside a restricted section, so removing its own restriction would hide it from everyone — remove the parent restriction first',
+  );
+
+const READ_UNAVAILABLE = 'authorization is unavailable; the page access could not be read — retry';
+
+/** A cursor `getPagePermissionsPaginated` issued: base64url of `isGroup=<0|1>&id=<uuid>`. Anything else is a 400. */
+function isGrantCursor(cursor: string): boolean {
+  if (!/^[A-Za-z0-9_-]{1,512}$/.test(cursor)) return false;
+  const entries = [...new URLSearchParams(Buffer.from(cursor, 'base64url').toString('utf8')).entries()];
+  return (
+    entries.length === 2 &&
+    entries[0][0] === 'isGroup' &&
+    (entries[0][1] === '0' || entries[0][1] === '1') &&
+    entries[1][0] === 'id' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entries[1][1])
+  );
+}

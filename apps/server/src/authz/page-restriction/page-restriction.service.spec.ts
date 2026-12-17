@@ -23,6 +23,9 @@ import {
 import { refusalCodeOf } from '../../service-bridge/resource-version';
 import { User } from '@docmost/db/types/entity.types';
 import { spyKysely, SpyQuery } from '../../service-bridge/kysely-spy.testkit';
+import { ClsServiceManager } from 'nestjs-cls';
+import { drainSettleDeferral, openSettleDeferral } from '../live-access/after-narrowing-settle';
+import { NARROWING_ROUTES } from '../live-access/narrowing-routes';
 
 /**
  * CCC authorization integration test (fork compatibility suite) — the page-restriction WRITE surface.
@@ -85,12 +88,14 @@ function makeService(opts: {
   inGroup?: boolean;
   /** Whether the page has a restricted ancestor (A2). */
   restrictedAncestor?: boolean;
-  /** Whether a direct child of the page has no page_access row (A3). */
+  /** Whether a direct child of the page has no page_access row (A3, #1172 hides_subpages). */
   darkChild?: boolean;
+  /** #1172: the page's lineage above it — a root page (`open`, the default), a restricted ancestor, or an unfinished walk. */
+  lineage?: 'open' | 'restricted' | 'incomplete';
   /** The native repo's page-edit answer (A3 in native mode). */
   nativeEdit?: { hasAnyRestriction: boolean; canAccess: boolean; canEdit: boolean };
   /** The socket.io WsService (#501 restriction-cache invalidation); omitted by default. */
-  ws?: { invalidateSpaceRestrictionCache: jest.Mock };
+  ws?: { invalidateSpaceRestrictionCache: jest.Mock; emitToSpaceExceptUsers?: jest.Mock };
 }) {
   const page =
     opts.page === undefined && !('page' in opts)
@@ -151,6 +156,7 @@ function makeService(opts: {
     if (q.sql.includes('from "page_permissions"')) return opts.grant ? [{ role: 'reader', ...opts.grant }] : [];
     if (q.sql.includes('from "group_users"')) return opts.inGroup ? [{ groupId: TARGET_GROUP }] : [];
     if (q.sql.includes('from "pages" as "c"')) return opts.darkChild ? [{ id: 'child' }] : [];
+    if (q.sql.includes('with recursive anc')) return lineageRows(opts.lineage ?? 'open');
     return [];
   });
 
@@ -174,6 +180,13 @@ function makeService(opts: {
     opts.ws as any,
   );
   return { service, pageRepo, pagePermissionRepo, getUserSpaceRoles, spy, authz, contentChecks };
+}
+
+/** #1172: what `readPageLineage`'s walk returns (self first, at depth 0) for each lineage shape. */
+function lineageRows(kind: 'open' | 'restricted' | 'incomplete') {
+  const self = { id: PAGE_ID, parentPageId: 'parent', depth: 0, restricted: true };
+  if (kind === 'incomplete') return [self]; // the parent could not be read: the walk never reached a root
+  return [self, { id: 'parent', parentPageId: null, depth: 1, restricted: kind === 'restricted' }];
 }
 
 /** Remote mode's space-admin gate in `authorize` (#542): ONE check, `space#administer`. */
@@ -1083,5 +1096,223 @@ describe('PageRestrictionService — socket.io restriction cache (#501)', () => 
     const ws = { invalidateSpaceRestrictionCache: jest.fn(async () => { throw new Error('redis down'); }) };
     const { service } = makeService({ role: 'admin', accessSeq: [undefined, { id: ACCESS_ID }], ws });
     await expect(service.restrict(PAGE_ID, userOf(ADMIN_ID))).resolves.toEqual(WRITTEN);
+  });
+});
+
+describe('PageRestrictionService — no write leaves a page visible to nobody (#1172)', () => {
+  const admin = userOf(ADMIN_ID);
+  const childProbe = (q: SpyQuery) => q.sql.includes('from "pages" as "c"');
+  const lineageWalk = (q: SpyQuery) => q.sql.includes('with recursive anc');
+
+  describe('restrict → 409 hides_subpages', () => {
+    const restrictAs = (opts: Parameters<typeof makeService>[0] = {}) =>
+      makeService({ role: 'admin', mode: 'remote', accessSeq: [undefined, { id: ACCESS_ID }], ...opts });
+
+    it('refuses while a direct sub-page has no restriction: coded 409 body, rolled back, no grant written', async () => {
+      const { service, pagePermissionRepo, spy } = restrictAs({ darkChild: true });
+      const err = await service.restrict(PAGE_ID, admin).catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(refusalCodeOf(err)).toBe('hides_subpages');
+      expect(err.getResponse()).toMatchObject({ code: 'hides_subpages' });
+      // The blocker may be in the trash, where the page tree does not show it: the text says how to clear it.
+      expect(err.getResponse().message).toMatch(/in the trash counts too, so restore and restrict it, or delete it permanently/);
+      expect(pagePermissionRepo.insertPagePermissions).not.toHaveBeenCalled();
+      expect(spy.tx).toEqual(['begin', 'rollback']); // the page_access insert is undone with the transaction
+      const probe = spy.calls.find(childProbe)!;
+      expect(probe.sql).not.toContain('deleted_at'); // trashed children count: they can be restored
+      expect(probe.parameters[0]).toBe(PAGE_ID);
+    });
+
+    it('probes the children AFTER its own page_access insert (so it holds the workspace lock g0 takes)', async () => {
+      const { service, pagePermissionRepo, spy } = restrictAs({ darkChild: true });
+      let probesBeforeInsert = -1;
+      pagePermissionRepo.insertPageAccess.mockImplementation(async () => {
+        probesBeforeInsert = spy.calls.filter(childProbe).length;
+        return { id: ACCESS_ID };
+      });
+      await service.restrict(PAGE_ID, admin).catch(() => undefined);
+      expect(probesBeforeInsert).toBe(0);
+      expect(spy.calls.filter(childProbe)).toHaveLength(1);
+    });
+
+    it('applies when every direct sub-page carries its own restriction (control)', async () => {
+      const { service, pagePermissionRepo } = restrictAs({ darkChild: false });
+      await expect(service.restrict(PAGE_ID, admin)).resolves.toEqual(WRITTEN);
+      expect(pagePermissionRepo.insertPagePermissions).toHaveBeenCalled();
+    });
+
+    it('an already-restricted page stays a no-op: no probe, nothing written', async () => {
+      const { service, pagePermissionRepo, spy } = restrictAs({ darkChild: true, accessSeq: [{ id: ACCESS_ID }] });
+      await expect(service.restrict(PAGE_ID, admin)).resolves.toEqual(WRITTEN);
+      expect(pagePermissionRepo.insertPageAccess).not.toHaveBeenCalled();
+      expect(spy.calls.filter(childProbe)).toHaveLength(0);
+    });
+
+    it('the preview reports the same refusal and writes nothing', async () => {
+      const { service, spy } = restrictAs({ darkChild: true });
+      await expect(
+        service.preview({ pageId: PAGE_ID, action: 'restrict' } as RestrictionPreviewDto, admin),
+      ).resolves.toMatchObject({ outcome: 'refused', code: 'hides_subpages' });
+      expect(spy.tx).toEqual(['begin', 'rollback']);
+    });
+  });
+
+  describe('unrestrict → 409 hides_page', () => {
+    const unrestrictAs = (opts: Parameters<typeof makeService>[0] = {}) =>
+      makeService({ role: 'admin', mode: 'remote', accessSeq: [{ id: ACCESS_ID }], pdp: [true], ...opts });
+
+    it.each(['restricted', 'incomplete'] as const)(
+      'refuses under a %s lineage (an incomplete walk fails closed): coded 409, nothing deleted, rolled back',
+      async (lineage) => {
+        const { service, pagePermissionRepo, spy } = unrestrictAs({ lineage });
+        const err = await service.unrestrict(PAGE_ID, admin).catch((e) => e);
+        expect(err).toBeInstanceOf(ConflictException);
+        expect(refusalCodeOf(err)).toBe('hides_page');
+        expect(err.getResponse()).toMatchObject({ code: 'hides_page' });
+        expect(pagePermissionRepo.deletePageAccess).not.toHaveBeenCalled();
+        expect(spy.tx).toEqual(['begin', 'rollback']);
+        const walk = spy.calls.find(lineageWalk)!;
+        expect(walk.parameters).toContain(PAGE_ID);
+        expect(walk.parameters).toContain(WS_ID); // the walk is pinned to the page's workspace
+      },
+    );
+
+    it('walks the lineage under the ACL lock AND the workspace lock g0/g2 take (a delete fires no guard)', async () => {
+      const { service, spy } = unrestrictAs({ lineage: 'restricted' });
+      await service.unrestrict(PAGE_ID, admin).catch(() => undefined);
+      const at = (needle: string) => spy.calls.findIndex((c) => c.sql.includes(needle));
+      const acl = at('pg_advisory_xact_lock(616616');
+      const ws = at('pg_advisory_xact_lock(485485');
+      expect(acl).toBeGreaterThanOrEqual(0);
+      expect(ws).toBeGreaterThan(acl);
+      expect(spy.calls[ws].parameters).toEqual([WS_ID]);
+      expect(spy.calls.findIndex(lineageWalk)).toBeGreaterThan(ws);
+    });
+
+    it('applies on a root page (control)', async () => {
+      const { service, pagePermissionRepo } = unrestrictAs({ lineage: 'open' });
+      await expect(service.unrestrict(PAGE_ID, admin)).resolves.toEqual(WRITTEN);
+      expect(pagePermissionRepo.deletePageAccess).toHaveBeenCalled();
+    });
+
+    it('order: actor_cannot_edit first (before the lock, no tree read), then hides_page, then exposes_subpages', async () => {
+      const cannotEdit = unrestrictAs({ pdp: [false], lineage: 'restricted', darkChild: true });
+      const e1 = await cannotEdit.service.unrestrict(PAGE_ID, admin).catch((e) => e);
+      expect(refusalCodeOf(e1)).toBe('actor_cannot_edit');
+      expect(cannotEdit.spy.calls).toHaveLength(0);
+
+      const both = unrestrictAs({ lineage: 'restricted', darkChild: true });
+      expect(refusalCodeOf(await both.service.unrestrict(PAGE_ID, admin).catch((e) => e))).toBe('hides_page');
+
+      const childOnly = unrestrictAs({ lineage: 'open', darkChild: true });
+      const e3 = await childOnly.service.unrestrict(PAGE_ID, admin).catch((e) => e);
+      expect(refusalCodeOf(e3)).toBe('exposes_subpages');
+      expect(e3.getResponse()).toMatchObject({ code: 'exposes_subpages' });
+    });
+
+    it('an unrestricted page stays a no-op before any check', async () => {
+      const { service, spy } = unrestrictAs({ accessSeq: [undefined], lineage: 'restricted' });
+      await expect(service.unrestrict(PAGE_ID, admin)).resolves.toEqual(WRITTEN);
+      expect(spy.calls.filter(lineageWalk)).toHaveLength(0);
+    });
+
+    it('the preview reports the same refusal', async () => {
+      const { service } = unrestrictAs({ lineage: 'incomplete' });
+      await expect(
+        service.preview({ pageId: PAGE_ID, action: 'unrestrict' } as RestrictionPreviewDto, admin),
+      ).resolves.toMatchObject({ outcome: 'refused', code: 'hides_page' });
+    });
+  });
+
+  describe('the space tree refetch event after each committed ACL write', () => {
+    const EVENT = { operation: 'refetchRootTreeNodeEvent', spaceId: SPACE_ID };
+    const wsWith = (spy: () => { tx: string[] }, emit?: jest.Mock) => {
+      const seen: string[][] = [];
+      const ws = {
+        invalidateSpaceRestrictionCache: jest.fn(async () => undefined),
+        emitToSpaceExceptUsers:
+          emit ??
+          jest.fn(async () => {
+            seen.push([...spy().tx]); // the transaction's state at the moment of the emit
+          }),
+      };
+      return { ws, seen };
+    };
+    const build = (opts: Parameters<typeof makeService>[0], emit?: jest.Mock) => {
+      let built: ReturnType<typeof makeService>;
+      const { ws, seen } = wsWith(() => built.spy, emit);
+      built = makeService({ role: 'admin', mode: 'remote', ...opts, ws });
+      return { ...built, ws, seen };
+    };
+    // Every one of the five writes, each with a real before/after ACL, is in page-restriction.audit.spec.ts.
+    it('restrict: emits the data-free event once, to the whole space room, after the commit', async () => {
+      const { service, ws, seen, spy } = build({ accessSeq: [undefined, { id: ACCESS_ID }] });
+      await service.restrict(PAGE_ID, admin);
+      expect(spy.tx).toEqual(['begin', 'commit']);
+      expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledTimes(1);
+      expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledWith(SPACE_ID, [], EVENT);
+      expect(seen).toEqual([['begin', 'commit']]);
+    });
+
+    it.each([
+      ['a refusal (hides_subpages)', { accessSeq: [undefined, { id: ACCESS_ID }], darkChild: true }, (s: PageRestrictionService) => s.restrict(PAGE_ID, admin)],
+      ['a refusal (hides_page)', { accessSeq: [{ id: ACCESS_ID }], lineage: 'restricted' as const }, (s: PageRestrictionService) => s.unrestrict(PAGE_ID, admin)],
+      ['a no-op', { accessSeq: [{ id: ACCESS_ID }] }, (s: PageRestrictionService) => s.restrict(PAGE_ID, admin)],
+      ['a preview', { accessSeq: [undefined, { id: ACCESS_ID }] }, (s: PageRestrictionService) => s.preview({ pageId: PAGE_ID, action: 'restrict' } as RestrictionPreviewDto, admin)],
+      ['a 403', { accessSeq: [{ id: ACCESS_ID }], pdpAdmin: false }, (s: PageRestrictionService) => s.unrestrict(PAGE_ID, admin)],
+    ])('emits nothing on %s', async (_n, opts, run) => {
+      const { service, ws } = build(opts);
+      await run(service).catch(() => undefined);
+      expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['rejects', jest.fn(async () => { throw new Error('socket plane down'); })],
+      ['throws synchronously', jest.fn(() => { throw new Error('no server'); })],
+    ])('an emit that %s never fails the committed write', async (_n, emit) => {
+      const { service } = build({ accessSeq: [undefined, { id: ACCESS_ID }] }, emit);
+      await expect(service.restrict(PAGE_ID, admin)).resolves.toEqual(WRITTEN);
+      expect(emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('no socket plane (the collaboration app): the write still applies', async () => {
+      const { service } = makeService({ role: 'admin', mode: 'remote', accessSeq: [undefined, { id: ACCESS_ID }] });
+      await expect(service.restrict(PAGE_ID, admin)).resolves.toEqual(WRITTEN);
+    });
+
+    // The settle interceptor opens the deferral before the handler and drains it once the PDP settle resolved: the
+    // event must wait for that drain, or a narrowed member's re-read beats the relay and keeps the page.
+    it('inside a settled request: held until the settle drains it, then sent once', async () => {
+      const { service, ws } = build({ accessSeq: [undefined, { id: ACCESS_ID }] });
+      await ClsServiceManager.getClsService().run(async () => {
+        const deferral = openSettleDeferral();
+        expect(deferral).not.toBeNull();
+        await service.restrict(PAGE_ID, admin);
+        expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled(); // committed, but not yet settled
+        drainSettleDeferral(deferral);
+        drainSettleDeferral(deferral);
+      });
+      expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledTimes(1);
+      expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledWith(SPACE_ID, [], EVENT);
+    });
+
+    it('inside a settled request: a refusal queues nothing for the drain', async () => {
+      const { service, ws } = build({ accessSeq: [undefined, { id: ACCESS_ID }], darkChild: true });
+      await ClsServiceManager.getClsService().run(async () => {
+        const deferral = openSettleDeferral();
+        await service.restrict(PAGE_ID, admin).catch(() => undefined);
+        expect(deferral?.queued).toHaveLength(0);
+        drainSettleDeferral(deferral);
+      });
+      expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled();
+    });
+
+    // The deferral only works because every one of the five writes is a route the interceptor settles.
+    it.each(['restrict', 'removeRestriction', 'addPermission', 'removePermission', 'updatePermission'])(
+      'PageRestrictionController.%s is a narrowing route (its emit waits for a settle)',
+      (handler) => {
+        expect(NARROWING_ROUTES.has(`PageRestrictionController.${handler}`)).toBe(true);
+      },
+    );
   });
 });

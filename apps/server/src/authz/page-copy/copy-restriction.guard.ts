@@ -20,6 +20,10 @@ export const RESTRICTED_COPY_MESSAGES = {
   section:
     'This page is in a restricted section. A copy in another space would not keep the restriction, so nothing was ' +
     'copied. Duplicate it within this space instead.',
+  /** A same-space copy would land, with no restriction of its own, under a page in a restricted section (#1172). */
+  target:
+    'The page this copy would be placed under is now in a restricted section, where a copy with no access list of its ' +
+    'own would be visible to no one, so nothing was copied. Refresh the page and try again.',
 } as const;
 
 export interface CopyRestrictionArgs {
@@ -69,9 +73,12 @@ const logger = new Logger('CopyRestrictionGuard');
  *     projected yet (a stale PDP allow) is refused too.
  *  4. A copy to ANOTHER space whose root sits in a restricted section (its ancestor walk, trashed ancestors included,
  *     finds a restriction or cannot finish) → 409. The walk starts at the root's row as read under the lock, never at
- *     the `parentPageId` upstream read before it. A same-space copy keeps the root's parent, so it inherits: the
- *     parent upstream read before the lock, so a re-parent of the root that commits in between leaves the copy where
- *     the root was when the copy started.
+ *     the `parentPageId` upstream read before it.
+ *  5. A copy in the SAME space goes under the parent upstream read before the lock (a re-parent of the root that
+ *     commits in between leaves the copy where the root was when the copy started). Step 3 leaves the copy with no
+ *     restriction of its own, so when that parent or an ancestor is restricted (or the walk cannot finish) → 409: the
+ *     copy would be visible to nobody (#1172). Under the workspace lock a restrict of that parent either committed
+ *     first and the walk sees it, or waits and its open-sub-page check sees the copy.
  *
  * No PDP call here: the set comes from upstream's single PDP evaluation, made after the handler's `validateCanView`,
  * so the set holds only pages the copier can see (no oracle) and a hidden page's subtree is never in it. A refusal
@@ -105,6 +112,12 @@ export async function assertCopyKeepsRestrictions(trx: KyselyTransaction, args: 
         workspaceId: rootPage.workspaceId,
       });
       if (lineageRestricted(lineage)) refusal = 'section';
+    } else if (rootPage.parentPageId) {
+      const lineage = await readPageLineage(trx, rootPage.parentPageId, {
+        includeSelf: true,
+        workspaceId: rootPage.workspaceId,
+      });
+      if (lineageRestricted(lineage)) refusal = 'target';
     }
   } catch (err) {
     const busy = asEngineBusy(err);

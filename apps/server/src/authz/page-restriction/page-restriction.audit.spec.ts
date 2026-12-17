@@ -49,6 +49,8 @@ function make(opts: {
   nativeCanEdit?: boolean;
   /** The audit sink; `null` = none injected (the collab app). A recording sink by default. */
   audit?: Sink | null;
+  /** #1172: the socket.io plane (its tree-refetch emit); none by default. */
+  ws?: { invalidateSpaceRestrictionCache: jest.Mock; emitToSpaceExceptUsers: jest.Mock };
 }) {
   let reads = 0;
   // #797 INV-4: on a page that stays restricted, the admin actor holds a writer grant of its own (unless the world
@@ -80,6 +82,8 @@ function make(opts: {
       return opts.grantRow === false ? [] : [{ id: 'perm-1', role }];
     }
     if (q.sql.includes('from "pages" as "c"')) return opts.darkChild ? [{ id: 'child' }] : [];
+    // #1172: a root page (no restricted ancestor), so unrestrict's hides_page check passes.
+    if (q.sql.includes('with recursive anc')) return [{ id: PAGE_ID, parentPageId: null, depth: 0, restricted: true }];
     return [];
   });
   const page = { id: PAGE_ID, spaceId: SPACE_ID, workspaceId: WS_ID, title: 'Secret title zq9' };
@@ -124,7 +128,7 @@ function make(opts: {
         return opts.pdp === undefined ? c.map(() => true) : opts.pdp;
       }),
     } as never,
-    undefined,
+    opts.ws as never,
     audit as never,
   );
   return { service, spy, repo, audit, txAtLog };
@@ -448,5 +452,50 @@ describe('page-ACL domain audit (#503)', () => {
     await expect(added.service.addPermission(addDto(), admin)).resolves.toMatchObject({
       effect: { added: [reader(TARGET)] },
     });
+  });
+});
+
+describe('#1172: the space tree refetch event follows each of the five writes, after its commit', () => {
+  const EVENT = { operation: 'refetchRootTreeNodeEvent', spaceId: SPACE_ID };
+  const WRITES: Array<[string, Parameters<typeof make>[0], (s: PageRestrictionService) => Promise<unknown>]> = [
+    [
+      'restrict',
+      { restricted: false, after: { restricted: true, grants: [{ userId: ADMIN_ID, groupId: null, role: 'writer' }] } },
+      (s) => s.restrict(PAGE_ID, admin),
+    ],
+    ['unrestrict', { grants: [reader(TARGET)], after: { restricted: false, grants: [] } }, (s) => s.unrestrict(PAGE_ID, admin)],
+    ['add', { after: { restricted: true, grants: [reader(TARGET)] } }, (s) => s.addPermission(addDto(), admin)],
+    [
+      'update',
+      { grants: [reader(TARGET)], after: { restricted: true, grants: [{ ...reader(TARGET), role: 'writer' }] } },
+      (s) => s.updatePermission(updateDto(), admin),
+    ],
+    ['remove', { grants: [reader(TARGET)], after: { restricted: true, grants: [] } }, (s) => s.removePermission(removeDto(), admin)],
+  ];
+
+  it.each(WRITES)('%s: one data-free event to the whole space room, emitted after the commit', async (_n, world, op) => {
+    const seen: string[][] = [];
+    let spyRef: { tx: string[] } | undefined;
+    const ws = {
+      invalidateSpaceRestrictionCache: jest.fn(async () => undefined),
+      emitToSpaceExceptUsers: jest.fn(async () => void seen.push([...spyRef!.tx])),
+    };
+    const built = make({ ...world, ws });
+    spyRef = built.spy;
+    await op(built.service);
+    expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledTimes(1);
+    expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledWith(SPACE_ID, [], EVENT);
+    expect(seen).toEqual([['begin', 'commit']]);
+  });
+
+  it.each([
+    ['a re-grant with the same role (no-op)', { grants: [reader(TARGET)] }, (s: PageRestrictionService) => s.addPermission(addDto(), admin)],
+    ['a self-grant refusal', {}, (s: PageRestrictionService) => s.addPermission(addDto({ userIds: [ADMIN_ID] }), admin)],
+    ['an unrestrict exposing a sub-page', { darkChild: true }, (s: PageRestrictionService) => s.unrestrict(PAGE_ID, admin)],
+  ])('none for %s', async (_n, world, op) => {
+    const ws = { invalidateSpaceRestrictionCache: jest.fn(async () => undefined), emitToSpaceExceptUsers: jest.fn(async () => undefined) };
+    const { service } = make({ ...world, ws });
+    await op(service).catch(() => undefined);
+    expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled();
   });
 });

@@ -4,6 +4,7 @@ import { useHasFeature } from "@/ee/hooks/use-feature";
 import { Feature } from "@/ee/features";
 import { isCloud } from "@/lib/config";
 import { workspaceAtom } from "@/features/user/atoms/current-user-atom";
+import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
 
 // CCC feature-availability gate.
 //
@@ -84,6 +85,16 @@ export function useAiChatAvailable(): boolean {
  */
 export function useCommentResolutionAvailable(): boolean {
   return true;
+}
+
+/**
+ * True iff Share → Access (page restriction and per-person grants) can be used (wiki-v2 #1172): remote mode only.
+ * The fork serves the tab's reads and writes itself (`apps/server/src/authz/page-restriction/`); in native mode
+ * the reads are not mounted. Upstream gates the tab on the `page:permissions` licence entitlement, which this build
+ * never grants. The caller also requires space Manage Settings, the server's own gate for these routes.
+ */
+export function usePageRestrictionsAvailable(): boolean {
+  return !isNativeAuthEnabled();
 }
 
 /**

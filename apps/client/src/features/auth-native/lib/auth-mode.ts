@@ -16,9 +16,11 @@
  *   1. The platform owns the directory: members, groups, invites and space membership (and `users.role` is
  *      inert in remote mode), so native admin UI is hidden there (App.tsx routes, top-menu, settings).
  *   2. A platform exists: request access, the emailed-code and passkey sign-in, the Admin Console, feedback,
- *      the site announcement and share expiry (public-auth-buttons, public-footer, the features that call it).
+ *      the site announcement, share expiry and page restrictions under Share → Access (public-auth-buttons,
+ *      public-footer, usePageRestrictionsAvailable, the features that call it).
  *   3. The platform owns the remote profile: the Docmost email is a synthetic shadow address, never shown
- *      or edited (account-settings, top-menu), and the name is re-asserted at every sign-in (account-name-form).
+ *      or edited (account-settings, top-menu, the page-access picker and grant rows), and the name is
+ *      re-asserted at every sign-in (account-name-form).
  *   4. Docmost sends no mail in remote mode (notification-pref). This one is deploy config, not the mode:
  *      it holds only because the remote task sets no MAIL_DRIVER.
  * If any of these stops matching the mode, split the predicate and re-audit every caller
