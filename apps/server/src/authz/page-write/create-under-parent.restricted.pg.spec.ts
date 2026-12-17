@@ -16,6 +16,7 @@ import {
   bindRestrictedCreatePort,
   Propagation,
   RESTRICTED_CREATE_CLS_KEY,
+  RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES,
   RestrictedCreate,
 } from './create-under-parent';
 
@@ -105,6 +106,11 @@ d('a create under a restricted section, and a move into one (#625)', () => {
         e instanceof HttpException
           ? `${e.getStatus()}:${(e.getResponse() as { code?: string }).code ?? ''}`
           : `error:${(e as { constraint_name?: string }).constraint_name ?? (e as { code?: string }).code ?? (e as Error).message}`,
+    );
+  const messageOf = (p: Promise<unknown>): Promise<unknown> =>
+    p.then(
+      () => 'ok',
+      (e) => (e instanceof HttpException ? (e.getResponse() as { message?: unknown }).message : e),
     );
   /** Resolves once `n` sessions are waiting on an advisory lock (bounded: never hangs the suite). */
   const advisoryWaiters = async (n: number): Promise<void> => {
@@ -308,12 +314,14 @@ d('a create under a restricted section, and a move into one (#625)', () => {
       expect(settles).toEqual([]);
       expect(audits).toEqual([]);
       expect(record).toBeUndefined();
+      expect(await messageOf(create(ALICE))).toBe(RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES.notOnList);
     });
 
-    it('a grant on an ANCESTOR only (the parent has no restriction of its own): 409', async () => {
+    it('a grant on an ANCESTOR only (the parent has no restriction of its own): 409, told the parent has no list', async () => {
       await restrictRow(ROOT, [{ user: ALICE, role: 'writer' }]);
       expect((await inRequest(() => create(ALICE))).out).toBe('409:restricted_section_needs_grant');
       expect(await childrenOf(PARENT)).toEqual([]);
+      expect(await messageOf(create(ALICE))).toBe(RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES.noList);
     });
 
     it('under an OPEN parent: unchanged — no restriction, no settle, no audit, no record', async () => {

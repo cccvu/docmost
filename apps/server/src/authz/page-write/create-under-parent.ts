@@ -28,9 +28,9 @@ import { PAGE_ACL_LOCK_CLASS } from '../page-restriction/page-restriction.servic
  * `PageService.duplicatePage` in the same space places the copy under the original's parent, so it takes the same
  * parent lock (`lockParentForInsert`) first in its own copy transaction, and maps busy the same way.
  *
- * Restricted sections (remote mode only, #625/#1172; ADR 0025). A page's own restriction replaces its ancestors', so a
- * page created without one under a restricted (or unwalkable: fails closed) lineage would be visible to nobody. Such a
- * create also restricts the new page and grants its creator writer, in the same transaction:
+ * Restricted sections (remote mode only, #625/#1172; ADR 0059 §1b). A page's own restriction replaces its ancestors',
+ * so a page created without one under a restricted (or unwalkable: fails closed) lineage would be visible to nobody.
+ * Such a create also restricts the new page and grants its creator writer, in the same transaction:
  *   - Lock order: bounded waits (keyed: the ledger reserve) → the parent's page-ACL lock, which every ACL write on the
  *     parent takes first → the parent `FOR SHARE` → the lineage walk → the insert → the child's `page_access` (g0 takes
  *     the per-workspace lock) → the grant. A restrict/unrestrict of the parent is seen by the walk or sees the child.
@@ -175,12 +175,20 @@ export function busyAsEngineBusy(err: unknown): unknown {
   return asEngineBusy(err) ?? err;
 }
 
-export const restrictedSectionNeedsGrant = () =>
+/** The `restricted_section_needs_grant` texts: the parent has an access list the creator is not an editor on, or none. */
+export const RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES = {
+  notOnList:
+    'This page is in a restricted section, and only people who can edit it through its own access list can add ' +
+    "sub-pages to it. Ask someone who can manage this page's access to add you to its access list as an editor.",
+  noList:
+    'This page is in a restricted section but has no access list of its own, so no one can add sub-pages to it. ' +
+    'Ask someone who manages access to pages in this space to restrict this page and add you to its access list.',
+} as const;
+
+export const restrictedSectionNeedsGrant = (parentHasList = true) =>
   new ConflictException({
     code: RESTRICTED_SECTION_NEEDS_GRANT,
-    message:
-      'This page is in a restricted section, and only people on its own access list can add sub-pages to it. ' +
-      "Ask a space admin to add you to this page's access list.",
+    message: RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES[parentHasList ? 'notOnList' : 'noList'],
   });
 
 /**
@@ -204,7 +212,15 @@ async function restrictCreatedPage(
         .where('pp.role', '=', 'writer')
         .executeTakeFirst()
     : undefined;
-  if (!creatorId || !own) throw restrictedSectionNeedsGrant();
+  if (!creatorId || !own) {
+    // Only on the refusal: whether the parent has a list at all decides what the person can be told to do.
+    const parentList = await trx
+      .selectFrom('pageAccess')
+      .select('id')
+      .where('pageId', '=', parent.parentPageId)
+      .executeTakeFirst();
+    throw restrictedSectionNeedsGrant(!!parentList);
+  }
   const access = await trx
     .insertInto('pageAccess')
     .values({

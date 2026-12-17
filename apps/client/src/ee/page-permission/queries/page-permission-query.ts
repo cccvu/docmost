@@ -36,6 +36,11 @@ export function usePageRestrictionInfoQuery(
     queryKey: ["page-restriction-info", pageId],
     queryFn: () => getPageRestrictionInfo(pageId),
     enabled: !!pageId,
+    // CCC #1172: the read decides which access options are disabled, and it changes with writes to OTHER pages (a
+    // child's restrict clears the parent's sub-page blocker; a parent's lift clears the child's). It is enabled only
+    // while the dialog is open and is cheap, so it is never served from cache: every open re-reads it.
+    staleTime: 0,
+    refetchOnMount: true,
   });
 }
 
@@ -56,8 +61,9 @@ export function usePagePermissionsQuery(pageId: string) {
 }
 
 // CCC #1172: after any access write, settled or not, re-read what the server now says instead of guessing it: the
-// page (its restricted badge, under both its id and slug keys), the tab's two reads and the breadcrumbs. The toast
-// comes from the mutation only (aclWriteOutcomeMessage); callers catch the rejection silently.
+// page (its restricted badge, under both its id and slug keys), its access list, its breadcrumbs, and EVERY page's
+// restriction info (a write changes its parent's and children's blockers too). The toast comes from the mutation
+// only (aclWriteOutcomeMessage); callers catch the rejection silently.
 function invalidatePageAccess(
   queryClient: ReturnType<typeof useQueryClient>,
   pageId: string,
@@ -68,7 +74,7 @@ function invalidatePageAccess(
       (query.queryKey[1] === pageId ||
         (query.state.data as IPage | undefined)?.id === pageId),
   });
-  queryClient.invalidateQueries({ queryKey: ["page-restriction-info", pageId] });
+  queryClient.invalidateQueries({ queryKey: ["page-restriction-info"] });
   queryClient.invalidateQueries({ queryKey: ["page-permissions", pageId] });
   queryClient.invalidateQueries({ queryKey: ["breadcrumbs", pageId] });
 }

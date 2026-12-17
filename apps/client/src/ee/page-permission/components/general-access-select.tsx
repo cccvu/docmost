@@ -6,6 +6,7 @@ import {
   IconCheck,
 } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import type { Ref } from "react";
 import classes from "./page-permission.module.css";
 
 type AccessLevel = "open" | "restricted";
@@ -18,6 +19,7 @@ type GeneralAccessSelectProps = {
   // CCC #1172: a refused change is offered disabled, with the reason as its description.
   openDisabledReason?: string | null;
   restrictDisabledReason?: string | null;
+  targetRef?: Ref<HTMLButtonElement>; // CCC #1172: where the tab returns focus after an unrestrict
 };
 
 export function GeneralAccessSelect({
@@ -27,6 +29,7 @@ export function GeneralAccessSelect({
   hasInheritedRestriction,
   openDisabledReason,
   restrictDisabledReason,
+  targetRef,
 }: GeneralAccessSelectProps) {
   const { t } = useTranslation();
 
@@ -73,6 +76,7 @@ export function GeneralAccessSelect({
     <Menu withArrow disabled={disabled}>
       <Menu.Target>
         <UnstyledButton
+          ref={targetRef}
           className={classes.generalAccessBox}
           disabled={disabled}
           data-testid="general-access-select" // CCC #1172: stable e2e handle

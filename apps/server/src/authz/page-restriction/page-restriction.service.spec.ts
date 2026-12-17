@@ -1114,6 +1114,8 @@ describe('PageRestrictionService — no write leaves a page visible to nobody (#
       expect(err).toBeInstanceOf(ConflictException);
       expect(refusalCodeOf(err)).toBe('hides_subpages');
       expect(err.getResponse()).toMatchObject({ code: 'hides_subpages' });
+      // The blocker may be in the trash, where the page tree does not show it: the text says how to clear it.
+      expect(err.getResponse().message).toMatch(/in the trash counts too, so restore and restrict it, or delete it permanently/);
       expect(pagePermissionRepo.insertPagePermissions).not.toHaveBeenCalled();
       expect(spy.tx).toEqual(['begin', 'rollback']); // the page_access insert is undone with the transaction
       const probe = spy.calls.find(childProbe)!;

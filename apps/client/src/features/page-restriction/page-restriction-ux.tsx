@@ -23,7 +23,17 @@ export type RestrictionInfoView = {
   userAccess: { canView: boolean; canEdit: boolean; canManage: boolean };
 };
 
-export type RestrictionBlocker = "subpages" | "parent_restricted" | "cannot_edit" | null;
+/**
+ * `subpages`: restrict, an unrestricted direct sub-page would be hidden (server `hides_subpages`).
+ * `exposed_subpages`: unrestrict, an unrestricted direct sub-page is visible to nobody now and would open to the
+ * whole space (server `exposes_subpages`); no dialog can reach it, so the reason names no in-app fix.
+ */
+export type RestrictionBlocker =
+  | "subpages"
+  | "exposed_subpages"
+  | "parent_restricted"
+  | "cannot_edit"
+  | null;
 
 /**
  * Why restricting this page would be refused, or null. Restricting a page whose sub-pages have no restriction of
@@ -45,15 +55,22 @@ export function unrestrictBlocker(info: RestrictionInfoView): RestrictionBlocker
   if (!info.hasDirectRestriction) return null;
   if (!info.userAccess.canEdit) return "cannot_edit";
   if (info.hasInheritedRestriction) return "parent_restricted";
-  if (info.hasUnrestrictedSubpages) return "subpages";
+  if (info.hasUnrestrictedSubpages) return "exposed_subpages";
   return null;
 }
 
 /** The sentence shown beside a disabled access option. */
 export function blockerReason(blocker: RestrictionBlocker, t: Translate): string | null {
   switch (blocker) {
+    // Trashed sub-pages count on the server too, and the trash offers no Share dialog.
     case "subpages":
-      return t("Some sub-pages have no access list of their own. Restrict them first.");
+      return t(
+        "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently.",
+      );
+    case "exposed_subpages":
+      return t(
+        "Some sub-pages, including any in the trash, have no access list of their own, so no one can open them, and opening this page would show them to everyone in the space. An administrator must restrict them through the API first.",
+      );
     case "parent_restricted":
       return t("A parent page is restricted, so this page must keep its own access list.");
     case "cannot_edit":

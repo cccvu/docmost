@@ -20,6 +20,8 @@ const WS = '00000000-0000-4000-8000-000000000100';
 const S1 = '00000000-0000-4000-8000-000000000050';
 const S2 = '00000000-0000-4000-8000-000000000051';
 const ROOT = { id: 'r', spaceId: S1, parentPageId: 'parent', workspaceId: WS };
+/** The default walk: ROOT's parent, open, at the space root. */
+const OPEN_PARENT = [{ id: 'parent', parentPageId: null, depth: 0, restricted: false }];
 
 /** Run the guard in a spy transaction. `restricted` = ids with a page_access row; `lineage` = the walk's rows. */
 async function run(
@@ -31,7 +33,7 @@ async function run(
     if (/from "page_access"/.test(q.sql)) {
       return (opts.restricted ?? []).filter((id) => q.parameters.includes(id)).map((pageId) => ({ pageId }));
     }
-    if (/with recursive anc/.test(q.sql)) return opts.lineage ?? [];
+    if (/with recursive anc/.test(q.sql)) return opts.lineage ?? OPEN_PARENT;
     return [];
   });
   const outcome = await spy.db
@@ -170,14 +172,48 @@ describe('assertCopyKeepsRestrictions', () => {
     });
   });
 
-  it('same space: the copy keeps the parent (inherits), so the lineage is not walked', async () => {
-    for (const targetSpaceId of [S1, undefined]) {
-      const { outcome, calls } = await run(
-        { targetSpaceId },
-        { lineage: [{ id: 'parent', parentPageId: null, depth: 0, restricted: true }] },
-      );
+  describe('same space: the copy lands under the parent upstream read, with no restriction of its own (#1172)', () => {
+    const parent = (restricted: boolean, parentPageId: string | null = null) => ({
+      id: 'parent',
+      parentPageId,
+      depth: 0,
+      restricted,
+    });
+    it('that parent restricted (its own row counts) → 409 (target text); the walk starts AT the parent, in the workspace', async () => {
+      for (const targetSpaceId of [S1, undefined]) {
+        const { outcome, calls } = await run({ targetSpaceId }, { lineage: [parent(true)] });
+        expect((outcome as ConflictException).getResponse()).toEqual({
+          message: RESTRICTED_COPY_MESSAGES.target,
+          code: RESTRICTED_COPY,
+        });
+        const walk = calls.findIndex((s) => /with recursive anc/.test(s));
+        expect(walk).toBeGreaterThan(calls.findIndex((s) => s.includes('pg_advisory_xact_lock')));
+        expect(calls[walk]).toMatch(/p\.workspace_id = \$\d/);
+      }
+    });
+
+    it('an ancestor of that parent restricted → 409; an unfinished walk → 409 (fails closed)', async () => {
+      const above = [parent(false, 'top'), { id: 'top', parentPageId: null, depth: 1, restricted: true }];
+      expect(((await run({}, { lineage: above })).outcome as ConflictException).getResponse()).toMatchObject({
+        message: RESTRICTED_COPY_MESSAGES.target,
+      });
+      expect((await run({}, { lineage: [parent(false, 'gone')] })).outcome).toBeInstanceOf(ConflictException);
+      expect((await run({}, { lineage: [] })).outcome).toBeInstanceOf(ConflictException);
+    });
+
+    it('an open lineage → allowed', async () => {
+      expect((await run({}, { lineage: [parent(false)] })).outcome).toBe('ok');
+    });
+
+    it('a root at the space root: no parent, so no walk', async () => {
+      const { outcome, calls } = await run({ rootPage: { ...ROOT, parentPageId: null } }, { lineage: [] });
       expect(outcome).toBe('ok');
       expect(calls.some((s) => /with recursive anc/.test(s))).toBe(false);
-    }
+    });
+
+    it('a restriction inside the copied set is the `own` refusal, checked first', async () => {
+      const { outcome } = await run({}, { restricted: ['c'], lineage: [parent(true)] });
+      expect((outcome as ConflictException).getResponse()).toMatchObject({ message: RESTRICTED_COPY_MESSAGES.own });
+    });
   });
 });

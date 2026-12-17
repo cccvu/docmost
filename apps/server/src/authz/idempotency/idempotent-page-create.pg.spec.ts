@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { HttpException } from '@nestjs/common';
+import { ForbiddenException, HttpException } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
 import { AuthzOutboxInstaller } from '../../service-bridge/authz-outbox.installer';
@@ -13,6 +13,8 @@ import { IdempotentPageCreateController } from './idempotent-page-create.control
 import { IdempotencyLedgerInstaller } from './idempotency-ledger.installer';
 import { IdempotencyLedgerService, namespaceDigest, sha256hex, userPrincipal } from './idempotency-ledger.service';
 import { jsonToText } from '../../collaboration/collaboration.util';
+import { ClsServiceManager } from 'nestjs-cls';
+import { bindRestrictedCreatePort } from '../page-write/create-under-parent';
 
 /**
  * #616 `POST /api/pages/idempotent-create` on real Postgres, through the REAL upstream create path (PageService /
@@ -25,7 +27,9 @@ import { jsonToText } from '../../collaboration/collaboration.util';
  *   - the key is bound to the fork-authenticated user: another user (or another namespace) with the same key, the same
  *     namespace string and the same body gets its OWN page — never the first caller's;
  *   - a ledger row held elsewhere past lock_timeout → 503 `engine_busy`, nothing created;
- *   - content is parsed before the transaction and stored exactly as the native create stores it.
+ *   - content is parsed before the transaction and stored exactly as the native create stores it;
+ *   - #1172: the replay of the caller's own restricted create while the settle is pending answers as the first time
+ *     did (`pending`, no view check); once their own writer grant is gone, the replay is view-checked again.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
 const d = requirePg('idempotent page create');
@@ -49,6 +53,8 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
   const events: string[] = [];
   const watchers: string[] = [];
   const audits: string[] = [];
+  /** What the stubbed view check answers (the PDP has not placed a page it refuses). */
+  let canView = true;
 
   const user = (id: string) => ({ id }) as never;
   const body = (over: Record<string, unknown> = {}) =>
@@ -109,12 +115,12 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
     await pg`
       create table page_access (
         id uuid primary key default gen_random_uuid(), page_id uuid not null unique references pages (id) on delete cascade,
-        workspace_id uuid not null, space_id uuid not null, access_level varchar not null
+        workspace_id uuid not null, space_id uuid not null, access_level varchar not null, creator_id uuid
       )`;
     await pg`
       create table page_permissions (
         id uuid primary key default gen_random_uuid(), page_access_id uuid not null references page_access (id) on delete cascade,
-        user_id uuid, group_id uuid, role varchar not null
+        user_id uuid, group_id uuid, role varchar not null, added_by_id uuid
       )`;
     await pg`insert into spaces (id, workspace_id) values (${S1}, ${WS})`;
 
@@ -155,7 +161,10 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
       pageService,
       {
         validateCanEdit: async () => ({ hasRestriction: false }),
-        validateCanViewWithPermissions: async () => ({ canEdit: true, hasRestriction: false }),
+        validateCanViewWithPermissions: async () => {
+          if (!canView) throw new ForbiddenException();
+          return { canEdit: true, hasRestriction: false };
+        },
       } as never,
       { createForUser: async () => allow } as never,
       { log: (p: { event: string }) => audits.push(p.event) } as never,
@@ -165,6 +174,7 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
 
   afterEach(async () => {
     inCreate = null;
+    canView = true;
     events.length = 0;
     watchers.length = 0;
     audits.length = 0;
@@ -299,5 +309,54 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
       select content, text_content as "textContent" from pages where id = ${h.id}`;
     expect(html.content.type).toBe('doc');
     expect(html.textContent).toContain('hello html');
+  });
+
+  describe('#1172 a keyed create under a restricted section, replayed while the settle is still pending', () => {
+    const P = uuid(10);
+    const settles: string[] = [];
+    beforeEach(async () => {
+      await pg`insert into pages (id, title, space_id, workspace_id, position) values (${P}, 'Restricted parent', ${S1}, ${WS}, 'a0')`;
+      const [{ aid }] = await pg<{ aid: string }[]>`
+        insert into page_access (page_id, workspace_id, space_id, access_level) values (${P}, ${WS}, ${S1}, 'members')
+        returning id as aid`;
+      await pg`insert into page_permissions (page_access_id, user_id, role) values (${aid}, ${ALICE}, 'writer')`;
+      bindRestrictedCreatePort({
+        mode: 'remote',
+        settle: async () => (settles.push('settle'), 'pending'),
+        audit: () => void audits.push('page.restricted'),
+      });
+    });
+    afterEach(() => {
+      bindRestrictedCreatePort(undefined);
+      settles.length = 0;
+    });
+    const keyed = (who = ALICE) => {
+      const reply = { header: jest.fn(), sent: false };
+      return ClsServiceManager.getClsService()
+        .run(() => controller.create(body({ parentPageId: P }), user(who), WORKSPACE, reply as never))
+        .then((r) => ({ r: r as { id: string; replayed: boolean; permissions: unknown }, reply }));
+    };
+
+    it("the caller's own replay answers as the first time did; without their own writer grant it is view-checked", async () => {
+      canView = false; // the PDP has not placed the page: a view check could only refuse it
+      const first = await keyed();
+      expect(first.r).toMatchObject({ replayed: false, permissions: { canEdit: true, hasRestriction: true } });
+      expect(first.reply.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+      const [child] = await pg<{ id: string }[]>`select id from pages where parent_page_id = ${P}`;
+      expect(child.id).toBe(first.r.id);
+
+      const again = await keyed();
+      expect(again.r).toEqual({ ...first.r, replayed: true });
+      expect(again.reply.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+      expect(settles).toEqual(['settle', 'settle']);
+      expect(audits.filter((a) => a === 'page.restricted')).toHaveLength(1); // never on a replay
+      expect(await pg`select id from pages where parent_page_id = ${P}`).toHaveLength(1);
+
+      // Their own writer grant on the page is gone: the replay is no longer theirs to answer from the row.
+      await pg`
+        delete from page_permissions pp using page_access pa
+         where pa.id = pp.page_access_id and pa.page_id = ${first.r.id} and pp.user_id = ${ALICE}`;
+      expect(await outcome(keyed().then(({ r }) => r))).toBe('403:');
+    });
   });
 });

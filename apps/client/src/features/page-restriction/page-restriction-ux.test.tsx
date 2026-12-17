@@ -60,7 +60,7 @@ describe("unrestrictBlocker", () => {
     ["restricted, editable, top level, closed sub-pages", { hasDirectRestriction: true }, null],
     ["restricted without edit", { hasDirectRestriction: true, canEdit: false, hasInheritedRestriction: true }, "cannot_edit"],
     ["restricted under a restricted parent", { hasDirectRestriction: true, hasInheritedRestriction: true, hasUnrestrictedSubpages: true }, "parent_restricted"],
-    ["restricted with an unrestricted sub-page", { hasDirectRestriction: true, hasUnrestrictedSubpages: true }, "subpages"],
+    ["restricted with an unrestricted sub-page", { hasDirectRestriction: true, hasUnrestrictedSubpages: true }, "exposed_subpages"],
   ];
   it.each(cases)("%s", (_name, over, expected) => {
     expect(unrestrictBlocker(info(over))).toBe(expected);
@@ -69,10 +69,28 @@ describe("unrestrictBlocker", () => {
 
 describe("blockerReason", () => {
   it("has one sentence per blocker and none for null", () => {
-    const reasons = (["subpages", "parent_restricted", "cannot_edit"] as const).map((b) => blockerReason(b, t));
-    expect(new Set(reasons).size).toBe(3);
+    const reasons = (["subpages", "exposed_subpages", "parent_restricted", "cannot_edit"] as const).map((b) =>
+      blockerReason(b, t),
+    );
+    expect(new Set(reasons).size).toBe(4);
     reasons.forEach((r) => expect(r).toBeTruthy());
     expect(blockerReason(null, t)).toBeNull();
+  });
+
+  // The server counts trashed sub-pages, which have no Share dialog; an unrestrict's blocking sub-pages are visible
+  // to nobody, so that reason must not send the admin to a fix no dialog offers.
+  it("the restrict reason names the trash and its two ways out", () => {
+    const reason = blockerReason("subpages", t);
+    expect(reason).toMatch(/including any in the trash/);
+    expect(reason).toMatch(/restore a trashed one/);
+    expect(reason).toMatch(/delete it permanently/);
+  });
+
+  it("the unrestrict reason says no one can open them and offers no in-dialog fix", () => {
+    const reason = blockerReason("exposed_subpages", t);
+    expect(reason).toMatch(/including any in the trash/);
+    expect(reason).toMatch(/no one can open them/);
+    expect(reason).not.toMatch(/Restrict them first/);
   });
 });
 

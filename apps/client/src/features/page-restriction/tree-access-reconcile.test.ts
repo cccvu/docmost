@@ -23,6 +23,7 @@ import { clearPendingCreates, recordPendingCreate } from "./pending-create";
 import {
   loadedParentIds,
   reconcileSpaceTree,
+  coalesceDelayMs,
   reconcileTreeAccess,
   snapshotSpaceTree,
 } from "./tree-access-reconcile";
@@ -44,7 +45,7 @@ function node(id: string, position: string, children: SpaceTreeNode[] = [], spac
 }
 
 /** A fresh list entry as the tree builds it from the server (children not loaded). */
-const listed = (id: string, position: string) => node(id, position);
+const listed = (id: string, position: string, hasChildren = false) => ({ ...node(id, position), hasChildren });
 
 // a (open, children a1 + a2; a1 has its own loaded child a1x), b, c; plus another space's x (with child x1).
 function fixture(): SpaceTreeNode[] {
@@ -174,6 +175,48 @@ describe("reconcileSpaceTree", () => {
   });
 });
 
+describe("reconcileSpaceTree: hasChildren follows the server's access-filtered value", () => {
+  it("a leaf whose hidden child became visible gets a chevron (root and nested)", () => {
+    const tree = fixture();
+    const lists = new Map<string | null, SpaceTreeNode[]>([
+      [null, [listed("a", "a1", true), listed("b", "a2", true), listed("c", "a3")]],
+      ["a", [listed("a1", "a1", true), listed("a2", "a2", true)]],
+    ]);
+    const out = reconcileSpaceTree(tree, S, snapshotSpaceTree(tree, S), lists, never);
+    expect(out.tree[2].hasChildren).toBe(true);
+    expect(out.tree[1].children[1].hasChildren).toBe(true);
+    expect(out.tree[3]).toBe(tree[3]);
+  });
+
+  it("a collapsed node whose only visible child was hidden loses its chevron", () => {
+    const tree = fixture();
+    tree[2] = { ...tree[2], hasChildren: true }; // b: never expanded, children not loaded
+    const lists = new Map<string | null, SpaceTreeNode[]>([[null, [listed("a", "a1"), listed("b", "a2"), listed("c", "a3")]]]);
+    const out = reconcileSpaceTree(tree, S, snapshotSpaceTree(tree, S), lists, never);
+    expect(out.tree[2].hasChildren).toBe(false);
+  });
+
+  it("a node still showing children keeps its chevron, and an agreeing list keeps every object", () => {
+    const tree = fixture();
+    // a and a1 have loaded children whose own lists were not read; the parents' lists say false.
+    const lists = new Map<string | null, SpaceTreeNode[]>([
+      [null, [listed("a", "a1"), listed("b", "a2"), listed("c", "a3")]],
+      ["a", [listed("a1", "a1"), listed("a2", "a2")]],
+    ]);
+    const out = reconcileSpaceTree(tree, S, snapshotSpaceTree(tree, S), lists, never);
+    expect(out.tree).toBe(tree);
+  });
+
+  it("an entry without hasChildren changes nothing", () => {
+    const tree = fixture();
+    tree[2] = { ...tree[2], hasChildren: true };
+    const bare = { ...listed("b", "a2"), hasChildren: undefined as unknown as boolean };
+    const lists = new Map<string | null, SpaceTreeNode[]>([[null, [listed("a", "a1"), bare, listed("c", "a3")]]]);
+    const out = reconcileSpaceTree(tree, S, snapshotSpaceTree(tree, S), lists, never);
+    expect(out.tree).toBe(tree);
+  });
+});
+
 describe("loadedParentIds", () => {
   it("lists the space's nodes whose children are loaded, at any depth, and no other space's", () => {
     expect(loadedParentIds(fixture(), S)).toEqual(["a", "a1"]);
@@ -184,7 +227,14 @@ describe("reconcileTreeAccess", () => {
   let client: QueryClient;
   let store: ReturnType<typeof createStore>;
 
-  const page = (id: string, position: string) => ({ id, slugId: `slug-${id}`, title: id, position, spaceId: S });
+  const page = (id: string, position: string, hasChildren?: boolean) => ({
+    id,
+    slugId: `slug-${id}`,
+    title: id,
+    position,
+    spaceId: S,
+    ...(hasChildren === undefined ? {} : { hasChildren }),
+  });
   const reply = (...items: ReturnType<typeof page>[]) => ({
     pages: [{ items, meta: { nextCursor: null } }],
     pageParams: [undefined],
@@ -215,7 +265,7 @@ describe("reconcileTreeAccess", () => {
       a: reply(page("a1", "a1")),
       a1: reply(page("a1x", "a1")),
     });
-    await reconcileTreeAccess(client, S, store);
+    await reconcileTreeAccess(client, S, store, 0);
 
     expect(mocks.getAllSidebarPages.mock.calls.map(([p]) => p)).toEqual([
       { spaceId: S },
@@ -237,7 +287,7 @@ describe("reconcileTreeAccess", () => {
       mutationFn: () => new Promise<void>((resolve) => (settle = resolve)),
     });
     const moving = mutation.execute({ pageId: "b" });
-    await reconcileTreeAccess(client, S, store);
+    await reconcileTreeAccess(client, S, store, 0);
     expect(ids(store.get(treeDataAtom))).toEqual(["x", "a", "b", "c"]);
     settle();
     await moving;
@@ -246,40 +296,88 @@ describe("reconcileTreeAccess", () => {
   it("keeps a page whose create is still propagating", async () => {
     serve({ root: reply(page("a", "a1"), page("b", "a2")), a: reply(page("a1", "a1"), page("a2", "a2")), a1: reply(page("a1x", "a1")) });
     recordPendingCreate({ id: "c" });
-    await reconcileTreeAccess(client, S, store);
+    await reconcileTreeAccess(client, S, store, 0);
     expect(ids(store.get(treeDataAtom))).toEqual(["x", "a", "b", "c"]);
   });
 
   it("a failed re-read drops nothing at its level", async () => {
     serve({ a: reply(), a1: reply(page("a1x", "a1")) });
-    await reconcileTreeAccess(client, S, store);
+    await reconcileTreeAccess(client, S, store, 0);
     const tree = store.get(treeDataAtom);
     expect(ids(tree)).toEqual(["x", "a", "b", "c"]);
     expect(tree[1].children).toEqual([]);
   });
 
-  it("only the newest reconcile of a space applies", async () => {
-    let releaseFirst!: () => void;
-    const gate = new Promise<void>((resolve) => (releaseFirst = resolve));
-    const stale = reply(page("a", "a1"), page("b", "a2"), page("c", "a3"), page("z", "a4"));
-    let call = 0;
+  it("a burst costs one reconcile; events during it queue exactly one more, which applies the newest state", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let bVisible = true;
     mocks.getAllSidebarPages.mockImplementation(async (params: { pageId?: string }) => {
-      const first = call++ < 3;
-      if (first) await gate;
-      if (params.pageId === "a") return first ? reply(page("a1", "a1"), page("a2", "a2"), page("a9", "a9")) : reply(page("a1", "a1"));
+      const visible = bVisible; // the server's state when the request is sent
+      await gate;
+      if (params.pageId === "a") return reply(page("a1", "a1"), page("a2", "a2"));
       if (params.pageId === "a1") return reply(page("a1x", "a1"));
-      return first ? stale : reply(page("a", "a1"), page("b", "a2"), page("c", "a3"));
+      return visible ? reply(page("a", "a1"), page("b", "a2"), page("c", "a3")) : reply(page("a", "a1"), page("c", "a3"));
     });
-    const older = reconcileTreeAccess(client, S, store);
-    await reconcileTreeAccess(client, S, store);
-    releaseFirst();
-    await older;
-    const tree = store.get(treeDataAtom);
-    expect(ids(tree[1].children)).toEqual(["a1"]);
+
+    const first = Array.from({ length: 5 }, () => reconcileTreeAccess(client, S, store, 0));
+    await vi.waitFor(() => expect(mocks.getAllSidebarPages).toHaveBeenCalledTimes(3));
+    bVisible = false; // b is hidden; its events arrive while the first reconcile is still reading
+    const second = Array.from({ length: 5 }, () => reconcileTreeAccess(client, S, store, 0));
+    release();
+
+    await Promise.all(first);
+    expect(ids(store.get(treeDataAtom))).toEqual(["x", "a", "b", "c"]);
+    await Promise.all(second);
+    expect(mocks.getAllSidebarPages).toHaveBeenCalledTimes(6);
+    expect(ids(store.get(treeDataAtom))).toEqual(["x", "a", "c"]);
+  });
+
+  it("waits the delay before reading, so events inside it join the same reconcile", async () => {
+    vi.useFakeTimers();
+    try {
+      serve({ root: reply(page("a", "a1"), page("b", "a2"), page("c", "a3")), a: reply(page("a1", "a1"), page("a2", "a2")), a1: reply(page("a1x", "a1")) });
+      const done = [reconcileTreeAccess(client, S, store, 400)];
+      await vi.advanceTimersByTimeAsync(300);
+      expect(mocks.getAllSidebarPages).not.toHaveBeenCalled();
+      done.push(reconcileTreeAccess(client, S, store, 400));
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.all(done);
+      expect(mocks.getAllSidebarPages).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesceDelayMs stays within 250–750 ms", () => {
+    const random = vi.spyOn(Math, "random");
+    try {
+      random.mockReturnValue(0);
+      expect(coalesceDelayMs()).toBe(250);
+      random.mockReturnValue(0.9999);
+      expect(coalesceDelayMs()).toBe(749);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it("a parent an earlier reconcile emptied gets its chevron back when its parent's list says it has children", async () => {
+    serve({ root: reply(page("a", "a1"), page("b", "a2"), page("c", "a3")), a: reply(page("a1", "a1"), page("a2", "a2")), a1: reply() });
+    await reconcileTreeAccess(client, S, store, 0);
+    expect(store.get(treeDataAtom)[1].children[0]).toMatchObject({ id: "a1", children: [], hasChildren: false });
+
+    mocks.getAllSidebarPages.mockClear();
+    serve({
+      root: reply(page("a", "a1"), page("b", "a2"), page("c", "a3")),
+      a: reply(page("a1", "a1", true), page("a2", "a2")),
+    });
+    await reconcileTreeAccess(client, S, store, 0);
+    expect(mocks.getAllSidebarPages.mock.calls.map(([p]) => p)).toEqual([{ spaceId: S }, { pageId: "a", spaceId: S }]);
+    expect(store.get(treeDataAtom)[1].children[0].hasChildren).toBe(true);
   });
 
   it("does nothing for a space the tree does not hold", async () => {
-    await reconcileTreeAccess(client, "space-9", store);
+    await reconcileTreeAccess(client, "space-9", store, 0);
     expect(mocks.getAllSidebarPages).not.toHaveBeenCalled();
   });
 });

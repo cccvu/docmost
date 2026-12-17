@@ -58,11 +58,13 @@ const build = (opts: {
   createThrows?: unknown;
   /** The post-commit `page_access` read finds a restriction on the page (#625/#1172). */
   restrictedNow?: boolean;
+  /** That restriction's row: who restricted it, and whether the caller holds their own writer grant on it. */
+  aclRow?: { creatorId: string | null; ownWriter: boolean };
 } = {}) => {
   const calls: string[] = [];
   const spy = spyKysely((q) => {
     calls.push(`sql:${q.sql.replace(/\s+/g, ' ').trim()}`);
-    return opts.restrictedNow && q.sql.includes('"page_access"') ? [{ id: 'access-1' }] : [];
+    return opts.restrictedNow && q.sql.includes('"page_access"') ? [{ id: 'access-1', ...opts.aclRow }] : [];
   });
   const slot = { namespaceDigest: 'n'.repeat(64), op: 'page.create' as const, keyDigest: 'k'.repeat(64) };
   const ledger = {
@@ -485,6 +487,60 @@ describe('a keyed create under a restricted section', () => {
     await expect(inRequest(() => refused.controller.create(body(), USER, WS, reply() as never))).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  describe("the replay of the caller's OWN restricted create while the settle is pending (#1172)", () => {
+    /** The page as the restricted create left it: under parent-1, in the space, by user-1, live. */
+    const OWN = { ...PAGE, id: 'page-old', parentPageId: 'parent-1', creatorId: 'user-1' };
+    const replayOf = (over: { page?: object; aclRow?: { creatorId: string | null; ownWriter: boolean } } = {}) =>
+      build({
+        reservation: { outcome: 'replay', resourceId: 'page-old' },
+        restrictedNow: true,
+        canView: false, // the PDP has not placed the page
+        replayed: { ...OWN, ...over.page },
+        aclRow: over.aclRow ?? { creatorId: 'user-1', ownWriter: true },
+      });
+
+    it('answers as the first time did: no view check, canEdit/hasRestriction, pending, replayed, no audit', async () => {
+      const t = replayOf();
+      const p = port('pending', t.calls, t.spy);
+      const r = reply();
+      const res = await inRequest(() => t.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, r as never));
+      expect(res).toEqual({ ...OWN, permissions: { canEdit: true, hasRestriction: true }, replayed: true });
+      expect(t.pageAccessService.validateCanViewWithPermissions).not.toHaveBeenCalled();
+      expect(t.pageAccessService.validateCanEdit).toHaveBeenCalled(); // the preamble still ran on the parent
+      expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+      expect(p.audit).not.toHaveBeenCalled();
+      expect(t.auditService.log).not.toHaveBeenCalled();
+      // The grant read is the caller's own writer row on the page's own restriction.
+      const read = t.calls.find((c) => c.startsWith('sql:select') && c.includes('"page_access"'))!;
+      expect(read).toMatch(/"page_permissions"/);
+      expect(read).toMatch(/"pp"\."role" = \$\d/);
+    });
+
+    it('settled (confirmed): the view check decides, as for any replay', async () => {
+      const t = replayOf();
+      port('confirmed', t.calls, t.spy);
+      await expect(
+        inRequest(() => t.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, reply() as never)),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it.each([
+      ['restricted by someone else since', { aclRow: { creatorId: 'user-2', ownWriter: true } }],
+      ['the caller no longer holds their own writer grant', { aclRow: { creatorId: 'user-1', ownWriter: false } }],
+      ['moved under another parent', { page: { parentPageId: 'parent-2' } }],
+      ['moved to the space root', { page: { parentPageId: null } }],
+      ['moved to another space', { page: { spaceId: 'space-other' } }],
+      ['in the trash', { page: { deletedAt: new Date() } }],
+      ['created by someone else', { page: { creatorId: 'user-2' } }],
+    ])('%s: view-checked (refused here), never answered from the ledger', async (_name, over) => {
+      const t = replayOf(over as never);
+      port('pending', t.calls, t.spy);
+      await expect(
+        inRequest(() => t.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, reply() as never)),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    });
   });
 
   it('a replay of an open page does not settle', async () => {

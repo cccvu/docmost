@@ -598,7 +598,7 @@ export class PageRestrictionService {
       if (await firstUnrestrictedChild(trx, page.id)) {
         throw conflict(
           'exposes_subpages',
-          'the page has sub-pages that are not restricted; unrestricting it would expose them — restrict those sub-pages first',
+          'the page has sub-pages that are not restricted; unrestricting it would expose them — restrict those sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently',
         );
       }
       await this.pagePermissionRepo.deletePageAccess(page.id, trx);
@@ -965,7 +965,8 @@ const conflict = (code: string, message: string) => refusal(new ConflictExceptio
 const hidesSubpages = () =>
   conflict(
     'hides_subpages',
-    'a sub-page of this page has no restriction of its own, so restricting this page would hide it from everyone — restrict its sub-pages first',
+    'a sub-page of this page has no restriction of its own, so restricting this page would hide it from everyone — ' +
+      'restrict its sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently',
   );
 
 /** #1172: unrestrict refused — the page sits under a restricted page, so without its own restriction nobody could see it. */

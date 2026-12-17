@@ -3,11 +3,12 @@
 // state; a step-up says nothing; nothing escapes as an unhandled rejection. The picker offers people only (#797)
 // and never shows the remote-mode synthetic email.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { ModalsProvider } from "@mantine/modals";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AxiosError, AxiosHeaders } from "axios";
+import type { ReactNode } from "react";
 
 const svc = vi.hoisted(() => ({
   restrictPage: vi.fn(),
@@ -63,7 +64,10 @@ vi.mock("@/ee/page-permission/components/publish-tab", () => ({ PublishTab: () =
 
 import { PagePermissionTab } from "@/ee/page-permission/components/page-permission-tab";
 import { MultiMemberSelect } from "@/features/space/components/multi-member-select";
-import { usePageRestrictionInfoQuery } from "@/ee/page-permission/queries/page-permission-query";
+import {
+  usePageRestrictionInfoQuery,
+  useRestrictPageMutation,
+} from "@/ee/page-permission/queries/page-permission-query";
 import { createAppQueryClient } from "@/features/request-errors/query-client";
 import type { IPageRestrictionInfo } from "@/ee/page-permission/types/page-permission.types";
 
@@ -100,6 +104,10 @@ beforeAll(() => {
 const PAGE = "11111111-1111-1111-1111-111111111111";
 const UNKNOWN = "Couldn't confirm whether this was saved — showing the current settings";
 const PENDING = "Saved; it may take a moment to take effect everywhere";
+const SUBPAGES_RESTRICT =
+  "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently.";
+const SUBPAGES_UNRESTRICT =
+  "Some sub-pages, including any in the trash, have no access list of their own, so no one can open them, and opening this page would show them to everyone in the space. An administrator must restrict them through the API first.";
 
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -191,7 +199,7 @@ const item = (items: HTMLElement[], label: string) =>
 describe("disabled options carry the server's reason", () => {
   it("open page with an unrestricted sub-page: Restricted is disabled, reason shown, no write", async () => {
     renderTab(info({ hasUnrestrictedSubpages: true }));
-    const reason = "Some sub-pages have no access list of their own. Restrict them first.";
+    const reason = SUBPAGES_RESTRICT;
     expect(screen.getByTestId("access-blocked-reason").textContent).toBe(reason);
     const restricted = item(await openAccessMenu(), "Restricted");
     expect(isDisabled(restricted)).toBe(true);
@@ -207,7 +215,7 @@ describe("disabled options carry the server's reason", () => {
       { hasInheritedRestriction: true },
       "A parent page is restricted, so this page must keep its own access list.",
     ],
-    ["subpages", { hasUnrestrictedSubpages: true }, "Some sub-pages have no access list of their own. Restrict them first."],
+    ["exposed_subpages", { hasUnrestrictedSubpages: true }, SUBPAGES_UNRESTRICT],
   ])("restricted page, %s: Open and Remove all are disabled with the reason", async (_n, over, reason) => {
     renderTab(info({ hasDirectRestriction: true, ...over }));
     expect(screen.getByTestId("access-blocked-reason").textContent).toBe(reason);
@@ -435,6 +443,84 @@ describe("one open tab, restrict → open → restrict (#1172)", () => {
     await waitFor(() => expect(svc.getPagePermissions.mock.calls.length).toBeGreaterThan(listReads));
     expect(await screen.findByText(/\(You\)/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove all" })).toBeTruthy();
+  });
+});
+
+describe("a write on one page re-reads every page's restriction info (#1172)", () => {
+  // Restricting child C clears parent P's sub-page blocker. P's info, as the Share dialog reads it under the app's
+  // real query defaults (5-minute staleTime, refetchOnMount=false), must not be served from cache afterwards.
+  const C = "22222222-2222-2222-2222-222222222222";
+  let childRestricted = false;
+
+  function Info({ pageId }: { pageId?: string }) {
+    const { data } = usePageRestrictionInfoQuery(pageId);
+    return <div data-testid="info">{data ? String(data.hasUnrestrictedSubpages) : "none"}</div>;
+  }
+  const wrap = (ui: ReactNode) => <QueryClientProvider client={client}>{ui}</QueryClientProvider>;
+  const reads = (id: string) => svc.getPageRestrictionInfo.mock.calls.filter(([x]) => x === id).length;
+  const shown = (text: string) => waitFor(() => expect(screen.getByTestId("info").textContent).toBe(text));
+
+  async function restrictChild() {
+    const { result, unmount } = renderHook(() => useRestrictPageMutation(), {
+      wrapper: ({ children }) => wrap(children),
+    });
+    await result.current.mutateAsync(C);
+    unmount();
+  }
+
+  beforeEach(() => {
+    childRestricted = false;
+    svc.getPageRestrictionInfo.mockImplementation(async (id: string) =>
+      id === C
+        ? info({ hasDirectRestriction: childRestricted })
+        : info({ hasUnrestrictedSubpages: !childRestricted }),
+    );
+    svc.restrictPage.mockImplementation(async () => {
+      childRestricted = true;
+      return { propagation: "confirmed" };
+    });
+    client = createAppQueryClient();
+  });
+
+  it("P's tab, unmounted during C's restrict, re-reads P when it mounts again", async () => {
+    const first = render(wrap(<Info pageId={PAGE} />));
+    await shown("true");
+    first.unmount();
+    await restrictChild();
+    expect(reads(PAGE)).toBe(1);
+
+    render(wrap(<Info pageId={PAGE} />));
+    await shown("false");
+    expect(reads(PAGE)).toBe(2);
+  });
+
+  it("P's dialog closed (query disabled) during C's restrict re-reads P when it opens again", async () => {
+    const view = render(wrap(<Info pageId={PAGE} />));
+    await shown("true");
+    view.rerender(wrap(<Info pageId={undefined} />));
+    await restrictChild();
+
+    view.rerender(wrap(<Info pageId={PAGE} />));
+    await shown("false");
+    expect(reads(PAGE)).toBe(2);
+  });
+
+  it("every open re-reads P, so a change made elsewhere (another admin, another tab) is shown", async () => {
+    const view = render(wrap(<Info pageId={PAGE} />));
+    await shown("true");
+    view.rerender(wrap(<Info pageId={undefined} />));
+    childRestricted = true; // written by someone else: nothing in this client invalidated P
+    view.rerender(wrap(<Info pageId={PAGE} />));
+    await shown("false");
+    expect(reads(PAGE)).toBe(2);
+  });
+
+  it("P's dialog left open while C is restricted re-reads P at once", async () => {
+    render(wrap(<Info pageId={PAGE} />));
+    await shown("true");
+    await restrictChild();
+    await shown("false");
+    expect(reads(PAGE)).toBe(2);
   });
 });
 
