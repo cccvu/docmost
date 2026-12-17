@@ -10,6 +10,7 @@ import { AuthzOutboxInstaller } from './authz-outbox.installer';
 import {
   ARCHIVED_SPACE_MOVE,
   PageRestrictionGuardInstaller,
+  RESTRICTED_SECTION_ENTRY,
   RESTRICTED_SPACE_MOVE,
   RESTRICTION_STRIP,
 } from './page-restriction-guard.installer';
@@ -242,7 +243,10 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       await page(uuid(2), uuid(1));
       await pg`alter table pages drop constraint pages_parent_page_id_fkey`;
       try {
+        // Built past the guards, as a pre-guard row would be (g2 now refuses entering an unwalkable lineage, #625).
+        await pg`alter table pages disable trigger user`;
         await pg`update pages set parent_page_id = ${uuid(999)} where id = ${uuid(1)}`;
+        await pg`alter table pages enable trigger user`;
         expect(await outcome(moveToSpace(uuid(2), S2))).toBe(RESTRICTED_SPACE_MOVE);
       } finally {
         await pg`delete from pages`;
@@ -627,7 +631,7 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
     });
   });
 
-  describe('g2: a parent change may not take an unrestricted page out from under its last restricted ancestor', () => {
+  describe('g2: a parent change may not take an unrestricted page out of, or into, a restricted section', () => {
     it('refuses moving it to the root or under an unrestricted page', async () => {
       await page(uuid(1), null);
       await page(uuid(2), uuid(1));
@@ -638,19 +642,40 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       expect((await row(uuid(2))).parentPageId).toBe(uuid(1));
     });
 
-    it('allows a move within a restricted section, into one, and of a page restricted itself', async () => {
+    it('#625: refuses an unrestricted page INTO a section (from the root, from another section, deeper in one), and nothing moves', async () => {
       await page(uuid(1), null);
       await page(uuid(2), uuid(1));
       await page(uuid(3), null);
       await page(uuid(4), uuid(3));
       await page(uuid(5), null);
+      await page(uuid(7), uuid(1));
+      await restrict(uuid(1));
+      await restrict(uuid(3));
+      const outboxBefore = await outboxCount();
+      expect(await outcome(move(uuid(5), uuid(1)))).toBe(RESTRICTED_SECTION_ENTRY); // unrestricted → into a section
+      expect(await outcome(move(uuid(5), uuid(4)))).toBe(RESTRICTED_SECTION_ENTRY); // → under an unrestricted page inside one
+      expect(await outcome(move(uuid(2), uuid(4)))).toBe(RESTRICTED_SECTION_ENTRY); // one section → another (strip passes first)
+      expect(await outcome(move(uuid(2), uuid(7)))).toBe(RESTRICTED_SECTION_ENTRY); // within its own section
+      expect(await row(uuid(5))).toMatchObject({ parentPageId: null });
+      expect(await row(uuid(2))).toMatchObject({ parentPageId: uuid(1) });
+      expect(await outboxCount()).toBe(outboxBefore);
+    });
+
+    it('allows a page restricted itself anywhere (into a section, between sections, out to the root), and an open move outside sections', async () => {
+      await page(uuid(1), null);
+      await page(uuid(3), null);
+      await page(uuid(4), uuid(3));
+      await page(uuid(5), null);
       await page(uuid(6), uuid(1));
+      await page(uuid(8), null);
       await restrict(uuid(1));
       await restrict(uuid(3));
       await restrict(uuid(6));
-      expect(await outcome(move(uuid(2), uuid(4)))).toBe('resolved'); // restricted section → another
-      expect(await outcome(move(uuid(5), uuid(1)))).toBe('resolved'); // unrestricted → into a section
+      expect(await outcome(move(uuid(6), uuid(4)))).toBe('resolved'); // own restriction: section → another
       expect(await outcome(move(uuid(6), null))).toBe('resolved'); // carries its own restriction
+      expect(await outcome(move(uuid(6), uuid(1)))).toBe('resolved'); // back into a section
+      expect(await outcome(move(uuid(5), uuid(8)))).toBe('resolved'); // control: no section anywhere
+      expect(await outcome(move(uuid(5), null))).toBe('resolved');
     });
 
     it('an unfinished walk counts as restricted BEFORE the move and as unrestricted AFTER it', async () => {
@@ -666,7 +691,8 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       await pg`update pages set parent_page_id = ${uuid(2)} where id = ${uuid(1)}`;
       await pg`alter table pages enable trigger user`;
       expect(await outcome(move(uuid(3), null))).toBe(RESTRICTION_STRIP); // out of the cycle: before = restricted
-      expect(await outcome(move(uuid(3), uuid(8)))).toBe('resolved'); // into a restricted section: fine
+      // #625: not out of the section (strip passes), but into another without its own restriction: entry.
+      expect(await outcome(move(uuid(3), uuid(8)))).toBe(RESTRICTED_SECTION_ENTRY);
       expect(await outcome(move(uuid(4), null))).toBe('resolved'); // restricted itself
     });
 
@@ -685,6 +711,18 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       expect((await row(uuid(5))).parentPageId).toBe(uuid(4));
       expect(await outcome(move(uuid(5), uuid(3)))).toBe(RESTRICTION_STRIP); // the same, one step deeper in the cycle
       expect(await outcome(move(uuid(5), null))).toBe(RESTRICTION_STRIP); // control: out to the root
+    });
+
+    it('#625: an unfinished walk AFTER the move, for an OPEN page, counts as restricted: entry (fails closed)', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), uuid(1));
+      await page(uuid(3), uuid(2));
+      await page(uuid(5), null);
+      await pg`alter table pages disable trigger user`;
+      await pg`update pages set parent_page_id = ${uuid(2)} where id = ${uuid(1)}`; // 1 ↔ 2: no root, no restriction
+      await pg`alter table pages enable trigger user`;
+      expect(await outcome(move(uuid(5), uuid(3)))).toBe(RESTRICTED_SECTION_ENTRY);
+      expect((await row(uuid(5))).parentPageId).toBeNull();
     });
 
     it('a restore that would detach an unrestricted page from its trashed RESTRICTED parent is refused, and NOTHING changes (#556)', async () => {
@@ -890,6 +928,24 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       }
     });
 
+    it('#625: restrict committed first ⇒ a racing move of an open page INTO it waits, then is refused (entry)', async () => {
+      await page(uuid(1), null);
+      await page(uuid(2), null);
+      const x = await side.reserve();
+      let moving: Promise<string>;
+      try {
+        await x`begin`;
+        await x`insert into page_access (page_id, workspace_id, space_id, access_level) values (${uuid(1)}, ${WS}, ${S1}, 'members')`;
+        moving = outcome(move(uuid(2), uuid(1))); // an open target at read time
+        await waitForLockWaiter();
+        await x`commit`;
+      } finally {
+        x.release();
+      }
+      expect(await moving!).toBe(RESTRICTED_SECTION_ENTRY);
+      expect((await row(uuid(2))).parentPageId).toBeNull();
+    });
+
     it('the lock is taken even when the page looks unrestricted: an ancestor restricted concurrently is seen', async () => {
       await page(uuid(1), null);
       await page(uuid(2), uuid(1));
@@ -931,17 +987,21 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
     it.each([
       ['restricted space move', RESTRICTED_SPACE_MOVE],
       ['restriction strip', RESTRICTION_STRIP],
+      ['restricted section entry (#625)', RESTRICTED_SECTION_ENTRY],
       ['cycle', 'ccc_page_no_cycle'],
     ])('%s', async (_name, constraint) => {
       await page(uuid(1), null);
       await page(uuid(2), uuid(1));
+      await page(uuid(3), null);
       await restrict(uuid(1));
       const write =
         constraint === RESTRICTED_SPACE_MOVE
           ? moveToSpace(uuid(1), S2)
           : constraint === RESTRICTION_STRIP
             ? move(uuid(2), null)
-            : move(uuid(1), uuid(2));
+            : constraint === RESTRICTED_SECTION_ENTRY
+              ? move(uuid(3), uuid(1))
+              : move(uuid(1), uuid(2));
       const err = await write.then(() => null, (e) => e);
       const mapped = toPageGuardConflict(err);
       expect(mapped).toBeInstanceOf(ConflictException);

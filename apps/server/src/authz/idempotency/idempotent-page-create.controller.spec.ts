@@ -12,6 +12,14 @@ import { Reservation } from './idempotency-ledger.service';
 import { OpSemaphore } from '../page-write/op-semaphore';
 import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { ClsServiceManager } from 'nestjs-cls';
+import {
+  bindRestrictedCreatePort,
+  Propagation,
+  RESTRICTED_CREATE_CLS_KEY,
+  RestrictedCreate,
+  RestrictedCreatePort,
+} from '../page-write/create-under-parent';
 
 /**
  * #616 — `POST /api/pages/idempotent-create`, the request-level contract (real Postgres: idempotent-page-create.pg.spec.ts):
@@ -48,11 +56,13 @@ const build = (opts: {
   canCreateInSpace?: boolean;
   canView?: boolean;
   createThrows?: unknown;
+  /** The post-commit `page_access` read finds a restriction on the page (#625/#1172). */
+  restrictedNow?: boolean;
 } = {}) => {
   const calls: string[] = [];
   const spy = spyKysely((q) => {
     calls.push(`sql:${q.sql.replace(/\s+/g, ' ').trim()}`);
-    return [];
+    return opts.restrictedNow && q.sql.includes('"page_access"') ? [{ id: 'access-1' }] : [];
   });
   const slot = { namespaceDigest: 'n'.repeat(64), op: 'page.create' as const, keyDigest: 'k'.repeat(64) };
   const ledger = {
@@ -371,5 +381,137 @@ describe('a busy engine', () => {
     expect(second).toEqual({ status: 503, body: { message: expect.any(String), code: 'engine_busy' } });
     release();
     expect((await first).status).toBe(409);
+  });
+});
+
+/**
+ * #625/#1172: a keyed create under a restricted section. `PageService.create` (here a stub) records the restricted create
+ * in the request's CLS, as `insertUnderLockedParent` does under a caller transaction; the controller settles and audits
+ * after ITS commit, outside the transaction, and never answers 403 for the page it committed.
+ */
+describe('a keyed create under a restricted section', () => {
+  const restricted = (pageId = 'page-new'): RestrictedCreate => ({
+    pageId,
+    spaceId: SPACE,
+    workspaceId: 'ws-1',
+    creatorId: 'user-1',
+    row: { ...PAGE, id: pageId },
+  });
+  const port = (verdict: Propagation, calls: string[], spy: { tx: string[] }) => {
+    const p: RestrictedCreatePort = {
+      mode: 'remote',
+      settle: jest.fn(async () => {
+        calls.push(`settle:${spy.tx.join('>')}`);
+        return verdict;
+      }),
+      audit: jest.fn((c: RestrictedCreate) => void calls.push(`audit:page.restricted:${c.pageId}:${spy.tx.join('>')}`)),
+    };
+    bindRestrictedCreatePort(p);
+    return p;
+  };
+  afterEach(() => bindRestrictedCreatePort(undefined));
+
+  /** A fresh create whose PageService.create records a restricted create (the real one does so inside the trx). */
+  const freshRestricted = (opts: Parameters<typeof build>[0] = {}) => {
+    const t = build(opts);
+    t.pageService.create.mockImplementation(async () => {
+      t.calls.push('create:trx');
+      ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, restricted());
+      return { ...PAGE };
+    });
+    return t;
+  };
+  const inRequest = <T>(fn: () => Promise<T>) => ClsServiceManager.getClsService().run(fn);
+  const reply = () => ({ header: jest.fn(), sent: false });
+
+  it('settled: settle + page.restricted audit AFTER the commit, then the usual view check; Authz-Propagation: confirmed', async () => {
+    const t = freshRestricted();
+    const p = port('confirmed', t.calls, t.spy);
+    const r = reply();
+    const res = await inRequest(() => t.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, r as never));
+    expect(res).toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: false }, replayed: false });
+    expect(t.calls.slice(t.calls.indexOf('complete:page-new'))).toEqual([
+      'complete:page-new',
+      'settle:begin>commit',
+      'audit:page.restricted:page-new:begin>commit',
+      'validateCanView:page-new:begin>commit',
+      'audit:page.created:begin>commit',
+    ]);
+    expect(p.audit).toHaveBeenCalledTimes(1);
+    expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
+  });
+
+  it('pending: no view check (it could only refuse a page the PDP has not placed); 200 with canEdit/hasRestriction and pending', async () => {
+    const t = freshRestricted({ canView: false });
+    port('pending', t.calls, t.spy);
+    const r = reply();
+    const res = await inRequest(() => t.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, r as never));
+    expect(res).toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: true }, replayed: false });
+    expect(t.pageAccessService.validateCanViewWithPermissions).not.toHaveBeenCalled();
+    expect(t.calls).toContain('audit:page.created:begin>commit');
+    expect(t.calls).toContain('audit:page.restricted:page-new:begin>commit');
+    expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+  });
+
+  it('a create that rolls back after recording (ledger complete fails): no settle, no audit, the error passes through', async () => {
+    const t = freshRestricted();
+    const p = port('confirmed', t.calls, t.spy);
+    t.ledger.complete.mockImplementationOnce(async () => {
+      throw new NotFoundException('gone');
+    });
+    await expect(inRequest(() => t.controller.create(body(), USER, WS, reply() as never))).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(p.settle).not.toHaveBeenCalled();
+    expect(p.audit).not.toHaveBeenCalled();
+  });
+
+  it('a replay of a RESTRICTED page settles (no audit) after the commit, BEFORE its view check, which still decides', async () => {
+    for (const verdict of ['confirmed', 'pending'] as const) {
+      const t = build({ reservation: { outcome: 'replay', resourceId: 'page-old' }, restrictedNow: true });
+      const p = port(verdict, t.calls, t.spy);
+      const r = reply();
+      const res = await inRequest(() => t.controller.create(body(), USER, WS, r as never));
+      expect(res).toMatchObject({ id: 'page-old', replayed: true, permissions: { canEdit: true, hasRestriction: false } });
+      const read = t.calls.findIndex((c) => c.startsWith('sql:select') && c.includes('"page_access"'));
+      expect(read).toBeGreaterThan(t.calls.indexOf('findById:page-old:trx'));
+      expect(t.calls.slice(read + 1)).toEqual(['settle:begin>commit', 'validateCanView:page-old:begin>commit']);
+      expect(p.audit).not.toHaveBeenCalled(); // never on a replay
+      expect(r.header).toHaveBeenCalledWith('Authz-Propagation', verdict);
+    }
+    // A pending replay is still refused when the view check refuses: never an answer from the ledger alone.
+    const refused = build({ reservation: { outcome: 'replay', resourceId: 'page-old' }, restrictedNow: true, canView: false });
+    port('pending', refused.calls, refused.spy);
+    await expect(inRequest(() => refused.controller.create(body(), USER, WS, reply() as never))).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it('a replay of an open page does not settle', async () => {
+    const t = build({ reservation: { outcome: 'replay', resourceId: 'page-old' } });
+    const p = port('confirmed', t.calls, t.spy);
+    const r = reply();
+    await inRequest(() => t.controller.create(body(), USER, WS, r as never));
+    expect(p.settle).not.toHaveBeenCalled();
+    expect(r.header).not.toHaveBeenCalled();
+  });
+
+  it('a replay never takes a stale record from the CLS for the audit (a record only counts on a fresh create)', async () => {
+    const t = build({ reservation: { outcome: 'replay', resourceId: 'page-new' }, replayed: { ...PAGE } });
+    const p = port('confirmed', t.calls, t.spy);
+    await inRequest(async () => {
+      ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, restricted('page-new'));
+      return t.controller.create(body(), USER, WS, reply() as never);
+    });
+    expect(p.audit).not.toHaveBeenCalled();
+  });
+
+  it('an open create (no record): no settle, no header, the usual answer', async () => {
+    const t = build();
+    const p = port('confirmed', t.calls, t.spy);
+    const r = reply();
+    await inRequest(() => t.controller.create(body(), USER, WS, r as never));
+    expect(p.settle).not.toHaveBeenCalled();
+    expect(r.header).not.toHaveBeenCalled();
   });
 });

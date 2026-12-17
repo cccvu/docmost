@@ -44,10 +44,15 @@ const subjectOf = (g: { userId: string | null; groupId: string | null }) =>
 const grantEntry = (g: AclGrant) => ({ ...subjectOf(g), role: g.role });
 const changeEntry = (c: AclChange) => ({ ...subjectOf(c), fromRole: c.fromRole, toRole: c.toRole });
 
+/**
+ * `reason` (optional) names why the write happened when it was not an explicit ACL request, as `metadata.reason`
+ * (#1172: `created_in_restricted_section`, the restriction a create under a restricted parent writes).
+ */
 export function aclAuditPayload(
   action: AclAuditAction,
   page: Pick<Page, 'id' | 'spaceId'>,
   effect: AclEffect,
+  reason?: string,
 ): AuditLogPayload {
   const { event, operation } = ACL_AUDIT_EVENT[action];
   const truncated: Record<string, number> = {};
@@ -65,6 +70,7 @@ export function aclAuditPayload(
   // Restrict only: the role the actor kept (A2); `null` (kept nothing) is a fact worth recording.
   if ('retainedRole' in effect) metadata.retainedRole = effect.retainedRole ?? null;
   if (Object.keys(truncated).length > 0) metadata.truncated = truncated;
+  if (reason) metadata.reason = reason;
   return {
     event,
     resourceType: AuditResource.PAGE,

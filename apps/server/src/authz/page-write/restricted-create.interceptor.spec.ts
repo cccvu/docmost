@@ -1,0 +1,343 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  HttpCode,
+  HttpStatus,
+  Module,
+  NotFoundException,
+  Post,
+  type ExecutionContext,
+} from '@nestjs/common';
+import { APP_INTERCEPTOR, Reflector } from '@nestjs/core';
+import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
+import { Test } from '@nestjs/testing';
+import { ClsModule } from 'nestjs-cls';
+import { AUTHZ_MODE } from '../mode/authz-mode';
+import { TransformHttpResponseInterceptor } from '../../common/interceptors/http-response.interceptor';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ClsServiceManager } from 'nestjs-cls';
+import { lastValueFrom, of, throwError } from 'rxjs';
+import { AuthzModule } from '../authz.module';
+import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
+import { HttpAuthzClient } from '../http-authz.client';
+import {
+  AUTHZ_PROPAGATION_HEADER,
+  pendingCreateBody,
+  RESTRICTED_CREATE_ROUTE,
+  RestrictedCreateEffects,
+  RestrictedCreateInterceptor,
+} from './restricted-create.interceptor';
+import { RestrictedCreateModule } from './restricted-create.module';
+import {
+  bindRestrictedCreatePort,
+  RESTRICTED_CREATE_CLS_KEY,
+  RestrictedCreate,
+  settleRestrictedCreate,
+  takeRestrictedCreate,
+} from './create-under-parent';
+
+/**
+ * #625/#1172 — the native create's answer for a page it created restricted (`create-under-parent.ts`), and the
+ * after-commit effects bound as that function's port. NOT upstream Docmost code. Real Postgres:
+ * `create-under-parent.restricted.pg.spec.ts`.
+ */
+
+const ROW = { id: 'page-new', title: 'Child', spaceId: 'space-1', workspaceId: 'ws-1', creatorId: 'user-1' };
+const created = (propagation?: 'confirmed' | 'pending'): RestrictedCreate => ({
+  pageId: ROW.id,
+  spaceId: ROW.spaceId,
+  workspaceId: ROW.workspaceId,
+  creatorId: ROW.creatorId,
+  row: ROW,
+  propagation,
+});
+
+const ctx = (route: string, reply: { header: jest.Mock; sent: boolean }, type = 'http'): ExecutionContext => {
+  const [cls, handler] = route.split('.');
+  const fn = { [handler]: () => undefined }[handler];
+  return {
+    getType: () => type,
+    getClass: () => ({ name: cls }),
+    getHandler: () => fn,
+    switchToHttp: () => ({ getResponse: () => ({ ...reply, statusCode: 200, header: reply.header, sent: reply.sent }) }),
+  } as unknown as ExecutionContext;
+};
+
+/**
+ * Runs the interceptor inside a request scope. `handler` runs as the route handler: it may record a restricted create
+ * in the CLS (as `insertUnderLockedParent` does after its commit), then answer or throw.
+ */
+const run = async (opts: {
+  mode?: 'remote' | 'native';
+  route?: string;
+  record?: RestrictedCreate;
+  outcome: { body: unknown } | { error: unknown };
+}) => {
+  const reply = { header: jest.fn(), sent: false };
+  const audit = { log: jest.fn() };
+  const interceptor = new RestrictedCreateInterceptor(opts.mode ?? 'remote', new Reflector(), audit as never);
+  (interceptor as unknown as { logger: { warn: jest.Mock } }).logger = { warn: jest.fn() };
+  const handled = jest.fn(() => {
+    if (opts.record) ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, opts.record);
+    return 'error' in opts.outcome ? throwError(() => (opts.outcome as { error: unknown }).error) : of(opts.outcome.body);
+  });
+  const result = await ClsServiceManager.getClsService().run(async () => {
+    try {
+      return { out: await lastValueFrom(interceptor.intercept(ctx(opts.route ?? RESTRICTED_CREATE_ROUTE, reply), { handle: handled })) };
+    } catch (err) {
+      return { err };
+    }
+  });
+  return { ...result, reply, audit, handled };
+};
+
+describe('RestrictedCreateInterceptor (#625/#1172)', () => {
+  it('a pending restricted create whose view check answered 403 → 200 with the committed row, pending, and the page.created audit', async () => {
+    const r = await run({ record: created('pending'), outcome: { error: new ForbiddenException() } });
+    expect(r.err).toBeUndefined();
+    // In main.ts's envelope: this interceptor runs outside the global one.
+    expect(r.out).toEqual({ data: { ...ROW, permissions: { canEdit: true, hasRestriction: true } }, success: true, status: 200 });
+    expect(r.reply.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+    expect(r.audit.log).toHaveBeenCalledWith({
+      event: 'page.created',
+      resourceType: 'page',
+      resourceId: ROW.id,
+      spaceId: ROW.spaceId,
+      changes: { after: { title: 'Child', spaceId: ROW.spaceId } },
+    });
+  });
+
+  it('a settled restricted create passes the handler answer through and adds Authz-Propagation', async () => {
+    for (const p of ['confirmed', 'pending'] as const) {
+      const r = await run({ record: created(p), outcome: { body: { id: ROW.id, permissions: { canEdit: true } } } });
+      expect(r.out).toEqual({ id: ROW.id, permissions: { canEdit: true } });
+      expect(r.reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, p);
+      expect(r.audit.log).not.toHaveBeenCalled(); // the handler wrote its own page.created
+    }
+  });
+
+  it('a create that restricted nothing: no header, the answer untouched', async () => {
+    const r = await run({ outcome: { body: { id: 'p' } } });
+    expect(r.out).toEqual({ id: 'p' });
+    expect(r.reply.header).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a 403 with no restricted create in this request (e.g. validateCanEdit on the parent)', undefined, new ForbiddenException()],
+    ['a 403 after a CONFIRMED settle (a real PDP answer)', created('confirmed'), new ForbiddenException()],
+    ['a non-403 after a pending restricted create (404)', created('pending'), new NotFoundException()],
+    ['a non-403 after a pending restricted create (400)', created('pending'), new BadRequestException()],
+    ['a non-HTTP error after a pending restricted create', created('pending'), new Error('boom')],
+  ])('never masks %s', async (_name, record, error) => {
+    const r = await run({ record, outcome: { error } });
+    expect(r.err).toBe(error);
+    expect(r.reply.header).not.toHaveBeenCalled();
+    expect(r.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('does not touch another route, even with a pending record and a 403', async () => {
+    const error = new ForbiddenException();
+    for (const route of ['PageController.update', 'IdempotentPageCreateController.create', 'OtherController.create']) {
+      const r = await run({ route, record: created('pending'), outcome: { error } });
+      expect(r.err).toBe(error);
+      expect(r.reply.header).not.toHaveBeenCalled();
+    }
+  });
+
+  it('native mode is a pass-through (a 403 stays a 403, no header)', async () => {
+    const error = new ForbiddenException();
+    const r = await run({ mode: 'native', record: created('pending'), outcome: { error } });
+    expect(r.err).toBe(error);
+    expect(r.reply.header).not.toHaveBeenCalled();
+    const ok = await run({ mode: 'native', record: created('confirmed'), outcome: { body: 'b' } });
+    expect(ok.out).toBe('b');
+    expect(ok.reply.header).not.toHaveBeenCalled();
+  });
+
+  it('a non-http context is a pass-through', async () => {
+    const reply = { header: jest.fn(), sent: false };
+    const interceptor = new RestrictedCreateInterceptor('remote', new Reflector());
+    const handled = jest.fn(() => of('x'));
+    const out = await lastValueFrom(interceptor.intercept(ctx(RESTRICTED_CREATE_ROUTE, reply, 'ws'), { handle: handled }));
+    expect(out).toBe('x');
+  });
+
+  it('a broken audit sink never changes the 200', async () => {
+    const reply = { header: jest.fn(), sent: false };
+    const interceptor = new RestrictedCreateInterceptor('remote', new Reflector(), {
+      log: () => {
+        throw new Error('sink down');
+      },
+    } as never);
+    (interceptor as unknown as { logger: { warn: jest.Mock } }).logger = { warn: jest.fn() };
+    const out = await ClsServiceManager.getClsService().run(() =>
+      lastValueFrom(
+        interceptor.intercept(ctx(RESTRICTED_CREATE_ROUTE, reply), {
+          handle: () => {
+            ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, created('pending'));
+            return throwError(() => new ForbiddenException());
+          },
+        }),
+      ),
+    );
+    expect(out).toMatchObject({ data: pendingCreateBody(created('pending')), success: true });
+  });
+
+  it('the header is the narrowing routes’ own name', () => {
+    const src = readFileSync(join(__dirname, '../live-access/narrowing-settle.interceptor.ts'), 'utf8');
+    expect(src).toContain(`export const AUTHZ_PROPAGATION_HEADER = '${AUTHZ_PROPAGATION_HEADER}';`);
+  });
+
+  it('is registered from AuthzModule as its module’s one APP_INTERCEPTOR, beside the effects (no upstream file registers it)', () => {
+    expect(Reflect.getMetadata('imports', AuthzModule) as unknown[]).toContain(RestrictedCreateModule);
+    const providers = Reflect.getMetadata('providers', RestrictedCreateModule) as unknown[];
+    expect(providers).toEqual(
+      expect.arrayContaining([
+        HttpAuthzClient,
+        RestrictedCreateEffects,
+        { provide: APP_INTERCEPTOR, useClass: RestrictedCreateInterceptor },
+      ]),
+    );
+    expect(providers.filter((p) => (p as { provide?: unknown }).provide === APP_INTERCEPTOR)).toHaveLength(1);
+  });
+});
+
+describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-under-parent', () => {
+  const ENV = process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
+  afterEach(() => {
+    bindRestrictedCreatePort(undefined);
+    if (ENV === undefined) delete process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
+    else process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = ENV;
+  });
+
+  const effects = (settle: () => Promise<unknown>, audit?: { log: jest.Mock }) => {
+    // `maxCommittedPosition` reads the outbox: an empty one (the zero cursor) is enough here.
+    const db = spyKysely(() => []).db;
+    const e = new RestrictedCreateEffects(db as never, { settleProjection: jest.fn(settle) } as never, 'remote', audit as never);
+    (e as unknown as { logger: { warn: jest.Mock } }).logger = { warn: jest.fn() };
+    return e;
+  };
+
+  it('binds itself at init: settleRestrictedCreate goes through it', async () => {
+    const e = effects(async () => ({ status: 'confirmed' }));
+    expect(await settleRestrictedCreate()).toBe('pending'); // unbound: nothing can confirm
+    e.onModuleInit();
+    expect(await settleRestrictedCreate()).toBe('confirmed');
+  });
+
+  it('settle: confirmed only on a platform confirmation; pending on a pending verdict or a failure (never throws)', async () => {
+    expect(await effects(async () => ({ status: 'confirmed' })).settle()).toBe('confirmed');
+    expect(await effects(async () => ({ status: 'pending', reason: 'settle-timeout' })).settle()).toBe('pending');
+    expect(
+      await effects(async () => {
+        throw new Error('network');
+      }).settle(),
+    ).toBe('pending');
+  });
+
+  it('audit: ONE page.restricted row, creator as writer, metadata.reason created_in_restricted_section', () => {
+    const audit = { log: jest.fn() };
+    effects(async () => ({ status: 'confirmed' }), audit).audit(created('confirmed'));
+    expect(audit.log).toHaveBeenCalledTimes(1);
+    expect(audit.log.mock.calls[0][0]).toEqual({
+      event: 'page.restricted',
+      resourceType: 'page',
+      resourceId: ROW.id,
+      spaceId: ROW.spaceId,
+      changes: { before: { restricted: false }, after: { restricted: true } },
+      metadata: {
+        surface: 'engine',
+        operation: 'restricted',
+        added: [{ userId: ROW.creatorId, role: 'writer' }],
+        changed: [],
+        removed: [],
+        retainedRole: 'writer',
+        reason: 'created_in_restricted_section',
+      },
+    });
+  });
+
+  it('audit: no sink (the collaboration app) or a broken one never throws', async () => {
+    expect(() => effects(async () => ({ status: 'confirmed' })).audit(created())).not.toThrow();
+    const throwing = { log: jest.fn(() => { throw new Error('sync'); }) };
+    expect(() => effects(async () => ({ status: 'confirmed' }), throwing).audit(created())).not.toThrow();
+    const rejecting = { log: jest.fn(async () => { throw new Error('async'); }) };
+    expect(() => effects(async () => ({ status: 'confirmed' }), rejecting).audit(created())).not.toThrow();
+    await new Promise((r) => setImmediate(r));
+  });
+});
+
+describe('takeRestrictedCreate', () => {
+  it('returns this request’s record once (for its page id), and nothing outside a request', async () => {
+    expect(takeRestrictedCreate()).toBeUndefined();
+    await ClsServiceManager.getClsService().run(async () => {
+      ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, created('pending'));
+      expect(takeRestrictedCreate('another-page')).toBeUndefined();
+      expect(takeRestrictedCreate(ROW.id)).toEqual(created('pending'));
+      expect(takeRestrictedCreate(ROW.id)).toBeUndefined();
+    });
+  });
+});
+
+/**
+ * Through the real Nest/Fastify pipeline, with the CLS middleware and the global response envelope as main.ts mounts
+ * them: the pending answer is a 200 in the usual `{ data, success, status }` envelope with the header, and a 403 that
+ * no restricted create in the request explains is still a 403.
+ */
+describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
+  @Controller('pages')
+  class PageController {
+    @HttpCode(HttpStatus.OK)
+    @Post('create')
+    create(@Body() body: { record?: 'pending' | 'confirmed' }) {
+      if (body?.record) ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, created(body.record));
+      throw new ForbiddenException();
+    }
+  }
+
+  @Module({
+    controllers: [PageController],
+    providers: [
+      { provide: AUTHZ_MODE, useValue: 'remote' },
+      { provide: APP_INTERCEPTOR, useClass: RestrictedCreateInterceptor },
+    ],
+  })
+  class ChildModule {}
+
+  let app: NestFastifyApplication;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [ClsModule.forRoot({ global: true, middleware: { mount: true } }), ChildModule],
+    }).compile();
+    app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter(), { logger: false });
+    app.setGlobalPrefix('api');
+    app.useGlobalInterceptors(new TransformHttpResponseInterceptor(app.get(Reflector)));
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+  });
+
+  afterAll(async () => await app?.close());
+
+  it('a pending restricted create → 200, the envelope, Authz-Propagation: pending', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/pages/create', payload: { record: 'pending' } });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['authz-propagation']).toBe('pending');
+    expect(res.json()).toEqual({
+      data: { ...ROW, permissions: { canEdit: true, hasRestriction: true } },
+      success: true,
+      status: 200,
+    });
+  });
+
+  it('negative controls: no record, or a confirmed one → still the 403, no header', async () => {
+    for (const payload of [{}, { record: 'confirmed' }]) {
+      const res = await app.inject({ method: 'POST', url: '/api/pages/create', payload });
+      expect(res.statusCode).toBe(403);
+      expect(res.headers['authz-propagation']).toBeUndefined();
+    }
+  });
+});

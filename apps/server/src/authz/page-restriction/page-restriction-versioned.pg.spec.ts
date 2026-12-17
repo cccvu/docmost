@@ -182,7 +182,11 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
         // #797: INV-4's settle fence (the ceiling allows here; page-grant-ceiling.pg.spec.ts is its subject).
         settleProjection: async () => ({ status: 'confirmed' as const }),
       } as never,
-      { invalidateSpaceRestrictionCache: async (spaceId: string) => void invalidations.push(spaceId) } as never,
+      {
+        invalidateSpaceRestrictionCache: async (spaceId: string) => void invalidations.push(spaceId),
+        // #1172: the post-commit tree refetch (recorded with the invalidations: a preview must leave neither).
+        emitToSpaceExceptUsers: async (spaceId: string) => void invalidations.push(`refetch:${spaceId}`),
+      } as never,
     );
     reads = new ServiceContentService(db as never, fakeWorkspaceResolver(WS));
   });
@@ -291,7 +295,7 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
       expect(results.map((r) => r.effect.restrictedBefore).sort()).toEqual([false, true]);
       expect(results[0].version).toBe(results[1].version);
       expect((await pg`select 1 from page_access where page_id = ${P}`).length).toBe(1);
-      expect(invalidations).toEqual([SPACE]); // once, for the write that committed
+      expect(invalidations).toEqual([SPACE, `refetch:${SPACE}`]); // once each, for the write that committed
     });
 
     it('a write is all-or-nothing: a failure after page_access is written leaves no restriction and no outbox row', async () => {
@@ -302,6 +306,24 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
       await expect(svc.restrict(P, actor)).rejects.toThrow('boom');
       expect(await snapshot()).toEqual(before);
       expect(invalidations).toEqual([]);
+    });
+  });
+
+  describe('#512: an add is atomic', () => {
+    it('a grant insert that fails after the replace-deletes leaves every earlier grant in place', async () => {
+      await restrictRow(P, [[U1, 'reader'], [U2, 'writer']]);
+      const before = await snapshot();
+      beforeGrants = async () => {
+        throw new Error('boom: the grant insert failed after its deletes');
+      };
+      await expect(
+        svc.addPermission({ pageId: P, role: 'reader', userIds: [U1, U2, U3] } as never, actor),
+      ).rejects.toThrow('boom');
+      expect(await snapshot()).toEqual(before);
+      expect(await grants(P)).toEqual([
+        { userId: U1, role: 'reader' },
+        { userId: U2, role: 'writer' },
+      ]);
     });
   });
 
@@ -353,7 +375,9 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
         await waitForLockWaiter(); // our restrict: P's ACL lock held, waiting for the workspace lock inside g0
         // The mover now touches OUR page: a child insert (FOR KEY SHARE on P) and a re-parent of P (FOR NO KEY UPDATE on P).
         // Neither waits for us — our restrict holds no row lock on P, only its ACL lock, which the mover never takes.
+        // The child carries its own restriction (#1172: an open one would refuse our restrict — the next test).
         await x`insert into pages (id, workspace_id, space_id, parent_page_id, position) values (${uuid(4)}, ${WS}, ${SPACE}, ${P}, 'a0')`;
+        await x`insert into page_access (page_id, workspace_id, space_id, access_level) values (${uuid(4)}, ${WS}, ${SPACE}, 'members')`;
         await x`update pages set parent_page_id = ${Y} where id = ${P}`;
         await x`commit`;
         expect(await restricting).toBe('applied');
@@ -366,11 +390,54 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
       expect((await pg`select space_id as s from page_access where page_id = ${P}`)[0].s).toBe(SPACE);
     });
 
+    it('#1172: an open child committed by a writer holding the workspace lock while our restrict waits in g0 is seen — 409 hides_subpages, nothing written', async () => {
+      const before = await snapshot();
+      const x = await side.reserve();
+      try {
+        await x`begin`;
+        await x.unsafe(`set local lock_timeout = '5s'`);
+        await x`update pages set parent_page_id = ${Q} where id = ${Y}`; // g2 → the workspace lock, held
+        const restricting = outcome(svc.restrict(P, actor));
+        await waitForLockWaiter(); // our restrict: P's page_access insert waits for the workspace lock inside g0
+        await x`insert into pages (id, workspace_id, space_id, parent_page_id, position) values (${uuid(4)}, ${WS}, ${SPACE}, ${P}, 'a0')`;
+        await x`commit`;
+        expect(await restricting).toBe('409:hides_subpages');
+      } finally {
+        await x`rollback`.catch(() => undefined);
+        x.release();
+      }
+      expect((await snapshot()).access).toEqual(before.access);
+      expect(await isRestricted(P)).toBe(false);
+    });
+
+    it('#1172: an unrestrict waits on the workspace lock, so an ancestor restrict committed meanwhile is seen — 409 hides_page, nothing deleted', async () => {
+      await pg`update pages set parent_page_id = ${Q} where id = ${P}`;
+      await restrictRow(P, [[U1, 'reader']]);
+      const before = await snapshot();
+      const x = await side.reserve();
+      try {
+        await x`begin`;
+        await x.unsafe(`set local lock_timeout = '5s'`);
+        // A concurrent restrict of the ancestor Q: g0 takes the workspace lock for its page_access insert.
+        await x`insert into page_access (page_id, workspace_id, space_id, access_level) values (${Q}, ${WS}, ${SPACE}, 'members')`;
+        const lifting = outcome(svc.unrestrict(P, actor));
+        await waitForLockWaiter(); // our unrestrict: P's ACL lock held, waiting for the workspace lock
+        await x`commit`;
+        expect(await lifting).toBe('409:hides_page');
+      } finally {
+        await x`rollback`.catch(() => undefined);
+        x.release();
+      }
+      expect(await isRestricted(P)).toBe(true);
+      expect((await snapshot()).perms).toEqual(before.perms);
+    });
+
     it('stress: ACL writes (each through g0 or under the ACL lock) racing re-parents in the same workspace never deadlock or time out', async () => {
       await restrictRow(P, [[U1, 'reader']]);
       const busy: string[] = [];
       const seen = new Set<string>();
       const unrestricts = new Set<string>();
+      const restricts = new Set<string>();
       for (let round = 0; round < 8; round++) {
         const results = await Promise.all([
           outcome(svc.addPermission({ pageId: P, role: 'reader', userIds: [U2] } as never, actor)),
@@ -385,14 +452,17 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
         // Every ACL write really ran (no pre-check short-circuit); a move may be refused by g2 (23514: it would take Y
         // out from under a restricted Q) — that is the guard working, not a lock problem. Likewise unrestrict(Q) is
         // refused by A3 (#673: on every call) while the unrestricted Y sits under Q: its 409 `exposes_subpages` is
-        // decided by the child probe INSIDE the transaction, under the ACL lock, so it ran too.
-        [0, 2, 3, 5].forEach((i) => seen.add(results[i]));
+        // decided by the child probe INSIDE the transaction, under the ACL lock, so it ran too; and restrict(Q) is
+        // refused (#1172, 409 `hides_subpages`) by the same probe while Y sits under an unrestricted Q.
+        [0, 2, 5].forEach((i) => seen.add(results[i]));
+        restricts.add(results[3]);
         unrestricts.add(results[6]);
         busy.push(...results.filter((r) => r.startsWith('503') || r.includes('40P01') || r.includes('55P03')));
       }
       expect(busy).toEqual([]);
       expect([...seen]).toEqual(['applied']);
-      expect([...unrestricts].filter((r) => r !== 'applied' && r !== '409:')).toEqual([]);
+      expect([...unrestricts].filter((r) => r !== 'applied' && r !== '409:exposes_subpages')).toEqual([]);
+      expect([...restricts].filter((r) => r !== 'applied' && r !== '409:hides_subpages')).toEqual([]);
     });
   });
 
@@ -517,7 +587,7 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
           outcome: 'refused',
           code: 'exposes_subpages',
         });
-        expect(await outcome(svc.unrestrict(P, actor))).toBe('409:');
+        expect(await outcome(svc.unrestrict(P, actor))).toBe('409:exposes_subpages');
         expect(await isRestricted(P)).toBe(true);
       },
     );

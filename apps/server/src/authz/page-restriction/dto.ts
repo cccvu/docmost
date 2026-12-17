@@ -1,4 +1,16 @@
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { IsExpectedVersion } from '../../service-bridge/resource-version';
 
 /** Page permission role vocabulary (schema: reader → #viewer, writer → #editor). */
@@ -82,4 +94,23 @@ export class RestrictionPreviewDto {
 export class ListPagePermissionsDto {
   @IsUUID() pageId!: string;
   @IsOptional() @IsString() query?: string;
+}
+
+/** #1172: `POST /api/pages/permission-info` — the Access tab's restriction summary for one page. */
+export class PageRestrictionInfoDto {
+  @IsUUID() pageId!: string;
+}
+
+/** #1172: the largest page `POST /api/pages/permissions` answers (and its default). */
+export const MAX_GRANT_PAGE = 100;
+export const DEFAULT_GRANT_PAGE = 20;
+
+/**
+ * #1172: `POST /api/pages/permissions` — one page of a restricted page's own grants. No `query`: upstream's search
+ * matches e-mail addresses, which this read never exposes. `cursor` is the previous page's `meta.nextCursor`.
+ */
+export class ListPageGrantsDto {
+  @IsUUID() pageId!: string;
+  @IsOptional() @IsString() @MaxLength(512) cursor?: string;
+  @IsOptional() @IsInt() @Min(1) @Max(MAX_GRANT_PAGE) limit?: number;
 }

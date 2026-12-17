@@ -8,8 +8,10 @@ import {
   Logger,
   NotFoundException,
   Post,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import { InjectKysely } from 'nestjs-kysely';
 import { AuthUser } from '../../common/decorators/auth-user.decorator';
 import { AuthWorkspace } from '../../common/decorators/auth-workspace.decorator';
@@ -29,6 +31,13 @@ import { getPageTitle } from '../../common/helpers';
 import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { OpSemaphore } from '../page-write/op-semaphore';
 import { toEngineBusy } from '../page-write/conditional-page-ops.controller';
+import {
+  auditRestrictedCreate,
+  Propagation,
+  settleRestrictedCreate,
+  takeRestrictedCreate,
+} from '../page-write/create-under-parent';
+import { AUTHZ_PROPAGATION_HEADER } from '../page-write/restricted-create.interceptor';
 import {
   boundLedgerTx,
   IdempotencyLedgerService,
@@ -74,6 +83,13 @@ export class IdempotentCreatePageDto extends CreatePageDto {
  *   extra connections.
  * - The view check and the audit run after the commit, exactly as the native route orders them (the PDP's #524 lineage
  *   read needs the committed page). The replayed page is the page's CURRENT state, re-authorized for this caller.
+ * - A create under a restricted section (#625/#1172, `create-under-parent.ts`) restricts the new page in this same
+ *   transaction. After the commit, outside it, the create settles the PDP and writes its one `page.restricted` audit
+ *   row, then answers `Authz-Propagation`; when the settle is not confirmed it skips the view check (which could only
+ *   refuse a page the PDP has not placed) and answers the committed row with `permissions { canEdit: true,
+ *   hasRestriction: true }` (the creator's writer grant written with it) and `pending`, never a 403 for a page that
+ *   exists. A replay of a restricted page settles too (no audit), so the view check — and the platform's own replay
+ *   check after it — read the projected page; a replay is still refused when that check refuses.
  *
  * A NORMAL relayed route under `JwtAuthGuard` as the caller's own (shadow) user, like `conditional-update`; 404 unless
  * `AUTHZ_MODE=remote` (the ledger exists only there). Keeps the upstream `{ data, success }` envelope; the body is the
@@ -102,6 +118,7 @@ export class IdempotentPageCreateController {
     @Body() dto: IdempotentCreatePageDto,
     @AuthUser() user: User,
     @AuthWorkspace() workspace: Workspace,
+    @Res({ passthrough: true }) reply?: FastifyReply,
   ) {
     // Transport fields never reach PageService.create.
     const { idempotencyKey, idempotencyNamespace, fingerprint, ...createPageDto } = dto;
@@ -148,9 +165,24 @@ export class IdempotentPageCreateController {
       return { page: created, replayed: false };
     });
 
-    const { canEdit, hasRestriction } = await this.pageAccessService.validateCanViewWithPermissions(page, user);
+    // #625/#1172: after the commit, never inside the transaction (an awaited fence holding an xid stalls the relay).
+    const restricted = replayed ? undefined : takeRestrictedCreate(page.id);
+    let propagation: Propagation | undefined;
+    if (restricted) {
+      propagation = await settleRestrictedCreate();
+      auditRestrictedCreate(restricted);
+    } else if (replayed && (await this.isRestricted(page.id))) {
+      propagation = await settleRestrictedCreate();
+    }
+    if (propagation && reply && !reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, propagation);
 
-    const permissions = { canEdit, hasRestriction };
+    const permissions =
+      restricted && propagation === 'pending'
+        ? { canEdit: true, hasRestriction: true }
+        : await this.pageAccessService.validateCanViewWithPermissions(page, user).then(({ canEdit, hasRestriction }) => ({
+            canEdit,
+            hasRestriction,
+          }));
 
     if (replayed) {
       this.logger.log(`IDEMPOTENT_CREATE_REPLAYED page=${page.id}: returned the page this key created; nothing re-run`);
@@ -173,6 +205,12 @@ export class IdempotentPageCreateController {
     // a MiB, a DOM per call), and the only caller (the platform) reads the page back instead. The content answered is
     // the canonical JSON that was stored, whatever `format` the request was written in.
     return { ...page, permissions, replayed };
+  }
+
+  /** Whether the page carries a restriction of its own now (read on the pool, after the commit). */
+  private async isRestricted(pageId: string): Promise<boolean> {
+    const row = await this.db.selectFrom('pageAccess').select('id').where('pageId', '=', pageId).executeTakeFirst();
+    return !!row;
   }
 
   /**

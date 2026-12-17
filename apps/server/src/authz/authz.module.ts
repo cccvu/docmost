@@ -10,6 +10,7 @@ import { ExportAdmissionModule } from './request-controls/export-admission.modul
 import { ImportAdmissionModule } from './request-controls/import-admission.module';
 import { RetryAfterModule } from './request-controls/retry-after.module';
 import { NativeFormatModule } from './native-format/native-format.module';
+import { RestrictedCreateModule } from './page-write/restricted-create.module';
 import { StorableTextModule } from './request-controls/storable-text.module';
 import { RequestTimeoutModule } from './request-controls/request-timeout.module';
 import { InflightRequestsModule } from './request-controls/inflight-requests.module';
@@ -33,6 +34,8 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
  *  - the engine-wide `Retry-After` on every 503 (RetryAfterModule, #696);
  *  - the remote-mode refusal of a non-json `format` on the native page routes (NativeFormatModule, #716: their echo
  *    converts a whole page on the event loop);
+ *  - the after-commit half of a create under a restricted section, and its native create's pending answer
+ *    (RestrictedCreateModule, #625/#1172);
  *  - the refusal of a NUL or lone surrogate in any request before its handler, with its Postgres backstop
  *    (StorableTextModule, #781);
  *  - the request-receipt bounds on the HTTP server (RequestTimeoutModule, #763: Fastify's default disables Node's);
@@ -53,6 +56,7 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
     ImportAdmissionModule, // wiki-v2 #1035: at most 1 zip import upload per principal, 4 per process — both modes
     RetryAfterModule, // #696: every 503 carries Retry-After (kept when already set) — both modes
     NativeFormatModule, // #716: remote mode refuses a non-json `format` on native /api/pages/info|create|update
+    RestrictedCreateModule, // #625/#1172: a create under a restricted section settles; a pending one answers 200 — remote only
     StorableTextModule, // #781: NUL / lone surrogate in a request → 400 invalid_characters before the handler — both modes
     RequestTimeoutModule, // #763: requestTimeout 900 s (Fastify's 0 disabled it) + 60 s deadline on buffered (non-multipart) bodies — both modes
     InflightRequestsModule, // HTTP_INFLIGHT_STALE: a periodic count and oldest age of requests that have not settled (report only) — both modes

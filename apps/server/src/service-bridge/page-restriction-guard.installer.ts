@@ -21,6 +21,8 @@ export const RESTRICTED_SPACE_MOVE = 'ccc_page_restricted_space_move';
 export const RESTRICTION_STRIP = 'ccc_page_restriction_strip';
 /** g1's #589 refusal: a page may not be moved OUT of an archived space (an archived space is frozen). */
 export const ARCHIVED_SPACE_MOVE = 'ccc_page_archived_space_move';
+/** g2's #625 refusal: a page with no restriction of its own may not be moved INTO a restricted section. */
+export const RESTRICTED_SECTION_ENTRY = 'ccc_page_restricted_section_entry';
 
 /**
  * The walk the guard runs: from `start_id` up through `parent_page_id` (trashed and cross-space rows included), in
@@ -57,9 +59,14 @@ $fn$`;
  *    an archived space is frozen against irreversible removal, and a direct space admin (who keeps `edit` there)
  *    could otherwise move its pages out and purge them from the live space. A move WITHIN the archived space, and a
  *    move into one, are not this rule's business.
- *  - g2 (`'parent'`, only on a REAL parent change): refused when it takes a page with no restriction of its own out
- *    from under its last restricted ancestor (an unfinished walk counts as restricted before the move and as
- *    unrestricted after it).
+ *  - g2 (`'parent'`, only on a REAL parent change), for a page with no restriction of its own, in this order:
+ *      1. refused (strip) when it takes the page out from under its last restricted ancestor (an unfinished walk
+ *         counts as restricted before the move and as unrestricted after it);
+ *      2. refused (entry, #625) when its new parent's lineage is restricted or cannot be walked to a root: a page's
+ *         own restriction replaces its ancestors' (grants are page-local), so it would be locked there with no grant
+ *         that can open it — visible to nobody. Restrict it first; a create under such a parent restricts the new
+ *         page itself (`authz/page-write/create-under-parent.ts`).
+ *    A move within a section is therefore refused too, unless the page carries its own restriction.
  */
 const GUARD_FN = `
 create or replace function ccc_page_restriction_guard() returns trigger language plpgsql as $fn$
@@ -68,6 +75,7 @@ declare
   before_restricted boolean := false;
   before_complete boolean := true;
   after_restricted boolean := false;
+  after_complete boolean := true;
 begin
   -- g2 skips a space change: that row also fires the space trigger, and g1 refuses whatever g2 would (g1 passing
   -- means no restriction on or above the page, so there is nothing to strip). One owner per row, one refusal code.
@@ -93,15 +101,20 @@ begin
     end if;
     return new;
   end if;
-  if not own and (before_restricted or not before_complete) then
-    if new.parent_page_id is not null then
-      select f.found_restricted into after_restricted
-        from ccc_page_lineage_facts(new.parent_page_id, new.workspace_id) f;
-    end if;
-    if not after_restricted then
-      raise exception 'moving page % under % would take it out of its restricted section', new.id, new.parent_page_id
-        using errcode = 'check_violation', constraint = '${RESTRICTION_STRIP}';
-    end if;
+  if own then
+    return new;
+  end if;
+  if new.parent_page_id is not null then
+    select f.found_restricted, f.complete into after_restricted, after_complete
+      from ccc_page_lineage_facts(new.parent_page_id, new.workspace_id) f;
+  end if;
+  if (before_restricted or not before_complete) and not after_restricted then
+    raise exception 'moving page % under % would take it out of its restricted section', new.id, new.parent_page_id
+      using errcode = 'check_violation', constraint = '${RESTRICTION_STRIP}';
+  end if;
+  if after_restricted or not after_complete then
+    raise exception 'moving page % under % would put it in a restricted section without its own restriction', new.id,
+      new.parent_page_id using errcode = 'check_violation', constraint = '${RESTRICTED_SECTION_ENTRY}';
   end if;
   return new;
 end

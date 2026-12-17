@@ -275,7 +275,12 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       seeded.add(Y);
       await restrict(Y);
       duringPdp = async () => {
-        await side`update pages set parent_page_id = ${Y} where id = ${R}`;
+        // Legacy data: g2 refuses an open page entering a restricted section (#625), so the re-parent bypasses the
+        // triggers (no table lock, unlike `disable trigger`, which would wait on the copy's transaction).
+        await side.begin(async (tx) => {
+          await tx.unsafe('set local session_replication_role = replica');
+          await tx.unsafe('update pages set parent_page_id = $1 where id = $2', [Y, R]);
+        });
       };
       // Not `refusedWith`: the re-parent writes its own outbox row. Nothing of the copy is written.
       expect409(await duplicate(remote, R, S2).catch((e) => e), 'section');

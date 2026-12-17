@@ -63,6 +63,15 @@ describe('aclAuditPayload (#503)', () => {
     });
   });
 
+  it('#1172: an optional reason lands in metadata.reason; without one there is no reason key', () => {
+    const e = effect({ restrictedBefore: false, added: [userGrant(U1, 'writer')], retainedRole: 'writer' });
+    expect(aclAuditPayload('restrict', PAGE, e, 'created_in_restricted_section').metadata).toMatchObject({
+      operation: 'restricted',
+      reason: 'created_in_restricted_section',
+    });
+    expect(aclAuditPayload('restrict', PAGE, e).metadata).not.toHaveProperty('reason');
+  });
+
   it('keeps retainedRole: null (the actor kept nothing), and omits it for a write that is not a restrict', () => {
     expect(aclAuditPayload('restrict', PAGE, effect({ restrictedBefore: false, retainedRole: null })).metadata).toHaveProperty(
       'retainedRole',

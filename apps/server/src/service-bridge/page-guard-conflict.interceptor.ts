@@ -1,6 +1,11 @@
 import { CallHandler, ConflictException, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { Observable, catchError, throwError } from 'rxjs';
-import { ARCHIVED_SPACE_MOVE, RESTRICTED_SPACE_MOVE, RESTRICTION_STRIP } from './page-restriction-guard.installer';
+import {
+  ARCHIVED_SPACE_MOVE,
+  RESTRICTED_SECTION_ENTRY,
+  RESTRICTED_SPACE_MOVE,
+  RESTRICTION_STRIP,
+} from './page-restriction-guard.installer';
 
 /** The database page guards' refusals (SQLSTATE 23514) and what a person is told. A closed set: nothing else maps. */
 export const PAGE_GUARD_CONFLICTS: Readonly<Record<string, string>> = {
@@ -9,7 +14,9 @@ export const PAGE_GUARD_CONFLICTS: Readonly<Record<string, string>> = {
   [RESTRICTED_SPACE_MOVE]:
     'A restricted page, a page in a restricted section, or a page with a restricted sub-page (including one in the trash) cannot be moved to another space. Remove the restriction first, or, for a restricted sub-page in the trash, restore or permanently delete that sub-page.',
   [RESTRICTION_STRIP]:
-    'This move would take the page out of its restricted section. Restrict the page itself first, or move it within the section.',
+    'This move would take the page out of its restricted section. Restrict the page itself first.',
+  [RESTRICTED_SECTION_ENTRY]:
+    'This move would put the page in a restricted section, where it would be visible to nobody. Restrict the page itself first, then move it.',
   [ARCHIVED_SPACE_MOVE]:
     'A page in an archived space cannot be moved to another space. A workspace admin must restore the space first.',
 };
