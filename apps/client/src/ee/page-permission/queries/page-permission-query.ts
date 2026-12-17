@@ -13,6 +13,7 @@ import {
   IUpdatePagePermissionRole,
 } from "@/ee/page-permission/types/page-permission.types";
 import {
+  AclWriteResult,
   addPagePermission,
   getPagePermissions,
   getPageRestrictionInfo,
@@ -22,8 +23,11 @@ import {
   updatePagePermissionRole,
 } from "@/ee/page-permission/services/page-permission-service";
 import { IPage } from "@/features/page/types/page.types";
-import { notifications } from "@mantine/notifications";
 import { useTranslation } from "react-i18next";
+import {
+  aclWriteOutcomeMessage,
+  showAclWriteNotice,
+} from "@/features/page-restriction/page-restriction-ux";
 
 export function usePageRestrictionInfoQuery(
   pageId: string | undefined,
@@ -48,128 +52,84 @@ export function usePagePermissionsQuery(pageId: string) {
   });
 }
 
-function updatePageRestrictionCache(
+// CCC #1172: after any access write, settled or not, re-read what the server now says instead of guessing it: the
+// page (its restricted badge, under both its id and slug keys), the tab's two reads and the breadcrumbs. The toast
+// comes from the mutation only (aclWriteOutcomeMessage); callers catch the rejection silently.
+function invalidatePageAccess(
   queryClient: ReturnType<typeof useQueryClient>,
   pageId: string,
-  hasRestriction: boolean,
 ) {
-  queryClient.setQueriesData<IPage>(
-    { queryKey: ["pages"] },
-    (old) => {
-      if (old?.id === pageId) {
-        return {
-          ...old,
-          permissions: { ...old.permissions, hasRestriction },
-        };
-      }
-      return old;
-    },
-  );
   queryClient.invalidateQueries({
-    queryKey: ["page-restriction-info", pageId],
+    predicate: (query) =>
+      query.queryKey[0] === "pages" &&
+      (query.queryKey[1] === pageId ||
+        (query.state.data as IPage | undefined)?.id === pageId),
   });
-  queryClient.removeQueries({
-    queryKey: ["page-permissions", pageId],
+  queryClient.invalidateQueries({ queryKey: ["page-restriction-info", pageId] });
+  queryClient.invalidateQueries({ queryKey: ["page-permissions", pageId] });
+  queryClient.invalidateQueries({ queryKey: ["breadcrumbs", pageId] });
+}
+
+function useAclWriteMutation<TVariables>(
+  mutationFn: (variables: TVariables) => Promise<AclWriteResult>,
+  pageIdOf: (variables: TVariables) => string,
+  fallback: string,
+) {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+
+  return useMutation<AclWriteResult, Error, TVariables>({
+    mutationFn,
+    onSuccess: (result) => {
+      showAclWriteNotice(
+        aclWriteOutcomeMessage({ ok: true, propagation: result?.propagation }, t, t(fallback)),
+      );
+    },
+    onError: (error) => {
+      showAclWriteNotice(aclWriteOutcomeMessage({ ok: false, error }, t, t(fallback)));
+    },
+    onSettled: (_data, _error, variables) => {
+      invalidatePageAccess(queryClient, pageIdOf(variables));
+    },
   });
 }
 
 export function useRestrictPageMutation() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  return useMutation<void, Error, string>({
-    mutationFn: (pageId) => restrictPage(pageId),
-    onSuccess: (_, pageId) => {
-      updatePageRestrictionCache(queryClient, pageId, true);
-    },
-    onError: (error) => {
-      const errorMessage = error["response"]?.data?.message;
-      notifications.show({
-        message: errorMessage || t("Failed to restrict page"),
-        color: "red",
-      });
-    },
-  });
+  return useAclWriteMutation<string>(
+    (pageId) => restrictPage(pageId),
+    (pageId) => pageId,
+    "Failed to restrict page",
+  );
 }
 
 export function useUnrestrictPageMutation() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  return useMutation<void, Error, string>({
-    mutationFn: (pageId) => unrestrictPage(pageId),
-    onSuccess: (_, pageId) => {
-      updatePageRestrictionCache(queryClient, pageId, false);
-    },
-    onError: (error) => {
-      const errorMessage = error["response"]?.data?.message;
-      notifications.show({
-        message: errorMessage || t("Failed to remove page restriction"),
-        color: "red",
-      });
-    },
-  });
+  return useAclWriteMutation<string>(
+    (pageId) => unrestrictPage(pageId),
+    (pageId) => pageId,
+    "Failed to remove page restriction",
+  );
 }
 
 export function useAddPagePermissionMutation() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  return useMutation<void, Error, IAddPagePermission>({
-    mutationFn: (data) => addPagePermission(data),
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: ["page-permissions", variables.pageId],
-      });
-    },
-    onError: (error) => {
-      const errorMessage = error["response"]?.data?.message;
-      notifications.show({
-        message: errorMessage || t("Failed to add permission"),
-        color: "red",
-      });
-    },
-  });
+  return useAclWriteMutation<IAddPagePermission>(
+    (data) => addPagePermission(data),
+    (data) => data.pageId,
+    "Failed to add permission",
+  );
 }
 
 export function useRemovePagePermissionMutation() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  return useMutation<void, Error, IRemovePagePermission>({
-    mutationFn: (data) => removePagePermission(data),
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: ["page-permissions", variables.pageId],
-      });
-    },
-    onError: (error) => {
-      const errorMessage = error["response"]?.data?.message;
-      notifications.show({
-        message: errorMessage || t("Failed to remove permission"),
-        color: "red",
-      });
-    },
-  });
+  return useAclWriteMutation<IRemovePagePermission>(
+    (data) => removePagePermission(data),
+    (data) => data.pageId,
+    "Failed to remove permission",
+  );
 }
 
 export function useUpdatePagePermissionRoleMutation() {
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
-
-  return useMutation<void, Error, IUpdatePagePermissionRole>({
-    mutationFn: (data) => updatePagePermissionRole(data),
-    onSuccess: (_, variables) => {
-      queryClient.refetchQueries({
-        queryKey: ["page-permissions", variables.pageId],
-      });
-    },
-    onError: (error) => {
-      const errorMessage = error["response"]?.data?.message;
-      notifications.show({
-        message: errorMessage || t("Failed to update permission"),
-        color: "red",
-      });
-    },
-  });
+  return useAclWriteMutation<IUpdatePagePermissionRole>(
+    (data) => updatePagePermissionRole(data),
+    (data) => data.pageId,
+    "Failed to update permission",
+  );
 }

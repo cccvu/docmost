@@ -16,6 +16,12 @@ vi.mock("@/features/user/atoms/current-user-atom", async () => {
   return { workspaceAtom: atom(() => ws.value) };
 });
 
+// The auth mode the page-restrictions gate reads (#1172).
+const authMode = vi.hoisted(() => ({ native: false }));
+vi.mock("@/features/auth-native/lib/auth-mode", () => ({
+  isNativeAuthEnabled: () => authMode.native,
+}));
+
 import React from "react";
 import { Provider } from "jotai";
 import {
@@ -23,6 +29,7 @@ import {
   useAiChatAvailable,
   useCommentResolutionAvailable,
   useFeatureAvailable,
+  usePageRestrictionsAvailable,
 } from "./feature-gate";
 
 function freshStore({ children }: { children: React.ReactNode }) {
@@ -30,6 +37,7 @@ function freshStore({ children }: { children: React.ReactNode }) {
 }
 
 beforeEach(() => {
+  authMode.native = false;
   available.clear();
   ws.value = null;
 });
@@ -115,5 +123,19 @@ describe("useCommentResolutionAvailable (#858)", () => {
     const { result } = renderHook(() => useCommentResolutionAvailable());
     expect(available.has("comment:resolution")).toBe(false);
     expect(result.current).toBe(true);
+  });
+});
+
+describe("usePageRestrictionsAvailable (#1172)", () => {
+  it("is true in remote mode, with no licence entitlement", () => {
+    const { result } = renderHook(() => usePageRestrictionsAvailable());
+    expect(result.current).toBe(true);
+  });
+
+  it("is false in native mode, even when the entitlement is present", () => {
+    authMode.native = true;
+    available.add("page:permissions");
+    const { result } = renderHook(() => usePageRestrictionsAvailable());
+    expect(result.current).toBe(false);
   });
 });

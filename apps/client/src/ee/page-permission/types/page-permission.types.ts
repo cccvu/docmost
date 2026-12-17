@@ -23,15 +23,11 @@ export type IUpdatePagePermissionRole = {
   groupId?: string;
 };
 
+// CCC #1172: the fork's `POST /pages/permission-info`. It names no ancestor, so no ancestor title can be shown.
 export type IPageRestrictionInfo = {
-  restrictionId?: string;
   hasDirectRestriction: boolean;
   hasInheritedRestriction: boolean;
-  inheritedFrom?: {
-    id: string;
-    slugId: string;
-    title: string;
-  };
+  hasUnrestrictedSubpages: boolean;
   userAccess: {
     canView: boolean;
     canEdit: boolean;
@@ -48,13 +44,13 @@ type IPagePermissionBase = {
 
 export type IPagePermissionUser = IPagePermissionBase & {
   type: "user";
-  email: string;
+  email?: string; // CCC #1172: absent in remote mode
   avatarUrl: string | null;
 };
 
 export type IPagePermissionGroup = IPagePermissionBase & {
   type: "group";
-  memberCount: number;
+  memberCount?: number; // CCC #1172: absent in remote mode
   isDefault: boolean;
 };
 

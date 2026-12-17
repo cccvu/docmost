@@ -7,6 +7,7 @@ import { AutoTooltipText } from "@/components/ui/auto-tooltip-text";
 import { IconGroupCircle } from "@/components/icons/icon-people-circle";
 import { userAtom } from "@/features/user/atoms/current-user-atom";
 import { formatMemberCount } from "@/lib";
+import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
 import {
   IPagePermissionMember,
   PagePermissionRole,
@@ -41,6 +42,16 @@ export function PagePermissionItem({
   const currentUser = useAtomValue(userAtom);
   const isCurrentUser = member.type === "user" && member.id === currentUser?.id;
   const roleLabel = getPagePermissionRoleLabel(member.role);
+  // CCC #1172: the secondary line only when there is one. Remote mode sends neither field, and its Docmost email
+  // is a synthetic address that is never shown.
+  const secondary =
+    member.type === "user"
+      ? isNativeAuthEnabled() && member.email
+        ? member.email
+        : null
+      : typeof member.memberCount === "number"
+        ? formatMemberCount(member.memberCount, t)
+        : null;
 
   return (
     <div className={classes.permissionItem}>
@@ -59,9 +70,11 @@ export function PagePermissionItem({
             {member.name}
             {isCurrentUser && <Text span c="dimmed"> ({t("You")})</Text>}
           </AutoTooltipText>
-          <AutoTooltipText fz="xs" c="dimmed">
-            {member.type === "user" ? member.email : formatMemberCount(member.memberCount, t)}
-          </AutoTooltipText>
+          {secondary && (
+            <AutoTooltipText fz="xs" c="dimmed">
+              {secondary}
+            </AutoTooltipText>
+          )}
         </div>
       </div>
 

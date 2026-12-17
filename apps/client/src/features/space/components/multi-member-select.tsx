@@ -7,6 +7,7 @@ import { CustomAvatar } from "@/components/ui/custom-avatar.tsx";
 import { IUser } from "@/features/user/types/user.types.ts";
 import { IconGroupCircle } from "@/components/icons/icon-people-circle.tsx";
 import { useTranslation } from "react-i18next";
+import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
 
 interface MultiMemberSelectProps {
   value?: string[];
@@ -14,6 +15,8 @@ interface MultiMemberSelectProps {
   /** CCC (wiki-v2 #797): offer groups too (default). `false` for a restricted page, which
       takes per-person grants only (INV-6: the server refuses every group grant there). */
   includeGroups?: boolean;
+  /** CCC (wiki-v2 #1172): helper text under the field (announced with it). */
+  description?: string;
 }
 
 const renderMultiSelectOption: MultiSelectProps["renderOption"] = ({
@@ -41,6 +44,7 @@ export function MultiMemberSelect({
   value,
   onChange,
   includeGroups = true,
+  description,
 }: MultiMemberSelectProps) {
   const { t } = useTranslation();
   const [searchValue, setSearchValue] = useState("");
@@ -58,7 +62,8 @@ export function MultiMemberSelect({
       const userItems = suggestion?.users.map((user: IUser) => ({
         value: `user-${user.id}`,
         label: user.name,
-        email: user.email,
+        // CCC (wiki-v2 #1172): remote mode's Docmost email is a synthetic address, never shown.
+        email: isNativeAuthEnabled() ? user.email : undefined,
         avatarUrl: user.avatarUrl,
         type: "user",
       }));
@@ -98,6 +103,7 @@ export function MultiMemberSelect({
       hidePickedOptions
       maxDropdownHeight={300}
       label={t("Add members")}
+      description={description}
       placeholder={
         includeGroups ? t("Search for users and groups") : t("Search for users")
       }

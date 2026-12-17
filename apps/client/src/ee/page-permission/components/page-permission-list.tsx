@@ -1,4 +1,4 @@
-import { Center, Group, Loader, ScrollArea, Text } from "@mantine/core";
+import { Button, Center, Group, Loader, ScrollArea, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { useAtomValue } from "jotai";
 import { useEffect, useRef } from "react";
@@ -11,26 +11,35 @@ import {
   useUpdatePagePermissionRoleMutation,
 } from "@/ee/page-permission/queries/page-permission-query";
 import { PagePermissionItem } from "@/ee/page-permission";
-import classes from "./page-permission.module.css";
 
 type PagePermissionListProps = {
   pageId: string;
   canManage: boolean;
   onRemoveAll?: () => void;
+  removeAllDisabled?: boolean; // CCC #1172: the unrestrict would be refused
 };
 
 export function PagePermissionList({
   pageId,
   canManage,
   onRemoveAll,
+  removeAllDisabled,
 }: PagePermissionListProps) {
   const { t } = useTranslation();
   const currentUser = useAtomValue(userAtom);
   const updateRoleMutation = useUpdatePagePermissionRoleMutation();
   const removeMutation = useRemovePagePermissionMutation();
 
-  const { data, isLoading, hasNextPage, fetchNextPage, isFetchingNextPage } =
-    usePagePermissionsQuery(pageId);
+  const {
+    data,
+    isLoading,
+    isError,
+    isFetching,
+    refetch,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = usePagePermissionsQuery(pageId);
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -57,11 +66,16 @@ export function PagePermissionList({
     type: "user" | "group",
     newRole: string,
   ) => {
-    await updateRoleMutation.mutateAsync({
-      pageId,
-      role: newRole as PagePermissionRole,
-      ...(type === "user" ? { userId: memberId } : { groupId: memberId }),
-    });
+    // CCC #1172: the mutation reports the outcome; the rejection is handled there.
+    try {
+      await updateRoleMutation.mutateAsync({
+        pageId,
+        role: newRole as PagePermissionRole,
+        ...(type === "user" ? { userId: memberId } : { groupId: memberId }),
+      });
+    } catch {
+      /* reported by the mutation */
+    }
   };
 
   const handleRemove = (memberId: string, type: "user" | "group") => {
@@ -78,30 +92,17 @@ export function PagePermissionList({
       labels: { confirm: t("Remove"), cancel: t("Cancel") },
       confirmProps: { color: "red" },
       onConfirm: async () => {
-        await removeMutation.mutateAsync({
-          pageId,
-          ...(type === "user"
-            ? { userIds: [memberId] }
-            : { groupIds: [memberId] }),
-        });
+        try {
+          await removeMutation.mutateAsync({
+            pageId,
+            ...(type === "user"
+              ? { userIds: [memberId] }
+              : { groupIds: [memberId] }),
+          });
+        } catch {
+          /* CCC #1172: reported by the mutation */
+        }
       },
-    });
-  };
-
-  const handleRemoveAll = () => {
-    modals.openConfirmModal({
-      title: t("Remove all access"),
-      children: (
-        <Text size="sm">
-          {t(
-            "Are you sure you want to remove all specific access? This will make the page open to everyone in the space.",
-          )}
-        </Text>
-      ),
-      centered: true,
-      labels: { confirm: t("Remove all"), cancel: t("Cancel") },
-      confirmProps: { color: "red" },
-      onConfirm: () => onRemoveAll?.(),
     });
   };
 
@@ -123,6 +124,20 @@ export function PagePermissionList({
     );
   }
 
+  // CCC #1172: a failed read says so and offers Retry; an empty list would read as "nobody has access".
+  if (isError) {
+    return (
+      <Group justify="space-between" align="center">
+        <Text size="sm" c="dimmed" role="alert">
+          {t("Couldn't load the access list.")}
+        </Text>
+        <Button variant="default" size="xs" loading={isFetching} onClick={() => refetch()}>
+          {t("Retry")}
+        </Button>
+      </Group>
+    );
+  }
+
   if (members.length === 0) {
     return null;
   }
@@ -133,10 +148,17 @@ export function PagePermissionList({
         <Text size="sm" fw={500}>
           {t("People with access")}
         </Text>
+        {/* CCC #1172: a real button (keyboard reachable); the caller asks for confirmation. */}
         {canManage && members.length > 0 && (
-          <Text className={classes.removeAllLink} onClick={handleRemoveAll}>
+          <Button
+            variant="subtle"
+            color="gray"
+            size="compact-sm"
+            disabled={removeAllDisabled}
+            onClick={() => onRemoveAll?.()}
+          >
             {t("Remove all")}
-          </Text>
+          </Button>
         )}
       </Group>
 
