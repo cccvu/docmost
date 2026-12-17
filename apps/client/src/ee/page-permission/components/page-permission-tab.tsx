@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Box,
   Button,
@@ -50,6 +50,7 @@ export function PagePermissionTab({
   const restrictMutation = useRestrictPageMutation();
   const unrestrictMutation = useUnrestrictPageMutation();
   const addPermissionMutation = useAddPagePermissionMutation();
+  const accessRef = useRef<HTMLDivElement>(null); // CCC #1172: where focus goes after an unrestrict
 
   const hasInheritedRestriction = restrictionInfo.hasInheritedRestriction;
   const hasDirectRestriction = restrictionInfo.hasDirectRestriction;
@@ -65,6 +66,10 @@ export function PagePermissionTab({
     } catch {
       /* reported by the mutation */
     }
+    // CCC #1172: "Remove all" leaves with the access list, so focus goes to the access select, never to <body>.
+    accessRef.current
+      ?.querySelector<HTMLElement>('[data-testid="general-access-select"]')
+      ?.focus();
   };
 
   const handleDirectAccessChange = async (value: "open" | "restricted") => {
@@ -134,7 +139,7 @@ export function PagePermissionTab({
         </Paper>
       )}
 
-      <Box>
+      <Box ref={accessRef}>
         <GeneralAccessSelect
           value={hasDirectRestriction ? "restricted" : "open"}
           onChange={handleDirectAccessChange}

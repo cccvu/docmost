@@ -96,7 +96,8 @@ export function GeneralAccessSelect({
         </UnstyledButton>
       </Menu.Target>
 
-      <Menu.Dropdown>
+      {/* CCC #1172: never wider than the viewport, so a long reason wraps instead of scrolling the page. */}
+      <Menu.Dropdown maw="calc(100vw - 2rem)">
         {accessOptions.map((option) => (
           <Menu.Item
             key={option.value}

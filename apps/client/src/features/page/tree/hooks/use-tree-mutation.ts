@@ -20,6 +20,7 @@ import {
 import { buildPageUrl } from "@/features/page/page.utils.ts";
 import { getSpaceUrl } from "@/lib/config.ts";
 import { useQueryEmit } from "@/features/websocket/use-query-emit.ts";
+import { refusalMessage } from "@/features/request-errors/request-error"; // CCC #625
 
 export type UseTreeMutation = {
   handleMove: (sourceId: string, op: DropOp) => Promise<void>;
@@ -84,10 +85,11 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
 
       try {
         await movePageMutation.mutateAsync(payload);
-      } catch {
+      } catch (error) {
         setData(before);
         notifications.show({
-          message: t("Failed to move page"),
+          // CCC #625: a coded refusal (409 ccc_page_restricted_section_entry) shows the server's sentence.
+          message: refusalMessage(error, t, t("Failed to move page")),
           color: "red",
         });
         return;

@@ -11,6 +11,7 @@ import {
   useUpdatePagePermissionRoleMutation,
 } from "@/ee/page-permission/queries/page-permission-query";
 import { PagePermissionItem } from "@/ee/page-permission";
+import classes from "./page-permission.module.css"; // CCC #1172
 
 type PagePermissionListProps = {
   pageId: string;
@@ -154,6 +155,7 @@ export function PagePermissionList({
             variant="subtle"
             color="gray"
             size="compact-sm"
+            className={classes.touchTarget}
             disabled={removeAllDisabled}
             onClick={() => onRemoveAll?.()}
           >

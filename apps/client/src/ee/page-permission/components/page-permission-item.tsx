@@ -86,7 +86,7 @@ export function PagePermissionItem({
         ) : (
           <Menu withArrow position="bottom-end">
             <Menu.Target>
-              <UnstyledButton>
+              <UnstyledButton className={classes.touchTarget /* CCC #1172 */}>
                 <Group gap={4}>
                   <Text size="sm">{t(roleLabel)}</Text>
                   <IconChevronDown size={14} />

@@ -126,3 +126,10 @@
     border: 1px solid rgba(255, 146, 43, 0.2);
   }
 }
+
+/* CCC #1172: a 44px touch target on small or touch screens; desktop keeps the compact controls. */
+@media (max-width: $mantine-breakpoint-xs), (pointer: coarse) {
+  .touchTarget {
+    min-height: 44px;
+  }
+}

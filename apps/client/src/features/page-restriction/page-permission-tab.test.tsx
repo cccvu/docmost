@@ -382,3 +382,41 @@ describe("the picker (#797, #1172)", () => {
     expect(screen.queryByText("bob@shadow.example")).toBeNull();
   });
 });
+
+describe("small screens and assistive tech (#1172)", () => {
+  it("the access menu is never wider than the viewport, so a long reason wraps", async () => {
+    renderTab(info({ hasUnrestrictedSubpages: true }));
+    await openAccessMenu();
+    expect(screen.getByRole("menu").style.maxWidth).toBe("calc(100vw - 2rem)");
+  });
+
+  it("the unrestrict confirm names its close button and starts focus on Cancel", async () => {
+    renderTab(info({ hasDirectRestriction: true }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove all" }));
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    expect(screen.getByRole("dialog").querySelector("button[aria-label='Close']")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+  });
+
+  it("after a confirmed Remove all, focus goes to the access select, not <body>", async () => {
+    svc.unrestrictPage.mockResolvedValue({ propagation: "confirmed" });
+    renderTab(info({ hasDirectRestriction: true }));
+    const removeAll = await screen.findByRole("button", { name: "Remove all" });
+    removeAll.focus();
+    fireEvent.click(removeAll);
+    fireEvent.click(await screen.findByRole("button", { name: "Open to everyone" }));
+    await waitFor(() => expect(svc.unrestrictPage).toHaveBeenCalledWith(PAGE));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("general-access-select")));
+    // and it stays there once the modal's own focus return has run
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(screen.getByTestId("general-access-select"));
+  });
+
+  it("Remove all and a row's role button carry the small-screen touch-target class", async () => {
+    renderTab(info({ hasDirectRestriction: true }));
+    const removeAll = await screen.findByRole("button", { name: "Remove all" });
+    const role = await screen.findByRole("button", { name: /Can view/ });
+    expect(removeAll.className).toMatch(/touchTarget/);
+    expect(role.className).toMatch(/touchTarget/);
+  });
+});

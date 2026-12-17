@@ -141,6 +141,9 @@ export function confirmUnrestrict(t: Translate): Promise<boolean> {
       centered: true,
       labels: { confirm: t("Open to everyone"), cancel: t("Cancel") },
       confirmProps: { color: "red" },
+      // The close X is named, and focus starts on the safe answer rather than on the X.
+      closeButtonProps: { "aria-label": t("Close") },
+      cancelProps: { "data-autofocus": true },
       onConfirm: () => answer(true),
       onCancel: () => answer(false),
       onClose: () => answer(false),

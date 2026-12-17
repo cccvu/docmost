@@ -14,9 +14,11 @@ import { saveAs } from "file-saver";
 import { InfiniteData } from "@tanstack/react-query";
 import { IFileTask } from '@/features/file-task/types/file-task.types.ts';
 import { IAttachment } from '@/features/attachments/types/attachment.types.ts';
+import { pendingCreateCapture } from "@/features/page-restriction/pending-create"; // CCC #625
 
 export async function createPage(data: Partial<IPage>): Promise<IPage> {
-  const req = await api.post<IPage>("/pages/create", data);
+  // CCC #625: records a create whose access is still propagating, so its first read can wait for it.
+  const req = await api.post<IPage>("/pages/create", data, pendingCreateCapture());
   return req.data;
 }
 
