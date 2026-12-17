@@ -63,6 +63,8 @@ vi.mock("@/ee/page-permission/components/publish-tab", () => ({ PublishTab: () =
 
 import { PagePermissionTab } from "@/ee/page-permission/components/page-permission-tab";
 import { MultiMemberSelect } from "@/features/space/components/multi-member-select";
+import { usePageRestrictionInfoQuery } from "@/ee/page-permission/queries/page-permission-query";
+import { createAppQueryClient } from "@/features/request-errors/query-client";
 import type { IPageRestrictionInfo } from "@/ee/page-permission/types/page-permission.types";
 
 beforeAll(() => {
@@ -380,6 +382,59 @@ describe("the picker (#797, #1172)", () => {
     renderTab(info({ hasDirectRestriction: true }));
     expect(await screen.findByText("Bob")).toBeTruthy();
     expect(screen.queryByText("bob@shadow.example")).toBeNull();
+  });
+});
+
+describe("one open tab, restrict → open → restrict (#1172)", () => {
+  // The tab as the Share dialog mounts it: its restriction read drives the props, against a server whose state
+  // follows the writes, under the app's real query defaults (refetchOnMount=false, a 5-minute staleTime).
+  function Mounted() {
+    const { data } = usePageRestrictionInfoQuery(PAGE);
+    return data ? <PagePermissionTab pageId={PAGE} restrictionInfo={data} /> : null;
+  }
+
+  it("the second restrict re-reads the access list and shows the current grants", async () => {
+    let restricted = false;
+    svc.getPageRestrictionInfo.mockImplementation(async () => info({ hasDirectRestriction: restricted }));
+    svc.getPagePermissions.mockImplementation(async () => ({
+      items: restricted ? [{ id: "me", type: "user", name: "Me", role: "writer", createdAt: "" }] : [],
+      meta: { hasNextPage: false, nextCursor: null },
+    }));
+    svc.restrictPage.mockImplementation(async () => {
+      restricted = true;
+      return { propagation: "confirmed" };
+    });
+    svc.unrestrictPage.mockImplementation(async () => {
+      restricted = false;
+      return { propagation: "confirmed" };
+    });
+    client = createAppQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <MantineProvider env="test">
+          <ModalsProvider>
+            <Mounted />
+          </ModalsProvider>
+        </MantineProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByTestId("general-access-select");
+    fireEvent.click(item(await openAccessMenu(), "Restricted"));
+    expect(await screen.findByText(/\(You\)/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove all" })).toBeTruthy();
+
+    fireEvent.click(item(await openAccessMenu(), "Open"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open to everyone" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove all" })).toBeNull());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const listReads = svc.getPagePermissions.mock.calls.length;
+
+    fireEvent.click(item(await openAccessMenu(), "Restricted"));
+    await waitFor(() => expect(svc.restrictPage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(svc.getPagePermissions.mock.calls.length).toBeGreaterThan(listReads));
+    expect(await screen.findByText(/\(You\)/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove all" })).toBeTruthy();
   });
 });
 

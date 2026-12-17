@@ -10,6 +10,7 @@ import {
   Text,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
+import { useModals } from "@mantine/modals"; // CCC #1172
 import { IconWorld, IconLock } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
@@ -40,6 +41,8 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
   const { pageSlug, spaceSlug } = useParams();
   const pageSlugId = extractPageSlugId(pageSlug);
   const [opened, { open, close }] = useDisclosure(false);
+  // CCC #1172: Esc on a confirmation opened from this dialog closes only that confirmation, not the dialog too.
+  const { modals: openConfirms } = useModals();
   const [workspace] = useAtom(workspaceAtom);
   const { data: space } = useSpaceQuery(spaceSlug);
   // CCC #1172: recomputed every render, so the tab appears once the space query lands.
@@ -97,6 +100,7 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
       <Modal
         opened={opened}
         onClose={close}
+        closeOnEscape={openConfirms.length === 0}
         title={t("Share")}
         size={600}
         closeButtonProps={{ "aria-label": t("Close") }}

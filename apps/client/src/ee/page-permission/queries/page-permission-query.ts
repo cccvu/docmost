@@ -45,6 +45,9 @@ export function usePagePermissionsQuery(pageId: string) {
     queryFn: ({ pageParam }) => getPagePermissions(pageId, pageParam),
     enabled: !!pageId,
     //gcTime: 5000,
+    // CCC #1172: the list is unmounted while the page is open, so an access write invalidates it inactive; the app's
+    // default refetchOnMount=false would then show the stale read on the next restrict. A stale list re-reads on mount.
+    refetchOnMount: true,
     placeholderData: keepPreviousData,
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (lastPage) =>

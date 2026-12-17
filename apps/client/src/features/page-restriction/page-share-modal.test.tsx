@@ -2,8 +2,9 @@
 // (the server's own gate for these routes), decided when the modal opens; the only tabs are Access and Publish; a
 // failed permission-info read shows an error with Retry, never an endless spinner.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
+import { ModalsProvider, modals } from "@mantine/modals";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AxiosError } from "axios";
@@ -102,11 +103,13 @@ function tree() {
   return (
     <QueryClientProvider client={client}>
       <MantineProvider env="test">
-        <MemoryRouter initialEntries={["/s/space1/p/slug1"]}>
-          <Routes>
-            <Route path="/s/:spaceSlug/p/:pageSlug" element={<PageShareModal />} />
-          </Routes>
-        </MemoryRouter>
+        <ModalsProvider>
+          <MemoryRouter initialEntries={["/s/space1/p/slug1"]}>
+            <Routes>
+              <Route path="/s/:spaceSlug/p/:pageSlug" element={<PageShareModal />} />
+            </Routes>
+          </MemoryRouter>
+        </ModalsProvider>
       </MantineProvider>
     </QueryClientProvider>
   );
@@ -172,5 +175,27 @@ describe("a failed permission-info read", () => {
     expect(await screen.findByTestId("access-panel")).toBeTruthy();
     expect(svc.getPageRestrictionInfo).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("Couldn't load this page's access settings.")).toBeNull();
+  });
+});
+
+describe("Esc on a confirmation opened from the dialog", () => {
+  it("closes only the confirmation; the Share dialog stays open", async () => {
+    render(tree());
+    openModal();
+    await screen.findByRole("dialog", { name: "Share" });
+    act(() => {
+      modals.openConfirmModal({
+        title: "confirm-title",
+        labels: { confirm: "Yes", cancel: "No" },
+      });
+    });
+    await screen.findByRole("dialog", { name: "confirm-title" });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "confirm-title" })).toBeNull(),
+    );
+    expect(screen.getByRole("dialog", { name: "Share" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Share" })).toBeNull());
   });
 });
