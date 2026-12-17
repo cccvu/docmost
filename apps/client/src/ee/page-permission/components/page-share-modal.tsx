@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   Indicator,
@@ -41,8 +41,18 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
   const { pageSlug, spaceSlug } = useParams();
   const pageSlugId = extractPageSlugId(pageSlug);
   const [opened, { open, close }] = useDisclosure(false);
-  // CCC #1172: Esc on a confirmation opened from this dialog closes only that confirmation, not the dialog too.
+  // CCC #1172: Esc on a confirmation opened from this dialog closes only that confirmation, not the dialog too. In a
+  // browser the confirmation's own Esc listener runs first and React re-renders before ours runs, so ours stays off
+  // until the next task, not just while a confirmation is open.
   const { modals: openConfirms } = useModals();
+  const confirmOpen = openConfirms.length > 0;
+  const [escapeHeld, setEscapeHeld] = useState(false);
+  if (confirmOpen && !escapeHeld) setEscapeHeld(true);
+  useEffect(() => {
+    if (confirmOpen || !escapeHeld) return;
+    const timer = setTimeout(() => setEscapeHeld(false), 0);
+    return () => clearTimeout(timer);
+  }, [confirmOpen, escapeHeld]);
   const [workspace] = useAtom(workspaceAtom);
   const { data: space } = useSpaceQuery(spaceSlug);
   // CCC #1172: recomputed every render, so the tab appears once the space query lands.
@@ -100,7 +110,7 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
       <Modal
         opened={opened}
         onClose={close}
-        closeOnEscape={openConfirms.length === 0}
+        closeOnEscape={!confirmOpen && !escapeHeld}
         title={t("Share")}
         size={600}
         closeButtonProps={{ "aria-label": t("Close") }}
