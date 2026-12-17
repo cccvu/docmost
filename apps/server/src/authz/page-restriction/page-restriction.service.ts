@@ -74,6 +74,7 @@ import {
 import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
 import { CYCLE_LOCK_CLASS } from '../../service-bridge/page-cycle-guard.installer';
 import { UserRole } from '../../common/helpers/types/permission';
+import { afterNarrowingSettle } from '../live-access/after-narrowing-settle';
 
 /** A1 (#486): the 403 body carries a machine-readable `code`, the same one rule M uses on the bridge. */
 const selfGrant = () =>
@@ -890,7 +891,9 @@ export class PageRestrictionService {
    * row never describes a write that rolled back. Fire-and-forget (`emitAudit`) — a sink that throws or rejects is
    * logged, never surfaced: the write has already committed.
    * #1172: then the space room's data-free `refetchRootTreeNodeEvent`, so every open client in the space re-reads its
-   * page tree through the re-authorized API (fire-and-forget, after the commit, never inside the transaction).
+   * page tree through the re-authorized API (fire-and-forget, never inside the transaction). It goes out only after the
+   * route's narrowing settle (`afterNarrowingSettle`): sent at the commit, a narrowed member's re-read reached the PDP
+   * before the relay and kept the page.
    */
   private async settle(action: AclAuditAction, run: AclRun): Promise<AclWriteResult> {
     if (run.outcome === 'applied' && run.invalidateSpace) {
@@ -912,10 +915,17 @@ export class PageRestrictionService {
 
   /**
    * #1172: tell the space's open clients to re-read their page tree. The event carries only the space id; what each
-   * client then sees is decided by the API it re-reads. A missing socket plane (the collaboration app) or a failed emit
-   * is logged, never surfaced: the write has already committed.
+   * client then sees is decided by the API it re-reads, so it waits for this request's narrowing settle, whatever its
+   * verdict (all five writes are narrowing routes; outside a settled request it goes now). On `pending` the re-read may
+   * still see the old tree until the client's next one; the API enforces the change either way. A missing socket plane
+   * (the collaboration app) or a failed emit is logged, never surfaced: the write has already committed.
    */
   private emitTreeRefetch(action: AclAuditAction, spaceId: string): void {
+    if (!this.wsService) return;
+    afterNarrowingSettle(() => this.sendTreeRefetch(action, spaceId));
+  }
+
+  private sendTreeRefetch(action: AclAuditAction, spaceId: string): void {
     if (!this.wsService) return;
     try {
       void Promise.resolve(

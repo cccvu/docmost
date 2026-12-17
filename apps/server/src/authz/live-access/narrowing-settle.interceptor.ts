@@ -8,13 +8,14 @@ import {
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { InjectKysely } from 'nestjs-kysely';
-import { Observable, from, mergeMap } from 'rxjs';
+import { Observable, finalize, from, mergeMap } from 'rxjs';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { HttpAuthzClient } from '../http-authz.client';
 import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.service';
 import { LiveAccessRevalidator } from './live-access.revalidator';
 import { NARROWING_ROUTES } from './narrowing-routes';
+import { drainSettleDeferral, openSettleDeferral } from './after-narrowing-settle';
 
 export const AUTHZ_PROPAGATION_HEADER = 'Authz-Propagation';
 
@@ -53,7 +54,8 @@ export function narrowingSettleTimeoutMs(
  *   3. on `confirmed`, give this node's live connections a re-check (bounded; other nodes' sweeps are the bound);
  *   4. set `Authz-Propagation: confirmed | pending`. A `pending` the platform did not itself answer (it was
  *      unreachable, had no route, or timed out) is logged here with the alarmed `AUTHZ_PROPAGATION_PENDING`; one it
- *      answered was already logged and alarmed there.
+ *      answered was already logged and alarmed there;
+ *   5. run the work the handler deferred until the settle (`after-narrowing-settle.ts`, #1172), whatever the verdict.
  * The fence is GLOBAL on purpose: the outbox rows come from triggers inside upstream transactions that name no
  * request, and a per-request fence could under-wait (a move-to-space writes rows about the whole subtree), which
  * would report `confirmed` for a change that is not enforced. A global fence can only over-wait, bounded.
@@ -89,11 +91,14 @@ export class NarrowingSettleInterceptor implements NestInterceptor {
     const reply = context.switchToHttp().getResponse<FastifyReply>();
     // null = unknown (the read failed): then settle anyway, never skip on a guess.
     const before = maxCommittedPosition(this.db).catch(() => null);
+    // #1172: opened before the handler; drained after the settle, else by `finalize` (a handler error, a teardown).
+    const deferral = openSettleDeferral();
     return from(before).pipe(
       mergeMap((fenceBefore) =>
         next.handle().pipe(
           mergeMap(async (body) => {
             const verdict = await this.settle(route, startedAt, fenceBefore);
+            drainSettleDeferral(deferral);
             if (verdict && !reply.sent) {
               reply.header(AUTHZ_PROPAGATION_HEADER, verdict);
             }
@@ -101,6 +106,7 @@ export class NarrowingSettleInterceptor implements NestInterceptor {
           }),
         ),
       ),
+      finalize(() => drainSettleDeferral(deferral)),
     );
   }
 

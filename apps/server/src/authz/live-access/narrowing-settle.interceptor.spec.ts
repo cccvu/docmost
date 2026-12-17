@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
-import { lastValueFrom, of, throwError } from 'rxjs';
+import { defer, lastValueFrom, of, throwError } from 'rxjs';
+import { ClsServiceManager } from 'nestjs-cls';
 import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.service';
 import {
   AUTHZ_PROPAGATION_HEADER,
@@ -8,6 +9,7 @@ import {
   REQUEST_BUDGET_MS,
   REVALIDATE_WAIT_MS,
 } from './narrowing-settle.interceptor';
+import { afterNarrowingSettle } from './after-narrowing-settle';
 
 // The revalidator is injected as a stub; don't load the collab gateway's ESM (Hocuspocus/lib0) graph.
 jest.mock('./live-access.revalidator', () => ({
@@ -329,6 +331,124 @@ describe('NarrowingSettleInterceptor', () => {
     reply.sent = true;
     await run(icpt, context);
     expect(reply.headers).toEqual({});
+  });
+});
+
+/**
+ * #1172: work a narrowing handler defers (`afterNarrowingSettle`, the ACL writes' tree-refetch event) runs only once
+ * the settle resolved, whatever the verdict; sent at the commit, the clients' re-read beat the relay.
+ */
+describe('NarrowingSettleInterceptor: work deferred until the settle', () => {
+  const inRequest = <T>(fn: () => Promise<T>) => ClsServiceManager.getClsService().run(fn);
+  /** A handler that commits and defers one "emit", as `PageRestrictionService.settle` does. */
+  const handlerDeferring = (events: string[], body: unknown = { data: 'x' }) => ({
+    handle: () =>
+      defer(async () => {
+        afterNarrowingSettle(() => events.push('emit'));
+        events.push('handler-done');
+        return body;
+      }),
+  });
+  const settleRecording = (events: string[], verdict: object) =>
+    jest.fn(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      events.push('settled');
+      return verdict;
+    });
+
+  it.each([
+    ['confirmed', { status: 'confirmed' }, 'confirmed'],
+    ['pending from the platform', { status: 'pending', reason: 'timeout' }, 'pending'],
+    ['pending on a settle timeout (no verdict)', { status: 'pending', reason: 'settle-timeout' }, 'pending'],
+  ])('%s: the deferred work runs after the settle resolved, once', async (_n, verdict, header) => {
+    const events: string[] = [];
+    const { icpt } = build({ settle: settleRecording(events, verdict) });
+    const { context, reply } = ctx(PageRestrictionController, 'restrict');
+    await inRequest(() => lastValueFrom(icpt.intercept(context, handlerDeferring(events))));
+    expect(events).toEqual(['handler-done', 'settled', 'emit']);
+    expect(reply.headers[AUTHZ_PROPAGATION_HEADER]).toBe(header);
+  });
+
+  it('a settle that fails outright (fence unreadable) still runs the deferred work, after it', async () => {
+    const events: string[] = [];
+    const settle = jest.fn(async () => {
+      events.push('settled');
+      throw new Error('platform down');
+    });
+    const { icpt } = build({ settle });
+    const { context } = ctx(PageRestrictionController, 'restrict');
+    await inRequest(() => lastValueFrom(icpt.intercept(context, handlerDeferring(events))));
+    expect(events).toEqual(['handler-done', 'settled', 'emit']);
+  });
+
+  it('nothing to settle (fence unchanged): the deferred work still runs', async () => {
+    mockedFence.mockReset().mockImplementation(async () => '42.7');
+    const events: string[] = [];
+    const { icpt, authz } = build();
+    const { context } = ctx(PageRestrictionController, 'restrict');
+    await inRequest(() => lastValueFrom(icpt.intercept(context, handlerDeferring(events))));
+    expect(authz.settleProjection).not.toHaveBeenCalled();
+    expect(events).toEqual(['handler-done', 'emit']);
+  });
+
+  it('a handler that fails after deferring: the work runs, the error passes through, nothing is settled', async () => {
+    const events: string[] = [];
+    const { icpt, authz } = build();
+    const { context } = ctx(PageRestrictionController, 'restrict');
+    const boom = new Error('late failure');
+    const next = {
+      handle: () =>
+        defer(async () => {
+          afterNarrowingSettle(() => events.push('emit'));
+          throw boom;
+        }),
+    };
+    await expect(inRequest(() => lastValueFrom(icpt.intercept(context, next)))).rejects.toBe(boom);
+    expect(events).toEqual(['emit']);
+    expect(authz.settleProjection).not.toHaveBeenCalled();
+  });
+
+  it('a request torn down before its handler finished: work deferred later runs at once, never lost', async () => {
+    const events: string[] = [];
+    const { icpt } = build();
+    const { context } = ctx(PageRestrictionController, 'restrict');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let handlerDone!: Promise<void>;
+    await inRequest(async () => {
+      const next = {
+        handle: () =>
+          defer(() => {
+            handlerDone = gate.then(() => {
+              afterNarrowingSettle(() => events.push('emit'));
+            });
+            return handlerDone.then(() => ({ data: 'x' }));
+          }),
+      };
+      const sub = icpt.intercept(context, next).subscribe();
+      await new Promise((r) => setTimeout(r, 5));
+      sub.unsubscribe();
+      release();
+      await handlerDone;
+    });
+    expect(events).toEqual(['emit']);
+  });
+
+  it.each([
+    ['a route it does not settle', { mode: 'remote' }, PageController, 'getPage'],
+    ['native mode', { mode: 'native' }, PageRestrictionController, 'restrict'],
+  ])('%s: the work runs at once, inside the handler', async (_n, opts, controller, handler) => {
+    const events: string[] = [];
+    const { icpt } = build(opts);
+    const { context } = ctx(controller, handler);
+    await inRequest(() => lastValueFrom(icpt.intercept(context, handlerDeferring(events))));
+    expect(events).toEqual(['emit', 'handler-done']);
+  });
+
+  it('no request scope: the work runs at once (never queued where nothing drains it)', () => {
+    const events: string[] = [];
+    afterNarrowingSettle(() => events.push('emit'));
+    expect(events).toEqual(['emit']);
   });
 });
 

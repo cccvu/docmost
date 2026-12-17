@@ -23,6 +23,9 @@ import {
 import { refusalCodeOf } from '../../service-bridge/resource-version';
 import { User } from '@docmost/db/types/entity.types';
 import { spyKysely, SpyQuery } from '../../service-bridge/kysely-spy.testkit';
+import { ClsServiceManager } from 'nestjs-cls';
+import { drainSettleDeferral, openSettleDeferral } from '../live-access/after-narrowing-settle';
+import { NARROWING_ROUTES } from '../live-access/narrowing-routes';
 
 /**
  * CCC authorization integration test (fork compatibility suite) — the page-restriction WRITE surface.
@@ -1274,5 +1277,40 @@ describe('PageRestrictionService — no write leaves a page visible to nobody (#
       const { service } = makeService({ role: 'admin', mode: 'remote', accessSeq: [undefined, { id: ACCESS_ID }] });
       await expect(service.restrict(PAGE_ID, admin)).resolves.toEqual(WRITTEN);
     });
+
+    // The settle interceptor opens the deferral before the handler and drains it once the PDP settle resolved: the
+    // event must wait for that drain, or a narrowed member's re-read beats the relay and keeps the page.
+    it('inside a settled request: held until the settle drains it, then sent once', async () => {
+      const { service, ws } = build({ accessSeq: [undefined, { id: ACCESS_ID }] });
+      await ClsServiceManager.getClsService().run(async () => {
+        const deferral = openSettleDeferral();
+        expect(deferral).not.toBeNull();
+        await service.restrict(PAGE_ID, admin);
+        expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled(); // committed, but not yet settled
+        drainSettleDeferral(deferral);
+        drainSettleDeferral(deferral);
+      });
+      expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledTimes(1);
+      expect(ws.emitToSpaceExceptUsers).toHaveBeenCalledWith(SPACE_ID, [], EVENT);
+    });
+
+    it('inside a settled request: a refusal queues nothing for the drain', async () => {
+      const { service, ws } = build({ accessSeq: [undefined, { id: ACCESS_ID }], darkChild: true });
+      await ClsServiceManager.getClsService().run(async () => {
+        const deferral = openSettleDeferral();
+        await service.restrict(PAGE_ID, admin).catch(() => undefined);
+        expect(deferral?.queued).toHaveLength(0);
+        drainSettleDeferral(deferral);
+      });
+      expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled();
+    });
+
+    // The deferral only works because every one of the five writes is a route the interceptor settles.
+    it.each(['restrict', 'removeRestriction', 'addPermission', 'removePermission', 'updatePermission'])(
+      'PageRestrictionController.%s is a narrowing route (its emit waits for a settle)',
+      (handler) => {
+        expect(NARROWING_ROUTES.has(`PageRestrictionController.${handler}`)).toBe(true);
+      },
+    );
   });
 });
