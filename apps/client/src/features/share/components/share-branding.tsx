@@ -30,7 +30,7 @@ export default function ShareBranding() {
           color: "inherit",
         }}
       >
-        <Brand variant="compact" appName={getAppName()} iconHeight={18} />
+        <Brand variant="compact" appName={getAppName()} height={18} />
       </Paper>
     </Affix>
   );

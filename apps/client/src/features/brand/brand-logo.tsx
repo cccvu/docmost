@@ -24,10 +24,8 @@ interface BrandProps {
   variant?: BrandVariant;
   /** Text shown beside the mark (lockup + compact), or as the fallback when no bundle is loaded. */
   appName?: string;
-  /** Pixel height of the lockup mark — the icon and text block (default 24). */
-  lockupHeight?: number;
-  /** Pixel height of the icon (default 24). */
-  iconHeight?: number;
+  /** Pixel height of whichever variant renders: the icon (icon, compact) or the lockup's icon and text block (default 24). */
+  height?: number;
   /** Accessible name for the wordmark artwork. Defaults to the bundle's institution name. */
   alt?: string;
   className?: string;
@@ -36,8 +34,7 @@ interface BrandProps {
 export function Brand({
   variant = "lockup",
   appName,
-  lockupHeight = 24,
-  iconHeight = 24,
+  height = 24,
   alt,
   className,
 }: BrandProps) {
@@ -54,7 +51,7 @@ export function Brand({
         src={icon}
         alt={alt ?? ""}
         className={clsx(classes.vIcon, className)}
-        style={{ height: iconHeight }}
+        style={{ height }}
       />
     );
   }
@@ -67,11 +64,11 @@ export function Brand({
             src={icon}
             alt={alt ?? ""}
             className={classes.vIcon}
-            style={{ height: iconHeight }}
+            style={{ height }}
           />
         ) : null}
         {appName ? (
-          <Text className={classes.name} style={{ fontSize: iconHeight * 0.72 }}>
+          <Text className={classes.name} style={{ fontSize: height * 0.72 }}>
             {appName}
           </Text>
         ) : null}
@@ -85,14 +82,14 @@ export function Brand({
       <Text
         component="span"
         className={clsx(classes.name, className)}
-        style={{ fontSize: Math.round(lockupHeight * 0.6) }}
+        style={{ fontSize: Math.round(height * 0.6) }}
       >
         {fallbackName}
       </Text>
     ) : null;
   }
 
-  const h = lockupHeight;
+  const h = height;
   return (
     <Group gap={10} wrap="nowrap" className={clsx(classes.root, className)}>
       <img

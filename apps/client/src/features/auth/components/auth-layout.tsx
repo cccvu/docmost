@@ -18,7 +18,7 @@ export function AuthLayout({ children }: AuthLayoutProps) {
       <Group justify="center" className={classes.logo}>
         {/* Not wrapped in a labelled control, so the runtime wordmark art (when a brand bundle is
             served) or the app-name fallback carries the accessible name. */}
-        <Brand variant="lockup" appName={getAppName()} lockupHeight={30} />
+        <Brand variant="lockup" appName={getAppName()} height={30} />
       </Group>
       {/* CCC (wiki-v2 #986): the layout renders the offer, so a nested Error404 must not add a second. */}
       <main>

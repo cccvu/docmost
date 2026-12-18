@@ -96,11 +96,11 @@ export function AppHeader() {
             {/* icon-only V matches the lockup's V height (38) so it doesn't
                 visibly resize when the wordmark drops at the md breakpoint. */}
             <Box hiddenFrom="md" className={classes.brandIcon}>
-              <Brand variant="icon" iconHeight={38} />
+              <Brand variant="icon" height={38} />
               <VisuallyHidden>{`${getAppName()} home`}</VisuallyHidden>
             </Box>
             <Box visibleFrom="md" className={classes.brandIcon}>
-              <Brand variant="lockup" lockupHeight={38} />
+              <Brand variant="lockup" height={38} />
               <VisuallyHidden>{`, ${getAppName()} home`}</VisuallyHidden>
             </Box>
           </Link>

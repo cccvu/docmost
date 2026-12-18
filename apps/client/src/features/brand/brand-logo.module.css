@@ -21,7 +21,7 @@
 }
 
 /* Institution wordmark (inline SVG from the runtime brand bundle, fill=currentColor).
-   Height is set inline from lockupHeight; the SVG scales to it. */
+   Height is set inline from the height prop; the SVG scales to it. */
 .wordmark {
   display: inline-flex;
   line-height: 0;
