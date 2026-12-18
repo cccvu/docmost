@@ -14,7 +14,8 @@ import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode.ts";
  *
  * "Request access" points at the in-app request-access page, which posts to the platform's
  * `/auth/request-access` (account creation is admin-approved, so it files a pending request rather than
- * minting a usable account). Native (standalone) mode has no platform, so it shows "Log in" only.
+ * minting a usable account). Native (standalone) mode has no platform, so it shows "Log in" only. On narrow
+ * viewports (below `sm`) only "Log in" shows, so the share header never wraps.
  */
 export function PublicAuthButtons() {
   const { t } = useTranslation();
@@ -43,6 +44,7 @@ export function PublicAuthButtons() {
           to={APP_ROUTE.AUTH.REQUEST_ACCESS}
           variant="filled"
           size="sm"
+          visibleFrom="sm"
         >
           {t("Request access")}
         </Button>
