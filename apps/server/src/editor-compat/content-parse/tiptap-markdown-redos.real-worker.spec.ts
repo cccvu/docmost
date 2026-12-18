@@ -5,7 +5,7 @@
  *
  * 1. The fix holds: the advisory's own proofs, run against the installed @tiptap/core's real tokenizers at n and 8n,
  *    grow near-linearly (the best-of time ratio stays far below the 64x a quadratic parser gives) and the largest one
- *    stays under a loose absolute ceiling. Against 3.27.1 both assertions fail (#968 measured 56-65x and 0.4-1.2 s).
+ *    stays under a loose absolute ceiling. Against 3.27.1 both assertions fail (#1204 measured 63x and 73x).
  * 2. The fork's untrusted Markdown path (`parseUntrustedContent`, `untrustedMarkdownToHtml`: ADR 0031's worker, the
  *    only server path that converts untrusted Markdown) never calls those tokenizers (it converts with `marked`), so the
  *    advisory's payloads at full size settle quickly, inside the deadline, and the main event loop stays free.
@@ -44,16 +44,20 @@ const time = (fn: () => unknown) => {
 };
 
 const SAMPLE_MS = 0.5;
+const MIN_PAIRS = 3;
+const MAX_PAIRS = 41;
+const BUDGET_MS = 1_000;
 
 /**
  * Best-of per-call time of `fn(input)`. Each input gets its own repetition count so every sample lasts about 0.5 ms
  * (a long sample is preempted more often, which would bias one input), small and large samples are interleaved, and
- * the minimum is kept: preemption only adds time, so it is the uncontended cost. A quadratic tokenizer takes 1 call.
+ * the minimum is kept: preemption only adds time, so it is the uncontended cost. It runs up to `MAX_PAIRS` pairs,
+ * stopping after `BUDGET_MS` once `MIN_PAIRS` are done: a quadratic tokenizer (1 call per sample) still runs 3 pairs.
  */
 const growth = (fn: (s: string) => unknown, small: string, large: string) => {
   const repsFor = (s: string): number => {
     fn(s); // warm the regex engine
-    return Math.min(1_000, Math.ceil(SAMPLE_MS / Math.max(time(() => fn(s)), 0.001)));
+    return Math.ceil(SAMPLE_MS / Math.max(time(() => fn(s)), 0.001));
   };
   const sample = (s: string, reps: number): number =>
     time(() => {
@@ -63,18 +67,27 @@ const growth = (fn: (s: string) => unknown, small: string, large: string) => {
   const largeReps = repsFor(large);
   let smallMs = Infinity;
   let largeMs = Infinity;
+  let pairs = 0;
   const t0 = performance.now();
-  for (let i = 0; i < 41 && (i < 3 || performance.now() - t0 < 1_000); i++) {
+  while (pairs < MAX_PAIRS && (pairs < MIN_PAIRS || performance.now() - t0 < BUDGET_MS)) {
     smallMs = Math.min(smallMs, sample(small, smallReps));
     largeMs = Math.min(largeMs, sample(large, largeReps));
+    pairs++;
   }
-  return { smallMs, largeMs, ratio: largeMs / smallMs };
+  return { ratio: largeMs / smallMs, smallMs, largeMs, smallReps, largeReps, pairs };
 };
 
 /** 8x the input: linear ~8x the time, quadratic ~64x. */
 const MAX_RATIO = 20;
-/** Per call on the largest payload. #968 measured 0.3-0.4 ms on 3.31.3 and 0.4-1.2 s on 3.27.1 (Apple M-series). */
+/** Per call on the largest payload: 0.3-0.4 ms on 3.31.3 (#968), 0.26-1.2 s on 3.27.1 (#968, #1204). */
 const CEILING_MS = 100;
+
+/** Both GHSA-j95f bounds. A failure message carries every measurement, so load can be told apart from a regression. */
+const expectNearLinear = (g: ReturnType<typeof growth>) => {
+  if (!(g.ratio < MAX_RATIO && g.largeMs < CEILING_MS)) {
+    throw new Error(`want ratio < ${MAX_RATIO} and largeMs < ${CEILING_MS}, got ${JSON.stringify(g)}`);
+  }
+};
 
 /** The largest gap between main-thread timer ticks while `work` runs. */
 const maxLoopLag = async (work: () => Promise<unknown>): Promise<number> => {
@@ -102,18 +115,32 @@ afterAll(async () => {
 const q = (principal: string): ConversionQueue => ({ principal });
 
 describe('GHSA-j95f: the advisory payloads stay near-linear against the installed @tiptap/core', () => {
+  it('the estimator itself: linear work at 8x stays under MAX_RATIO and quadratic work exceeds it', () => {
+    // Each returns its hash so V8 cannot drop the loop.
+    const linear = (s: string) => {
+      let h = 0;
+      for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+      return h;
+    };
+    const quadratic = (s: string) => {
+      let h = 0;
+      for (let i = 0; i < s.length; i++) for (let j = i; j < s.length; j++) h = (h + s.charCodeAt(j)) | 0;
+      return h;
+    };
+    expect(growth(linear, 'x'.repeat(50_000), 'x'.repeat(400_000)).ratio).toBeLessThan(MAX_RATIO);
+    expect(growth(quadratic, 'x'.repeat(250), 'x'.repeat(2_000)).ratio).toBeGreaterThan(MAX_RATIO);
+  });
+
   it('the block attribute parser: 8x the input stays well under 64x the time', () => {
     const tokenizer = createAtomBlockMarkdownSpec({ nodeName: 'probe' }).markdownTokenizer;
-    const g = growth((s) => tokenizer.tokenize(s, [] as any, {} as any), blockAttack(512), blockAttack(4_096));
-    expect(g.ratio).toBeLessThan(MAX_RATIO);
-    expect(g.largeMs).toBeLessThan(CEILING_MS);
+    const parse = (s: string) => tokenizer.tokenize(s, [] as any, {} as any);
+    expectNearLinear(growth(parse, blockAttack(512), blockAttack(4_096)));
   });
 
   it('the inline shortcode parser: 8x the input stays well under 64x the time', () => {
     const tokenizer = createInlineMarkdownSpec({ nodeName: 'probe', selfClosing: true }).markdownTokenizer;
-    const g = growth((s) => tokenizer.tokenize(s, [] as any, {} as any), inlineAttack(4_096), inlineAttack(32_768));
-    expect(g.ratio).toBeLessThan(MAX_RATIO);
-    expect(g.largeMs).toBeLessThan(CEILING_MS);
+    const parse = (s: string) => tokenizer.tokenize(s, [] as any, {} as any);
+    expectNearLinear(growth(parse, inlineAttack(4_096), inlineAttack(32_768)));
   });
 });
 
