@@ -682,8 +682,10 @@ export class PdpSearchService extends SearchService {
       let pages = [];
 
       if (suggestion.includeUsers) {
-        // `spaceId` only orders the page suggestions below; for users it narrows to the space's viewers.
-        users = await this.suggestUsers(query, spaceId, userId, workspaceId, limit, deadline);
+        // A users-only request (the access picker) may narrow to the space's viewers. With pages (a mention), `spaceId`
+        // only orders the page suggestions below, and the users stay the workspace-wide list at no PDP cost.
+        const usersSpaceId = suggestion.includePages ? undefined : spaceId;
+        users = await this.suggestUsers(query, usersSpaceId, userId, workspaceId, limit, deadline);
       }
 
       // wiki-v2 #797: in remote mode group names are part of the workspace directory, which is not shown to wiki
@@ -755,8 +757,8 @@ export class PdpSearchService extends SearchService {
   }
 
   /**
-   * wiki-v2 #1175: user suggestions. With a `spaceId`, a caller who administers the space (and may grant it) gets only
-   * the space's viewers, in name order. Who may view a space is part of the directory, so any other caller gets the
+   * wiki-v2 #1175: user suggestions. With a `spaceId` (a users-only request), a caller who administers the space (and
+   * may grant it) gets only the space's viewers, in name order. Who may view a space is part of the directory, so any other caller gets the
    * same workspace-wide list as without a `spaceId`. Bounded like the page suggestions (one candidate statement of at
    * most `budgetFor(limit)` rows, gated in windows in the search PDP lane). A PDP that cannot answer is a 503, never
    * an empty or partial list.

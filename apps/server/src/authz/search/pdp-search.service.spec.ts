@@ -1176,9 +1176,10 @@ describe('PdpSearchService — wiki-v2 #736 the deadline is on the monotonic clo
 
 /**
  * wiki-v2 #1175: user suggestions never carry the email or match on it and never offer a deactivated user. With a
- * `spaceId`, a caller who administers the space gets only its viewers (`getUserIdsWithSpaceAccess`, in windows, in
- * name order); any other caller gets the workspace-wide list. A PDP that cannot answer is a 503, never an empty or
- * partial list. The SQL text is pinned here; pdp-search.pg.spec.ts proves it over real rows.
+ * `spaceId` on a users-only request, a caller who administers the space gets only its viewers
+ * (`getUserIdsWithSpaceAccess`, in windows, in name order); any other caller, and any request with pages, gets the
+ * workspace-wide list. A PDP that cannot answer is a 503, never an empty or partial list. The SQL text is pinned
+ * here; pdp-search.pg.spec.ts proves it over real rows.
  */
 describe('PdpSearchService — wiki-v2 #1175 user suggestions', () => {
   const SPACE = '0190c8a0-0000-7000-8000-000000000001';
@@ -1287,6 +1288,15 @@ describe('PdpSearchService — wiki-v2 #1175 user suggestions', () => {
     expect(q.parameters[q.parameters.length - 1]).toBe(3);
   });
 
+  it('a request with pages (a mention) keeps the workspace-wide users: no administer check, no space filter', async () => {
+    const { service, spaceMemberRepo, usersQueries, adminCalls } = mk({ users: [...people(2, 'n'), ...people(2)] });
+    const { users } = await suggest(service, { spaceId: SPACE, includePages: true, limit: 3 });
+    expect(users.map((u: any) => u.id)).toEqual(['n0', 'n1', 'v0']);
+    expect(adminCalls()).toHaveLength(0);
+    expect(spaceMemberRepo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+    expect(usersQueries()[0].sql).not.toMatch(/order by/);
+  });
+
   it('with no PDP client the caller is not an administrator: the workspace-wide list', async () => {
     const sdb = searchDb({ candidates: [], answer: (q) => (isUsers(q) ? people(2, 'n') : undefined) });
     const repo = { getUserIdsWithSpaceAccess: jest.fn() };
@@ -1327,7 +1337,7 @@ describe('PdpSearchService — wiki-v2 #1175 user suggestions', () => {
   });
 
   it('sizes the first window from the limit, then doubles it up to pdpWindowMax, and returns at most limit', async () => {
-    // min 4 / max 16, limit 2: the first window is max(min, 2 × limit) = 4, then 8, 16, 16.
+    // min 4 / max 16, limit 2: the first window is max(min, 2 × limit) = 4, then 8, 16, then the 12 left.
     const list = [...people(30, 'n'), ...people(10)];
     const { service, spaceMemberRepo } = mk({ users: list, limits: { pdpWindowMin: 4, pdpWindowMax: 16 } });
     const { users } = await suggest(service, { spaceId: SPACE, limit: 2 });
