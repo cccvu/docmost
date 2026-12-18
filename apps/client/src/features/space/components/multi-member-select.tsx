@@ -17,6 +17,8 @@ interface MultiMemberSelectProps {
   includeGroups?: boolean;
   /** CCC (wiki-v2 #1172): helper text under the field (announced with it). */
   description?: string;
+  /** CCC (wiki-v2 #1175): suggest only viewers of this space (the server never returns email then). */
+  spaceId?: string;
 }
 
 const renderMultiSelectOption: MultiSelectProps["renderOption"] = ({
@@ -45,6 +47,7 @@ export function MultiMemberSelect({
   onChange,
   includeGroups = true,
   description,
+  spaceId,
 }: MultiMemberSelectProps) {
   const { t } = useTranslation();
   const [searchValue, setSearchValue] = useState("");
@@ -53,6 +56,7 @@ export function MultiMemberSelect({
     query: debouncedQuery,
     includeUsers: true,
     includeGroups,
+    spaceId,
   });
   const [data, setData] = useState([]);
 

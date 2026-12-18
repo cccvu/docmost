@@ -12,6 +12,7 @@ import {
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { IconShieldLock } from "@tabler/icons-react";
+import { usePageQuery } from "@/features/page/queries/page-query";
 import { MultiMemberSelect } from "@/features/space/components/multi-member-select";
 import {
   IPageRestrictionInfo,
@@ -44,6 +45,7 @@ export function PagePermissionTab({
   restrictionInfo,
 }: PagePermissionTabProps) {
   const { t } = useTranslation();
+  const { data: page } = usePageQuery({ pageId }); // CCC #1175: cached by the modal; scopes the picker to the space
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [role, setRole] = useState<string>(PagePermissionRole.WRITER);
 
@@ -173,6 +175,7 @@ export function PagePermissionTab({
                   value={memberIds}
                   onChange={setMemberIds}
                   includeGroups={false}
+                  spaceId={page?.spaceId}
                   description={t("Grantees must also be members of this space.")}
                 />
               </Box>

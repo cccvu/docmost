@@ -28,7 +28,7 @@ export function useSearchSuggestionsQuery(
 ): UseQueryResult<ISuggestionResult, Error> {
   const { preload, ...queryParams } = params;
   return useQuery({
-    queryKey: ["search-suggestion", params.query],
+    queryKey: ["search-suggestion", queryParams], // CCC #1175: every request param, never preload
     staleTime: 60 * 1000, // 1min
     queryFn: () => searchSuggestions(queryParams),
     enabled: preload || !!params.query,
