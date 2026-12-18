@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectKysely } from 'nestjs-kysely';
 import { sql } from 'kysely';
+import { isUUID } from 'class-validator';
 import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { executeTx } from '@docmost/db/utils';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
@@ -664,6 +665,11 @@ export class PdpSearchService extends SearchService {
       PdpSearchService.MAX_LIMIT,
     );
     const query = suggestion.query.toLowerCase().trim();
+    // The DTO only checks it is a string; a non-UUID would fail at the uuid cast (a 500), so it is a 400 here.
+    const spaceId = suggestion?.spaceId;
+    if (spaceId !== undefined && spaceId !== null && (typeof spaceId !== 'string' || !isUUID(spaceId))) {
+      throw new BadRequestException('spaceId must be a UUID');
+    }
     if (suggestion.includePages && !this.pdp) {
       throw new ServiceUnavailableException('search is not available');
     }
@@ -676,21 +682,11 @@ export class PdpSearchService extends SearchService {
       let pages = [];
 
       if (suggestion.includeUsers) {
-        users = await this.statement(deadline, 'suggest-users', (trx) =>
-          trx
-            .selectFrom('users')
-            .select(['id', 'name', 'email', 'avatarUrl'])
-            .where('workspaceId', '=', workspaceId)
-            .where('deletedAt', 'is', null)
-            .where((eb) =>
-              eb.or([
-                eb(sql`LOWER(f_unaccent(users.name))`, 'like', sql`LOWER(f_unaccent(${`%${query}%`}))`),
-                eb(sql`users.email`, 'ilike', sql`f_unaccent(${`%${query}%`})`),
-              ]),
-            )
-            .limit(limit)
-            .execute(),
-        );
+        users = spaceId
+          ? await this.suggestSpaceUsers(query, spaceId, userId, workspaceId, limit, deadline)
+          : await this.statement(deadline, 'suggest-users', (trx) =>
+              this.suggestUsersQuery(trx, query, workspaceId).limit(limit).execute(),
+            );
       }
 
       // wiki-v2 #797: in remote mode group names are part of the workspace directory, which is not shown to wiki
@@ -745,6 +741,67 @@ export class PdpSearchService extends SearchService {
 
       return { users, groups, pages };
     });
+  }
+
+  /**
+   * wiki-v2 #1175: the user suggestion candidates. Never the email (in remote mode a synthetic internal address),
+   * matched by name only, and never a deleted or deactivated user.
+   */
+  private suggestUsersQuery(trx: KyselyTransaction, query: string, workspaceId: string) {
+    return trx
+      .selectFrom('users')
+      .select(['id', 'name', 'avatarUrl'])
+      .where('workspaceId', '=', workspaceId)
+      .where('deletedAt', 'is', null)
+      .where('deactivatedAt', 'is', null)
+      .where((eb) => eb(sql`LOWER(f_unaccent(users.name))`, 'like', sql`LOWER(f_unaccent(${`%${query}%`}))`));
+  }
+
+  /**
+   * wiki-v2 #1175: user suggestions for a space are the people who may view it, in name order. The caller is checked
+   * first: one who cannot view the space gets no one (which says nothing about anyone else). Bounded like the page
+   * suggestions: one candidate statement of at most `budgetFor(limit)` rows, gated in windows in the search PDP lane
+   * until `limit` pass. A PDP that cannot answer is `getUserIdsWithSpaceAccess`'s 503, never an empty or partial list.
+   */
+  private async suggestSpaceUsers(
+    query: string,
+    spaceId: string,
+    userId: string,
+    workspaceId: string,
+    limit: number,
+    deadline: number,
+  ) {
+    const caller = await this.inPdpLane(deadline, 'suggest-users-caller', () =>
+      this.spaceMemberRepository.getUserIdsWithSpaceAccess([userId], spaceId),
+    );
+    if (!caller.has(userId)) return [];
+
+    const budget = PdpSearchService.budgetFor(limit);
+    const candidates = await this.statement(deadline, 'suggest-users', (trx) =>
+      this.suggestUsersQuery(trx, query, workspaceId)
+        .orderBy('name', 'asc')
+        .orderBy('id', 'asc')
+        .limit(budget)
+        .execute(),
+    );
+    const users: typeof candidates = [];
+    const windowMax = Math.max(1, this.limits.pdpWindowMax);
+    let size = Math.min(windowMax, Math.max(this.limits.pdpWindowMin, 2 * limit, 1));
+    let cursor = 0;
+    while (users.length < limit && cursor < candidates.length) {
+      const window = candidates.slice(cursor, cursor + size);
+      cursor += window.length;
+      size = Math.min(size * 2, windowMax);
+      // A signed-in user's page view always needs space view (pdp/schema.zed:204): no one who could open the page is cut.
+      const viewers = await this.inPdpLane(deadline, 'suggest-users', () =>
+        this.spaceMemberRepository.getUserIdsWithSpaceAccess(
+          window.map((u) => u.id),
+          spaceId,
+        ),
+      );
+      for (const u of window) if (users.length < limit && viewers.has(u.id)) users.push(u);
+    }
+    return users;
   }
 
   /** The page suggestions' columns for the authorized slice only, live and in this workspace, in candidate order. */
