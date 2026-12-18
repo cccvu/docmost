@@ -758,10 +758,10 @@ export class PdpSearchService extends SearchService {
 
   /**
    * wiki-v2 #1175: user suggestions. With a `spaceId` (a users-only request), a caller who administers the space (and
-   * may grant it) gets only the space's viewers, in name order. Who may view a space is part of the directory, so any other caller gets the
-   * same workspace-wide list as without a `spaceId`. Bounded like the page suggestions (one candidate statement of at
-   * most `budgetFor(limit)` rows, gated in windows in the search PDP lane). A PDP that cannot answer is a 503, never
-   * an empty or partial list.
+   * may grant it) gets only the space's viewers, in name order. Who may view a space is part of the directory, so any
+   * other caller gets the same workspace-wide list as without a `spaceId`. Bounded like the page suggestions (one
+   * candidate statement of at most `budgetFor(limit)` rows, gated in windows in the search PDP lane). A PDP that
+   * cannot answer is a 503, never an empty or partial list.
    */
   private async suggestUsers(
     query: string,
