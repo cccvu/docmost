@@ -4,7 +4,7 @@
  * fixed in 3.30.5). This spec was #967's runtime evidence on 3.27.1 and pins the fix since #968's upgrade (3.31.3).
  *
  * 1. The fix holds: the advisory's own proofs, run against the installed @tiptap/core's real tokenizers at n and 8n,
- *    grow near-linearly (the median time ratio stays far below the 64x a quadratic parser gives) and the largest one
+ *    grow near-linearly (the best-of time ratio stays far below the 64x a quadratic parser gives) and the largest one
  *    stays under a loose absolute ceiling. Against 3.27.1 both assertions fail (#968 measured 56-65x and 0.4-1.2 s).
  * 2. The fork's untrusted Markdown path (`parseUntrustedContent`, `untrustedMarkdownToHtml`: ADR 0031's worker, the
  *    only server path that converts untrusted Markdown) never calls those tokenizers (it converts with `marked`), so the
@@ -43,24 +43,31 @@ const time = (fn: () => unknown) => {
   return performance.now() - t;
 };
 
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+const SAMPLE_MS = 0.5;
 
 /**
- * Median per-call time of `fn(input)` over 5 samples. Each sample repeats the call enough times to last about 5 ms
- * on the small input (calibrated once, then reused for the large one), so a fixed tokenizer's sub-millisecond calls
- * are measured above timer resolution; a quadratic one calibrates to a single call.
+ * Best-of per-call time of `fn(input)`. Each input gets its own repetition count so every sample lasts about 0.5 ms
+ * (a long sample is preempted more often, which would bias one input), small and large samples are interleaved, and
+ * the minimum is kept: preemption only adds time, so it is the uncontended cost. A quadratic tokenizer takes 1 call.
  */
 const growth = (fn: (s: string) => unknown, small: string, large: string) => {
-  fn(small); // warm the regex engine
-  const once = Math.max(time(() => fn(small)), 0.001);
-  const reps = Math.min(1_000, Math.ceil(5 / once));
-  const sample = (s: string) =>
+  const repsFor = (s: string): number => {
+    fn(s); // warm the regex engine
+    return Math.min(1_000, Math.ceil(SAMPLE_MS / Math.max(time(() => fn(s)), 0.001)));
+  };
+  const sample = (s: string, reps: number): number =>
     time(() => {
       for (let i = 0; i < reps; i++) fn(s);
     }) / reps;
-  const perCall = (s: string) => median(Array.from({ length: 5 }, () => sample(s)));
-  const smallMs = perCall(small);
-  const largeMs = perCall(large);
+  const smallReps = repsFor(small);
+  const largeReps = repsFor(large);
+  let smallMs = Infinity;
+  let largeMs = Infinity;
+  const t0 = performance.now();
+  for (let i = 0; i < 41 && (i < 3 || performance.now() - t0 < 1_000); i++) {
+    smallMs = Math.min(smallMs, sample(small, smallReps));
+    largeMs = Math.min(largeMs, sample(large, largeReps));
+  }
   return { smallMs, largeMs, ratio: largeMs / smallMs };
 };
 
