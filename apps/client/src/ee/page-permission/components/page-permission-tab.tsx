@@ -45,7 +45,7 @@ export function PagePermissionTab({
   restrictionInfo,
 }: PagePermissionTabProps) {
   const { t } = useTranslation();
-  const { data: page } = usePageQuery({ pageId }); // CCC #1175: cached by the modal; scopes the picker to the space
+  const { data: page } = usePageQuery({ pageId }); // CCC (wiki-v2 #1175): cached by the modal; scopes the picker
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [role, setRole] = useState<string>(PagePermissionRole.WRITER);
 

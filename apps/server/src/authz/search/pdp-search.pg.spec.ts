@@ -337,14 +337,14 @@ d('PdpSearchService.searchAuthorized over real rows (#615)', () => {
   });
   // ---- wiki-v2 #1175: user suggestions -----------------------------------------------------------------------
 
-  describe('#1175 user suggestions over real rows', () => {
+  describe('wiki-v2 #1175 user suggestions over real rows', () => {
     const USPACE = uuid(62);
     const ANN = uuid(3001); // viewer
     const BOB = uuid(3002); // not a viewer of USPACE
     const CAT = uuid(3003); // viewer, DEACTIVATED
     const DEE = uuid(3004); // viewer, deleted
     const EVE = uuid(3005); // viewer, another workspace
-    const CALLER = uuid(3006); // viewer, not a 'Wren' (never a candidate)
+    const CALLER = uuid(3006); // administers USPACE, not a 'Wren' (never a candidate)
     // 70 non-viewers whose names sort first, then 5 viewers: a 3-user page needs several windows.
     const crowd = Array.from({ length: 75 }, (_, i) => uuid(3100 + i));
     const crowdViewers = crowd.slice(70);
@@ -365,14 +365,18 @@ d('PdpSearchService.searchAuthorized over real rows (#615)', () => {
       for (const [i, id] of crowd.entries()) await user(id, `Quill ${String(i).padStart(3, '0')}`);
     });
 
-    const mk = (fail?: 'caller' | 'window') => {
-      let calls = 0;
+    const mk = (fail?: 'admin' | 'window') => {
       const authz = {
         tryFilterSubjects: jest.fn(async (_p: string, _t: string, spaceId: string, ids: string[]) => {
-          calls++;
-          if ((fail === 'caller' && calls === 1) || (fail === 'window' && calls === 2)) return null;
+          if (fail === 'window') return null;
           return spaceId === USPACE ? ids.filter((id) => viewers.has(id)) : [];
         }),
+      };
+      // Only CALLER administers USPACE.
+      const pdp = {
+        tryFilterResources: jest.fn(async (subject: any, _p: string, _t: string, ids: string[]) =>
+          fail === 'admin' ? null : subject.externalId === CALLER ? ids.filter((id) => id === USPACE) : [],
+        ),
       };
       const spaceMembers = new PdpSpaceMemberRepo(db as any, {} as any, {} as any, {} as any, authz as any);
       const service = new PdpSearchService(
@@ -381,9 +385,9 @@ d('PdpSearchService.searchAuthorized over real rows (#615)', () => {
         {} as any,
         spaceMembers,
         {} as any,
-        { tryFilterResources: jest.fn(async () => []) },
+        pdp,
       );
-      return { service, authz };
+      return { service, authz, pdp };
     };
     const suggest = (service: PdpSearchService, query: string, extra: object = {}, caller = CALLER) =>
       service.searchSuggestions({ query, includeUsers: true, ...extra } as any, caller, WS);
@@ -402,29 +406,32 @@ d('PdpSearchService.searchAuthorized over real rows (#615)', () => {
       expect((await suggest(service, ANN.slice(-12))).users).toEqual([]);
     });
 
-    it('with a space: only active viewers, in name order, never a deactivated, deleted or foreign user', async () => {
-      const { service, authz } = mk();
+    it('a space administrator: only active viewers, in name order, never a deactivated, deleted or foreign user', async () => {
+      const { service, authz, pdp } = mk();
       const { users } = await suggest(service, 'wren', { spaceId: USPACE });
       expect(users).toEqual([{ id: ANN, name: 'Wren Ann', avatarUrl: '/avatars/3001' }]);
-      expect(authz.tryFilterSubjects.mock.calls[0]).toEqual(['view', 'space', USPACE, [CALLER]]);
-      expect(authz.tryFilterSubjects.mock.calls[1][3]).toEqual([ANN, BOB]); // the statement never read CAT, DEE, EVE
+      expect(pdp.tryFilterResources.mock.calls).toEqual([
+        [{ provider: 'docmost', externalId: CALLER }, 'administer', 'space', [USPACE]],
+      ]);
+      expect(authz.tryFilterSubjects.mock.calls).toEqual([['view', 'space', USPACE, [ANN, BOB]]]); // never CAT, DEE, EVE
     });
 
-    it('a caller who cannot view the space gets no users', async () => {
+    it('a caller who does not administer the space gets the workspace-wide list, never who can view it', async () => {
       const { service, authz } = mk();
-      expect((await suggest(service, 'wren', { spaceId: USPACE }, BOB)).users).toEqual([]);
-      expect(authz.tryFilterSubjects).toHaveBeenCalledTimes(1);
+      const { users } = await suggest(service, 'wren', { spaceId: USPACE }, ANN);
+      expect(users.map((u: any) => u.id).sort()).toEqual([ANN, BOB].sort());
+      expect(authz.tryFilterSubjects).not.toHaveBeenCalled();
     });
 
     it('pages across windows the PDP mostly filters, in name order, up to the limit', async () => {
       const { service, authz } = mk();
       const { users } = await suggest(service, 'quill', { spaceId: USPACE, limit: 3 });
       expect(users.map((u: any) => u.name)).toEqual(['Quill 070', 'Quill 071', 'Quill 072']);
-      expect(authz.tryFilterSubjects.mock.calls.slice(1).map((c) => c[3].length)).toEqual([32, 32, 11]);
-      expect(authz.tryFilterSubjects.mock.calls.slice(1).flatMap((c) => c[3])).toEqual(crowd);
+      expect(authz.tryFilterSubjects.mock.calls.map((c) => c[3].length)).toEqual([32, 32, 11]);
+      expect(authz.tryFilterSubjects.mock.calls.flatMap((c) => c[3])).toEqual(crowd);
     });
 
-    it.each([['caller'], ['window']] as const)('a PDP that cannot answer the %s check is a 503, never [] or a partial list', async (fail) => {
+    it.each([['admin'], ['window']] as const)('a PDP that cannot answer the %s check is a 503, never [] or a partial list', async (fail) => {
       const { service } = mk(fail);
       await expect(suggest(service, 'wren', { spaceId: USPACE })).rejects.toBeInstanceOf(ServiceUnavailableException);
     });

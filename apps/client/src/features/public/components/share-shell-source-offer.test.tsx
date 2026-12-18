@@ -129,7 +129,7 @@ function expectOneOffer() {
   expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
 }
 
-// #1049: the header's right-hand group never wraps below the 56px header on a narrow phone.
+// wiki-v2 #1049: the header's right-hand group never wraps below the 56px header on a narrow phone.
 it("ShareShell: the header's right-hand group (with the auth buttons) is nowrap", () => {
   renderShare();
   const group = screen.getByTestId("auth-buttons").closest(".mantine-Group-root") as HTMLElement;

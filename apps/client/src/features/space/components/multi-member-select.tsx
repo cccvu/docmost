@@ -17,7 +17,7 @@ interface MultiMemberSelectProps {
   includeGroups?: boolean;
   /** CCC (wiki-v2 #1172): helper text under the field (announced with it). */
   description?: string;
-  /** CCC (wiki-v2 #1175): suggest only viewers of this space (the server never returns email then). */
+  /** CCC (wiki-v2 #1175): in remote mode, a space administrator is offered only this space's viewers. */
   spaceId?: string;
 }
 

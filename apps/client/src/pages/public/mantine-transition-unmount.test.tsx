@@ -203,21 +203,21 @@ async function startExitInsideTheEnterFrame(h: Harness) {
   // Committed, but the effect that starts the exit transition has not run: no frame, no cancel yet.
   expect(
     transitionFrameRequests,
-    "React ran the loading=false effect at commit, before the enter frame: the #987 precondition (a committed change whose effect is still pending) no longer holds",
+    "React ran the loading=false effect at commit, before the enter frame: the wiki-v2 #987 precondition (a committed change whose effect is still pending) no longer holds",
   ).toBe(requestsBefore);
   expect(
     transitionCancels,
-    "React ran the loading=false effect's cleanup at commit, before the enter frame: the #987 precondition no longer holds",
+    "React ran the loading=false effect's cleanup at commit, before the enter frame: the wiki-v2 #987 precondition no longer holds",
   ).toBe(cancelsBefore);
 
   runFrame(); // the enter frame's flushSync runs that pending effect
   expect(
     transitionCancelsInsideFrame,
-    "React's flushSync inside the enter frame did not run the pending effect's cleanup (clearAllTimeouts): the #987 race no longer reproduces",
+    "React's flushSync inside the enter frame did not run the pending effect's cleanup (clearAllTimeouts): the wiki-v2 #987 race no longer reproduces",
   ).toBeGreaterThan(0);
   expect(
     transitionFrameRequests,
-    "React's flushSync inside the enter frame did not start the exit transition's frame: the #987 race no longer reproduces",
+    "React's flushSync inside the enter frame did not start the exit transition's frame: the wiki-v2 #987 race no longer reproduces",
   ).toBeGreaterThan(requestsBefore);
 }
 
@@ -225,17 +225,17 @@ async function startExitInsideTheEnterFrame(h: Harness) {
 function expectNothingScheduledAfterUnmount() {
   expect(
     pendingTransitionFrames().map((f) => f.id),
-    "use-transition frames still queued after unmount (the #987 leak: unmount cancelled only the kept id)",
+    "use-transition frames still queued after unmount (the wiki-v2 #987 leak: unmount cancelled only the kept id)",
   ).toEqual([]);
   const scheduledAtUnmount = transitionTimersScheduled;
   drainFrames();
   expect(
     transitionTimersScheduled - scheduledAtUnmount,
-    "use-transition scheduled timers after unmount, when a leaked frame ran (the #987 leak)",
+    "use-transition scheduled timers after unmount, when a leaked frame ran (the wiki-v2 #987 leak)",
   ).toBe(0);
   expect(
     pendingTransitionTimers.size,
-    "use-transition timers left uncleared after unmount: one would fire after Vitest removes window (the #987 leak)",
+    "use-transition timers left uncleared after unmount: one would fire after Vitest removes window (the wiki-v2 #987 leak)",
   ).toBe(0);
 }
 

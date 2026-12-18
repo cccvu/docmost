@@ -53,7 +53,7 @@ describe("PublicAuthButtons", () => {
     expect(screen.queryByRole("link", { name: /sign up/i })).toBeNull();
   });
 
-  // #1049: a phone's header has room for one button; jsdom applies no media queries, so assert Mantine's class.
+  // wiki-v2 #1049: a phone's header has room for one button; jsdom applies no media queries, so assert Mantine's class.
   it("Request access is hidden below sm; Log in always shows", () => {
     renderWithProviders(<PublicAuthButtons />);
     expect(screen.getByRole("link", { name: /request access/i }).className).toContain(

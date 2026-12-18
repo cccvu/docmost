@@ -351,7 +351,7 @@ describe("the picker (#797, #1172)", () => {
   it("the tab pins includeGroups={false} and says grantees must be space members", async () => {
     renderTab(info({ hasDirectRestriction: true }));
     expect(search.last).toMatchObject({ includeUsers: true, includeGroups: false });
-    // #1175: only the page's space viewers are suggested.
+    // wiki-v2 #1175: only the page's space viewers are suggested.
     expect(search.last).toMatchObject({ spaceId: "space-1" });
     expect(screen.getByText("Grantees must also be members of this space.")).toBeTruthy();
     fireEvent.click(screen.getByPlaceholderText("Search for users"));

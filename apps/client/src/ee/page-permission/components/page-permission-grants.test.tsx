@@ -71,7 +71,7 @@ describe("MultiMemberSelect includeGroups (#797)", () => {
     expect(screen.queryByText("Team")).toBeNull();
   });
 
-  it("spaceId is requested only when set (#1175)", () => {
+  it("spaceId is requested only when set (wiki-v2 #1175)", () => {
     wrap(<MultiMemberSelect onChange={() => {}} spaceId="sp1" />);
     expect(searchArgs.last).toMatchObject({ spaceId: "sp1" });
     cleanup();
