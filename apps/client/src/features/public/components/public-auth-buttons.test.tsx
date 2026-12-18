@@ -53,6 +53,17 @@ describe("PublicAuthButtons", () => {
     expect(screen.queryByRole("link", { name: /sign up/i })).toBeNull();
   });
 
+  // wiki-v2 #1049: a phone's header has room for one button; jsdom applies no media queries, so assert Mantine's class.
+  it("Request access is hidden below sm; Log in always shows", () => {
+    renderWithProviders(<PublicAuthButtons />);
+    expect(screen.getByRole("link", { name: /request access/i }).className).toContain(
+      "mantine-visible-from-sm",
+    );
+    expect(screen.getByRole("link", { name: /log in/i }).className).not.toContain(
+      "mantine-visible-from-sm",
+    );
+  });
+
   it("native mode: renders Log in only (no platform request-access flow)", () => {
     nativeState.value = true;
     renderWithProviders(<PublicAuthButtons />);

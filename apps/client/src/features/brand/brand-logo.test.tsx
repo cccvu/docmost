@@ -73,6 +73,44 @@ describe("Brand with a runtime brand bundle", () => {
   });
 });
 
+describe("Brand height", () => {
+  it("sizes the icon variant by `height` (default 24)", () => {
+    setBrandConfigForTest(BRANDED);
+    const { container, rerender } = renderBrand(<Brand variant="icon" />);
+    expect(container.querySelector("img")?.style.height).toBe("24px");
+    rerender(
+      <MantineProvider>
+        <Brand variant="icon" height={38} />
+      </MantineProvider>,
+    );
+    expect(container.querySelector("img")?.style.height).toBe("38px");
+  });
+
+  it("sizes the compact variant's icon and name by `height`", () => {
+    setBrandConfigForTest(BRANDED);
+    const { container } = renderBrand(
+      <Brand variant="compact" appName="Example Wiki" height={25} />,
+    );
+    expect(container.querySelector("img")?.style.height).toBe("25px");
+    expect(screen.getByText("Example Wiki").style.fontSize).toBe("18px");
+  });
+
+  it("sizes the lockup's icon and text block by `height`", () => {
+    setBrandConfigForTest(BRANDED);
+    const { container } = renderBrand(<Brand variant="lockup" height={38} />);
+    expect(container.querySelector("img")?.style.height).toBe("38px");
+    expect(
+      (container.querySelector('[role="img"]')?.parentElement as HTMLElement)
+        .style.height,
+    ).toBe("38px");
+  });
+
+  it("sizes the no-bundle name fallback by `height`", () => {
+    renderBrand(<Brand variant="lockup" appName="Example Wiki" height={30} />);
+    expect(screen.getByText("Example Wiki").style.fontSize).toBe("18px");
+  });
+});
+
 describe("Brand without a runtime bundle", () => {
   it("renders the app name as plain text and no artwork", () => {
     const { container } = renderBrand(

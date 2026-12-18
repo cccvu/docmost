@@ -63,9 +63,9 @@ export function PublicShell({
               }}
             >
               {/* decorative — the workspace name beside it carries the accessible name.
-                  iconHeight matches the main app header's brand mark (38) so the V reads
+                  height matches the main app header's brand mark (38) so the V reads
                   the same size across the authenticated and public surfaces. */}
-              <Brand variant="icon" iconHeight={38} />
+              <Brand variant="icon" height={38} />
               <Text size="lg" fw={600} lineClamp={1} style={{ userSelect: "none" }}>
                 {name}
               </Text>

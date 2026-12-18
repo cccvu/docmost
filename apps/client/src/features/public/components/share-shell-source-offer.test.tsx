@@ -51,7 +51,7 @@ vi.mock("@/features/announcements/announcement-banner.tsx", () => ({
 }));
 vi.mock("@/components/theme-toggle.tsx", () => ({ ThemeToggle: () => null }));
 vi.mock("@/features/public/components/public-auth-buttons.tsx", () => ({
-  PublicAuthButtons: () => null,
+  PublicAuthButtons: () => <i data-testid="auth-buttons" />,
 }));
 vi.mock("@/features/share/components/shared-tree.tsx", () => ({ default: () => null }));
 vi.mock("@/features/editor/components/table-of-contents/table-of-contents.tsx", () => ({
@@ -128,6 +128,13 @@ function expectOneOffer() {
   expect(links[0].getAttribute("target")).toBe("_blank");
   expect(links[0].getAttribute("rel")).toBe("noopener noreferrer");
 }
+
+// wiki-v2 #1049: the header's right-hand group never wraps below the 56px header on a narrow phone.
+it("ShareShell: the header's right-hand group (with the auth buttons) is nowrap", () => {
+  renderShare();
+  const group = screen.getByTestId("auth-buttons").closest(".mantine-Group-root") as HTMLElement;
+  expect(group.style.getPropertyValue("--group-wrap")).toBe("nowrap");
+});
 
 describe("ShareShell — the source offer (seam §10)", () => {
   it.each([

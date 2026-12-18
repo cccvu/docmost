@@ -58,7 +58,10 @@ function runFrame() {
 
 function drainFrames() {
   for (let i = 0; i < 10 && frames.length > 0; i++) runFrame();
-  expect(frames).toEqual([]);
+  expect(
+    frames,
+    "frames still queued after 10 drain rounds: a callback keeps requesting new frames (a loop, or a React/Mantine change)",
+  ).toEqual([]);
 }
 
 const pendingTransitionFrames = () => frames.filter((f) => f.fromTransition);
@@ -70,7 +73,10 @@ const macrotask = () => new Promise<void>((resolve) => setImmediate(resolve));
 // stops between the commit and its effects.
 async function untilCommitted(committed: () => boolean) {
   for (let i = 0; i < 20 && !committed(); i++) await macrotask();
-  expect(committed()).toBe(true);
+  expect(
+    committed(),
+    "React did not commit the default-lane update within 20 macrotasks (React scheduler behaviour changed?)",
+  ).toBe(true);
 }
 
 // A default-lane update, as a promise's `.finally` produces in the app. Not wrapped in act, so the act
@@ -181,31 +187,88 @@ function renderLoadingButton(): Harness {
 // effect is still pending, which is the #987 race. Asserts that the race really happened.
 async function startExitInsideTheEnterFrame(h: Harness) {
   act(() => h.setLoading(true));
-  expect(h.button()!.getAttribute("data-loading")).toBe("true");
-  expect(pendingTransitionFrames()).toHaveLength(1);
+  expect(
+    h.button()!.getAttribute("data-loading"),
+    "React did not commit loading=true inside act",
+  ).toBe("true");
+  expect(
+    pendingTransitionFrames(),
+    "React's effect for loading=true did not make use-transition request exactly one enter frame (effect ordering changed, or isTransitionStack no longer matches)",
+  ).toHaveLength(1);
 
   const requestsBefore = transitionFrameRequests;
   const cancelsBefore = transitionCancels;
   outsideAct(() => h.setLoading(false));
   await untilCommitted(() => !h.button()!.hasAttribute("data-loading"));
   // Committed, but the effect that starts the exit transition has not run: no frame, no cancel yet.
-  expect(transitionFrameRequests).toBe(requestsBefore);
-  expect(transitionCancels).toBe(cancelsBefore);
+  expect(
+    transitionFrameRequests,
+    "React ran the loading=false effect at commit, before the enter frame: the wiki-v2 #987 precondition (a committed change whose effect is still pending) no longer holds",
+  ).toBe(requestsBefore);
+  expect(
+    transitionCancels,
+    "React ran the loading=false effect's cleanup at commit, before the enter frame: the wiki-v2 #987 precondition no longer holds",
+  ).toBe(cancelsBefore);
 
   runFrame(); // the enter frame's flushSync runs that pending effect
-  expect(transitionCancelsInsideFrame).toBeGreaterThan(0);
-  expect(transitionFrameRequests).toBeGreaterThan(requestsBefore);
+  expect(
+    transitionCancelsInsideFrame,
+    "React's flushSync inside the enter frame did not run the pending effect's cleanup (clearAllTimeouts): the wiki-v2 #987 race no longer reproduces",
+  ).toBeGreaterThan(0);
+  expect(
+    transitionFrameRequests,
+    "React's flushSync inside the enter frame did not start the exit transition's frame: the wiki-v2 #987 race no longer reproduces",
+  ).toBeGreaterThan(requestsBefore);
 }
 
+// Reports what is wrong: the leaked frame ids, the timers scheduled after unmount, or the timers left uncleared.
 function expectNothingScheduledAfterUnmount() {
-  expect(pendingTransitionFrames()).toEqual([]);
+  expect(
+    pendingTransitionFrames().map((f) => f.id),
+    "use-transition frames still queued after unmount (the wiki-v2 #987 leak: unmount cancelled only the kept id)",
+  ).toEqual([]);
   const scheduledAtUnmount = transitionTimersScheduled;
   drainFrames();
-  expect(transitionTimersScheduled).toBe(scheduledAtUnmount);
-  expect(pendingTransitionTimers.size).toBe(0);
+  expect(
+    transitionTimersScheduled - scheduledAtUnmount,
+    "use-transition scheduled timers after unmount, when a leaked frame ran (the wiki-v2 #987 leak)",
+  ).toBe(0);
+  expect(
+    pendingTransitionTimers.size,
+    "use-transition timers left uncleared after unmount: one would fire after Vitest removes window (the wiki-v2 #987 leak)",
+  ).toBe(0);
 }
 
 describe("Mantine useTransition leaves nothing scheduled after unmount (#987)", () => {
+  // Positive control: the detector must see a scheduled transition at all, or every "nothing is scheduled"
+  // assertion below passes vacuously (a Mantine rename of the use-transition file would do that).
+  it("detector self-check: isTransitionStack catches the frame and the timer a mounted Button schedules, and unmount clears both", () => {
+    expect(
+      isTransitionStack(),
+      "isTransitionStack matched a stack that is not use-transition code (detector too broad)",
+    ).toBe(false);
+
+    const h = renderLoadingButton();
+    act(() => h.setLoading(true));
+    expect(
+      pendingTransitionFrames(),
+      "isTransitionStack no longer recognises use-transition's requestAnimationFrame (Mantine renamed or bundled the file?): the specs below would pass vacuously",
+    ).toHaveLength(1);
+
+    drainFrames();
+    expect(
+      pendingTransitionTimers.size,
+      "isTransitionStack no longer recognises use-transition's setTimeout, or use-transition stopped scheduling one after its frames (Mantine changed): the specs below would pass vacuously",
+    ).toBe(1);
+    expect(transitionTimersScheduled).toBe(1);
+
+    cleanup();
+    expect(
+      pendingTransitionTimers.size,
+      "unmounting a settled Button left its use-transition timer uncleared",
+    ).toBe(0);
+  });
+
   it("a test's unmount (RTL cleanup) cancels the exit transition started inside a frame", async () => {
     const h = renderLoadingButton();
     await startExitInsideTheEnterFrame(h);
@@ -224,7 +287,10 @@ describe("Mantine useTransition leaves nothing scheduled after unmount (#987)", 
     await untilCommitted(() => h.button() === null);
     // The unmount cleanup runs in a later Scheduler task, outside any frame.
     await untilCommitted(() => transitionCancels > cancelsBefore);
-    expect(transitionCancelsInsideFrame).toBe(cancelsInsideFrameBefore);
+    expect(
+      transitionCancelsInsideFrame,
+      "the unmount cleanup ran inside a frame: React ran the passive effects early, so this test no longer models the app's Scheduler-driven unmount",
+    ).toBe(cancelsInsideFrameBefore);
 
     expectNothingScheduledAfterUnmount();
   });

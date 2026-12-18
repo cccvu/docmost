@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectKysely } from 'nestjs-kysely';
 import { sql } from 'kysely';
+import { isUUID } from 'class-validator';
 import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { executeTx } from '@docmost/db/utils';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
@@ -66,8 +67,8 @@ const tsquery = require('pg-tsquery')();
  * on the PDP, however many searches it abandons. A full lane sheds the search (503 `engine_busy`), never the point
  * decisions and lists that share the PDP with it. The first window is sized from what the page needs, doubling after.
  *
- * The single `collectAuthorized` loop is the one filter-then-retrieve primitive — the RAG blueprint:
- * when a vector/`page_embeddings` similarity path lands, its candidate top-k MUST pass through the same
+ * The single `walkWindows` loop (`collectAuthorized` for pages) is the one filter-then-retrieve primitive — the RAG
+ * blueprint: when a vector/`page_embeddings` similarity path lands, its candidate top-k MUST pass through the same
  * gate before truncation (see docs/adr/0005-permission-aware-retrieval.md). Bound to the `SearchService`
  * token in core/search/search.module.ts (seam #5, see UPSTREAM_MODIFICATIONS.md).
  *
@@ -664,6 +665,11 @@ export class PdpSearchService extends SearchService {
       PdpSearchService.MAX_LIMIT,
     );
     const query = suggestion.query.toLowerCase().trim();
+    // The DTO only checks it is a string; a non-UUID would fail at the uuid cast (a 500), so it is a 400 here.
+    const spaceId = suggestion?.spaceId;
+    if (spaceId !== undefined && spaceId !== null && (typeof spaceId !== 'string' || !isUUID(spaceId))) {
+      throw new BadRequestException('spaceId must be a UUID');
+    }
     if (suggestion.includePages && !this.pdp) {
       throw new ServiceUnavailableException('search is not available');
     }
@@ -676,21 +682,10 @@ export class PdpSearchService extends SearchService {
       let pages = [];
 
       if (suggestion.includeUsers) {
-        users = await this.statement(deadline, 'suggest-users', (trx) =>
-          trx
-            .selectFrom('users')
-            .select(['id', 'name', 'email', 'avatarUrl'])
-            .where('workspaceId', '=', workspaceId)
-            .where('deletedAt', 'is', null)
-            .where((eb) =>
-              eb.or([
-                eb(sql`LOWER(f_unaccent(users.name))`, 'like', sql`LOWER(f_unaccent(${`%${query}%`}))`),
-                eb(sql`users.email`, 'ilike', sql`f_unaccent(${`%${query}%`})`),
-              ]),
-            )
-            .limit(limit)
-            .execute(),
-        );
+        // A users-only request (the access picker) may narrow to the space's viewers. With pages (a mention), `spaceId`
+        // only orders the page suggestions below, and the users stay the workspace-wide list at no PDP cost.
+        const usersSpaceId = suggestion.includePages ? undefined : spaceId;
+        users = await this.suggestUsers(query, usersSpaceId, userId, workspaceId, limit, deadline);
       }
 
       // wiki-v2 #797: in remote mode group names are part of the workspace directory, which is not shown to wiki
@@ -747,6 +742,72 @@ export class PdpSearchService extends SearchService {
     });
   }
 
+  /**
+   * wiki-v2 #1175: the user suggestion candidates. Never the email (in remote mode a synthetic internal address),
+   * matched by name only, and never a deleted or deactivated user.
+   */
+  private suggestUsersQuery(trx: KyselyTransaction, query: string, workspaceId: string) {
+    return trx
+      .selectFrom('users')
+      .select(['id', 'name', 'avatarUrl'])
+      .where('workspaceId', '=', workspaceId)
+      .where('deletedAt', 'is', null)
+      .where('deactivatedAt', 'is', null)
+      .where((eb) => eb(sql`LOWER(f_unaccent(users.name))`, 'like', sql`LOWER(f_unaccent(${`%${query}%`}))`));
+  }
+
+  /**
+   * wiki-v2 #1175: user suggestions. With a `spaceId` (a users-only request), a caller who administers the space (and
+   * may grant it) gets only the space's viewers, in name order. Who may view a space is part of the directory, so any
+   * other caller gets the same workspace-wide list as without a `spaceId`. Bounded like the page suggestions (one
+   * candidate statement of at most `budgetFor(limit)` rows, gated in windows in the search PDP lane). A PDP that
+   * cannot answer is a 503, never an empty or partial list.
+   */
+  private async suggestUsers(
+    query: string,
+    spaceId: string | undefined,
+    userId: string,
+    workspaceId: string,
+    limit: number,
+    deadline: number,
+  ) {
+    if (!spaceId || !(await this.administersSpace(userId, spaceId, deadline))) {
+      return this.statement(deadline, 'suggest-users', (trx) =>
+        this.suggestUsersQuery(trx, query, workspaceId).limit(limit).execute(),
+      );
+    }
+    const budget = PdpSearchService.budgetFor(limit);
+    const candidates = await this.statement(deadline, 'suggest-users', (trx) =>
+      this.suggestUsersQuery(trx, query, workspaceId)
+        .orderBy('name', 'asc')
+        .orderBy('id', 'asc')
+        .limit(budget)
+        .execute(),
+    );
+    // A signed-in user's page view always needs space view, so no one who could open a page in it is cut.
+    const viewers = await this.walkWindows(candidates, { need: limit, budget, userId, what: 'space users' }, (ids) =>
+      this.inPdpLane(deadline, 'suggest-users', () =>
+        this.spaceMemberRepository.getUserIdsWithSpaceAccess(ids, spaceId),
+      ),
+    );
+    return viewers.slice(0, limit);
+  }
+
+  /** Does the caller administer this space? Decided by the PDP in the search lane; no answer is a 503. */
+  private async administersSpace(userId: string, spaceId: string, deadline: number): Promise<boolean> {
+    if (!this.pdp) return false;
+    const administered = await this.inPdpLane(deadline, 'suggest-users-admin', () =>
+      this.pdp!.tryFilterResources({ provider: 'docmost', externalId: userId }, 'administer', 'space', [spaceId]),
+    );
+    if (administered === null) {
+      this.logger.warn(
+        'SEARCH_PDP_UNAVAILABLE: the authorization service did not answer (user suggestions); answered 503',
+      );
+      throw new ServiceUnavailableException('authorization is temporarily unavailable; retry');
+    }
+    return administered.includes(spaceId);
+  }
+
   /** The page suggestions' columns for the authorized slice only, live and in this workspace, in candidate order. */
   private async hydrateSuggestions(slice: Candidate[], workspaceId: string, deadline: number): Promise<any[]> {
     if (slice.length === 0) return [];
@@ -777,11 +838,8 @@ export class PdpSearchService extends SearchService {
   }
 
   /**
-   * The one filter-then-retrieve gate. Walks the rank-ordered candidate list (one statement, at most `budget` rows)
-   * in bounded windows, keeps only the PDP-authorized ids (in candidate order), and stops once `need` authorized ids
-   * are collected, the list is exhausted, or the scan ceiling is hit (logged — never a silent cap, but never reported
-   * to the caller either: that bit would be a count side-channel). The caller slices its own `[offset, offset+limit]`
-   * window over the returned ids.
+   * The one filter-then-retrieve gate for pages. Keeps only the PDP-authorized ids of the rank-ordered candidate list
+   * (`walkWindows`); the caller slices its own `[offset, offset+limit]` window over the returned ids.
    *
    * With `serviceSubjectId` (#615, on-behalf-of) each window is gated for the user AND for that service account:
    * an id is kept only when both may view it, so the collected set is service ∩ user and a row the service
@@ -794,7 +852,30 @@ export class PdpSearchService extends SearchService {
     deadline: number,
     opts: { userId: string; need: number; budget: number; serviceSubjectId?: string },
   ): Promise<Candidate[]> {
-    const authorized: Candidate[] = [];
+    return this.walkWindows(candidates, { ...opts, what: 'pages' }, async (ids) => {
+      const userOk = await this.gate({ provider: 'docmost', externalId: opts.userId }, ids, deadline);
+      return opts.serviceSubjectId
+        ? this.gate(
+            { principalId: opts.serviceSubjectId, subjectType: 'service' },
+            ids.filter((id) => userOk.has(id)),
+            deadline,
+          )
+        : userOk;
+    });
+  }
+
+  /**
+   * The window walk under every filter-then-retrieve list. Walks the ordered candidate list (one statement, at most
+   * `budget` rows) in bounded windows, keeps the ids `allow` returns (in candidate order, each once), and stops once
+   * `need` are kept, the list is exhausted, or the scan ceiling is hit (logged — never a silent cap, but never reported
+   * to the caller either: that bit would be a count side-channel). `allow` not answering throws (503).
+   */
+  private async walkWindows<T extends { id: string }>(
+    candidates: T[],
+    opts: { userId: string; need: number; budget: number; what: string },
+    allow: (ids: string[]) => Promise<Set<string>>,
+  ): Promise<T[]> {
+    const kept: T[] = [];
     const seen = new Set<string>(); // an id is collected once, whatever the list holds
     let cursor = 0;
     // The first window is sized from the page (twice what it needs, at least pdpWindowMin), then doubles up to
@@ -802,42 +883,30 @@ export class PdpSearchService extends SearchService {
     const windowMax = Math.max(1, this.limits.pdpWindowMax);
     let size = Math.min(windowMax, Math.max(this.limits.pdpWindowMin, 2 * opts.need, 1));
 
-    while (authorized.length < opts.need && cursor < candidates.length) {
+    while (kept.length < opts.need && cursor < candidates.length) {
       const window = candidates.slice(cursor, cursor + size);
       cursor += window.length;
       size = Math.min(size * 2, windowMax);
 
-      const userOk = await this.gate(
-        { provider: 'docmost', externalId: opts.userId },
-        window.map((r) => r.id),
-        deadline,
-      );
-      const okIds = opts.serviceSubjectId
-        ? await this.gate(
-            { principalId: opts.serviceSubjectId, subjectType: 'service' },
-            window.filter((r) => userOk.has(r.id)).map((r) => r.id),
-            deadline,
-          )
-        : userOk;
+      const okIds = await allow(window.map((r) => r.id));
       for (const row of window) {
         if (okIds.has(row.id) && !seen.has(row.id)) {
           seen.add(row.id);
-          authorized.push(row);
+          kept.push(row);
         }
       }
     }
 
     // The statement returned fewer than `budget` rows ⇒ that was every match; otherwise rows past the budget exist.
     const exhausted = candidates.length < opts.budget && cursor >= candidates.length;
-    if (authorized.length < opts.need && !exhausted) {
+    if (kept.length < opts.need && !exhausted) {
       this.logger.warn(
-        `filter-then-retrieve hit the candidate scan budget (${opts.budget}) before collecting ` +
-          `${opts.need} authorized results (userId=${opts.userId}); the result set may be ` +
-          `incomplete for a very deep page of a heavily-restricted space`,
+        `filter-then-retrieve (${opts.what}) hit the candidate scan budget (${opts.budget}) before collecting ` +
+          `${opts.need} authorized results (userId=${opts.userId}); the result set may be incomplete`,
       );
     }
 
-    return authorized;
+    return kept;
   }
 
   /**

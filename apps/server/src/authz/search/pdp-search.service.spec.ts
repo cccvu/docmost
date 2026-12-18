@@ -18,6 +18,8 @@ import {
   SearchSuggestionDTO,
 } from '../../core/search/dto/search.dto';
 import { isSetTimeout, pdpStub, searchDb, SearchRow, userLegCalls } from './search-db.testkit';
+import { PdpSpaceMemberRepo } from '../pdp-space-member.repo';
+import { AUTHZ_UNAVAILABLE_MESSAGE } from '../authz-unavailable';
 
 /**
  * CCC authorization integration test (fork compatibility suite) — permission-aware search is
@@ -1168,6 +1170,233 @@ describe('PdpSearchService — wiki-v2 #736 the deadline is on the monotonic clo
     } finally {
       spy.mockRestore();
       warn.mockRestore();
+    }
+  });
+});
+
+/**
+ * wiki-v2 #1175: user suggestions never carry the email or match on it and never offer a deactivated user. With a
+ * `spaceId` on a users-only request, a caller who administers the space gets only its viewers
+ * (`getUserIdsWithSpaceAccess`, in windows, in name order); any other caller, and any request with pages, gets the
+ * workspace-wide list. A PDP that cannot answer is a 503, never an empty or partial list. The SQL text is pinned
+ * here; pdp-search.pg.spec.ts proves it over real rows.
+ */
+describe('PdpSearchService — wiki-v2 #1175 user suggestions', () => {
+  const SPACE = '0190c8a0-0000-7000-8000-000000000001';
+  type U = { id: string; name: string; avatarUrl: null };
+  const people = (n: number, p = 'v') =>
+    Array.from({ length: n }, (_, i) => ({ id: `${p}${i}`, name: `Name ${p}${String(i).padStart(3, '0')}`, avatarUrl: null }));
+  const isUsers = (q: { sql: string }) => /from "users"/.test(q.sql);
+
+  const mk = (
+    o: {
+      users?: U[];
+      viewers?: (ids: string[]) => Promise<Set<string>>;
+      /** The caller's `space#administer` answer: true (default), false, or null (the PDP did not answer). */
+      admin?: boolean | null;
+      limits?: Partial<SearchLimits>;
+    } = {},
+  ) => {
+    const sdb = searchDb({
+      candidates: [],
+      // Models the users statement: the fixture (already in name order) up to its LIMIT.
+      answer: (q) => {
+        if (!isUsers(q)) return undefined;
+        const m = / limit \$(\d+)$/.exec(q.sql)!;
+        return (o.users ?? []).slice(0, Number(q.parameters[Number(m[1]) - 1]));
+      },
+    });
+    const pdp = pdpStub();
+    const admin = o.admin === undefined ? true : o.admin;
+    pdp.tryFilterResources.mockImplementation(async (_s: any, _p: string, type: string, ids: string[]) =>
+      type !== 'space' ? ids : admin === null ? null : admin ? ids : [],
+    );
+    const spaceMemberRepo = {
+      getUserSpaceIds: jest.fn(async () => ['space-1']),
+      getUserIdsWithSpaceAccess: jest.fn<Promise<Set<string>>, [string[], string]>(
+        o.viewers ?? (async (userIds) => new Set(userIds.filter((id) => !id.startsWith('n')))),
+      ),
+    };
+    const service = new PdpSearchService(
+      sdb.db as any,
+      { withSpace: (eb: any) => eb.lit(null).as('space') } as any,
+      {} as any,
+      spaceMemberRepo as any,
+      {} as any,
+      pdp,
+      undefined,
+      o.limits,
+    );
+    const usersQueries = () => sdb.queries.filter(isUsers);
+    const adminCalls = () => pdp.tryFilterResources.mock.calls.filter((c) => c[2] === 'space');
+    return { service, pdp, spaceMemberRepo, usersQueries, adminCalls, ...sdb };
+  };
+  const suggest = (service: PdpSearchService, extra: object = {}) =>
+    service.searchSuggestions({ query: 'name', includeUsers: true, ...extra } as any, USER, WS);
+  const windowsOf = (repo: { getUserIdsWithSpaceAccess: jest.Mock }) =>
+    repo.getUserIdsWithSpaceAccess.mock.calls.map((c) => c[0] as string[]);
+
+  it.each([
+    ['without a space', {}],
+    ['with a space', { spaceId: SPACE }],
+  ])('%s: selects id, name and avatarUrl only, matches the name only, and skips deleted and deactivated users', async (_l, extra) => {
+    const { service, usersQueries } = mk({ users: people(2) });
+    const { users } = await suggest(service, extra);
+    expect(users.map((u: any) => u.id)).toEqual(['v0', 'v1']);
+    expect(usersQueries()).toHaveLength(1);
+    const q = usersQueries()[0].sql;
+    expect(q).toMatch(/^select "id", "name", "avatar_url" from "users" where/);
+    expect(q).not.toMatch(/email/i);
+    expect(q).toMatch(/"deleted_at" is null/);
+    expect(q).toMatch(/"deactivated_at" is null/);
+  });
+
+  it('no spaceId keeps the workspace-wide list: no PDP call, LIMIT = limit, no space ordering', async () => {
+    const { service, spaceMemberRepo, usersQueries, pdp } = mk({ users: people(10) });
+    const { users } = await suggest(service, { limit: 3 });
+    expect(users.map((u: any) => u.id)).toEqual(['v0', 'v1', 'v2']);
+    expect(spaceMemberRepo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+    expect(pdp.tryFilterResources).not.toHaveBeenCalled();
+    const q = usersQueries()[0];
+    expect(q.sql).not.toMatch(/order by/);
+    expect(q.parameters[q.parameters.length - 1]).toBe(3);
+  });
+
+  it.each([['not-a-uuid'], [''], ['00000000-0000-0000-0000-00000000000g'], [42], ["x' or 1=1 --"]])(
+    'a non-UUID spaceId (%p) is a 400 before any statement or PDP call',
+    async (spaceId) => {
+      const { service, spaceMemberRepo, queries, pdp } = mk({ users: people(2) });
+      await expect(suggest(service, { spaceId, includePages: true })).rejects.toBeInstanceOf(BadRequestException);
+      expect(queries).toHaveLength(0);
+      expect(spaceMemberRepo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+      expect(spaceMemberRepo.getUserSpaceIds).not.toHaveBeenCalled();
+      expect(pdp.tryFilterResources).not.toHaveBeenCalled();
+      expect((service as any).slots.inUse).toBe(0);
+    },
+  );
+
+  it('a caller who does not administer the space gets the workspace-wide list, never who can view the space', async () => {
+    const list = [...people(2, 'n'), ...people(2)];
+    const { service, spaceMemberRepo, usersQueries, adminCalls } = mk({ users: list, admin: false });
+    const { users } = await suggest(service, { spaceId: SPACE, limit: 3 });
+    expect(users.map((u: any) => u.id)).toEqual(['n0', 'n1', 'v0']);
+    expect(adminCalls()).toEqual([[{ provider: 'docmost', externalId: USER }, 'administer', 'space', [SPACE]]]);
+    expect(spaceMemberRepo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+    expect(usersQueries()).toHaveLength(1);
+    const q = usersQueries()[0];
+    expect(q.sql).not.toMatch(/order by/); // byte-for-byte the no-spaceId statement
+    expect(q.parameters[q.parameters.length - 1]).toBe(3);
+  });
+
+  it('a request with pages (a mention) keeps the workspace-wide users: no administer check, no space filter', async () => {
+    const { service, spaceMemberRepo, usersQueries, adminCalls } = mk({ users: [...people(2, 'n'), ...people(2)] });
+    const { users } = await suggest(service, { spaceId: SPACE, includePages: true, limit: 3 });
+    expect(users.map((u: any) => u.id)).toEqual(['n0', 'n1', 'v0']);
+    expect(adminCalls()).toHaveLength(0);
+    expect(spaceMemberRepo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+    expect(usersQueries()[0].sql).not.toMatch(/order by/);
+  });
+
+  it('with no PDP client the caller is not an administrator: the workspace-wide list', async () => {
+    const sdb = searchDb({ candidates: [], answer: (q) => (isUsers(q) ? people(2, 'n') : undefined) });
+    const repo = { getUserIdsWithSpaceAccess: jest.fn() };
+    const service = new PdpSearchService(sdb.db as any, {} as any, {} as any, repo as any, {} as any);
+    const { users } = await suggest(service, { spaceId: SPACE });
+    expect(users.map((u: any) => u.id)).toEqual(['n0', 'n1']);
+    expect(repo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+  });
+
+  it('an administrator gets only the space viewers among the candidates, in name order', async () => {
+    // In name order (as the statement returns them); the `n…` ids cannot view the space.
+    const list = [
+      { id: 'v-ann', name: 'Ann', avatarUrl: null },
+      { id: 'n-bob', name: 'Bob', avatarUrl: null },
+      { id: 'v-cat', name: 'Cat', avatarUrl: null },
+      { id: 'n-dan', name: 'Dan', avatarUrl: null },
+      { id: 'v-eve', name: 'Eve', avatarUrl: null },
+    ];
+    const { service, spaceMemberRepo, usersQueries, adminCalls } = mk({ users: list });
+    const { users } = await suggest(service, { spaceId: SPACE, limit: 10 });
+    expect(users.map((u: any) => u.id)).toEqual(['v-ann', 'v-cat', 'v-eve']);
+    expect(adminCalls()).toHaveLength(1);
+    expect(windowsOf(spaceMemberRepo)).toEqual([list.map((u) => u.id)]);
+    expect(spaceMemberRepo.getUserIdsWithSpaceAccess.mock.calls.every((c) => c[1] === SPACE)).toBe(true);
+    const q = usersQueries()[0];
+    expect(q.sql).toMatch(/order by "name" asc, "id" asc limit \$\d+$/);
+    expect(q.parameters[q.parameters.length - 1]).toBe(1024); // budgetFor(limit)
+  });
+
+  it('pages past windows the PDP mostly filters, and stops once limit users pass', async () => {
+    // 70 non-viewers rank first, then viewers: two 32-id windows pass no one, the third a few (defaults: min = max = 32).
+    const list = [...people(70, 'n'), ...people(50)];
+    const { service, spaceMemberRepo } = mk({ users: list });
+    const { users } = await suggest(service, { spaceId: SPACE, limit: 5 });
+    expect(users.map((u: any) => u.id)).toEqual(['v0', 'v1', 'v2', 'v3', 'v4']);
+    expect(windowsOf(spaceMemberRepo).map((w) => w.length)).toEqual([32, 32, 32]);
+    expect(windowsOf(spaceMemberRepo).flat()).toEqual(list.slice(0, 96).map((u) => u.id));
+  });
+
+  it('sizes the first window from the limit, then doubles it up to pdpWindowMax, and returns at most limit', async () => {
+    // min 4 / max 16, limit 2: the first window is max(min, 2 × limit) = 4, then 8, 16, then the 12 left.
+    const list = [...people(30, 'n'), ...people(10)];
+    const { service, spaceMemberRepo } = mk({ users: list, limits: { pdpWindowMin: 4, pdpWindowMax: 16 } });
+    const { users } = await suggest(service, { spaceId: SPACE, limit: 2 });
+    expect(windowsOf(spaceMemberRepo).map((w) => w.length)).toEqual([4, 8, 16, 12]);
+    expect(users.map((u: any) => u.id)).toEqual(['v0', 'v1']); // the last window passes 10; only limit are returned
+  });
+
+  it('a candidate list the PDP filters to nobody is [] (a real answer), after every window, and logs nothing', async () => {
+    const { service, spaceMemberRepo } = mk({ users: people(40, 'n') });
+    const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation();
+    expect((await suggest(service, { spaceId: SPACE })).users).toEqual([]);
+    expect(windowsOf(spaceMemberRepo).flat()).toHaveLength(40);
+    expect(warn).not.toHaveBeenCalled(); // every match was walked: no budget was hit
+  });
+
+  it('never silently truncates: hitting the candidate scan budget logs a warning', async () => {
+    // 1100 non-viewers match; the statement reads the 1024 budget, every window passes no one.
+    const { service, spaceMemberRepo } = mk({ users: people(1100, 'n') });
+    const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation();
+    expect((await suggest(service, { spaceId: SPACE })).users).toEqual([]);
+    expect(windowsOf(spaceMemberRepo).flat()).toHaveLength(1024);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/\(space users\) hit the candidate scan budget \(1024\)/);
+  });
+
+  it('a PDP that cannot answer the administer check is a 503, and the users statement never runs', async () => {
+    const { service, usersQueries, spaceMemberRepo } = mk({ users: people(5), admin: null });
+    jest.spyOn((service as any).logger, 'warn').mockImplementation();
+    await expect(suggest(service, { spaceId: SPACE })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(usersQueries()).toHaveLength(0);
+    expect(spaceMemberRepo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+    expect((service as any).pdpLane.inUse).toBe(0);
+    expect((service as any).slots.inUse).toBe(0);
+  });
+
+  it('a PDP that cannot answer a candidate window is a 503 (the real PdpSpaceMemberRepo), never [] or a partial list', async () => {
+    const authz = { tryFilterSubjects: jest.fn(async () => null) };
+    const repo = new PdpSpaceMemberRepo({} as any, {} as any, {} as any, {} as any, authz as any);
+    const { service, usersQueries } = mk({ users: people(5), viewers: (ids) => repo.getUserIdsWithSpaceAccess(ids, SPACE) });
+    const err = await suggest(service, { spaceId: SPACE }).catch((e) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(err.getResponse()).toMatchObject({ message: AUTHZ_UNAVAILABLE_MESSAGE });
+    expect(authz.tryFilterSubjects).toHaveBeenCalledWith('view', 'space', SPACE, expect.any(Array));
+    expect(usersQueries()).toHaveLength(1);
+    expect((service as any).pdpLane.inUse).toBe(0);
+    expect((service as any).slots.inUse).toBe(0);
+  });
+
+  it('every space check takes the search PDP lane: a full lane sheds the suggestion before the check runs', async () => {
+    const { service, spaceMemberRepo, pdp } = mk({ users: people(2) });
+    (service as any).limits.pdpLaneWaitMs = 20;
+    const hold = await (service as any).pdpLane.acquire(0);
+    jest.spyOn((service as any).logger, 'warn').mockImplementation();
+    try {
+      await expectEngineBusy(suggest(service, { spaceId: SPACE }));
+      expect(pdp.tryFilterResources).not.toHaveBeenCalled();
+      expect(spaceMemberRepo.getUserIdsWithSpaceAccess).not.toHaveBeenCalled();
+    } finally {
+      hold();
     }
   });
 });

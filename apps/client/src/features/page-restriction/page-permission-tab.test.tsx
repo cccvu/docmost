@@ -50,6 +50,9 @@ const search = vi.hoisted(() => ({
     isLoading: false,
   },
 }));
+vi.mock("@/features/page/queries/page-query", () => ({
+  usePageQuery: () => ({ data: { id: "page-1", spaceId: "space-1" } }),
+}));
 vi.mock("@/features/search/queries/search-query.ts", () => ({
   useSearchSuggestionsQuery: (args: unknown) => {
     search.last = args;
@@ -348,6 +351,9 @@ describe("the picker (#797, #1172)", () => {
   it("the tab pins includeGroups={false} and says grantees must be space members", async () => {
     renderTab(info({ hasDirectRestriction: true }));
     expect(search.last).toMatchObject({ includeUsers: true, includeGroups: false });
+    // wiki-v2 #1175: a users-only request with the page's space, which the server narrows for a space administrator.
+    expect(search.last).toMatchObject({ spaceId: "space-1" });
+    expect(search.last).not.toHaveProperty("includePages", true);
     expect(screen.getByText("Grantees must also be members of this space.")).toBeTruthy();
     fireEvent.click(screen.getByPlaceholderText("Search for users"));
     expect(await screen.findByText("Alice")).toBeTruthy();

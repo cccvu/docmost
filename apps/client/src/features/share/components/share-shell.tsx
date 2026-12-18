@@ -172,7 +172,7 @@ export default function ShareShell({
             </Group>
           )}
 
-          <Group>
+          <Group wrap="nowrap">
             <>
               {shareId && (
                 <Group hiddenFrom="sm">

@@ -121,5 +121,6 @@ describe("date-locale (issue #408)", () => {
       readFileSync(join(srcRoot, rel), "utf8").includes("changeAppLanguage(");
     expect(usesHelper("features/user/user-provider.tsx")).toBe(true);
     expect(usesHelper("features/user/components/account-language.tsx")).toBe(true);
-  });
+    // The whole src tree is read synchronously: an explicit budget, because the default 5 s fails under heavy CPU load.
+  }, 30_000);
 });

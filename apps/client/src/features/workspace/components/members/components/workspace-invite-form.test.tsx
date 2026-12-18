@@ -138,6 +138,11 @@ describe("WorkspaceInviteForm (#858)", () => {
         expect.objectContaining({ message: "Invite refused", color: "red" }),
       ),
     );
+    expect(postMock).toHaveBeenCalledWith("/workspace/invites/create", {
+      role: "member",
+      emails: ["new.person@example.edu"],
+      groupIds: [],
+    });
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByTestId("location").textContent).toBe("/home");
   });

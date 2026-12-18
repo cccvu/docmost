@@ -4,6 +4,7 @@ import { BadRequestException, ServiceUnavailableException } from '@nestjs/common
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
 import { PdpSearchService, SearchCandidateFilters, SearchLimits } from './pdp-search.service';
+import { PdpSpaceMemberRepo } from '../pdp-space-member.repo';
 import {
   requirePg,
   uuid,
@@ -332,6 +333,113 @@ d('PdpSearchService.searchAuthorized over real rows (#615)', () => {
       expect((await hsearch(build())).items).toHaveLength(4);
       const settings = await Promise.all([1, 2, 3, 4].map(() => pg`show statement_timeout`));
       expect(settings.map((r) => r[0].statement_timeout)).toEqual(['0', '0', '0', '0']);
+    });
+  });
+  // ---- wiki-v2 #1175: user suggestions -----------------------------------------------------------------------
+
+  describe('wiki-v2 #1175 user suggestions over real rows', () => {
+    const USPACE = uuid(62);
+    const ANN = uuid(3001); // viewer
+    const BOB = uuid(3002); // not a viewer of USPACE
+    const CAT = uuid(3003); // viewer, DEACTIVATED
+    const DEE = uuid(3004); // viewer, deleted
+    const EVE = uuid(3005); // viewer, another workspace
+    const CALLER = uuid(3006); // administers USPACE, not a 'Wren' (never a candidate)
+    // 70 non-viewers whose names sort first, then 5 viewers: a 3-user page needs several windows.
+    const crowd = Array.from({ length: 75 }, (_, i) => uuid(3100 + i));
+    const crowdViewers = crowd.slice(70);
+    const viewers = new Set([ANN, CAT, DEE, EVE, CALLER, ...crowdViewers]);
+
+    beforeAll(async () => {
+      await pg`alter table users add column avatar_url varchar, add column deactivated_at timestamptz`;
+      const user = (id: string, name: string, o: { ws?: string; deactivated?: boolean; deleted?: boolean } = {}) => pg`
+        insert into users (id, name, email, workspace_id, avatar_url, deactivated_at, deleted_at)
+        values (${id}, ${name}, ${id + '@shadow.wiki-v2.internal'}, ${o.ws ?? WS}, ${'/avatars/' + id.slice(-4)},
+                ${o.deactivated ? new Date() : null}, ${o.deleted ? new Date() : null})`;
+      await user(ANN, 'Wren Ann');
+      await user(BOB, 'Wren Bob');
+      await user(CAT, 'Wren Cat', { deactivated: true });
+      await user(DEE, 'Wren Dee', { deleted: true });
+      await user(EVE, 'Wren Eve', { ws: FOREIGN_WS });
+      await user(CALLER, 'Caller');
+      for (const [i, id] of crowd.entries()) await user(id, `Quill ${String(i).padStart(3, '0')}`);
+    });
+
+    const mk = (fail?: 'admin' | 'window') => {
+      const authz = {
+        tryFilterSubjects: jest.fn(async (_p: string, _t: string, spaceId: string, ids: string[]) => {
+          if (fail === 'window') return null;
+          return spaceId === USPACE ? ids.filter((id) => viewers.has(id)) : [];
+        }),
+      };
+      // Only CALLER administers USPACE.
+      const pdp = {
+        tryFilterResources: jest.fn(async (subject: any, _p: string, _t: string, ids: string[]) =>
+          fail === 'admin' ? null : subject.externalId === CALLER ? ids.filter((id) => id === USPACE) : [],
+        ),
+      };
+      const spaceMembers = new PdpSpaceMemberRepo(db as any, {} as any, {} as any, {} as any, authz as any);
+      const service = new PdpSearchService(
+        db as any,
+        new PageRepo(db as any, {} as any, {} as any),
+        {} as any,
+        spaceMembers,
+        {} as any,
+        pdp,
+      );
+      return { service, authz, pdp };
+    };
+    const suggest = (service: PdpSearchService, query: string, extra: object = {}, caller = CALLER) =>
+      service.searchSuggestions({ query, includeUsers: true, ...extra } as any, caller, WS);
+
+    it('no space: every live, active user of this workspace matching the name, with no email key', async () => {
+      const { service, authz } = mk();
+      const { users } = await suggest(service, 'wren');
+      expect(users.map((u: any) => u.id).sort()).toEqual([ANN, BOB].sort());
+      for (const u of users) expect(Object.keys(u).sort()).toEqual(['avatarUrl', 'id', 'name']);
+      expect(authz.tryFilterSubjects).not.toHaveBeenCalled();
+    });
+
+    it('never matches on the email text', async () => {
+      const { service } = mk();
+      expect((await suggest(service, 'shadow.wiki-v2')).users).toEqual([]);
+      expect((await suggest(service, ANN.slice(-12))).users).toEqual([]);
+    });
+
+    it('a space administrator: only active viewers, in name order, never a deactivated, deleted or foreign user', async () => {
+      const { service, authz, pdp } = mk();
+      const { users } = await suggest(service, 'wren', { spaceId: USPACE });
+      expect(users).toEqual([{ id: ANN, name: 'Wren Ann', avatarUrl: '/avatars/3001' }]);
+      expect(pdp.tryFilterResources.mock.calls).toEqual([
+        [{ provider: 'docmost', externalId: CALLER }, 'administer', 'space', [USPACE]],
+      ]);
+      expect(authz.tryFilterSubjects.mock.calls).toEqual([['view', 'space', USPACE, [ANN, BOB]]]); // never CAT, DEE, EVE
+    });
+
+    it('a caller who does not administer the space gets the workspace-wide list, never who can view it', async () => {
+      const { service, authz } = mk();
+      const { users } = await suggest(service, 'wren', { spaceId: USPACE }, ANN);
+      expect(users.map((u: any) => u.id).sort()).toEqual([ANN, BOB].sort());
+      expect(authz.tryFilterSubjects).not.toHaveBeenCalled();
+    });
+
+    it('pages across windows the PDP mostly filters, in name order, up to the limit', async () => {
+      const { service, authz } = mk();
+      const { users } = await suggest(service, 'quill', { spaceId: USPACE, limit: 3 });
+      expect(users.map((u: any) => u.name)).toEqual(['Quill 070', 'Quill 071', 'Quill 072']);
+      expect(authz.tryFilterSubjects.mock.calls.map((c) => c[3].length)).toEqual([32, 32, 11]);
+      expect(authz.tryFilterSubjects.mock.calls.flatMap((c) => c[3])).toEqual(crowd);
+    });
+
+    it.each([['admin'], ['window']] as const)('a PDP that cannot answer the %s check is a 503, never [] or a partial list', async (fail) => {
+      const { service } = mk(fail);
+      await expect(suggest(service, 'wren', { spaceId: USPACE })).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('a non-UUID spaceId is a 400', async () => {
+      const { service, authz } = mk();
+      await expect(suggest(service, 'wren', { spaceId: 'eng' })).rejects.toBeInstanceOf(BadRequestException);
+      expect(authz.tryFilterSubjects).not.toHaveBeenCalled();
     });
   });
 });

@@ -71,6 +71,14 @@ describe("MultiMemberSelect includeGroups (#797)", () => {
     expect(screen.queryByText("Team")).toBeNull();
   });
 
+  it("spaceId is requested only when set (wiki-v2 #1175)", () => {
+    wrap(<MultiMemberSelect onChange={() => {}} spaceId="sp1" />);
+    expect(searchArgs.last).toMatchObject({ spaceId: "sp1" });
+    cleanup();
+    wrap(<MultiMemberSelect onChange={() => {}} />);
+    expect((searchArgs.last as { spaceId?: string }).spaceId).toBeUndefined();
+  });
+
   it("default: groups are offered (space member adds are unchanged)", () => {
     wrap(<MultiMemberSelect onChange={() => {}} />);
     expect(searchArgs.last).toMatchObject({ includeGroups: true });
