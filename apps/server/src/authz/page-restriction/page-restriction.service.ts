@@ -960,7 +960,7 @@ const hidesSubpages = () =>
     'hides_subpages',
     'a sub-page of this page has no restriction of its own, so restricting this page would hide it from everyone — ' +
       'restrict its sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently. ' +
-      'Restoring makes it readable to everyone in the space until it is restricted.',
+      'Restoring makes it, and the sub-pages trashed with it, readable to everyone in the space until each is restricted.',
   );
 
 /** #1172: unrestrict refused — the page sits under a restricted page, so without its own restriction nobody could see it. */

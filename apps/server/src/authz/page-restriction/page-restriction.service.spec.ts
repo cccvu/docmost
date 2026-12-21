@@ -1120,7 +1120,7 @@ describe('PageRestrictionService — no write leaves a page visible to nobody (#
       // The blocker may be in the trash, where the page tree does not show it: the text says how to clear it.
       expect(err.getResponse().message).toMatch(/in the trash counts too, so restore and restrict it, or delete it permanently/);
       // Restoring a trashed sub-page opens it to the whole space until it is restricted: the text says so.
-      expect(err.getResponse().message).toMatch(/ Restoring makes it readable to everyone in the space until it is restricted\.$/);
+      expect(err.getResponse().message).toMatch(/ Restoring makes it, and the sub-pages trashed with it, readable to everyone in the space until each is restricted\.$/);
       expect(pagePermissionRepo.insertPagePermissions).not.toHaveBeenCalled();
       expect(spy.tx).toEqual(['begin', 'rollback']); // the page_access insert is undone with the transaction
       const probe = spy.calls.find(childProbe)!;

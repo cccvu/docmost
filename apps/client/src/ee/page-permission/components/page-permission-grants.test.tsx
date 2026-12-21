@@ -147,6 +147,8 @@ describe("MultiMemberSelect empty and failed searches", () => {
     expect(document.activeElement).toBe(retry);
     fireEvent.click(retry);
     expect(refetch).toHaveBeenCalledTimes(1);
+    // Focus moves to the search, so it survives Retry disappearing on success.
+    expect(document.activeElement).toBe(screen.getByPlaceholderText("Search for users and groups"));
 
     set({});
     view.rerender(<MantineProvider env="test"><MultiMemberSelect onChange={() => {}} /></MantineProvider>);

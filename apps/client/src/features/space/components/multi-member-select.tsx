@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { useDebouncedValue } from "@mantine/hooks";
 import { Button, Flex, Group, MultiSelect, MultiSelectProps, Text } from "@mantine/core";
 import { IGroup } from "@/features/group/types/group.types.ts";
@@ -51,6 +51,7 @@ export function MultiMemberSelect({
 }: MultiMemberSelectProps) {
   const { t } = useTranslation();
   const [searchValue, setSearchValue] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
   const [debouncedQuery] = useDebouncedValue(searchValue, 500);
   const { data: suggestion, isFetching, isError, refetch } = useSearchSuggestionsQuery({
     query: debouncedQuery,
@@ -103,7 +104,16 @@ export function MultiMemberSelect({
       <Text component="span" size="sm" c="red" role="alert">
         {t("Couldn't load suggestions.")}
       </Text>
-      <Button variant="default" size="xs" loading={isFetching} onClick={() => refetch()}>
+      <Button
+        variant="default"
+        size="xs"
+        loading={isFetching}
+        // Focus goes to the search first: Retry disappears once the search succeeds.
+        onClick={() => {
+          inputRef.current?.focus();
+          refetch();
+        }}
+      >
         {t("Retry")}
       </Button>
     </Flex>
@@ -111,6 +121,7 @@ export function MultiMemberSelect({
 
   return (
     <MultiSelect
+      ref={inputRef}
       data={data}
       value={value}
       renderOption={renderMultiSelectOption}
