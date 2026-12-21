@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useDebouncedValue } from "@mantine/hooks";
-import { Button, Group, MultiSelect, MultiSelectProps, Text } from "@mantine/core";
+import { Button, Flex, Group, MultiSelect, MultiSelectProps, Text } from "@mantine/core";
 import { IGroup } from "@/features/group/types/group.types.ts";
 import { useSearchSuggestionsQuery } from "@/features/search/queries/search-query.ts";
 import { CustomAvatar } from "@/components/ui/custom-avatar.tsx";
@@ -97,40 +97,39 @@ export function MultiMemberSelect({
   }, [suggestion, isError, t, includeGroups]);
   // CCC: "no match" only for a settled answer, never while typing, fetching or after a failure.
   const settled = searchValue && debouncedQuery === searchValue && !isFetching && !isError;
+  // A failed search shows in the description slot, above the input, so a row aligned on the input stays level.
+  const failure = isError && (
+    <Flex component="span" gap="xs" align="center" mt={4}>
+      <Text component="span" size="sm" c="red" role="alert">
+        {t("Couldn't load suggestions.")}
+      </Text>
+      <Button variant="default" size="xs" loading={isFetching} onClick={() => refetch()}>
+        {t("Retry")}
+      </Button>
+    </Flex>
+  );
 
   return (
-    <>
-      <MultiSelect
-        data={data}
-        value={value}
-        renderOption={renderMultiSelectOption}
-        hidePickedOptions
-        maxDropdownHeight={300}
-        label={t("Add members")}
-        description={description}
-        placeholder={
-          includeGroups ? t("Search for users and groups") : t("Search for users")
-        }
-        searchable
-        searchValue={searchValue}
-        onSearchChange={setSearchValue}
-        filter={({ options }) => options}
-        clearable
-        variant="filled"
-        onChange={onChange}
-        maxValues={50}
-        nothingFoundMessage={settled ? t("No matching people to add") : undefined}
-      />
-      {isError && (
-        <Group justify="space-between">
-          <Text size="sm" c="red" role="alert">
-            {t("Couldn't load suggestions.")}
-          </Text>
-          <Button variant="default" size="xs" onClick={() => refetch()}>
-            {t("Retry")}
-          </Button>
-        </Group>
-      )}
-    </>
+    <MultiSelect
+      data={data}
+      value={value}
+      renderOption={renderMultiSelectOption}
+      hidePickedOptions
+      maxDropdownHeight={300}
+      label={t("Add members")}
+      description={failure ? <>{description}{failure}</> : description}
+      placeholder={
+        includeGroups ? t("Search for users and groups") : t("Search for users")
+      }
+      searchable
+      searchValue={searchValue}
+      onSearchChange={setSearchValue}
+      filter={({ options }) => options}
+      clearable
+      variant="filled"
+      onChange={onChange}
+      maxValues={50}
+      nothingFoundMessage={settled ? t("No matching people to add") : undefined}
+    />
   );
 }

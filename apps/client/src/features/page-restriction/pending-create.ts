@@ -1,8 +1,8 @@
 import type { AxiosRequestConfig } from "axios";
-import api from "@/lib/api-client";
 import { errorStatus, type Translate } from "@/features/request-errors/request-error";
 import { queryRetryDelay, shouldRetryQuery } from "@/features/request-errors/query-client";
 import { aclWriteOutcomeMessage, showAclWriteNotice } from "./page-restriction-ux";
+import { propagationCapture } from "./propagation-capture";
 
 // wiki-v2 #625 — NOT upstream Docmost code. A page created in a restricted section can be answered
 // `200 Authz-Propagation: pending`: committed, but its access not yet in place everywhere, so the creator's first read
@@ -36,27 +36,6 @@ export function isPendingCreate(key: string | null | undefined): boolean {
 /** Test seam. */
 export function clearPendingCreates(): void {
   pendingCreates.clear();
-}
-
-/**
- * Request config whose response transform, appended after axios's defaults (the api client resolves to the body
- * only), hands a 2xx's `Authz-Propagation` header and its body to `seen`. An error response's header is never read.
- */
-export function propagationCapture(
-  seen: (propagation: string | null, data: unknown) => void,
-): AxiosRequestConfig {
-  const defaults = api.defaults?.transformResponse;
-  const capture = (data: unknown, headers?: unknown, status?: number) => {
-    if (typeof status === "number" && status >= 200 && status < 300) {
-      const h = headers as { get?: (name: string) => unknown; [name: string]: unknown } | undefined;
-      const raw = typeof h?.get === "function" ? h.get("authz-propagation") : h?.["authz-propagation"];
-      seen(typeof raw === "string" ? raw : null, data);
-    }
-    return data;
-  };
-  return {
-    transformResponse: [...(Array.isArray(defaults) ? defaults : defaults ? [defaults] : []), capture],
-  };
 }
 
 /** Request config for `POST /pages/create`: records a create answered `pending`. The body is `{ data: page }`. */

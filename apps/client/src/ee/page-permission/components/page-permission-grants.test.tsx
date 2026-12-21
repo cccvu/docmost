@@ -153,6 +153,31 @@ describe("MultiMemberSelect empty and failed searches", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("Alice")).toBeTruthy();
   });
+
+  it("the failure sits above the input, described with it, and Retry shows its run", () => {
+    set({ isError: true, isFetching: true });
+    pick(<MultiMemberSelect onChange={() => {}} description="Help" />);
+    const input = screen.getByPlaceholderText("Search for users and groups");
+    const alert = screen.getByRole("alert");
+    // Above the input: a row aligned on the input's bottom edge keeps its controls level.
+    expect(alert.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const describedBy = (input.getAttribute("aria-describedby") ?? "").split(" ");
+    expect(describedBy.some((id) => id && document.getElementById(id)?.contains(alert))).toBe(true);
+    expect(screen.getByText("Help")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" }).hasAttribute("data-loading")).toBe(true);
+  });
+
+  it("no message while the typed text is still inside the debounce", () => {
+    set({ data: { users: [], groups: [] } });
+    pick();
+    const input = screen.getByPlaceholderText("Search for users and groups");
+    fireEvent.click(input);
+    fireEvent.change(input, { target: { value: "zed" } });
+    act(() => void vi.advanceTimersByTime(100));
+    expect(screen.queryByText(NONE)).toBeNull();
+    act(() => void vi.advanceTimersByTime(500));
+    expect(screen.getByText(NONE)).toBeTruthy();
+  });
 });
 
 describe("PagePermissionItem role menu (#797, INV-6)", () => {

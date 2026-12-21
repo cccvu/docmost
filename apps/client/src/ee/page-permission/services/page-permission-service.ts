@@ -8,7 +8,7 @@ import {
   IRemovePagePermission,
   IUpdatePagePermissionRole,
 } from "@/ee/page-permission/types/page-permission.types";
-import { propagationCapture } from "@/features/page-restriction/pending-create";
+import { propagationCapture } from "@/features/page-restriction/propagation-capture";
 
 // CCC #1172: an access write reports `Authz-Propagation` (`pending`: committed, not yet enforced everywhere). The api
 // client resolves to the body only, so the header is read in a response transform appended after the defaults.

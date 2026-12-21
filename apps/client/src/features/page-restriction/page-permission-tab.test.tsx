@@ -108,7 +108,7 @@ const PAGE = "11111111-1111-1111-1111-111111111111";
 const UNKNOWN = "Couldn't confirm whether this was saved — showing the current settings";
 const PENDING = "Saved; it may take a moment to take effect everywhere";
 const SUBPAGES_RESTRICT =
-  "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently. Restoring makes it readable to everyone in the space until it is restricted.";
+  "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently. Restoring makes it, and the sub-pages trashed with it, readable to everyone in the space until each is restricted.";
 const SUBPAGES_UNRESTRICT =
   "Some sub-pages, including any in the trash, have no access list of their own, so no one can open them, and opening this page would show them to everyone in the space. An administrator must restrict them through the API first.";
 
