@@ -37,6 +37,8 @@ const blockAttack = (n: number) => `:::probe {${'__QUOTED_0'.repeat(n)}__QUOTED_
 /** The advisory's inline proof: a long word-character run with no `=` in shortcode attributes. */
 const inlineAttack = (n: number) => `[probe ${'0'.repeat(n)}]`;
 
+let sink: unknown;
+
 const time = (fn: () => unknown) => {
   const t = performance.now();
   fn();
@@ -59,9 +61,10 @@ const growth = (fn: (s: string) => unknown, small: string, large: string) => {
     fn(s); // warm the regex engine
     return Math.ceil(SAMPLE_MS / Math.max(time(() => fn(s)), 0.001));
   };
+  // Each result is kept live in `sink`, so V8 cannot drop the measured call.
   const sample = (s: string, reps: number): number =>
     time(() => {
-      for (let i = 0; i < reps; i++) fn(s);
+      for (let i = 0; i < reps; i++) sink = fn(s);
     }) / reps;
   const smallReps = repsFor(small);
   const largeReps = repsFor(large);
@@ -116,7 +119,6 @@ const q = (principal: string): ConversionQueue => ({ principal });
 
 describe('GHSA-j95f: the advisory payloads stay near-linear against the installed @tiptap/core', () => {
   it('the estimator itself: linear work at 8x stays under MAX_RATIO and quadratic work exceeds it', () => {
-    // Each returns its hash so V8 cannot drop the loop.
     const linear = (s: string) => {
       let h = 0;
       for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
@@ -127,8 +129,8 @@ describe('GHSA-j95f: the advisory payloads stay near-linear against the installe
       for (let i = 0; i < s.length; i++) for (let j = i; j < s.length; j++) h = (h + s.charCodeAt(j)) | 0;
       return h;
     };
-    expect(growth(linear, 'x'.repeat(50_000), 'x'.repeat(400_000)).ratio).toBeLessThan(MAX_RATIO);
-    expect(growth(quadratic, 'x'.repeat(250), 'x'.repeat(2_000)).ratio).toBeGreaterThan(MAX_RATIO);
+    expectNearLinear(growth(linear, 'x'.repeat(50_000), 'x'.repeat(400_000)));
+    expect(() => expectNearLinear(growth(quadratic, 'x'.repeat(250), 'x'.repeat(2_000)))).toThrow(/want ratio/);
   });
 
   it('the block attribute parser: 8x the input stays well under 64x the time', () => {
