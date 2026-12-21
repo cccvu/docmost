@@ -1,7 +1,7 @@
 import { User } from '@docmost/db/types/entity.types';
 import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.service';
-import { AuthzSubject, HttpAuthzClient } from '../http-authz.client';
+import { AuthzSubject, HttpAuthzClient, SettlePurpose } from '../http-authz.client';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (#636 W6, #661, #618, #670).
@@ -41,16 +41,21 @@ export interface SettleResult {
  * Settle the PDP to the max COMMITTED outbox position read now on `db` (ADR 0026 §4: never the xmin-gated head).
  * Anything but `confirmed` is `{ ok: false }`; `settleMs === 0` is `settle-disabled` with nothing read or asked.
  * `db` is the caller's transaction (the purge: read after its locks) or a pool connection with no open transaction
- * (the trash: read after its rollback — a transaction holding an xid would hold the relay back).
+ * (the trash: read after its rollback — a transaction holding an xid would hold the relay back). `purpose` is passed
+ * to the platform only when given.
  */
 export async function settle(
   authz: Pick<HttpAuthzClient, 'settleProjection'>,
   db: KyselyDB | KyselyTransaction,
   settleMs: number,
+  purpose?: SettlePurpose,
 ): Promise<SettleResult> {
   if (settleMs === 0) return { ok: false, reason: 'settle-disabled' };
   const position = await maxCommittedPosition(db as KyselyDB);
-  const settled = await authz.settleProjection(position, settleMs);
+  const settled =
+    purpose === undefined
+      ? await authz.settleProjection(position, settleMs)
+      : await authz.settleProjection(position, settleMs, purpose);
   return settled.status === 'confirmed' ? { ok: true, position } : { ok: false, reason: settled.reason, position };
 }
 

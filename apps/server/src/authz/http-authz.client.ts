@@ -38,6 +38,8 @@ const DEFAULT_TIMEOUT_MS = 1500;
  *  confirm step after the fence is reached (a dead-letter read, a fully consistent SpiceDB check with its own
  *  1.2 s deadline, a Redis write). Equal to the interceptor's live-session reserve, so the request budget holds. */
 export const SETTLE_MARGIN_MS = 1500;
+/** Why a settle is asked, when it is not a narrowing fence. `widen`: a widening write, so a pending answer is no alarm. */
+export type SettlePurpose = 'widen';
 /** At most one ERROR line per authz path per window. During a PDP brown-out every request fails, so an unthrottled
  *  line per call floods the logs at request rate; one per path per window (with the count it stood for) keeps the
  *  signal. Mirrors the platform's own per-op WARN throttle (pdp.service.ts). */
@@ -386,11 +388,13 @@ export class HttpAuthzClient {
    * so; anything else — a platform without the route (404), a timeout, a transport error, a malformed body — is
    * `pending` (an unproven change must never read as enforced). Never throws. Its own deadline (the platform's
    * wait plus a margin), not the 1.5 s decision timeout. A `settle-*` reason means the platform gave NO verdict
-   * (so it logged nothing); any other reason is the platform's own, already logged and alarmed there.
+   * (so it logged nothing); any other reason is the platform's own, already logged and alarmed there. `purpose` is
+   * sent only when given (an older platform answers 400 to it: `settle-http-400`, pending).
    */
   async settleProjection(
     position: string,
     waitMs: number,
+    purpose?: SettlePurpose,
   ): Promise<{ status: 'confirmed' } | { status: 'pending'; reason: string }> {
     const controller = new AbortController();
     const timer = setTimeout(
@@ -405,7 +409,12 @@ export class HttpAuthzClient {
           'content-type': 'application/json',
           'x-authz-service-secret': this.secret,
         },
-        body: JSON.stringify({ position, timeoutMs: waitMs }),
+        // No purpose: the body a narrowing fence has always sent.
+        body: JSON.stringify(
+          purpose === undefined
+            ? { position, timeoutMs: waitMs }
+            : { position, timeoutMs: waitMs, purpose },
+        ),
         signal: controller.signal,
       });
       if (!res.ok)

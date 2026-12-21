@@ -12,7 +12,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { FastifyReply } from 'fastify';
 import { InjectKysely } from 'nestjs-kysely';
-import { Observable, catchError, map, of, throwError } from 'rxjs';
+import { Observable, catchError, from, map, mergeMap, of, throwError } from 'rxjs';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { AuditEvent, AuditResource } from '../../common/events/audit-events';
 import { getPageTitle } from '../../common/helpers';
@@ -23,6 +23,7 @@ import { HttpAuthzClient } from '../http-authz.client';
 import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
 import { aclAuditPayload } from '../page-restriction/acl-audit';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
+import { settleBestEffort } from '../live-access/widening-settle';
 import {
   bindRestrictedCreatePort,
   PENDING_CREATE_PERMISSIONS,
@@ -30,6 +31,7 @@ import {
   RESTRICTED_CREATE_REASON,
   RestrictedCreate,
   RestrictedCreatePort,
+  settleOpenCreate,
   takeRestrictedCreate,
 } from './create-under-parent';
 
@@ -66,6 +68,16 @@ export class RestrictedCreateEffects implements RestrictedCreatePort, OnModuleIn
       this.logger.warn(`RESTRICTED_CREATE_PENDING reason=settle-failed: ${(e as Error)?.message ?? String(e)}`);
     }
     return 'pending';
+  }
+
+  settleOpen(): Promise<Propagation | undefined> {
+    return settleBestEffort(this.authz, this.db, {
+      settleMs: this.settleMs,
+      logToken: 'PAGE_CREATE_SETTLE_PENDING',
+      logger: this.logger,
+      committed: 'the page is created',
+      purpose: 'widen',
+    });
   }
 
   audit(created: RestrictedCreate): void {
@@ -109,6 +121,11 @@ export function pendingCreateBody(created: RestrictedCreate): Record<string, unk
  * `PageController.create` (view check → audit → `{ ...page, permissions }`), pinned by
  * `restricted-create.source-pin.spec.ts`. An APP_INTERCEPTOR runs OUTSIDE main.ts's response envelope, so that 200 is
  * wrapped here (the `RemotePurgeInterceptor` precedent).
+ *
+ * A successful create that restricted nothing settles best effort (`settleOpenCreate`) before the answer leaves, after
+ * the handler's commit, so the creator's next request finds the page placed: `Authz-Propagation: confirmed|pending`,
+ * none when the settle is switched off. In this interceptor because only the CLS record tells the two creates apart,
+ * and `takeRestrictedCreate` consumes it.
  */
 @Injectable()
 export class RestrictedCreateInterceptor implements NestInterceptor {
@@ -131,10 +148,18 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
       if (!reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, value);
     };
     return next.handle().pipe(
-      map((body) => {
+      mergeMap((body) => {
         const created = takeRestrictedCreate();
-        if (created?.propagation) header(created.propagation);
-        return body;
+        if (created) {
+          if (created.propagation) header(created.propagation);
+          return of(body);
+        }
+        return from(settleOpenCreate().catch((): Propagation => 'pending')).pipe(
+          map((propagation) => {
+            if (propagation) header(propagation);
+            return body;
+          }),
+        );
       }),
       catchError((err) => {
         const created = takeRestrictedCreate();

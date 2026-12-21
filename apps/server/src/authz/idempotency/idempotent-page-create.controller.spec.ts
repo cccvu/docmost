@@ -152,6 +152,12 @@ const statusOf = async (p: Promise<unknown>): Promise<{ status: number; body: un
   throw new Error('expected a rejection');
 };
 
+/** A bound port whose open-create settle is switched off, so specs not about the settle see the old answer. */
+beforeEach(() =>
+  bindRestrictedCreatePort({ mode: 'remote', settle: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined }),
+);
+afterEach(() => bindRestrictedCreatePort(undefined));
+
 describe('IdempotentCreatePageDto', () => {
   const check = async (plain: Record<string, unknown>) =>
     (await validate(plainToInstance(IdempotentCreatePageDto, plain), { whitelist: true, forbidNonWhitelisted: true })).map(
@@ -399,7 +405,12 @@ describe('a keyed create under a restricted section', () => {
     creatorId: 'user-1',
     row: { ...PAGE, id: pageId },
   });
-  const port = (verdict: Propagation, calls: string[], spy: { tx: string[] }) => {
+  const port = (
+    verdict: Propagation,
+    calls: string[],
+    spy: { tx: string[] },
+    settleOpen: () => Promise<Propagation | undefined> = async () => 'confirmed',
+  ) => {
     const p: RestrictedCreatePort = {
       mode: 'remote',
       settle: jest.fn(async () => {
@@ -407,6 +418,10 @@ describe('a keyed create under a restricted section', () => {
         return verdict;
       }),
       audit: jest.fn((c: RestrictedCreate) => void calls.push(`audit:page.restricted:${c.pageId}:${spy.tx.join('>')}`)),
+      settleOpen: jest.fn(async () => {
+        calls.push(`settleOpen:${spy.tx.join('>')}`);
+        return settleOpen();
+      }),
     };
     bindRestrictedCreatePort(p);
     return p;
@@ -440,6 +455,7 @@ describe('a keyed create under a restricted section', () => {
       'audit:page.created:begin>commit',
     ]);
     expect(p.audit).toHaveBeenCalledTimes(1);
+    expect(p.settleOpen).not.toHaveBeenCalled();
     expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
   });
 
@@ -543,13 +559,27 @@ describe('a keyed create under a restricted section', () => {
     });
   });
 
-  it('a replay of an open page does not settle', async () => {
-    const t = build({ reservation: { outcome: 'replay', resourceId: 'page-old' } });
+  it('a replay of an open page settles best effort after the commit, before its view check (no restricted settle)', async () => {
+    for (const verdict of ['confirmed', 'pending'] as const) {
+      const t = build({ reservation: { outcome: 'replay', resourceId: 'page-old' } });
+      const p = port('confirmed', t.calls, t.spy, async () => verdict);
+      const r = reply();
+      const res = await inRequest(() => t.controller.create(body(), USER, WS, r as never));
+      expect(res).toMatchObject({ id: 'page-old', replayed: true, permissions: { canEdit: true, hasRestriction: false } });
+      expect(t.calls.slice(-2)).toEqual(['settleOpen:begin>commit', 'validateCanView:page-old:begin>commit']);
+      expect(p.settle).not.toHaveBeenCalled();
+      expect(p.audit).not.toHaveBeenCalled();
+      expect(t.auditService.log).not.toHaveBeenCalled();
+      expect(r.header).toHaveBeenCalledWith('Authz-Propagation', verdict);
+    }
+  });
+
+  it('a replay of a restricted page never runs the open settle', async () => {
+    const t = build({ reservation: { outcome: 'replay', resourceId: 'page-old' }, restrictedNow: true });
     const p = port('confirmed', t.calls, t.spy);
-    const r = reply();
-    await inRequest(() => t.controller.create(body(), USER, WS, r as never));
-    expect(p.settle).not.toHaveBeenCalled();
-    expect(r.header).not.toHaveBeenCalled();
+    await inRequest(() => t.controller.create(body(), USER, WS, reply() as never));
+    expect(p.settle).toHaveBeenCalledTimes(1);
+    expect(p.settleOpen).not.toHaveBeenCalled();
   });
 
   it('a replay never takes a stale record from the CLS for the audit (a record only counts on a fresh create)', async () => {
@@ -562,12 +592,65 @@ describe('a keyed create under a restricted section', () => {
     expect(p.audit).not.toHaveBeenCalled();
   });
 
-  it('an open create (no record): no settle, no header, the usual answer', async () => {
+  it('an open create answers only after its settle resolves: after the commit, before the view check and audit', async () => {
     const t = build();
-    const p = port('confirmed', t.calls, t.spy);
+    let resolve!: (v: Propagation) => void;
+    const p = port('confirmed', t.calls, t.spy, () => new Promise((res) => (resolve = res)));
     const r = reply();
-    await inRequest(() => t.controller.create(body(), USER, WS, r as never));
-    expect(p.settle).not.toHaveBeenCalled();
+    let answered = false;
+    const done = inRequest(() => t.controller.create(body(), USER, WS, r as never)).then((res) => ((answered = true), res));
+    for (let i = 0; i < 20 && !resolve; i++) await new Promise((res) => setImmediate(res));
+    expect(p.settleOpen).toHaveBeenCalledTimes(1);
+    expect(answered).toBe(false);
+    expect(t.pageAccessService.validateCanViewWithPermissions).not.toHaveBeenCalled();
     expect(r.header).not.toHaveBeenCalled();
+    resolve('confirmed');
+    await expect(done).resolves.toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: false }, replayed: false });
+    expect(t.calls.slice(t.calls.indexOf('complete:page-new'))).toEqual([
+      'complete:page-new',
+      'settleOpen:begin>commit',
+      'validateCanView:page-new:begin>commit',
+      'audit:page.created:begin>commit',
+    ]);
+    expect(p.settle).not.toHaveBeenCalled();
+    expect(p.audit).not.toHaveBeenCalled();
+    expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
+  });
+
+  it('an open create: pending → header pending, the usual answer; switched off → no header', async () => {
+    const pending = build();
+    port('confirmed', pending.calls, pending.spy, async () => 'pending');
+    const r1 = reply();
+    const res = await inRequest(() => pending.controller.create(body(), USER, WS, r1 as never));
+    expect(res).toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: false }, replayed: false });
+    expect(r1.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+
+    const off = build();
+    port('confirmed', off.calls, off.spy, async () => undefined);
+    const r2 = reply();
+    await inRequest(() => off.controller.create(body(), USER, WS, r2 as never));
+    expect(off.calls).toContain('settleOpen:begin>commit');
+    expect(r2.header).not.toHaveBeenCalled();
+  });
+
+  it('an open create whose settle throws → pending, the committed page still answered', async () => {
+    const t = build();
+    port('confirmed', t.calls, t.spy, async () => {
+      throw new Error('platform down');
+    });
+    const r = reply();
+    const res = await inRequest(() => t.controller.create(body(), USER, WS, r as never));
+    expect(res).toMatchObject({ id: 'page-new', replayed: false });
+    expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+    expect(t.auditService.log).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed create never settles', async () => {
+    const t = build({ createThrows: new NotFoundException('Parent page not found') });
+    const p = port('confirmed', t.calls, t.spy);
+    await expect(inRequest(() => t.controller.create(body(), USER, WS, reply() as never))).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(p.settleOpen).not.toHaveBeenCalled();
   });
 });

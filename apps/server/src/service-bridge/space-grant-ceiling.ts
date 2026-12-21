@@ -5,6 +5,7 @@ import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { HttpAuthzClient, AuthzCheckItem, AuthzSubject } from '../authz/http-authz.client';
 import { purgeSettleWaitMs, settle } from '../authz/page-delete/page-delete-decision';
 import { authzUnavailable } from '../authz/authz-unavailable';
+import { CREATE_SETTLE_MAX_MS, settleBestEffort as settleAfterWidening } from '../authz/live-access/widening-settle';
 import { refusal } from './resource-version';
 import { SPACE_ROLES, SpaceMemberRole } from './dto/space-admin.dto';
 
@@ -99,15 +100,8 @@ export function grantUnconfirmed(): ServiceUnavailableException {
   });
 }
 
-/**
- * #858: the post-create settle's own cap. Shorter than the fence's ({@link purgeSettleWaitMs}, up to 3 s): it runs
- * inside the relayed create's deadline (the platform's `DOCMOST_RELAY_TIMEOUT_MS`, 8 s) after the write committed,
- * and a create that outlives that deadline is answered "outcome unknown" although it succeeded. The client adds
- * `SETTLE_MARGIN_MS` (1.5 s) to it, so the worst case is 3.5 s. Kept well above the platform's
- * `STALL_MIN_WATCH_MS` (1 s): a waiter that times out with the relay cursor unmoved marks the relay stalled, which
- * fails every concurrent settle fast, so a create must not judge a stall on a 1 s blip.
- */
-export const CREATE_SETTLE_MAX_MS = 2000;
+/** The post-create settle's cap, shared with the page creates. */
+export { CREATE_SETTLE_MAX_MS };
 
 /**
  * The membership grant ceiling, plus the space create's best-effort settle ({@link settleBestEffort}), which lives
@@ -172,20 +166,13 @@ export class SpaceGrantCeiling {
    * is switched off (`AUTHZ_NARROWING_SETTLE_TIMEOUT_MS=0`). Waits at most {@link CREATE_SETTLE_MAX_MS}.
    */
   async settleBestEffort(): Promise<boolean> {
-    try {
-      const settled = await settle(this.authz, this.db, Math.min(this.settleMs, CREATE_SETTLE_MAX_MS));
-      if (settled.ok) return true;
-      if (settled.reason === 'settle-disabled') return false;
-      this.logger.warn(
-        `SPACE_CREATE_SETTLE_PENDING reason=${settled.reason}${settled.position ? ` position=${settled.position}` : ''}: ` +
-          "the space is created; the creator's next request may be refused until the PDP catches up",
-      );
-    } catch (e) {
-      this.logger.warn(
-        `SPACE_CREATE_SETTLE_PENDING reason=error: the space is created; the settle failed (${(e as Error).message})`,
-      );
-    }
-    return false;
+    const verdict = await settleAfterWidening(this.authz, this.db, {
+      settleMs: this.settleMs,
+      logToken: 'SPACE_CREATE_SETTLE_PENDING',
+      logger: this.logger,
+      committed: 'the space is created',
+    });
+    return verdict === 'confirmed';
   }
 }
 

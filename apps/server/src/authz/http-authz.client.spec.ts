@@ -546,6 +546,26 @@ describe('HttpAuthzClient.settleProjection (#501 Part B)', () => {
     expect(JSON.parse(init.body)).toEqual({ position: '9.5', timeoutMs: 3000 });
   });
 
+  it('sends a purpose only when given; without one the body is the fence body, byte for byte', async () => {
+    fetchMock.mockResolvedValue(ok({ status: 'confirmed' }));
+    await client.settleProjection('9.5', 2000, 'widen');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      position: '9.5',
+      timeoutMs: 2000,
+      purpose: 'widen',
+    });
+    await client.settleProjection('9.5', 2000);
+    expect(fetchMock.mock.calls[1][1].body).toBe('{"position":"9.5","timeoutMs":2000}');
+  });
+
+  it('a platform that refuses the purpose (400) is pending, never confirmed', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({}) });
+    expect(await client.settleProjection('9.5', 2000, 'widen')).toEqual({
+      status: 'pending',
+      reason: 'settle-http-400',
+    });
+  });
+
   it('passes the platform pending reason through', async () => {
     fetchMock.mockResolvedValueOnce(
       ok({ status: 'pending', reason: 'dead-letter' }),

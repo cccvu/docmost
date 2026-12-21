@@ -35,6 +35,7 @@ import {
   finishRestrictedCreate,
   PENDING_CREATE_PERMISSIONS,
   Propagation,
+  settleOpenCreate,
   settleRestrictedCreate,
   takeRestrictedCreate,
 } from '../page-write/create-under-parent';
@@ -113,6 +114,9 @@ export class IdempotentCreatePageDto extends CreatePageDto {
  *   (`isUnmovedCreate`) and its restriction is still the one that create wrote (`replayAcl`: the caller restricted it
  *   and holds their own writer grant), it answers as the first time did (`pending`, no view check), never a 403 for a
  *   page that exists. Anything else changed since is view-checked.
+ * - An open create (and the replay of an open page) settles best effort at the same point (`settleOpenCreate`), so
+ *   the caller's next request finds the page placed; it answers `Authz-Propagation: confirmed|pending` (none when the
+ *   settle is switched off) and changes nothing else.
  *
  * A NORMAL relayed route under `JwtAuthGuard` as the caller's own (shadow) user, like `conditional-update`; 404 unless
  * `AUTHZ_MODE=remote` (the ledger exists only there). Keeps the upstream `{ data, success }` envelope; the body is the
@@ -200,7 +204,11 @@ export class IdempotentPageCreateController {
         propagation = await settleRestrictedCreate();
         ownPendingReplay =
           propagation === 'pending' && acl.ownRestrictedCreate && isUnmovedCreate(page, createPageDto, user.id);
+      } else {
+        propagation = await settleOpenCreate();
       }
+    } else {
+      propagation = await settleOpenCreate();
     }
     if (propagation && reply && !reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, propagation);
 
