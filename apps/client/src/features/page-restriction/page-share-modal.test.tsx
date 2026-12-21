@@ -117,9 +117,6 @@ function tree() {
 
 const openModal = () => fireEvent.click(screen.getByRole("button", { name: "Share" }));
 const tabNames = () => screen.getAllByRole("tab").map((el) => el.textContent);
-// A second key press arrives in a later task: run one, inside act, so the dialog's pending Esc-hold release (a 0 ms
-// timer set earlier) fires and re-renders first, whatever the host's timer timing.
-const nextTask = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 describe("gate: remote mode AND space Manage Settings", () => {
   it.each([
@@ -182,6 +179,15 @@ describe("a failed permission-info read", () => {
 });
 
 describe("Esc on a confirmation opened from the dialog", () => {
+  // A browser runs no task between the two Esc listeners, but async act waits one, in which the dialog's 0 ms
+  // Esc-hold release can fire on a loaded host (wiki-v2 #1182): hold timers so only nextTask releases it.
+  // No findBy*/waitFor after holdTimers(): RTL's async wrapper awaits a 0 ms timer it advances only under Jest.
+  const holdTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  // A second key press arrives in a later task: fire the 0 ms timers inside act, so the Esc-hold release fires first
+  // (a longer hold stays pending and fails the test).
+  const nextTask = () => act(() => { vi.advanceTimersByTime(0); });
+  afterEach(() => vi.useRealTimers());
+
   it("closes only the confirmation; the Share dialog stays open", async () => {
     render(tree());
     openModal();
@@ -193,6 +199,7 @@ describe("Esc on a confirmation opened from the dialog", () => {
       });
     });
     await screen.findByRole("dialog", { name: "confirm-title" });
+    holdTimers();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "confirm-title" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "Share" })).toBeTruthy();
@@ -205,8 +212,8 @@ describe("Esc on a confirmation opened from the dialog", () => {
   it("a browser's order: the confirmation closes before the dialog's Esc listener runs, and the dialog stays open", async () => {
     // Guards the dialog's Esc hold. A real keydown runs a microtask checkpoint between window listeners: the
     // confirmation's listener closes it and React re-renders before the dialog's listener reads closeOnEscape. Model
-    // that: close it with a microtask checkpoint (async act), then Esc before any timer task runs, so an Esc hold
-    // released by a microtask would fail here.
+    // that: close it with a microtask checkpoint (async act, kept async) while timers are held, so Esc lands before any
+    // timer task runs and an Esc hold released by a microtask would fail here.
     render(tree());
     openModal();
     await screen.findByRole("dialog", { name: "Share" });
@@ -214,8 +221,10 @@ describe("Esc on a confirmation opened from the dialog", () => {
       modals.openConfirmModal({ title: "confirm-title", labels: { confirm: "Yes", cancel: "No" } });
     });
     await screen.findByRole("dialog", { name: "confirm-title" });
+    holdTimers();
     await act(async () => modals.closeAll());
     fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Share" })).toBeTruthy();
     await nextTask();
     expect(screen.getByRole("dialog", { name: "Share" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
