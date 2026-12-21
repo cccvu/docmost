@@ -16,15 +16,13 @@ import { Test } from '@nestjs/testing';
 import { ClsModule } from 'nestjs-cls';
 import { AUTHZ_MODE } from '../mode/authz-mode';
 import { TransformHttpResponseInterceptor } from '../../common/interceptors/http-response.interceptor';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { ClsServiceManager } from 'nestjs-cls';
 import { lastValueFrom, of, throwError } from 'rxjs';
 import { AuthzModule } from '../authz.module';
 import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
 import { HttpAuthzClient } from '../http-authz.client';
+import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import {
-  AUTHZ_PROPAGATION_HEADER,
   pendingCreateBody,
   RESTRICTED_CREATE_ROUTE,
   RestrictedCreateEffects,
@@ -33,6 +31,8 @@ import {
 import { RestrictedCreateModule } from './restricted-create.module';
 import {
   bindRestrictedCreatePort,
+  finishRestrictedCreate,
+  PENDING_CREATE_PERMISSIONS,
   RESTRICTED_CREATE_CLS_KEY,
   RestrictedCreate,
   settleRestrictedCreate,
@@ -186,11 +186,6 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
     expect(out).toMatchObject({ data: pendingCreateBody(created('pending')), success: true });
   });
 
-  it('the header is the narrowing routes’ own name', () => {
-    const src = readFileSync(join(__dirname, '../live-access/narrowing-settle.interceptor.ts'), 'utf8');
-    expect(src).toContain(`export const AUTHZ_PROPAGATION_HEADER = '${AUTHZ_PROPAGATION_HEADER}';`);
-  });
-
   it('is registered from AuthzModule as its module’s one APP_INTERCEPTOR, beside the effects (no upstream file registers it)', () => {
     expect(Reflect.getMetadata('imports', AuthzModule) as unknown[]).toContain(RestrictedCreateModule);
     const providers = Reflect.getMetadata('providers', RestrictedCreateModule) as unknown[];
@@ -267,6 +262,40 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
     const rejecting = { log: jest.fn(async () => { throw new Error('async'); }) };
     expect(() => effects(async () => ({ status: 'confirmed' }), rejecting).audit(created())).not.toThrow();
     await new Promise((r) => setImmediate(r));
+  });
+});
+
+describe('finishRestrictedCreate — the one after-commit settle + audit both creates run', () => {
+  afterEach(() => bindRestrictedCreatePort(undefined));
+
+  it.each(['confirmed', 'pending'] as const)('settles FIRST, then audits once; records and returns the verdict (%s)', async (verdict) => {
+    const order: string[] = [];
+    bindRestrictedCreatePort({
+      mode: 'remote',
+      settle: async () => {
+        order.push('settle');
+        return verdict;
+      },
+      audit: (c) => order.push(`audit:${c.propagation}`),
+    });
+    const c = created();
+    await expect(finishRestrictedCreate(c)).resolves.toBe(verdict);
+    expect(c.propagation).toBe(verdict);
+    expect(order).toEqual(['settle', `audit:${verdict}`]);
+  });
+
+  it('unbound: pending, and no audit sink to reach (never throws)', async () => {
+    const c = created();
+    await expect(finishRestrictedCreate(c)).resolves.toBe('pending');
+    expect(c.propagation).toBe('pending');
+  });
+
+  it('the pending permissions are what the pending body answers, and cannot be mutated through a caller', () => {
+    expect(PENDING_CREATE_PERMISSIONS).toEqual({ canEdit: true, hasRestriction: true });
+    expect(Object.isFrozen(PENDING_CREATE_PERMISSIONS)).toBe(true);
+    const body = pendingCreateBody(created('pending')) as { permissions: object };
+    expect(body.permissions).toEqual(PENDING_CREATE_PERMISSIONS);
+    expect(body.permissions).not.toBe(PENDING_CREATE_PERMISSIONS);
   });
 });
 

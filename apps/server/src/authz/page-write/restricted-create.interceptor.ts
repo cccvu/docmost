@@ -22,8 +22,10 @@ import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { HttpAuthzClient } from '../http-authz.client';
 import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
 import { aclAuditPayload } from '../page-restriction/acl-audit';
+import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import {
   bindRestrictedCreatePort,
+  PENDING_CREATE_PERMISSIONS,
   Propagation,
   RESTRICTED_CREATE_REASON,
   RestrictedCreate,
@@ -32,13 +34,12 @@ import {
 } from './create-under-parent';
 
 /**
- * CCC authorization integration — NOT upstream Docmost code (#625, #1172).
+ * CCC authorization integration — NOT upstream Docmost code (ADR 0059 §1b: a page created under a restricted section
+ * is created restricted).
  *
- * The after-commit half of a create under a restricted section (`create-under-parent.ts`), bound at boot as its
- * `RestrictedCreatePort`: the settle (the same fence and bound as the remote purge's, `settle` in
- * `page-delete-decision.ts`, read on a pool connection with no transaction open) and the one `page.restricted` audit
- * row, creator as writer, `metadata.reason: 'created_in_restricted_section'`. The audit sink is optional: the
- * collaboration app reaches AuthzModule without an audit module, and creates nothing there.
+ * The after-commit half of that create (`create-under-parent.ts`), bound at boot as its `RestrictedCreatePort`: the
+ * settle (the remote purge's fence and bound, read on a pool connection with no transaction open) and the one
+ * `page.restricted` audit row. The audit sink is optional: the collaboration app has none and creates nothing.
  */
 @Injectable()
 export class RestrictedCreateEffects implements RestrictedCreatePort, OnModuleInit {
@@ -88,31 +89,26 @@ export class RestrictedCreateEffects implements RestrictedCreatePort, OnModuleIn
   }
 }
 
-/**
- * The narrowing routes' header (`AUTHZ_PROPAGATION_HEADER` in `live-access/narrowing-settle.interceptor.ts`, pinned
- * equal by the spec). Not imported: that module pulls the live-session revalidator's gateway graph into every importer.
- */
-export const AUTHZ_PROPAGATION_HEADER = 'Authz-Propagation';
-
 /** The native route this answers for. */
 export const RESTRICTED_CREATE_ROUTE = 'PageController.create';
 
 /** What the native create answers for a page it created restricted while the PDP has not placed it yet. */
 export function pendingCreateBody(created: RestrictedCreate): Record<string, unknown> {
-  return { ...(created.row as Record<string, unknown>), permissions: { canEdit: true, hasRestriction: true } };
+  return { ...(created.row as Record<string, unknown>), permissions: { ...PENDING_CREATE_PERMISSIONS } };
 }
 
 /**
- * CCC authorization integration — NOT upstream Docmost code (#625, #1172).
+ * CCC authorization integration — NOT upstream Docmost code (ADR 0059 §1b: a create never answers 403 for a page it
+ * committed).
  *
- * The native `PageController.create` (unedited) answers only after `validateCanViewWithPermissions`; a page created
- * restricted is invisible to the PDP until projected (the fork's #524 lineage read may only narrow), so that check
- * answers 403 for a COMMITTED page, inviting a duplicate retry. In remote mode, on that route only: a confirmed settle
- * passes through with `Authz-Propagation`; an unconfirmed one whose view check answered 403 becomes 200 with the
- * committed row, `permissions { canEdit: true, hasRestriction: true }` (the creator's writer grant written with it),
- * `Authz-Propagation: pending`, and the `page.created` audit row the handler did not reach. Keyed on the CLS record
- * only `insertUnderLockedParent` writes; every other error passes through. An APP_INTERCEPTOR runs OUTSIDE main.ts's
- * response envelope, so that 200 is wrapped here (the `RemotePurgeInterceptor` precedent).
+ * The native `PageController.create` (unedited) runs its view check after the commit; until the PDP places a page
+ * created restricted, that check answers 403 for a page that exists, which would invite a duplicate retry. In remote
+ * mode, on that route only, keyed on the CLS record only `insertUnderLockedParent` writes: a settled create gets
+ * `Authz-Propagation`; a pending one whose view check answered 403 becomes 200 with `pendingCreateBody`, `pending`,
+ * and the `page.created` audit row the handler skipped. Every other error passes through. This mirrors the tail of
+ * `PageController.create` (view check → audit → `{ ...page, permissions }`), pinned by
+ * `restricted-create.source-pin.spec.ts`. An APP_INTERCEPTOR runs OUTSIDE main.ts's response envelope, so that 200 is
+ * wrapped here (the `RemotePurgeInterceptor` precedent).
  */
 @Injectable()
 export class RestrictedCreateInterceptor implements NestInterceptor {

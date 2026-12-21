@@ -574,5 +574,42 @@ d('PageRestrictionService self-dealing SQL on real Postgres (#486)', () => {
       ]);
       expect(JSON.stringify(res)).not.toContain('shadow.example');
     });
+
+    it('follows nextCursor across 3 grants at limit 1: every grant once, in order, then no next page', async () => {
+      const THIRD = uuid(12);
+      await pg`create table if not exists users (id uuid primary key, name varchar, email varchar, avatar_url varchar)`;
+      await pg`create table if not exists groups (id uuid primary key, name varchar, is_default boolean not null default false)`;
+      await pg`insert into users (id, name) values (${OTHER}, 'Other'), (${THIRD}, 'Third') on conflict do nothing`;
+      await pg`insert into groups (id, name) values (${THEIR_GROUP}, 'Their group') on conflict do nothing`;
+      (svc as unknown as { pagePermissionRepo: { groupRepo: unknown } }).pagePermissionRepo.groupRepo = new GroupRepo(db as never);
+      await page(P, null);
+      await restrictRow(P);
+      await pg`insert into page_permissions (page_access_id, user_id, group_id, role)
+               select pa.id, g.user_id, g.group_id, 'reader' from page_access pa,
+                 (values (${OTHER}::uuid, null::uuid), (${THIRD}::uuid, null::uuid), (null::uuid, ${THEIR_GROUP}::uuid))
+                   as g(user_id, group_id)
+                where pa.page_id = ${P}`;
+
+      const seen: string[] = [];
+      const cursors: string[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 4; i++) {
+        const res = await svc.listGrants({ pageId: P, limit: 1, ...(cursor ? { cursor } : {}) } as never, actor);
+        expect(res.items).toHaveLength(1);
+        seen.push(res.items[0].id);
+        if (!res.meta.hasNextPage) {
+          expect(res.meta.nextCursor).toBeNull();
+          break;
+        }
+        expect(typeof res.meta.nextCursor).toBe('string');
+        cursor = res.meta.nextCursor!;
+        cursors.push(cursor);
+      }
+      // Groups first, then users by grant id; each grant exactly once; the walk ends on the third page.
+      expect(seen).toHaveLength(3);
+      expect(seen[0]).toBe(THEIR_GROUP);
+      expect(new Set(seen)).toEqual(new Set([THEIR_GROUP, OTHER, THIRD]));
+      expect(new Set(cursors).size).toBe(2);
+    });
   });
 });

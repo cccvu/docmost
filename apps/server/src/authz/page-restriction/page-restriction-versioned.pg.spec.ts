@@ -14,7 +14,8 @@ import {
   mkReadModelDb,
   fakeWorkspaceResolver,
 } from '../../service-bridge/read-model-pg.testkit';
-import { PAGE_ACL_LOCK_CLASS, PageRestrictionService } from './page-restriction.service';
+import { PageRestrictionService } from './page-restriction.service';
+import { PAGE_ACL_LOCK_CLASS } from './acl-lock';
 
 /**
  * #616 Stage 2 on real Postgres: the page-ACL writes as versioned transactions, against the real upstream

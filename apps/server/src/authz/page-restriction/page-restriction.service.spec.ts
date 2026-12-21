@@ -792,6 +792,9 @@ describe('PageRestrictionService — A3: every unrestrict is covered, on every p
     const err = await removeVia(service, body).catch((e) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect(refusalCodeOf(err)).toBe('exposes_subpages');
+    // An unrestricted child of a restricted page is editable by nobody, so restoring or purging a trashed one is no
+    // advice to give: the text ends at the trash note.
+    expect(err.getResponse().message).toMatch(/restrict those sub-pages first; a sub-page in the trash counts too$/);
     const probe = spy.calls.find((c) => c.sql.includes('from "pages" as "c"'))!;
     expect(probe.sql).toContain('"c"."parent_page_id" =');
     expect(probe.sql).toContain('not exists');
@@ -1116,6 +1119,8 @@ describe('PageRestrictionService — no write leaves a page visible to nobody (#
       expect(err.getResponse()).toMatchObject({ code: 'hides_subpages' });
       // The blocker may be in the trash, where the page tree does not show it: the text says how to clear it.
       expect(err.getResponse().message).toMatch(/in the trash counts too, so restore and restrict it, or delete it permanently/);
+      // Restoring a trashed sub-page opens it to the whole space until it is restricted: the text says so.
+      expect(err.getResponse().message).toMatch(/ Restoring makes it readable to everyone in the space until it is restricted\.$/);
       expect(pagePermissionRepo.insertPagePermissions).not.toHaveBeenCalled();
       expect(spy.tx).toEqual(['begin', 'rollback']); // the page_access insert is undone with the transaction
       const probe = spy.calls.find(childProbe)!;

@@ -5,7 +5,8 @@ import { User } from '@docmost/db/types/entity.types';
 import SpaceAbilityFactory from '../../core/casl/abilities/space-ability.factory';
 import { spyKysely, SpyQuery } from '../../service-bridge/kysely-spy.testkit';
 import { NARROWING_ROUTES } from '../live-access/narrowing-routes';
-import { PAGE_ACL_LOCK_CLASS, PageRestrictionService } from './page-restriction.service';
+import { PageRestrictionService } from './page-restriction.service';
+import { PAGE_ACL_LOCK_CLASS } from './acl-lock';
 import { PageRestrictionController } from './page-restriction.controller';
 import {
   AddPagePermissionDto,

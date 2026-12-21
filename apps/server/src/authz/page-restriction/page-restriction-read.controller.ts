@@ -7,18 +7,15 @@ import { PageRestrictionService } from './page-restriction.service';
 import { ListPageGrantsDto, PageRestrictionInfoDto } from './dto';
 
 /**
- * CCC authorization integration — NOT upstream Docmost code (#1172).
+ * CCC authorization integration — NOT upstream Docmost code (ADR 0059 §3: the Share → Access tab's two reads, which
+ * upstream serves from its unvendored EE module).
  *
- * The two reads the Share → Access tab makes, which upstream served from its unvendored EE module:
- *
- *   POST /api/pages/permission-info {pageId}                 → { hasDirectRestriction, hasInheritedRestriction,
- *                                                                 userAccess, hasUnrestrictedSubpages }
+ *   POST /api/pages/permission-info {pageId}                 → `PageRestrictionInfo`
  *   POST /api/pages/permissions     {pageId, cursor?, limit?} → { items, meta } (the page's own grants)
  *
- * Both are gated in `PageRestrictionService` exactly as the writes are (`space#administer`; 404 / 403 / 503), as the
- * platform's `/v1` ACL read is. Reads: neither stepped up nor a narrowing route. A controller of its own so the write
- * controller's wiring is untouched and a native deployment answers 404 for every caller (RemoteOnlyGuard before
- * authentication, as `share-expiry.controller.ts` does).
+ * Gated in `PageRestrictionService` as the writes are (`space#administer`; 404 / 403 / 503); neither stepped up nor a
+ * narrowing route. A controller of its own, so the write controller is untouched and a native deployment answers 404
+ * for every caller (RemoteOnlyGuard before authentication, as `share-expiry.controller.ts` does).
  */
 @UseGuards(RemoteOnlyGuard, JwtAuthGuard)
 @Controller('pages')

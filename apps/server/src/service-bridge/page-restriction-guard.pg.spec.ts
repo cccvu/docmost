@@ -243,7 +243,7 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
       await page(uuid(2), uuid(1));
       await pg`alter table pages drop constraint pages_parent_page_id_fkey`;
       try {
-        // Built past the guards, as a pre-guard row would be (g2 now refuses entering an unwalkable lineage, #625).
+        // Built past the guards, as a pre-guard row would be (g2 refuses entering an unwalkable lineage).
         await pg`alter table pages disable trigger user`;
         await pg`update pages set parent_page_id = ${uuid(999)} where id = ${uuid(1)}`;
         await pg`alter table pages enable trigger user`;

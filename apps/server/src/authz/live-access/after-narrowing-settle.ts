@@ -1,15 +1,15 @@
 import { ClsServiceManager } from 'nestjs-cls';
 
 /**
- * CCC authorization integration — NOT upstream Docmost code (#1172, ADR 0026 §4).
+ * CCC authorization integration — NOT upstream Docmost code (ADR 0026 §4, ADR 0059 §4: a client re-read sent at the
+ * commit can reach the PDP before the change does).
  *
- * Work a narrowing write wants done only once the PDP enforces it, typically a socket event that makes clients
- * re-read through the API: sent at the commit, the re-read beats the relay and gets the old answer. The settle
- * interceptor opens a deferral in the request's CLS before the handler of a route it settles, and drains it after the
- * settle resolves, whatever the verdict (`confirmed`, `pending`, nothing to settle), or when the handler fails or the
- * request is torn down. Outside such a request (native mode, the rollback switch, a route the interceptor does not
- * settle, no request scope) the work runs at once. Work is fire-and-forget: it never awaits, never throws, and never
- * runs inside a transaction (call it after the commit).
+ * Work a narrowing write defers until the PDP enforces it, typically a socket event that makes clients re-read through
+ * the API. The settle interceptor opens a deferral in the request's CLS before the handler of a route it settles and
+ * drains it once the settle resolves, whatever the verdict, or when the handler fails or the request is torn down.
+ * Outside such a request (native mode, the settle switched off, an unsettled route, no request scope) the work runs at
+ * once. CONTRACT: work is fire-and-forget (never awaits, never throws) and is called after the commit, never inside a
+ * transaction.
  */
 const DEFERRAL_CLS_KEY = 'ccc.narrowingSettle.deferral';
 
