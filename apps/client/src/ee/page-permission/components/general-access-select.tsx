@@ -1,4 +1,4 @@
-import { Group, Menu, Text, UnstyledButton } from "@mantine/core";
+import { Group, Loader, Menu, Text, UnstyledButton } from "@mantine/core";
 import {
   IconChevronDown,
   IconLock,
@@ -20,6 +20,8 @@ type GeneralAccessSelectProps = {
   openDisabledReason?: string | null;
   restrictDisabledReason?: string | null;
   targetRef?: Ref<HTMLButtonElement>; // CCC #1172: where the tab returns focus after an unrestrict
+  busy?: boolean; // CCC: a change is in flight; the trigger stays enabled so it keeps focus
+  describedBy?: string; // CCC: the id of the visible reason a setting is unavailable
 };
 
 export function GeneralAccessSelect({
@@ -30,6 +32,8 @@ export function GeneralAccessSelect({
   openDisabledReason,
   restrictDisabledReason,
   targetRef,
+  busy,
+  describedBy,
 }: GeneralAccessSelectProps) {
   const { t } = useTranslation();
 
@@ -79,6 +83,8 @@ export function GeneralAccessSelect({
           ref={targetRef}
           className={classes.generalAccessBox}
           disabled={disabled}
+          aria-busy={busy || undefined}
+          aria-describedby={describedBy}
           data-testid="general-access-select" // CCC #1172: stable e2e handle
         >
           <div
@@ -91,7 +97,7 @@ export function GeneralAccessSelect({
               <Text size="sm" fw={500}>
                 {currentLabel}
               </Text>
-              {!disabled && <IconChevronDown size={14} />}
+              {busy ? <Loader size={14} /> : !disabled && <IconChevronDown size={14} />}
             </Group>
             <Text size="xs" c="dimmed">
               {currentDescription}
@@ -109,7 +115,8 @@ export function GeneralAccessSelect({
             onClick={() => !option.disabledReason && onChange(option.value)}
             leftSection={<option.icon size={16} stroke={1.5} />}
             rightSection={
-              option.value === value ? <IconCheck size={16} /> : null
+              // CCC: a page restricted only by its parent is neither open nor restricted on its own.
+              option.value === value && !showInheritedState ? <IconCheck size={16} /> : null
             }
           >
             <div>

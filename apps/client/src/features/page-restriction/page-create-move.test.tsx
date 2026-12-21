@@ -138,15 +138,29 @@ describe("a refused move says why and rolls the tree back", () => {
 });
 
 describe("the page read waits only for this client's pending create", () => {
-  it("a pending create's page opens once its 403 clears", async () => {
-    recordPendingCreate({ id: "p-new", slugId: "s-new" });
-    mocks.getPageById
-      .mockRejectedValueOnce(httpError(403, { message: "Forbidden" }))
-      .mockRejectedValueOnce(httpError(403, { message: "Forbidden" }))
-      .mockResolvedValue({ id: "p-new", slugId: "s-new" });
-    const { result } = renderHook(() => usePageQuery({ pageId: "s-new" }), { wrapper });
-    await waitFor(() => expect(result.current.isSuccess).toBe(true), { timeout: 3_000 });
-    expect(mocks.getPageById).toHaveBeenCalledTimes(3);
+  it("a pending create's page opens once its 403 clears, on the backoff", async () => {
+    vi.useFakeTimers();
+    try {
+      recordPendingCreate({ id: "p-new", slugId: "s-new" });
+      mocks.getPageById
+        .mockRejectedValueOnce(httpError(403, { message: "Forbidden" }))
+        .mockRejectedValueOnce(httpError(403, { message: "Forbidden" }))
+        .mockResolvedValue({ id: "p-new", slugId: "s-new" });
+      const { result } = renderHook(() => usePageQuery({ pageId: "s-new" }), { wrapper });
+      const reads = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        return mocks.getPageById.mock.calls.length;
+      };
+      expect(await reads(0)).toBe(1);
+      expect(await reads(249)).toBe(1); // first wait: 250 ms
+      expect(await reads(1)).toBe(2);
+      expect(await reads(499)).toBe(2); // second wait: 500 ms
+      expect(await reads(1)).toBe(3);
+      await act(() => vi.runOnlyPendingTimersAsync()); // the query's batched notify
+      expect(result.current.isSuccess).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("any other page's 403 is final at once", async () => {

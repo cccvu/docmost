@@ -73,13 +73,14 @@ export async function getSidebarPages(
 
 export async function getAllSidebarPages(
   params: SidebarPagesParams,
+  signal?: AbortSignal, // CCC: the tree reconcile bounds its reads
 ): Promise<InfiniteData<IPagination<IPage>, unknown>> {
   let cursor: string | undefined = undefined;
   const pages: IPagination<IPage>[] = [];
   const pageParams: (string | undefined)[] = [];
 
   do {
-    const req = await api.post("/pages/sidebar-pages", { ...params, cursor, limit: 100 });
+    const req = await api.post("/pages/sidebar-pages", { ...params, cursor, limit: 100 }, { signal });
 
     const data: IPagination<IPage> = req.data;
     pages.push(data);

@@ -17,11 +17,6 @@ export const PENDING_CREATE_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_00
 // Page id and slug id → expiry on the performance.now() clock (a wall-clock jump must not stretch or cut it).
 const pendingCreates = new Map<string, number>();
 
-function propagationHeader(headers: unknown): unknown {
-  const h = headers as { get?: (name: string) => unknown; [name: string]: unknown } | undefined;
-  return typeof h?.get === "function" ? h.get("authz-propagation") : h?.["authz-propagation"];
-}
-
 export function recordPendingCreate(page: { id?: unknown; slugId?: unknown } | null | undefined): void {
   const expiry = performance.now() + PENDING_CREATE_TTL_MS;
   for (const key of [page?.id, page?.slugId]) {
@@ -44,20 +39,18 @@ export function clearPendingCreates(): void {
 }
 
 /**
- * Request config for `POST /pages/create`: a response transform appended after axios's defaults (the api client
- * resolves to the body only) records a 2xx create whose `Authz-Propagation` is `pending`. The body is the response
- * envelope, `{ data: page }`.
+ * Request config whose response transform, appended after axios's defaults (the api client resolves to the body
+ * only), hands a 2xx's `Authz-Propagation` header and its body to `seen`. An error response's header is never read.
  */
-export function pendingCreateCapture(): AxiosRequestConfig {
+export function propagationCapture(
+  seen: (propagation: string | null, data: unknown) => void,
+): AxiosRequestConfig {
   const defaults = api.defaults?.transformResponse;
   const capture = (data: unknown, headers?: unknown, status?: number) => {
-    if (
-      typeof status === "number" &&
-      status >= 200 &&
-      status < 300 &&
-      propagationHeader(headers) === "pending"
-    ) {
-      recordPendingCreate((data as { data?: { id?: unknown; slugId?: unknown } } | null)?.data);
+    if (typeof status === "number" && status >= 200 && status < 300) {
+      const h = headers as { get?: (name: string) => unknown; [name: string]: unknown } | undefined;
+      const raw = typeof h?.get === "function" ? h.get("authz-propagation") : h?.["authz-propagation"];
+      seen(typeof raw === "string" ? raw : null, data);
     }
     return data;
   };
@@ -65,6 +58,14 @@ export function pendingCreateCapture(): AxiosRequestConfig {
     transformResponse: [...(Array.isArray(defaults) ? defaults : defaults ? [defaults] : []), capture],
   };
 }
+
+/** Request config for `POST /pages/create`: records a create answered `pending`. The body is `{ data: page }`. */
+export const pendingCreateCapture = (): AxiosRequestConfig =>
+  propagationCapture((propagation, data) => {
+    if (propagation === "pending") {
+      recordPendingCreate((data as { data?: { id?: unknown; slugId?: unknown } } | null)?.data);
+    }
+  });
 
 /** After a create: a pending one says it may take a moment, as every access write does. */
 export function notifyIfPendingCreate(page: { id?: string } | null | undefined, t: Translate): void {

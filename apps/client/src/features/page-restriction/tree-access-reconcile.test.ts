@@ -349,6 +349,43 @@ describe("reconcileTreeAccess", () => {
     }
   });
 
+  it("a hung re-read is abandoned after 15 s: it drops nothing, and the queued event then runs", async () => {
+    vi.useFakeTimers();
+    try {
+      let hang = true;
+      mocks.getAllSidebarPages.mockImplementation((params: { pageId?: string }, signal?: AbortSignal) => {
+        if (hang) {
+          return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+        }
+        if (params.pageId === "a") return Promise.resolve(reply(page("a1", "a1"), page("a2", "a2")));
+        if (params.pageId === "a1") return Promise.resolve(reply(page("a1x", "a1")));
+        return Promise.resolve(reply(page("a", "a1"), page("c", "a3")));
+      });
+      let afterFirst: string[] | undefined;
+      const first = reconcileTreeAccess(client, S, store, 0).then(() => {
+        afterFirst = ids(store.get(treeDataAtom));
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.getAllSidebarPages).toHaveBeenCalledTimes(3);
+      const queued = reconcileTreeAccess(client, S, store, 0);
+      hang = false;
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(afterFirst).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(afterFirst).toEqual(["x", "a", "b", "c"]);
+      expect(mocks.invalidateOnDeletePage).not.toHaveBeenCalledWith("b");
+      await first;
+
+      await vi.runOnlyPendingTimersAsync(); // the queued run's delay
+      await queued;
+      expect(mocks.getAllSidebarPages).toHaveBeenCalledTimes(6);
+      expect(ids(store.get(treeDataAtom))).toEqual(["x", "a", "c"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("coalesceDelayMs stays within 250–750 ms", () => {
     const random = vi.spyOn(Math, "random");
     try {

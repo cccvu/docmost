@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useDebouncedValue } from "@mantine/hooks";
-import { Group, MultiSelect, MultiSelectProps, Text } from "@mantine/core";
+import { Button, Group, MultiSelect, MultiSelectProps, Text } from "@mantine/core";
 import { IGroup } from "@/features/group/types/group.types.ts";
 import { useSearchSuggestionsQuery } from "@/features/search/queries/search-query.ts";
 import { CustomAvatar } from "@/components/ui/custom-avatar.tsx";
@@ -52,16 +52,17 @@ export function MultiMemberSelect({
   const { t } = useTranslation();
   const [searchValue, setSearchValue] = useState("");
   const [debouncedQuery] = useDebouncedValue(searchValue, 500);
-  const { data: suggestion, isLoading } = useSearchSuggestionsQuery({
+  const { data: suggestion, isFetching, isError, refetch } = useSearchSuggestionsQuery({
     query: debouncedQuery,
     includeUsers: true,
     includeGroups,
     spaceId,
   });
-  const [data, setData] = useState([]);
 
-  useEffect(() => {
-    if (suggestion) {
+  // CCC: options come from the current answer only, so a failed search never keeps the last one's list.
+  const data = useMemo(() => {
+    const newData = [];
+    if (suggestion && !isError) {
       // Extract user and group items
       const userItems = suggestion?.users.map((user: IUser) => ({
         value: `user-${user.id}`,
@@ -78,9 +79,6 @@ export function MultiMemberSelect({
         type: "group",
       }));
 
-      // Create fresh data structure based on current search results
-      const newData = [];
-      
       if (userItems && userItems.length > 0) {
         newData.push({
           group: t("Select a user"),
@@ -94,31 +92,45 @@ export function MultiMemberSelect({
           items: groupItems,
         });
       }
-
-      setData(newData);
     }
-  }, [suggestion, t, includeGroups]);
+    return newData;
+  }, [suggestion, isError, t, includeGroups]);
+  // CCC: "no match" only for a settled answer, never while typing, fetching or after a failure.
+  const settled = searchValue && debouncedQuery === searchValue && !isFetching && !isError;
 
   return (
-    <MultiSelect
-      data={data}
-      value={value}
-      renderOption={renderMultiSelectOption}
-      hidePickedOptions
-      maxDropdownHeight={300}
-      label={t("Add members")}
-      description={description}
-      placeholder={
-        includeGroups ? t("Search for users and groups") : t("Search for users")
-      }
-      searchable
-      searchValue={searchValue}
-      onSearchChange={setSearchValue}
-      filter={({ options }) => options}
-      clearable
-      variant="filled"
-      onChange={onChange}
-      maxValues={50}
-    />
+    <>
+      <MultiSelect
+        data={data}
+        value={value}
+        renderOption={renderMultiSelectOption}
+        hidePickedOptions
+        maxDropdownHeight={300}
+        label={t("Add members")}
+        description={description}
+        placeholder={
+          includeGroups ? t("Search for users and groups") : t("Search for users")
+        }
+        searchable
+        searchValue={searchValue}
+        onSearchChange={setSearchValue}
+        filter={({ options }) => options}
+        clearable
+        variant="filled"
+        onChange={onChange}
+        maxValues={50}
+        nothingFoundMessage={settled ? t("No matching people to add") : undefined}
+      />
+      {isError && (
+        <Group justify="space-between">
+          <Text size="sm" c="red" role="alert">
+            {t("Couldn't load suggestions.")}
+          </Text>
+          <Button variant="default" size="xs" onClick={() => refetch()}>
+            {t("Retry")}
+          </Button>
+        </Group>
+      )}
+    </>
   );
 }

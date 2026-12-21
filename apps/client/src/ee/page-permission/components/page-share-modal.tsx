@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import {
   Button,
   Indicator,
@@ -10,7 +9,6 @@ import {
   Text,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { useModals } from "@mantine/modals"; // CCC #1172
 import { IconWorld, IconLock } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
@@ -24,13 +22,11 @@ import { useShareForPageQuery } from "@/features/share/queries/share-query";
 import { useAtom } from "jotai";
 import { workspaceAtom } from "@/features/user/atoms/current-user-atom";
 import { useSpaceQuery } from "@/features/space/queries/space-query";
-// CCC #1172: Access is the fork's page restriction (remote mode), shown to space admins only.
-import { usePageRestrictionsAvailable } from "@/features/feature-availability/feature-gate";
-import { useSpaceAbility } from "@/features/space/permissions/use-space-ability";
+// CCC: the Access tab gate and the Esc rule (fork-owned).
 import {
-  SpaceCaslAction,
-  SpaceCaslSubject,
-} from "@/features/space/permissions/permissions.type";
+  useShareModalCloseOnEscape,
+  useShareModalTabs,
+} from "@/features/page-restriction/use-share-modal-gates";
 
 type PageShareModalProps = {
   readOnly?: boolean;
@@ -41,29 +37,12 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
   const { pageSlug, spaceSlug } = useParams();
   const pageSlugId = extractPageSlugId(pageSlug);
   const [opened, { open, close }] = useDisclosure(false);
-  // CCC #1172: Esc on a confirmation opened from this dialog closes only that confirmation, not the dialog too. In a
-  // browser the confirmation's own Esc listener runs first and React re-renders before ours runs, so ours stays off
-  // until the next task, not just while a confirmation is open.
-  const { modals: openConfirms } = useModals();
-  const confirmOpen = openConfirms.length > 0;
-  const [escapeHeld, setEscapeHeld] = useState(false);
-  if (confirmOpen && !escapeHeld) setEscapeHeld(true);
-  useEffect(() => {
-    if (confirmOpen || !escapeHeld) return;
-    const timer = setTimeout(() => setEscapeHeld(false), 0);
-    return () => clearTimeout(timer);
-  }, [confirmOpen, escapeHeld]);
+  const closeOnEscape = useShareModalCloseOnEscape(); // CCC
   const [workspace] = useAtom(workspaceAtom);
   const { data: space } = useSpaceQuery(spaceSlug);
-  // CCC #1172: recomputed every render, so the tab appears once the space query lands.
-  const restrictionsAvailable = usePageRestrictionsAvailable();
-  const spaceAbility = useSpaceAbility(space?.membership?.permissions);
-  const hasPagePermissions =
-    restrictionsAvailable &&
-    spaceAbility.can(SpaceCaslAction.Manage, SpaceCaslSubject.Settings);
-  const [selectedTab, setActiveTab] = useState<string | null>("publish");
-  const activeTab =
-    selectedTab === "access" && !hasPagePermissions ? "publish" : selectedTab;
+  const { hasPagePermissions, activeTab, setActiveTab } = useShareModalTabs(
+    space?.membership?.permissions,
+  ); // CCC
 
   const workspaceSharingDisabled = workspace?.settings?.sharing?.disabled === true;
   const spaceSharingDisabled = space?.settings?.sharing?.disabled === true;
@@ -110,7 +89,7 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
       <Modal
         opened={opened}
         onClose={close}
-        closeOnEscape={!confirmOpen && !escapeHeld}
+        closeOnEscape={closeOnEscape}
         title={t("Share")}
         size={600}
         closeButtonProps={{ "aria-label": t("Close") }}

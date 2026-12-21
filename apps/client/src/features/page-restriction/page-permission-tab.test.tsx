@@ -108,7 +108,7 @@ const PAGE = "11111111-1111-1111-1111-111111111111";
 const UNKNOWN = "Couldn't confirm whether this was saved — showing the current settings";
 const PENDING = "Saved; it may take a moment to take effect everywhere";
 const SUBPAGES_RESTRICT =
-  "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently.";
+  "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently. Restoring makes it readable to everyone in the space until it is restricted.";
 const SUBPAGES_UNRESTRICT =
   "Some sub-pages, including any in the trash, have no access list of their own, so no one can open them, and opening this page would show them to everyone in the space. An administrator must restrict them through the API first.";
 
@@ -229,15 +229,32 @@ describe("disabled options carry the server's reason", () => {
     expect(svc.unrestrictPage).not.toHaveBeenCalled();
   });
 
-  it("a nested page names no ancestor and says its own list replaces the parent's", () => {
+  const OWN_LIST =
+    "A page's own access list replaces its parent's, so only the people listed on this page can open it.";
+  const checked = (el: HTMLElement) => el.querySelector(".tabler-icon-check") !== null;
+
+  it("a nested page names no ancestor and says its own list replaces the parent's", async () => {
+    renderTab(info({ hasDirectRestriction: true, hasInheritedRestriction: true }));
+    expect(screen.getByText("A parent page is restricted")).toBeTruthy();
+    expect(screen.getByText(OWN_LIST)).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    const items = await openAccessMenu();
+    expect(checked(item(items, "Restricted"))).toBe(true);
+    expect(checked(item(items, "Open"))).toBe(false);
+  });
+
+  it("a page restricted only by a parent checks neither option and mentions no list it lacks", async () => {
     renderTab(info({ hasInheritedRestriction: true }));
     expect(screen.getByText("A parent page is restricted")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "A page's own access list replaces its parent's, so only the people listed on this page can open it.",
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByText(OWN_LIST)).toBeNull();
+    const items = await openAccessMenu();
+    expect(checked(item(items, "Open"))).toBe(false);
+    expect(checked(item(items, "Restricted"))).toBe(false);
+  });
+
+  it("an open page checks Open", async () => {
+    renderTab(info());
+    expect(checked(item(await openAccessMenu(), "Open"))).toBe(true);
   });
 });
 
@@ -268,6 +285,48 @@ describe("every unrestrict is confirmed", () => {
     fireEvent.click(removeAll);
     fireEvent.click(await screen.findByRole("button", { name: "Open to everyone" }));
     await waitFor(() => expect(svc.unrestrictPage).toHaveBeenCalledWith(PAGE));
+  });
+});
+
+describe("a change in flight", () => {
+  const hold = () => {
+    let release!: () => void;
+    const done = new Promise<{ propagation: string }>((r) => (release = () => r({ propagation: "confirmed" })));
+    return { done, release };
+  };
+
+  it("a second pick while a restrict is pending sends nothing; the select says it is busy", async () => {
+    const write = hold();
+    svc.restrictPage.mockReturnValue(write.done);
+    renderTab(info());
+    fireEvent.click(item(await openAccessMenu(), "Restricted"));
+    await waitFor(() => expect(svc.restrictPage).toHaveBeenCalledTimes(1));
+    const select = screen.getByTestId("general-access-select");
+    await waitFor(() => expect(select.getAttribute("aria-busy")).toBe("true"));
+    expect(isDisabled(select)).toBe(false); // the trigger keeps focus
+    fireEvent.click(item(await openAccessMenu(), "Restricted"));
+    write.release();
+    await waitFor(() => expect(select.getAttribute("aria-busy")).toBeNull());
+    expect(svc.restrictPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second Open while an unrestrict is pending asks nothing and sends nothing; Remove all shows progress", async () => {
+    const write = hold();
+    svc.unrestrictPage.mockReturnValue(write.done);
+    renderTab(info({ hasDirectRestriction: true }));
+    fireEvent.click(item(await openAccessMenu(), "Open"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open to everyone" }));
+    await waitFor(() => expect(svc.unrestrictPage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Open to everyone" })).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Remove all" }).getAttribute("data-loading")).toBe("true"),
+    );
+    fireEvent.click(item(await openAccessMenu(), "Open"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("button", { name: "Open to everyone" })).toBeNull();
+    write.release();
+    await waitFor(() => expect(screen.getByTestId("general-access-select").getAttribute("aria-busy")).toBeNull());
+    expect(svc.unrestrictPage).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -557,6 +616,19 @@ describe("small screens and assistive tech (#1172)", () => {
     // and it stays there once the modal's own focus return has run
     await new Promise((r) => setTimeout(r, 50));
     expect(document.activeElement).toBe(screen.getByTestId("general-access-select"));
+  });
+
+  it("the access select and Remove all are described by the shown reason, and only while there is one", async () => {
+    const describedBy = (el: HTMLElement) =>
+      document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent;
+    renderTab(info({ hasDirectRestriction: true, hasInheritedRestriction: true }));
+    const reason = "A parent page is restricted, so this page must keep its own access list.";
+    expect(describedBy(screen.getByTestId("general-access-select"))).toBe(reason);
+    expect(describedBy(await screen.findByRole("button", { name: "Remove all" }))).toBe(reason);
+    cleanup();
+    renderTab(info({ hasDirectRestriction: true }));
+    expect(screen.getByTestId("general-access-select").hasAttribute("aria-describedby")).toBe(false);
+    expect((await screen.findByRole("button", { name: "Remove all" })).hasAttribute("aria-describedby")).toBe(false);
   });
 
   it("Remove all and a row's role button carry the small-screen touch-target class", async () => {

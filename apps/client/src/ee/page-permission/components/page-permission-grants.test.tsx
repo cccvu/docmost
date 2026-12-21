@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 
 // CCC (wiki-v2 #797, INV-6): a restricted page takes per-person grants only. The picker on the
@@ -84,6 +84,74 @@ describe("MultiMemberSelect includeGroups (#797)", () => {
     expect(searchArgs.last).toMatchObject({ includeGroups: true });
     fireEvent.click(screen.getByPlaceholderText("Search for users and groups"));
     expect(screen.getByText("Team")).toBeTruthy();
+  });
+});
+
+describe("MultiMemberSelect empty and failed searches", () => {
+  const good = searchArgs.answer;
+  const refetch = vi.fn();
+  const NONE = "No matching people to add";
+  const set = (over: Record<string, unknown>) => {
+    searchArgs.answer = { data: good.data, isLoading: false, refetch, ...over } as typeof good;
+  };
+  const pick = (ui = <MultiMemberSelect onChange={() => {}} />) =>
+    render(<MantineProvider env="test">{ui}</MantineProvider>);
+  const type = (value: string) => {
+    const input = screen.getByPlaceholderText("Search for users and groups");
+    fireEvent.click(input);
+    fireEvent.change(input, { target: { value } });
+    act(() => void vi.advanceTimersByTime(600)); // past the search debounce
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    refetch.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    searchArgs.answer = good;
+  });
+
+  it("a settled search with no match says so", () => {
+    set({ data: { users: [], groups: [] } });
+    pick();
+    type("zed");
+    expect(screen.getByText(NONE)).toBeTruthy();
+  });
+
+  it("nothing typed, or a search still running, shows no message", () => {
+    set({ data: { users: [], groups: [] } });
+    pick();
+    fireEvent.click(screen.getByPlaceholderText("Search for users and groups"));
+    expect(screen.queryByText(NONE)).toBeNull();
+    cleanup();
+    set({ data: { users: [], groups: [] }, isFetching: true });
+    pick();
+    type("zed");
+    expect(screen.queryByText(NONE)).toBeNull();
+  });
+
+  it("a failed search drops the last answer's options, says so and offers Retry until it succeeds", () => {
+    set({});
+    const view = pick();
+    type("al");
+    expect(screen.getByText("Alice")).toBeTruthy();
+
+    set({ isError: true });
+    view.rerender(<MantineProvider env="test"><MultiMemberSelect onChange={() => {}} /></MantineProvider>);
+    expect(screen.queryByText("Alice")).toBeNull();
+    expect(screen.queryByText(NONE)).toBeNull();
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't load suggestions.");
+    const retry = screen.getByRole("button", { name: "Retry" });
+    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    set({});
+    view.rerender(<MantineProvider env="test"><MultiMemberSelect onChange={() => {}} /></MantineProvider>);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Alice")).toBeTruthy();
   });
 });
 

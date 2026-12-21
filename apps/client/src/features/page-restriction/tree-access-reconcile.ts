@@ -1,20 +1,13 @@
-// wiki-v2 #1172 — NOT upstream Docmost code. When the server says a space's page list changed (the data-free
-// `refetchRootTreeNodeEvent`, sent once a change in who can see which page has taken effect), the sidebar re-reads
-// every list it shows for that space (the roots and each loaded node's children) and drops the pages a list no longer
-// returns, at any depth; a nested page that a loaded list now returns is listed again (roots re-list upstream).
+// NOT upstream Docmost code. On `refetchRootTreeNodeEvent` (a change in who can see which page has
+// taken effect) the sidebar re-reads every list it shows for the space (the roots and each loaded node's children),
+// drops the pages a list no longer returns, at any depth, and lists again a nested page one now returns (roots re-list
+// upstream). A kept node takes `hasChildren` from the fresh, access-filtered list that returns it.
 //
-// A kept node takes `hasChildren` from the fresh list that returns it (the server's value is access-filtered), so a
-// chevron appears when a hidden child becomes visible, including under a parent an earlier reconcile emptied.
+// Races: a page leaves only if it sat under the same parent before the re-read began, and never while a mutation on it
+// was in flight then (an optimistic move lands before the server commits it) or its create is still propagating.
 //
-// Races: a page leaves only if it sat under the same parent before the re-read began, so a page this client (or a
-// socket event) created or moved meanwhile is never judged by a reply that predates it. A page with a mutation in
-// flight at that moment (an optimistic move is applied before the server commits it) and a create whose access is
-// still propagating (`isPendingCreate`) are kept.
-//
-// Cost: every open client in the space gets the event, any member can relay it, and a re-read is 1 + (loaded
-// parents) list reads against a per-user request limit. So events coalesce per space: one reconcile runs at a time,
-// after a short jittered delay that gathers a burst, and events that arrive while it runs queue exactly one more.
-// The queued run starts after them, so the newest event's state is always read.
+// Cost: every open client in the space gets the event and any member can relay it, so runs coalesce per space: one at
+// a time, after a short jittered delay; events during a run queue exactly one more, which reads the newest state.
 import type { QueryClient } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import { treeDataAtom } from "@/features/page/tree/atoms/tree-data-atom";
@@ -219,9 +212,16 @@ async function reconcile(
   const inFlight = pageIdsWithPendingMutation(queryClient);
   const scopes: (string | null)[] = [null, ...loadedParentIds(before, spaceId)];
 
+  // A hung read would hold every later run for the space, so the run gives up after 15 s; an aborted read is a
+  // failed one, which drops nothing at its level.
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), 15_000);
   const results = await Promise.allSettled(
-    scopes.map((pageId) => getAllSidebarPages(pageId === null ? { spaceId } : { pageId, spaceId })),
+    scopes.map((pageId) =>
+      getAllSidebarPages(pageId === null ? { spaceId } : { pageId, spaceId }, abort.signal),
+    ),
   );
+  clearTimeout(timeout);
 
   const lists = new Map<string | null, SpaceTreeNode[]>();
   results.forEach((result, i) => {

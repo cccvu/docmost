@@ -84,6 +84,8 @@ describe("blockerReason", () => {
     expect(reason).toMatch(/including any in the trash/);
     expect(reason).toMatch(/restore a trashed one/);
     expect(reason).toMatch(/delete it permanently/);
+    // A restored sub-page is open to the whole space until the restrict lands.
+    expect(reason).toMatch(/Restoring makes it readable to everyone in the space until it is restricted\.$/);
   });
 
   it("the unrestrict reason says no one can open them and offers no in-dialog fix", () => {
