@@ -1,11 +1,10 @@
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
-import { sql } from 'kysely';
 import { ClsServiceManager } from 'nestjs-cls';
 import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version';
 import { lineageRestricted, readPageLineage } from '../../service-bridge/page-lineage';
 import { AuthzMode } from '../mode/authz-mode';
-import { PAGE_ACL_LOCK_CLASS } from '../page-restriction/page-restriction.service';
+import { lockPageAcl } from '../page-restriction/acl-lock';
 
 /**
  * CCC integration — NOT upstream Docmost code. Called from `PageService.create` (seam #121).
@@ -28,18 +27,15 @@ import { PAGE_ACL_LOCK_CLASS } from '../page-restriction/page-restriction.servic
  * `PageService.duplicatePage` in the same space places the copy under the original's parent, so it takes the same
  * parent lock (`lockParentForInsert`) first in its own copy transaction, and maps busy the same way.
  *
- * Restricted sections (remote mode only, #625/#1172; ADR 0059 §1b). A page's own restriction replaces its ancestors',
- * so a page created without one under a restricted (or unwalkable: fails closed) lineage would be visible to nobody.
- * Such a create also restricts the new page and grants its creator writer, in the same transaction:
- *   - Lock order: bounded waits (keyed: the ledger reserve) → the parent's page-ACL lock, which every ACL write on the
- *     parent takes first → the parent `FOR SHARE` → the lineage walk → the insert → the child's `page_access` (g0 takes
- *     the per-workspace lock) → the grant. A restrict/unrestrict of the parent is seen by the walk or sees the child.
- *     No guard takes the ACL lock, and a mover takes its rows before the workspace lock as this does: no wait cycle.
- *   - Only a creator with a writer grant of their OWN on the parent (a user row; never a group's or a role binding's)
- *     keeps writer (an A2-style retention); anyone else gets `409 restricted_section_needs_grant`, nothing created.
- *   - After the COMMIT, outside any transaction, the bound `RestrictedCreatePort` settles the PDP and audits; under a
- *     caller transaction the caller does both after its commit. The outcome is left in the request's CLS
- *     (`takeRestrictedCreate`) for `RestrictedCreateInterceptor` and the keyed create.
+ * Restricted sections (remote mode only; ADR 0059 §1b): a page's own restriction replaces its ancestors', so a page
+ * created without one under a restricted (or unwalkable: fails closed) lineage would be visible to nobody. Such a create
+ * restricts the new page and keeps its creator's writer grant in the same transaction, only from the creator's own user
+ * writer grant on the parent (else `409 restricted_section_needs_grant`, nothing created).
+ * LOCK ORDER, never reordered (no wait cycle with the guards or a mover): bounded waits (keyed: the ledger reserve) →
+ * the parent's page-ACL lock → the parent `FOR SHARE` → the lineage walk → the insert → the child's `page_access` (g0
+ * takes the per-workspace lock) → the grant; a restrict or unrestrict of the parent is seen by the walk or sees the
+ * child. The settle and audit run after the COMMIT, never inside the transaction (`finishRestrictedCreate`; under a
+ * caller transaction, the caller after its commit); the outcome is left in the request's CLS (`takeRestrictedCreate`).
  * Native mode keeps upstream's behaviour: none of this runs.
  */
 export interface CreateParent {
@@ -111,13 +107,32 @@ export async function settleRestrictedCreate(): Promise<Propagation> {
 }
 
 /** The audit row of a restricted create, after its commit (never on a replay). */
-export function auditRestrictedCreate(created: RestrictedCreate): void {
+function auditRestrictedCreate(created: RestrictedCreate): void {
   if (!port) {
     logger.error(`RESTRICTED_CREATE_UNWIRED: no audit sink is bound; page=${created.pageId} restricted unaudited`);
     return;
   }
   port.audit(created);
 }
+
+/**
+ * After a restricted create's COMMIT, outside any transaction (never on a replay): settle the PDP, then the one audit
+ * row. Records the verdict on `created` and returns it.
+ */
+export async function finishRestrictedCreate(created: RestrictedCreate): Promise<Propagation> {
+  created.propagation = await settleRestrictedCreate();
+  auditRestrictedCreate(created);
+  return created.propagation;
+}
+
+/**
+ * What a create answers as `permissions` for a page it created restricted while the PDP has not placed it: the
+ * creator's writer grant was written with the page.
+ */
+export const PENDING_CREATE_PERMISSIONS: Readonly<{ canEdit: true; hasRestriction: true }> = Object.freeze({
+  canEdit: true,
+  hasRestriction: true,
+});
 
 function recordRestrictedCreate(created: RestrictedCreate): void {
   try {
@@ -163,11 +178,6 @@ async function readParentForShare(trx: KyselyTransaction, parent: CreateParent):
   if (!row || row.deletedAt || row.spaceId !== parent.spaceId) {
     throw new NotFoundException('Parent page not found');
   }
-}
-
-/** The page-ACL lock every ACL write on `pageId` takes first (`PageRestrictionService.aclTx`, #616). */
-export async function lockPageAcl(trx: KyselyTransaction, pageId: string): Promise<void> {
-  await sql`select pg_advisory_xact_lock(${sql.lit(PAGE_ACL_LOCK_CLASS)}, hashtext(${pageId}::text))`.execute(trx);
 }
 
 /** A busy SQLSTATE from a transaction that rolled back → the retryable 503 `engine_busy`; anything else unchanged. */
@@ -285,8 +295,7 @@ export async function insertUnderLockedParent<T extends CreatedPageRow>(
   }
   if (restricted) {
     const created = restricted;
-    created.propagation = await settleRestrictedCreate();
-    auditRestrictedCreate(created);
+    await finishRestrictedCreate(created);
     recordRestrictedCreate(created);
   }
   return page;

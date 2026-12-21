@@ -5,7 +5,8 @@ import { ClsServiceManager } from 'nestjs-cls';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { PageService } from '../../core/page/services/page.service';
-import { PAGE_ACL_LOCK_CLASS, PageRestrictionService } from '../page-restriction/page-restriction.service';
+import { PageRestrictionService } from '../page-restriction/page-restriction.service';
+import { PAGE_ACL_LOCK_CLASS } from '../page-restriction/acl-lock';
 import { CYCLE_LOCK_CLASS, PageCycleGuardInstaller } from '../../service-bridge/page-cycle-guard.installer';
 import {
   PageRestrictionGuardInstaller,

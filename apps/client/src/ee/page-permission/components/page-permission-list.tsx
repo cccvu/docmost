@@ -18,6 +18,8 @@ type PagePermissionListProps = {
   canManage: boolean;
   onRemoveAll?: () => void;
   removeAllDisabled?: boolean; // CCC #1172: the unrestrict would be refused
+  removeAllLoading?: boolean; // CCC: the unrestrict is in flight
+  removeAllDescribedBy?: string; // CCC: the id of the reason it is disabled
 };
 
 export function PagePermissionList({
@@ -25,6 +27,8 @@ export function PagePermissionList({
   canManage,
   onRemoveAll,
   removeAllDisabled,
+  removeAllLoading,
+  removeAllDescribedBy,
 }: PagePermissionListProps) {
   const { t } = useTranslation();
   const currentUser = useAtomValue(userAtom);
@@ -157,6 +161,8 @@ export function PagePermissionList({
             size="compact-sm"
             className={classes.touchTarget}
             disabled={removeAllDisabled}
+            loading={removeAllLoading}
+            aria-describedby={removeAllDescribedBy}
             onClick={() => onRemoveAll?.()}
           >
             {t("Remove all")}

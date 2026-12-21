@@ -65,7 +65,7 @@ export function blockerReason(blocker: RestrictionBlocker, t: Translate): string
     // Trashed sub-pages count on the server too, and the trash offers no Share dialog.
     case "subpages":
       return t(
-        "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently.",
+        "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently. Restoring makes it, and the sub-pages trashed with it, readable to everyone in the space until each is restricted.",
       );
     case "exposed_subpages":
       return t(

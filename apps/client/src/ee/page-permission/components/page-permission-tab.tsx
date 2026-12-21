@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   Box,
   Button,
@@ -59,10 +59,16 @@ export function PagePermissionTab({
   const canManage = restrictionInfo.userAccess.canManage;
   const restrictReason = blockerReason(restrictBlocker(restrictionInfo), t);
   const unrestrictReason = blockerReason(unrestrictBlocker(restrictionInfo), t);
+  // CCC: one access change at a time; a second pick while one is in flight sends nothing.
+  const busy = restrictMutation.isPending || unrestrictMutation.isPending;
+  // CCC: the reason the other setting is unavailable also describes the controls it blocks.
+  const reason = hasDirectRestriction ? unrestrictReason : restrictReason;
+  const reasonId = useId();
+  const describedBy = reason ? reasonId : undefined;
 
   // CCC #1172: every mutation reports its own outcome (toast + re-read), so a rejection is caught here silently.
   const unrestrict = async () => {
-    if (unrestrictReason || !(await confirmUnrestrict(t))) return;
+    if (busy || unrestrictReason || !(await confirmUnrestrict(t))) return;
     try {
       await unrestrictMutation.mutateAsync(pageId);
     } catch {
@@ -73,6 +79,7 @@ export function PagePermissionTab({
   };
 
   const handleDirectAccessChange = async (value: "open" | "restricted") => {
+    if (busy) return;
     if (value === "restricted" && !hasDirectRestriction) {
       if (restrictReason) return;
       try {
@@ -129,11 +136,14 @@ export function PagePermissionTab({
               <Text size="sm" fw={500}>
                 {t("A parent page is restricted")}
               </Text>
-              <Text size="xs" c="dimmed">
-                {t(
-                  "A page's own access list replaces its parent's, so only the people listed on this page can open it.",
-                )}
-              </Text>
+              {/* CCC: only a page with its own list shows one. */}
+              {hasDirectRestriction && (
+                <Text size="xs" c="dimmed">
+                  {t(
+                    "A page's own access list replaces its parent's, so only the people listed on this page can open it.",
+                  )}
+                </Text>
+              )}
             </Box>
           </Group>
         </Paper>
@@ -145,14 +155,16 @@ export function PagePermissionTab({
           value={hasDirectRestriction ? "restricted" : "open"}
           onChange={handleDirectAccessChange}
           disabled={!canManage}
+          busy={busy}
+          describedBy={describedBy}
           hasInheritedRestriction={hasInheritedRestriction}
           openDisabledReason={unrestrictReason}
           restrictDisabledReason={restrictReason}
         />
         {/* CCC #1172: the reason the other setting is unavailable, outside the menu so it is always read. */}
-        {(hasDirectRestriction ? unrestrictReason : restrictReason) ? (
-          <Text size="xs" c="dimmed" mt={4} data-testid="access-blocked-reason">
-            {hasDirectRestriction ? unrestrictReason : restrictReason}
+        {reason ? (
+          <Text id={reasonId} size="xs" c="dimmed" mt={4} data-testid="access-blocked-reason">
+            {reason}
           </Text>
         ) : (
           !hasDirectRestriction && (
@@ -206,6 +218,8 @@ export function PagePermissionTab({
             canManage={canManage}
             onRemoveAll={handleRemoveAll}
             removeAllDisabled={!!unrestrictReason}
+            removeAllLoading={unrestrictMutation.isPending}
+            removeAllDescribedBy={describedBy}
           />
         </>
       )}

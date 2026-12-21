@@ -1,6 +1,7 @@
 // wiki-v2 #1172: an access write returns the server's `Authz-Propagation` header. The api client resolves to the
 // body only, so the service reads the header in a response transform appended after the instance's own (JSON).
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import serviceSource from "@/ee/page-permission/services/page-permission-service.ts?raw";
 import { AxiosHeaders } from "axios";
 
 type Transform = (data: unknown, headers: unknown, status?: number) => unknown;
@@ -65,6 +66,18 @@ describe("page-permission-service writes (#1172)", () => {
       updatePagePermissionRole({ pageId: "p1", role: PagePermissionRole.WRITER, userId: "u" }),
     ).resolves.toEqual({ propagation: "pending" });
     expect(api.post.mock.calls.map((c) => c[0])).toEqual(["/pages/remove-permission", "/pages/update-permission"]);
+  });
+
+  it("every write's route is a literal at its own call site, where route scans can read it", () => {
+    for (const route of [
+      "restrict",
+      "add-permission",
+      "remove-permission",
+      "update-permission",
+      "remove-restriction",
+    ]) {
+      expect(serviceSource).toContain(`api.post("/pages/${route}",`);
+    }
   });
 
   it("an error response's header is never read as the write's", async () => {

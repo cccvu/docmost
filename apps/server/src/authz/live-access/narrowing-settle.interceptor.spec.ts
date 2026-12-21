@@ -2,8 +2,8 @@ import { Logger } from '@nestjs/common';
 import { defer, lastValueFrom, of, throwError } from 'rxjs';
 import { ClsServiceManager } from 'nestjs-cls';
 import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.service';
+import { AUTHZ_PROPAGATION_HEADER } from './authz-propagation-header';
 import {
-  AUTHZ_PROPAGATION_HEADER,
   NarrowingSettleInterceptor,
   narrowingSettleTimeoutMs,
   REQUEST_BUDGET_MS,

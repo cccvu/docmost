@@ -75,6 +75,7 @@ import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
 import { CYCLE_LOCK_CLASS } from '../../service-bridge/page-cycle-guard.installer';
 import { UserRole } from '../../common/helpers/types/permission';
 import { afterNarrowingSettle } from '../live-access/after-narrowing-settle';
+import { lockPageAcl } from './acl-lock';
 
 /** A1 (#486): the 403 body carries a machine-readable `code`, the same one rule M uses on the bridge. */
 const selfGrant = () =>
@@ -86,14 +87,6 @@ const selfGrant = () =>
     }),
     'self_grant',
   );
-
-/**
- * #616: the first half of the per-page ACL lock `pg_advisory_xact_lock(PAGE_ACL_LOCK_CLASS, hashtext(pageId))` — the
- * same two-int4 key form as the #485/#545 guards' per-workspace `(CYCLE_LOCK_CLASS = 485485, hashtext(ws))`, in a
- * class of its own (the single-bigint install locks live in a separate key space). Two pages whose ids collide in
- * `hashtext` only serialize; a transaction never takes two of these, so a collision cannot deadlock.
- */
-export const PAGE_ACL_LOCK_CLASS = 616616;
 
 /** #1172: the Access tab's restriction summary (`POST /api/pages/permission-info`). */
 export interface PageRestrictionInfo {
@@ -451,7 +444,7 @@ export class PageRestrictionService {
 
   /**
    * #616: one transaction per ACL write, serialized per page. Lock order (never a cycle with the #545 guards): this
-   * page's ACL lock `(PAGE_ACL_LOCK_CLASS, hashtext(pageId))` FIRST — the only lock no guard takes — then, only if the
+   * page's ACL lock (`lockPageAcl`, `acl-lock.ts`) FIRST — the only lock no guard takes — then, only if the
    * write inserts or updates `page_access` (or is an unrestrict, which takes it itself, #1172), the per-workspace
    * `(CYCLE_LOCK_CLASS, hashtext(ws))` g0 takes, then the foreign-key
    * `FOR KEY SHARE` on the page row, which never conflicts with the `FOR NO KEY UPDATE` a mover holds while it waits
@@ -468,7 +461,7 @@ export class PageRestrictionService {
     try {
       return await executeTx(this.db, async (trx) => {
         await boundWaits(trx);
-        await sql`select pg_advisory_xact_lock(${sql.lit(PAGE_ACL_LOCK_CLASS)}, hashtext(${pageId}::text))`.execute(trx);
+        await lockPageAcl(trx, pageId);
         const result = await fn(trx);
         if (preview) throw new PreviewRollback(result);
         return result;
@@ -598,7 +591,7 @@ export class PageRestrictionService {
       if (await firstUnrestrictedChild(trx, page.id)) {
         throw conflict(
           'exposes_subpages',
-          'the page has sub-pages that are not restricted; unrestricting it would expose them — restrict those sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently',
+          'the page has sub-pages that are not restricted; unrestricting it would expose them — restrict those sub-pages first; a sub-page in the trash counts too',
         );
       }
       await this.pagePermissionRepo.deletePageAccess(page.id, trx);
@@ -966,7 +959,8 @@ const hidesSubpages = () =>
   conflict(
     'hides_subpages',
     'a sub-page of this page has no restriction of its own, so restricting this page would hide it from everyone — ' +
-      'restrict its sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently',
+      'restrict its sub-pages first; a sub-page in the trash counts too, so restore and restrict it, or delete it permanently. ' +
+      'Restoring makes it, and the sub-pages trashed with it, readable to everyone in the space until each is restricted.',
   );
 
 /** #1172: unrestrict refused — the page sits under a restricted page, so without its own restriction nobody could see it. */

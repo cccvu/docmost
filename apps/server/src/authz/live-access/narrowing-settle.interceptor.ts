@@ -16,8 +16,7 @@ import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.ser
 import { LiveAccessRevalidator } from './live-access.revalidator';
 import { NARROWING_ROUTES } from './narrowing-routes';
 import { drainSettleDeferral, openSettleDeferral } from './after-narrowing-settle';
-
-export const AUTHZ_PROPAGATION_HEADER = 'Authz-Propagation';
+import { AUTHZ_PROPAGATION_HEADER } from './authz-propagation-header';
 
 const DEFAULT_SETTLE_MS = 3000;
 const MAX_SETTLE_MS = 5000;

@@ -32,12 +32,13 @@ import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { OpSemaphore } from '../page-write/op-semaphore';
 import { toEngineBusy } from '../page-write/conditional-page-ops.controller';
 import {
-  auditRestrictedCreate,
+  finishRestrictedCreate,
+  PENDING_CREATE_PERMISSIONS,
   Propagation,
   settleRestrictedCreate,
   takeRestrictedCreate,
 } from '../page-write/create-under-parent';
-import { AUTHZ_PROPAGATION_HEADER } from '../page-write/restricted-create.interceptor';
+import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import {
   boundLedgerTx,
   IdempotencyLedgerService,
@@ -192,8 +193,7 @@ export class IdempotentPageCreateController {
     let propagation: Propagation | undefined;
     let ownPendingReplay = false;
     if (restricted) {
-      propagation = await settleRestrictedCreate();
-      auditRestrictedCreate(restricted);
+      propagation = await finishRestrictedCreate(restricted);
     } else if (replayed) {
       const acl = await this.replayAcl(page.id, user.id);
       if (acl) {
@@ -206,7 +206,7 @@ export class IdempotentPageCreateController {
 
     const permissions =
       (restricted && propagation === 'pending') || ownPendingReplay
-        ? { canEdit: true, hasRestriction: true }
+        ? { ...PENDING_CREATE_PERMISSIONS }
         : await this.pageAccessService.validateCanViewWithPermissions(page, user).then(({ canEdit, hasRestriction }) => ({
             canEdit,
             hasRestriction,

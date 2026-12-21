@@ -1471,7 +1471,7 @@
   "You can still view it.": "You can still view it.",
   "Your latest edits were not saved.": "Your latest edits were not saved.",
   "The feedback form could not be loaded. Reload the page and try again.": "The feedback form could not be loaded. Reload the page and try again.",
-  "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently.": "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently.",
+  "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently. Restoring makes it, and the sub-pages trashed with it, readable to everyone in the space until each is restricted.": "Some sub-pages, including any in the trash, have no access list of their own. Restrict them first; restore a trashed one to restrict it, or delete it permanently. Restoring makes it, and the sub-pages trashed with it, readable to everyone in the space until each is restricted.",
   "Some sub-pages, including any in the trash, have no access list of their own, so no one can open them, and opening this page would show them to everyone in the space. An administrator must restrict them through the API first.": "Some sub-pages, including any in the trash, have no access list of their own, so no one can open them, and opening this page would show them to everyone in the space. An administrator must restrict them through the API first.",
   "A parent page is restricted, so this page must keep its own access list.": "A parent page is restricted, so this page must keep its own access list.",
   "You need edit access to this page to open it to everyone.": "You need edit access to this page to open it to everyone.",
@@ -1492,5 +1492,7 @@
   "A parent page is restricted": "A parent page is restricted",
   "A page's own access list replaces its parent's, so only the people listed on this page can open it.": "A page's own access list replaces its parent's, so only the people listed on this page can open it.",
   "Restrict this page to choose who can open it": "Restrict this page to choose who can open it",
-  "Grantees must also be members of this space.": "Grantees must also be members of this space."
+  "Grantees must also be members of this space.": "Grantees must also be members of this space.",
+  "No matching people to add": "No matching people to add",
+  "Couldn't load suggestions.": "Couldn't load suggestions."
 }
