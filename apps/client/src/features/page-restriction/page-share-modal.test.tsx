@@ -183,8 +183,9 @@ describe("Esc on a confirmation opened from the dialog", () => {
   // Esc-hold release can fire on a loaded host (wiki-v2 #1182): hold timers so only nextTask releases it.
   // No findBy*/waitFor after holdTimers(): RTL's async wrapper awaits a 0 ms timer it advances only under Jest.
   const holdTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  // A second key press arrives in a later task: run the pending timers inside act, so the Esc-hold release fires first.
-  const nextTask = () => act(() => { vi.runOnlyPendingTimers(); });
+  // A second key press arrives in a later task: fire the 0 ms timers inside act, so the Esc-hold release fires first
+  // (a longer hold stays pending and fails the test).
+  const nextTask = () => act(() => { vi.advanceTimersByTime(0); });
   afterEach(() => vi.useRealTimers());
 
   it("closes only the confirmation; the Share dialog stays open", async () => {
