@@ -28,8 +28,10 @@ export interface BestEffortSettle {
   /** What was committed, for the pending line (e.g. `the page is created`). */
   committed: string;
   /**
-   * The one rule: `'widen'` whenever a pending answer must not page an operator (it is no alarm on the platform).
-   * The space create is the one deliberate exception: it sends no purpose, so its pending still alarms.
+   * `'widen'` only when the write can only widen access (it takes nothing away), so a pending answer leaves nothing
+   * open that should be closed: the platform then neither alarms on the pending outcome nor lets this wait mark the
+   * relay stalled. Any write that may narrow access sends none. The space create also sends none, deliberately, so its
+   * pending still alarms.
    */
   purpose?: SettlePurpose;
   /**

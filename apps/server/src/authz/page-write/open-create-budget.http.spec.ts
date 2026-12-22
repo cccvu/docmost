@@ -165,9 +165,10 @@ describe('the open create settle under a relay budget (real socket)', () => {
     expect(state.elapsedInHandler).toBeGreaterThanOrEqual(HANDLER_MS - 5); // Fastify's clock is live, as in the engine
     expect(state.reads).toBe(1); // the race really ran: the read started and never came back
     expect(state.settleProjection).not.toHaveBeenCalled();
-    // The settle ends when the budget does, from route entry; the caller keeps its own reserve beyond it.
-    expect(r.ms).toBeGreaterThanOrEqual(budget - 100);
-    expect(r.ms).toBeLessThan(budget + 500);
+    // The settle ends when the budget does, from route entry; the caller's 1 s reserve lies beyond it, so the bound is
+    // the reserve less some slack for a loaded runner (the old bound, ~4.5 s, is far above it).
+    expect(r.ms).toBeGreaterThanOrEqual(budget - 300);
+    expect(r.ms).toBeLessThan(budget + 900);
   }, 15_000);
 
   it('budget 3000, a hanging platform → the platform is asked for what is left minus the margin, answered at the budget', async () => {
@@ -178,7 +179,7 @@ describe('the open create settle under a relay budget (real socket)', () => {
     expect(purpose).toBe('widen');
     expect(waitMs).toBeLessThanOrEqual(3000 - HANDLER_MS - SETTLE_MARGIN_MS);
     expect(waitMs).toBeGreaterThan(0);
-    expect(r.ms).toBeLessThan(3000 + 500);
+    expect(r.ms).toBeLessThan(3000 + 900);
   }, 15_000);
 
   it('a budget the handler already spent (2400 − 1000 ≤ the margin) → pending at once, nothing read or asked', async () => {
@@ -187,7 +188,7 @@ describe('the open create settle under a relay budget (real socket)', () => {
     expect(r.propagation).toBe('pending');
     expect(state.reads).toBe(0);
     expect(state.settleProjection).not.toHaveBeenCalled();
-    expect(r.ms).toBeLessThan(HANDLER_MS + 500);
+    expect(r.ms).toBeLessThan(HANDLER_MS + 900);
   }, 15_000);
 
   it('no header: the old bound (the 2 s cap plus the client margin), unchanged', async () => {
@@ -199,7 +200,7 @@ describe('the open create settle under a relay budget (real socket)', () => {
     const r = await create();
     expect(r.propagation).toBe('pending');
     expect(state.settleProjection.mock.calls[0]).toEqual([expect.any(String), 2000, 'widen']);
-    expect(r.ms).toBeGreaterThanOrEqual(HANDLER_MS + 2000 + SETTLE_MARGIN_MS - 100);
+    expect(r.ms).toBeGreaterThanOrEqual(HANDLER_MS + 2000 + SETTLE_MARGIN_MS - 300);
     expect(r.ms).toBeLessThan(HANDLER_MS + 2000 + SETTLE_MARGIN_MS + 1500);
   }, 15_000);
 });

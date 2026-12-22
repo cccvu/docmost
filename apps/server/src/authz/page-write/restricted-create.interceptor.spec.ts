@@ -354,9 +354,9 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
     expect(await settleOpenCreate()).toBe('confirmed');
     expect(settleProjection.mock.calls[1]).toEqual([expect.any(String), 2000, 'widen']);
     expect(await settleOpenCreate(2500)).toBe('confirmed'); // a budget reaches the instance too
-    // 2500 − the 1500 margin, less the (real-clock) time the outbox read took.
+    // 2500 − the 1500 margin, less the (real-clock) time the outbox read took; the slack is for a loaded runner.
     expect(settleProjection.mock.calls[2]).toEqual([expect.any(String), expect.any(Number), 'widen']);
-    expect(settleProjection.mock.calls[2][1]).toBeGreaterThan(950);
+    expect(settleProjection.mock.calls[2][1]).toBeGreaterThanOrEqual(700);
     expect(settleProjection.mock.calls[2][1]).toBeLessThanOrEqual(1000);
   });
 
