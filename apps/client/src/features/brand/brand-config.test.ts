@@ -270,13 +270,19 @@ describe("static head links when the brand loads neutral (#915)", () => {
   /** The four static links, as the shell (or the server's boot rewrite of it) carries them. */
   function seedHead(hrefs: typeof SERVER_REWRITTEN): void {
     document.head.querySelectorAll("link").forEach((link) => link.remove());
-    document.head.insertAdjacentHTML(
-      "beforeend",
-      `<link rel="icon" type="image/png" sizes="32x32" href="${hrefs.favicon32}" />` +
-        `<link rel="icon" type="image/png" sizes="16x16" href="${hrefs.favicon16}" />` +
-        `<link rel="apple-touch-icon" href="${hrefs.appleTouchIcon}" />` +
-        `<link rel="manifest" href="${hrefs.webManifest}" />`,
-    );
+    const specs: Array<Record<string, string>> = [
+      { rel: "icon", type: "image/png", sizes: "32x32", href: hrefs.favicon32 },
+      { rel: "icon", type: "image/png", sizes: "16x16", href: hrefs.favicon16 },
+      { rel: "apple-touch-icon", href: hrefs.appleTouchIcon },
+      { rel: "manifest", href: hrefs.webManifest },
+    ];
+    for (const attributes of specs) {
+      const link = document.createElement("link");
+      for (const [name, value] of Object.entries(attributes)) {
+        link.setAttribute(name, value);
+      }
+      document.head.appendChild(link);
+    }
   }
 
   function headLinks() {
