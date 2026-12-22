@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   HttpCode,
   HttpStatus,
+  Logger,
   Module,
   NotFoundException,
   Post,
@@ -35,6 +36,7 @@ import {
   PENDING_CREATE_PERMISSIONS,
   RESTRICTED_CREATE_CLS_KEY,
   RestrictedCreate,
+  settleOpenCreate,
   settleRestrictedCreate,
   takeRestrictedCreate,
 } from './create-under-parent';
@@ -55,14 +57,22 @@ const created = (propagation?: 'confirmed' | 'pending'): RestrictedCreate => ({
   propagation,
 });
 
-const ctx = (route: string, reply: { header: jest.Mock; sent: boolean }, type = 'http'): ExecutionContext => {
+const ctx = (
+  route: string,
+  reply: { header: jest.Mock; sent: boolean; elapsedTime?: number },
+  type = 'http',
+  headers: Record<string, unknown> = {},
+): ExecutionContext => {
   const [cls, handler] = route.split('.');
   const fn = { [handler]: () => undefined }[handler];
   return {
     getType: () => type,
     getClass: () => ({ name: cls }),
     getHandler: () => fn,
-    switchToHttp: () => ({ getResponse: () => ({ ...reply, statusCode: 200, header: reply.header, sent: reply.sent }) }),
+    switchToHttp: () => ({
+      getRequest: () => ({ headers }),
+      getResponse: () => ({ ...reply, statusCode: 200, header: reply.header, sent: reply.sent }),
+    }),
   } as unknown as ExecutionContext;
 };
 
@@ -176,6 +186,33 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
       const unbound = await run({ outcome: { body: { id: 'p' } } });
       expect(unbound.out).toEqual({ id: 'p' });
       expect(unbound.reply.header).not.toHaveBeenCalled();
+    });
+
+    it('the relay budget header: the settle gets what is left of it when it starts; none or an invalid one → no budget', async () => {
+      const settleOpen = jest.fn(async (_remainingMs?: number) => 'confirmed' as const);
+      const p = { mode: 'remote' as const, settle: jest.fn(), audit: jest.fn(), settleOpen };
+      bindRestrictedCreatePort(p);
+      const interceptor = new RestrictedCreateInterceptor('remote', new Reflector());
+      const once = (headers: Record<string, unknown>, elapsedTime?: number) =>
+        ClsServiceManager.getClsService().run(() =>
+          lastValueFrom(
+            interceptor.intercept(ctx(RESTRICTED_CREATE_ROUTE, { header: jest.fn(), sent: false, elapsedTime }, 'http', headers), {
+              handle: () => of({ id: 'p' }),
+            }),
+          ),
+        );
+      await once({ 'x-ccc-relay-budget-ms': '7000' }, 1250);
+      expect(p.settleOpen).toHaveBeenLastCalledWith(5750);
+      await once({ 'x-ccc-relay-budget-ms': '7000' }); // no Fastify clock: this interceptor's own (≈ 0 ms here)
+      const own = Number(p.settleOpen.mock.calls[p.settleOpen.mock.calls.length - 1][0]);
+      expect(own).toBeGreaterThan(6900);
+      expect(own).toBeLessThanOrEqual(7000);
+      for (const headers of [{}, { 'x-ccc-relay-budget-ms': 'abc' }, { 'x-ccc-relay-budget-ms': '0' }, { 'x-ccc-relay-budget-ms': ['7000', '1'] }]) {
+        p.settleOpen.mockClear();
+        await once(headers, 1250);
+        expect(p.settleOpen).toHaveBeenCalledTimes(1);
+        expect(p.settleOpen.mock.calls[0]).toEqual([undefined]);
+      }
     });
 
     it('a restricted create (settled or pending) never runs the open settle', async () => {
@@ -298,11 +335,29 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
     return e;
   };
 
-  it('binds itself at init: settleRestrictedCreate goes through it', async () => {
-    const e = effects(async () => ({ status: 'confirmed' }));
-    expect(await settleRestrictedCreate()).toBe('pending'); // unbound: nothing can confirm
+  it('binds itself at init: settleRestrictedCreate and settleOpenCreate go through it', async () => {
+    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    const e = new RestrictedCreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await settleRestrictedCreate()).toBe('pending'); // unbound: nothing can confirm
+      expect(await settleOpenCreate()).toBeUndefined(); // unbound: no header, and an error line
+      expect(error.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringMatching(/^OPEN_CREATE_UNWIRED: /));
+      expect(settleProjection).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
     e.onModuleInit();
     expect(await settleRestrictedCreate()).toBe('confirmed');
+    expect(settleProjection.mock.calls[0]).toHaveLength(2); // the restricted settle: a plain fence, no purpose
+    expect(await settleOpenCreate()).toBe('confirmed');
+    expect(settleProjection.mock.calls[1]).toEqual([expect.any(String), 2000, 'widen']);
+    expect(await settleOpenCreate(2500)).toBe('confirmed'); // a budget reaches the instance too
+    // 2500 − the 1500 margin, less the (real-clock) time the outbox read took.
+    expect(settleProjection.mock.calls[2]).toEqual([expect.any(String), expect.any(Number), 'widen']);
+    expect(settleProjection.mock.calls[2][1]).toBeGreaterThan(950);
+    expect(settleProjection.mock.calls[2][1]).toBeLessThanOrEqual(1000);
   });
 
   it('settle: confirmed only on a platform confirmation; pending on a pending verdict or a failure (never throws)', async () => {

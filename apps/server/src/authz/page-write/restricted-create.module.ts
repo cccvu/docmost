@@ -11,7 +11,8 @@ import { RestrictedCreateEffects, RestrictedCreateInterceptor } from './restrict
  * `create-under-parent.ts`'s port and carries its mode) and `RestrictedCreateInterceptor` (APP_INTERCEPTOR) on the
  * native `PageController.create`. HttpAuthzClient is stateless and configured from env, so a module-local instance is
  * equivalent (as in PageDeleteModule); AUTHZ_MODE comes from the @Global AuthzModeModule. Wiring pinned by
- * `restricted-create.interceptor.spec.ts`.
+ * `restricted-create.interceptor.spec.ts`. Despite the name, the port is the after-commit effects of every remote page
+ * create, restricted or open.
  */
 @Module({
   providers: [

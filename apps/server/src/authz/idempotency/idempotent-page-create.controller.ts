@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
+import { IsBoolean, IsOptional } from 'class-validator';
 import { InjectKysely } from 'nestjs-kysely';
 import { AuthUser } from '../../common/decorators/auth-user.decorator';
 import { AuthWorkspace } from '../../common/decorators/auth-workspace.decorator';
@@ -72,12 +73,19 @@ export const IDEMPOTENT_CREATE_SLOT_WAIT_MS = 2000;
 
 /**
  * EXTENDS the native `CreatePageDto` (the fork's ValidationPipe strips an undeclared property silently, so a
- * hand-copied field set would drift from the native route at the next bump) plus the three keyed-create fields.
+ * hand-copied field set would drift from the native route at the next bump) plus the three keyed-create fields and
+ * one transport option.
  */
 export class IdempotentCreatePageDto extends CreatePageDto {
   @IsIdempotencyKey() idempotencyKey: string;
   @IsIdempotencyNamespace() idempotencyNamespace: string;
   @IsRequestFingerprint() fingerprint: string;
+  /**
+   * `false`: the caller never reads the new page right after the create, so an open create (or its replay) skips the
+   * best-effort settle and answers no `Authz-Propagation`. Absent or `true`: it settles. A restricted create always
+   * settles. Not part of the ledger fingerprint, which the caller computes over its public request.
+   */
+  @IsOptional() @IsBoolean() awaitPropagation?: boolean;
 }
 
 /**
@@ -116,7 +124,7 @@ export class IdempotentCreatePageDto extends CreatePageDto {
  *   page that exists. Anything else changed since is view-checked.
  * - An open create (and the replay of an open page) settles best effort at the same point (`settleOpenCreate`), so
  *   the caller's next request finds the page placed; it answers `Authz-Propagation: confirmed|pending` (none when the
- *   settle is switched off) and changes nothing else.
+ *   settle is switched off, or when the caller sent `awaitPropagation: false`) and changes nothing else.
  *
  * A NORMAL relayed route under `JwtAuthGuard` as the caller's own (shadow) user, like `conditional-update`; 404 unless
  * `AUTHZ_MODE=remote` (the ledger exists only there). Keeps the upstream `{ data, success }` envelope; the body is the
@@ -148,7 +156,9 @@ export class IdempotentPageCreateController {
     @Res({ passthrough: true }) reply?: FastifyReply,
   ) {
     // Transport fields never reach PageService.create.
-    const { idempotencyKey, idempotencyNamespace, fingerprint, ...createPageDto } = dto;
+    const { idempotencyKey, idempotencyNamespace, fingerprint, awaitPropagation, ...createPageDto } = dto;
+    const settleOpen = (): Promise<Propagation | undefined> =>
+      awaitPropagation === false ? Promise.resolve(undefined) : settleOpenCreate();
 
     if (createPageDto.parentPageId) {
       // Creating under a parent page - check edit permission on parent
@@ -205,10 +215,10 @@ export class IdempotentPageCreateController {
         ownPendingReplay =
           propagation === 'pending' && acl.ownRestrictedCreate && isUnmovedCreate(page, createPageDto, user.id);
       } else {
-        propagation = await settleOpenCreate();
+        propagation = await settleOpen();
       }
     } else {
-      propagation = await settleOpenCreate();
+      propagation = await settleOpen();
     }
     if (propagation && reply && !reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, propagation);
 
