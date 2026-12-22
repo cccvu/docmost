@@ -28,13 +28,14 @@ matter only for `AUTHZ_MODE=remote`.
 
 And two OPTIONAL endpoints. A `404` from either is safe and is the reference stub's answer:
 
-- `POST /sync/settle` `{ position, timeoutMs }` -> `{ status: "confirmed" | "pending", reason? }`. After a request that
+- `POST /sync/settle` `{ position, timeoutMs, purpose? }` -> `{ status: "confirmed" | "pending", reason? }`. After a request that
   takes access away succeeds, the fork asks whether every access change up to its outbox position `position` is
   already reflected in your decisions, and reports the answer to its caller as the `Authz-Propagation` response
   header. Answer `confirmed` only when that is true. Positions (like change-feed cursors) order as a pair of
   64-bit integers `(xact_id, id)`, never as strings: `"9.9"` is before `"10.1"`. Without this route (404), every
   such response says `pending`: safe, never a failure. `AUTHZ_NARROWING_SETTLE_TIMEOUT_MS` (default 3000, max 5000, `0` = off) is
-  how long the fork lets you wait. (1.1.0, #501)
+  how long the fork lets you wait. (1.1.0, #501) After an open page create it also asks, best effort, with
+  `purpose: "widen"` (1.4.0): the same verdict rule, but a `pending` refuses nothing, so it need not alert.
 - `GET /authz/edge-trust` (no body) -> `{ trustedProxies: string[], xffTrusted: boolean }`. Config, not a decision:
   which X-Forwarded-For hops your edge adds. The fork's collab server walks `[socket peer, ...X-Forwarded-For right
   to left]`, trusting the socket peer and then only these exact IP literals (at most 64; `xffTrusted: false` walks

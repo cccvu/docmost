@@ -66,7 +66,7 @@ export interface RestrictedCreate {
 
 /**
  * The after-commit half, bound at boot by `RestrictedCreateModule` (it holds the PDP client and the audit sink, which
- * this DI-free function cannot). Neither method throws.
+ * this DI-free function cannot). No method throws.
  */
 export interface RestrictedCreatePort {
   readonly mode: AuthzMode;
@@ -74,6 +74,8 @@ export interface RestrictedCreatePort {
   settle(): Promise<Propagation>;
   /** The one `page.restricted` row (`metadata.reason: 'created_in_restricted_section'`), fire-and-forget. */
   audit(created: RestrictedCreate): void;
+  /** The best-effort settle after an OPEN create's commit; `undefined` when the settle is switched off. */
+  settleOpen(): Promise<Propagation | undefined>;
 }
 
 export const RESTRICTED_SECTION_NEEDS_GRANT = 'restricted_section_needs_grant';
@@ -104,6 +106,23 @@ export async function settleRestrictedCreate(): Promise<Propagation> {
     return 'pending';
   }
   return port.settle();
+}
+
+/**
+ * After an open (unrestricted) create's commit, outside any transaction: a best-effort settle, so the creator's next
+ * request is decided on the projected page. `undefined` (no header: unknown) when the settle is switched off or
+ * nothing is bound. Never throws.
+ */
+export async function settleOpenCreate(): Promise<Propagation | undefined> {
+  if (!port) {
+    logger.error('OPEN_CREATE_UNWIRED: no settle is bound; the create answers no Authz-Propagation');
+    return undefined;
+  }
+  try {
+    return await port.settleOpen();
+  } catch {
+    return 'pending';
+  }
 }
 
 /** The audit row of a restricted create, after its commit (never on a replay). */

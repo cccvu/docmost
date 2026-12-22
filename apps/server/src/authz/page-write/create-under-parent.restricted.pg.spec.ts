@@ -146,6 +146,7 @@ d('a create under a restricted section, and a move into one (#625)', () => {
         return verdict;
       },
       audit: (c) => void audits.push(c),
+      settleOpen: async () => undefined,
     });
 
   beforeAll(async () => {
@@ -361,7 +362,12 @@ d('a create under a restricted section, and a move into one (#625)', () => {
     });
 
     it('native mode: upstream behaviour — no restriction written and no ACL lock taken', async () => {
-      bindRestrictedCreatePort({ mode: 'native', settle: async () => 'confirmed', audit: () => undefined });
+      bindRestrictedCreatePort({
+        mode: 'native',
+        settle: async () => 'confirmed',
+        audit: () => undefined,
+        settleOpen: async () => undefined,
+      });
       await restrictRow(PARENT, [{ user: ADMIN, role: 'writer' }]);
       const holder = await side.reserve();
       try {

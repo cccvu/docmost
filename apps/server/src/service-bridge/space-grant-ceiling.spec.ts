@@ -132,6 +132,8 @@ describe('SpaceGrantCeiling.settleBestEffort', () => {
     expect(ok.authz.settleProjection).toHaveBeenCalledTimes(1);
     expect(ok.spy.calls.some((c) => /from authz_outbox/i.test(c.sql))).toBe(true);
     expect(ok.spy.tx).toEqual([]);
+    // A space create sends no purpose: the platform sees the body it always has.
+    expect((ok.authz.settleProjection as jest.Mock).mock.calls[0]).toHaveLength(2);
   });
 
   it('waits at most CREATE_SETTLE_MAX_MS (2 s), shorter than the fence, so the relayed create keeps its deadline', async () => {

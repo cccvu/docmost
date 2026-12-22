@@ -119,10 +119,92 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
     }
   });
 
-  it('a create that restricted nothing: no header, the answer untouched', async () => {
-    const r = await run({ outcome: { body: { id: 'p' } } });
-    expect(r.out).toEqual({ id: 'p' });
-    expect(r.reply.header).not.toHaveBeenCalled();
+  describe('a create that restricted nothing (an open create)', () => {
+    const bindOpen = (settleOpen: () => Promise<'confirmed' | 'pending' | undefined>) => {
+      const p = { mode: 'remote' as const, settle: jest.fn(), audit: jest.fn(), settleOpen: jest.fn(settleOpen) };
+      bindRestrictedCreatePort(p);
+      return p;
+    };
+    afterEach(() => bindRestrictedCreatePort(undefined));
+
+    it('answers only after its settle resolves, with Authz-Propagation; the restricted settle and audit never run', async () => {
+      let resolve!: (v: 'confirmed' | 'pending') => void;
+      const p = bindOpen(() => new Promise((r) => (resolve = r)));
+      const reply = { header: jest.fn(), sent: false };
+      const interceptor = new RestrictedCreateInterceptor('remote', new Reflector());
+      let answered = false;
+      const done = ClsServiceManager.getClsService().run(() =>
+        lastValueFrom(interceptor.intercept(ctx(RESTRICTED_CREATE_ROUTE, reply), { handle: () => of({ id: 'p' }) })).then(
+          (out) => ((answered = true), out),
+        ),
+      );
+      await new Promise((r) => setImmediate(r));
+      expect(p.settleOpen).toHaveBeenCalledTimes(1);
+      expect(answered).toBe(false); // still waiting on the settle
+      expect(reply.header).not.toHaveBeenCalled();
+      resolve('confirmed');
+      await expect(done).resolves.toEqual({ id: 'p' });
+      expect(reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, 'confirmed');
+      expect(p.settle).not.toHaveBeenCalled();
+      expect(p.audit).not.toHaveBeenCalled();
+    });
+
+    it('pending → the answer untouched with Authz-Propagation: pending', async () => {
+      bindOpen(async () => 'pending');
+      const r = await run({ outcome: { body: { id: 'p' } } });
+      expect(r.out).toEqual({ id: 'p' });
+      expect(r.reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, 'pending');
+    });
+
+    it('a settle that throws → pending, never an error for the committed page', async () => {
+      bindOpen(async () => {
+        throw new Error('platform down');
+      });
+      const r = await run({ outcome: { body: { id: 'p' } } });
+      expect(r.err).toBeUndefined();
+      expect(r.out).toEqual({ id: 'p' });
+      expect(r.reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, 'pending');
+    });
+
+    it('the settle switched off (or nothing bound): no header, the answer untouched', async () => {
+      const p = bindOpen(async () => undefined);
+      const r = await run({ outcome: { body: { id: 'p' } } });
+      expect(p.settleOpen).toHaveBeenCalledTimes(1);
+      expect(r.out).toEqual({ id: 'p' });
+      expect(r.reply.header).not.toHaveBeenCalled();
+      bindRestrictedCreatePort(undefined);
+      const unbound = await run({ outcome: { body: { id: 'p' } } });
+      expect(unbound.out).toEqual({ id: 'p' });
+      expect(unbound.reply.header).not.toHaveBeenCalled();
+    });
+
+    it('a restricted create (settled or pending) never runs the open settle', async () => {
+      const p = bindOpen(async () => 'confirmed');
+      for (const v of ['confirmed', 'pending'] as const) {
+        const r = await run({ record: created(v), outcome: { body: { id: ROW.id } } });
+        expect(r.reply.header).toHaveBeenCalledTimes(1);
+        expect(r.reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, v);
+      }
+      await run({ record: created('pending'), outcome: { error: new ForbiddenException() } });
+      expect(p.settleOpen).not.toHaveBeenCalled();
+    });
+
+    it('a failed create never settles; native mode, other routes and non-http contexts never settle', async () => {
+      const p = bindOpen(async () => 'confirmed');
+      const error = new ForbiddenException();
+      expect((await run({ outcome: { error } })).err).toBe(error);
+      for (const route of ['PageController.update', 'IdempotentPageCreateController.create', 'OtherController.create']) {
+        const r = await run({ route, outcome: { body: 'b' } });
+        expect(r.out).toBe('b');
+        expect(r.reply.header).not.toHaveBeenCalled();
+      }
+      const native = await run({ mode: 'native', outcome: { body: 'b' } });
+      expect(native.reply.header).not.toHaveBeenCalled();
+      const reply = { header: jest.fn(), sent: false };
+      const interceptor = new RestrictedCreateInterceptor('remote', new Reflector());
+      await lastValueFrom(interceptor.intercept(ctx(RESTRICTED_CREATE_ROUTE, reply, 'ws'), { handle: () => of('x') }));
+      expect(p.settleOpen).not.toHaveBeenCalled();
+    });
   });
 
   it.each([
@@ -233,6 +315,28 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
     ).toBe('pending');
   });
 
+  it('settleOpen: best effort, capped at 2 s, purpose widen; disabled → undefined; never throws', async () => {
+    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
+    const settleProjection = jest.fn(async () => ({ status: 'confirmed' }));
+    const db = spyKysely(() => []).db;
+    const e = new RestrictedCreateEffects(db as never, { settleProjection } as never, 'remote');
+    expect(await e.settleOpen()).toBe('confirmed');
+    expect(settleProjection.mock.calls[0]).toEqual([expect.any(String), 2000, 'widen']);
+
+    expect(await effects(async () => ({ status: 'pending', reason: 'timeout' })).settleOpen()).toBe('pending');
+    const failing = effects(async () => {
+      throw new Error('network');
+    });
+    expect(await failing.settleOpen()).toBe('pending');
+    const warn = (failing as unknown as { logger: { warn: jest.Mock } }).logger.warn;
+    expect(String(warn.mock.calls[0][0])).toMatch(/^PAGE_CREATE_SETTLE_PENDING reason=error\b/);
+
+    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '0';
+    const off = jest.fn();
+    expect(await new RestrictedCreateEffects(db as never, { settleProjection: off } as never, 'remote').settleOpen()).toBeUndefined();
+    expect(off).not.toHaveBeenCalled();
+  });
+
   it('audit: ONE page.restricted row, creator as writer, metadata.reason created_in_restricted_section', () => {
     const audit = { log: jest.fn() };
     effects(async () => ({ status: 'confirmed' }), audit).audit(created('confirmed'));
@@ -277,6 +381,7 @@ describe('finishRestrictedCreate — the one after-commit settle + audit both cr
         return verdict;
       },
       audit: (c) => order.push(`audit:${c.propagation}`),
+      settleOpen: async () => undefined,
     });
     const c = created();
     await expect(finishRestrictedCreate(c)).resolves.toBe(verdict);
@@ -321,7 +426,8 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
   class PageController {
     @HttpCode(HttpStatus.OK)
     @Post('create')
-    create(@Body() body: { record?: 'pending' | 'confirmed' }) {
+    create(@Body() body: { record?: 'pending' | 'confirmed'; open?: boolean }) {
+      if (body?.open) return { id: 'open-page' };
       if (body?.record) ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, created(body.record));
       throw new ForbiddenException();
     }
@@ -360,6 +466,31 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
       success: true,
       status: 200,
     });
+  });
+
+  it('an open create is answered only once its settle resolves, enveloped, with Authz-Propagation', async () => {
+    let resolve!: (v: 'confirmed') => void;
+    bindRestrictedCreatePort({
+      mode: 'remote',
+      settle: async () => 'pending',
+      audit: () => undefined,
+      settleOpen: () => new Promise((r) => (resolve = r)),
+    });
+    try {
+      let answered = false;
+      const pending = app
+        .inject({ method: 'POST', url: '/api/pages/create', payload: { open: true } })
+        .then((res) => ((answered = true), res));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(answered).toBe(false);
+      resolve('confirmed');
+      const res = await pending;
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['authz-propagation']).toBe('confirmed');
+      expect(res.json()).toEqual({ data: { id: 'open-page' }, success: true, status: 200 });
+    } finally {
+      bindRestrictedCreatePort(undefined);
+    }
   });
 
   it('negative controls: no record, or a confirmed one → still the 403, no header', async () => {

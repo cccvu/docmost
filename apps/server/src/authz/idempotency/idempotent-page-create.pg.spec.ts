@@ -324,6 +324,7 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
         mode: 'remote',
         settle: async () => (settles.push('settle'), 'pending'),
         audit: () => void audits.push('page.restricted'),
+        settleOpen: async () => undefined,
       });
     });
     afterEach(() => {

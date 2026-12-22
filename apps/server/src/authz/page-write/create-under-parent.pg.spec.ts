@@ -84,7 +84,12 @@ d('PageService.create under a parent that another transaction holds', () => {
 
   beforeAll(async () => {
     // The parent-row lock in either mode; the restricted-section half (remote) is create-under-parent.restricted.pg.spec.
-    bindRestrictedCreatePort({ mode: 'native', settle: async () => 'pending', audit: () => undefined });
+    bindRestrictedCreatePort({
+      mode: 'native',
+      settle: async () => 'pending',
+      audit: () => undefined,
+      settleOpen: async () => undefined,
+    });
     await bootstrapSchema(SCHEMA);
     pg = mkReadModelPg(SCHEMA, 4);
     appPg = mkReadModelPg(SCHEMA, 8);
