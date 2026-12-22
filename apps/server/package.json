@@ -182,7 +182,7 @@
       "^.+\\.(t|j)s$": "ts-jest"
     },
     "transformIgnorePatterns": [
-      "/node_modules/(?!(\\.pnpm/)?(nanoid|uuid|image-dimensions|marked|happy-dom|path-to-regexp|content-disposition)(@|/))"
+      "/node_modules/(?!(\\.pnpm/)?(nanoid|uuid|image-dimensions|marked|happy-dom|path-to-regexp|content-disposition|parse5|entities)(@|/))"
     ],
     "collectCoverageFrom": [
       "**/*.(t|j)s"
