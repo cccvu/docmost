@@ -162,6 +162,7 @@
       "js-yaml@^4": "4.3.3",
       "set-cookie-parser@^2": "2.7.3",
       "es-toolkit": "1.53.1",
+      "parse5": "8.1.1",
       "@excalidraw/mermaid-to-excalidraw>@mermaid-js/parser": "-"
     },
     "neverBuiltDependencies": []
