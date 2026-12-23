@@ -154,8 +154,8 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   `POST /api/service/groups/memberships/lookup` and `POST /api/service/groups/default/ensure`.
 - **Collab** (`collab`): `POST /api/collab/revalidate` (re-check every live realtime connection after a
   narrowing access change and narrow the ones that lost access, #501; it replaced the per-page
-  `force-disconnect` in 1.5.0), `POST /api/collab/force-disconnect-user` (account disable, #455, and after
-  `session/revoke-others`, #818), and (1.19.0, wiki-v2 #919) `POST /api/collab/quiesce` and
+  `force-disconnect` in 1.5.0), `POST /api/collab/force-disconnect-user` (account disable, #455; after
+  `session/revoke-others`, #818; and a sign-in that supersedes another user's session), and (1.19.0, wiki-v2 #919) `POST /api/collab/quiesce` and
   `POST /api/collab/quiesce/abort`: the maintenance freeze. A quiesce runs the engine's shutdown drain (every live
   document stored, a failed store kept in memory and retried) and answers `{ draining: true, resident, failed }`;
   until the abort or a restart no collab frame, load or direct write is accepted (`503 engine_busy`, nothing changed),

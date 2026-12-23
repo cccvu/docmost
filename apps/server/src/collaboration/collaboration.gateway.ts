@@ -23,7 +23,7 @@ import {
   CollaborationHandler,
   CollabEventHandlers,
 } from './collaboration.handler';
-// CCC seam (UPSTREAM_MODIFICATIONS.md #3f): the account-disable force-disconnect predicate lives in authz/
+// CCC seam (UPSTREAM_MODIFICATIONS.md #3f): the per-user force-disconnect predicate lives in authz/
 // (importless, so it is unit-testable outside the lib0 ESM graph); this method is a thin delegate.
 import { disconnectUserConnections } from '../authz/collab/disconnect-user-connections';
 import { CollabUpdateGuardExtension } from '../authz/collab-ingress/collab-update-guard.extension'; // CCC seam #3 (#781)
