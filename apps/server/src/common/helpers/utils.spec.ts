@@ -86,6 +86,32 @@ describe('sanitizeFileName', () => {
       ).toBe('Café & résumé.pdf');
     });
   });
+
+  // wiki-v2 #1307: titles and upload names reach this unbounded, on the main
+  // thread. sanitize-filename 1.6.3 trimmed trailing dots and spaces with a
+  // quadratic regex (about 15 s for this input); 1.6.4 scans backwards.
+  describe('long dot/space runs', () => {
+    it('is linear on a run that does not end the name', () => {
+      const name = '. '.repeat(100_000) + 'x';
+      const t = performance.now();
+      const out = sanitizeFileName(name, { preserveSpaces: true });
+      const elapsed = performance.now() - t;
+      expect(out).toBe(name.slice(0, 255));
+      expect(elapsed).toBeLessThan(250);
+    });
+
+    it('still trims a run that ends the name', () => {
+      expect(
+        sanitizeFileName('a' + '. '.repeat(100_000), { preserveSpaces: true }),
+      ).toBe('a');
+    });
+
+    // 1.6.5 trims again after truncating, which changes stored names that a
+    // caller outside this process recomputes (wiki-v2 #1307).
+    it('runs sanitize-filename 1.6.4', () => {
+      expect(require('sanitize-filename/package.json').version).toBe('1.6.4');
+    });
+  });
 });
 
 // #267: parseRedisUrl is the single seam the four pooled Redis clients (BullMQ, throttler, general ioredis,

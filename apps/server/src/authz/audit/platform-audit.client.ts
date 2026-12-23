@@ -86,6 +86,7 @@ export class PlatformAuditClient {
         headers: { 'content-type': 'application/json', 'x-authz-service-secret': this.secret },
         body: JSON.stringify({ events }),
         signal: AbortSignal.timeout(this.forwardTimeoutMs),
+        redirect: 'error', // carries the service secret: never re-sent to a redirect target
       });
       if (!res.ok) {
         // AUDIT_FORWARD_FAILED opens the line so the drop is greppable and alarmable. Without a token this

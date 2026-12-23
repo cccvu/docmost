@@ -17,7 +17,33 @@
  * is passed through unstripped; no caller passes one.
  */
 
-const COLGROUP_RE = /<colgroup[^>]*>[\s\S]*?<\/colgroup>/gi;
+/**
+ * The string form: every non-overlapping `/<colgroup[^>]*>[\s\S]*?<\/colgroup>/gi` match removed, scanned in linear
+ * time (the regex retries each later `<colgroup` against the rest of the input, quadratic when no close follows).
+ * A match ends at the first `>` after its `<colgroup` and then at the first `</colgroup>` after that; when either is
+ * missing, no later `<colgroup` can match either.
+ */
+const OPEN_RE = /<colgroup/gi;
+const CLOSE_RE = /<\/colgroup>/gi;
+
+export function stripColgroupString(input: string): string {
+  let out = "";
+  let kept = 0;
+  let pos = 0;
+  for (;;) {
+    OPEN_RE.lastIndex = pos;
+    const open = OPEN_RE.exec(input);
+    if (!open) break;
+    const gt = input.indexOf(">", open.index + "<colgroup".length);
+    if (gt < 0) break;
+    CLOSE_RE.lastIndex = gt + 1;
+    const close = CLOSE_RE.exec(input);
+    if (!close) break;
+    out += input.slice(kept, open.index);
+    kept = pos = close.index + close[0].length;
+  }
+  return kept === 0 ? input : out + input.slice(kept);
+}
 
 interface NodeLike {
   cloneNode(deep?: boolean): unknown;
@@ -25,7 +51,7 @@ interface NodeLike {
 }
 
 export function stripTableColgroups<T>(input: T): T {
-  if (typeof input === "string") return input.replace(COLGROUP_RE, "") as T;
+  if (typeof input === "string") return stripColgroupString(input) as T;
   const node = input as unknown as NodeLike;
   if (!node || typeof node.getElementsByTagName !== "function" || node.getElementsByTagName("colgroup").length === 0) {
     return input;

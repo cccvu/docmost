@@ -13,11 +13,15 @@ import { timingSafeEqual } from 'crypto';
  * Verifies the platform's shared service secret (`x-authz-service-secret`) on the inbound east-west
  * `/api/collab/*` routes (revalidate, force-disconnect-user, flush, quiesce) and the collab process's
  * `GET /collab/stats` (#80) — the same secret convention the fork's HttpAuthzClient presents outbound.
- * Fails closed if the secret is unconfigured.
+ * Fails closed if the secret is unconfigured; a blank or whitespace-only value counts as unconfigured, as in
+ * `ServiceAuthGuard` (#272), so it can never be matched as a credential.
  */
 @Injectable()
 export class CollabServiceSecretGuard implements CanActivate {
-  private readonly secret = process.env.PLATFORM_AUTHZ_SERVICE_SECRET ?? '';
+  private readonly secret = (() => {
+    const raw = process.env.PLATFORM_AUTHZ_SERVICE_SECRET ?? '';
+    return raw.trim().length > 0 ? raw : '';
+  })();
 
   canActivate(context: ExecutionContext): boolean {
     if (!this.secret) throw new ServiceUnavailableException('service secret not configured');

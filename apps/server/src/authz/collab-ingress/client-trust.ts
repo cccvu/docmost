@@ -58,6 +58,7 @@ export function platformEdgeTrustFetch(mode: string | undefined, env: NodeJS.Pro
         method: 'GET',
         headers: { 'x-authz-service-secret': secret },
         signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'error', // carries the service secret: never re-sent to a redirect target
       });
       if (!res.ok) return { reason: `http_${res.status}` };
       return { body: await res.json().catch(() => undefined) }; // a body that is not JSON is malformed

@@ -172,9 +172,33 @@ export function isElementName(name: string): boolean {
 }
 const isStringish = (v: unknown) => v === null || v === undefined || typeof v === 'string';
 
-/** y-tiptap's `hashedMarkNameRegex`: `bold--AbCd1234` is the key of an overlapping mark named `bold`. */
-const HASHED = /(.*)(--[a-zA-Z0-9+/=]{8})$/;
-export const markNameOf = (key: string): string => HASHED.exec(key)?.[1] ?? key;
+/**
+ * The longest format key `checkFormat` parses at all. Every schema mark name, with y-tiptap's 10-character hash
+ * suffix, is far shorter, so a longer key is an unknown mark, refused before any work proportional to its length.
+ */
+export const MAX_FORMAT_KEY_LENGTH = 128;
+const HASH_SUFFIX = /^--[a-zA-Z0-9+/=]{8}$/;
+
+/**
+ * y-tiptap's `hashedMarkNameRegex` (`/(.*)(--[a-zA-Z0-9+/=]{8})$/`): `bold--AbCd1234` is the key of an overlapping
+ * mark named `bold`. Parsed in linear time: the regex backtracks quadratically on a long key that does not end in a
+ * hash. Same answer for every key: the last 10 characters must be `--` and 8 hash characters, and the name is what
+ * precedes them from just after the last line terminator (the regex's `.` never matches `\n`, `\r`, U+2028 or U+2029,
+ * and its unanchored search succeeds first from there).
+ */
+export function markNameOf(key: string): string {
+  const cut = key.length - 10;
+  if (cut < 0 || !HASH_SUFFIX.test(key.slice(cut))) return key;
+  let start = 0;
+  for (let i = cut - 1; i >= 0; i--) {
+    const c = key.charCodeAt(i);
+    if (c === 0x0a || c === 0x0d || c === 0x2028 || c === 0x2029) {
+      start = i + 1;
+      break;
+    }
+  }
+  return key.slice(start, cut);
+}
 
 /**
  * A value's depth, size and kinds, iteratively (a format value decodes with `JSON.parse`, which nests 100k deep without
@@ -210,6 +234,7 @@ export function checkValue(value: unknown): CollabRule | null {
  */
 export function checkFormat(key: string, value: unknown): Violation | null {
   if (value === null) return null;
+  if (key.length > MAX_FORMAT_KEY_LENGTH) return { rule: 'unknown-mark' };
   const name = markNameOf(key);
   const type = knownMark(name);
   if (!type) return { rule: 'unknown-mark' };

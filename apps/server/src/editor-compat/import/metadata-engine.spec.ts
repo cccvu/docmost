@@ -65,7 +65,7 @@ describe('readImportMetadata (the import-metadata op) reads what upstream read, 
     const pages: Record<string, unknown> = {};
     lookedUp.forEach((k, i) => (pages[k] = entry(i % 2 ? '📄' : null, `a${i}`)));
     pages['Unrelated.md'] = entry('x', 'b0'); // no such page
-    pages['Folder/Only%20Child.md'.replace('%20', ' ')] = entry('x', 'b1'); // not canonically encoded
+    pages['Folder/Only Child.md'] = entry('x', 'b1'); // not canonically encoded
     pages['Guide.html'] = entry('x', 'b2'); // never looked up
     const abs = await archive(files, { exportedAt: '', source: 'docmost', version: '1', pages });
     const ours = (await readImportMetadata(dir, abs, QUEUE))!;
