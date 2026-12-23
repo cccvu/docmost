@@ -125,17 +125,29 @@ describe("classifyFeedbackError", () => {
     });
   });
 
-  it("the platform's coded 504 is a FINAL unknown outcome, with its reference", () => {
-    const detail =
-      "GitHub did not confirm the feedback (reference FB-0123456789), and it may have been sent.";
-    expect(
-      classifyFeedbackError(problem(504, "upstream_timeout", detail), t),
-    ).toEqual({ kind: "outcome_unknown", final: true, reference: "FB-0123456789" });
-    expect(classifyFeedbackError(problem(504, "upstream_timeout"), t)).toEqual({
+  it("the platform's coded 504 is a FINAL unknown outcome, with the reference from its own member", () => {
+    const coded = (members: Record<string, unknown>, detail = "Not confirmed.") =>
+      httpError(
+        504,
+        { type: "about:blank", title: "T", status: 504, code: "upstream_timeout", detail, ...members },
+        { "content-type": "application/problem+json" },
+      );
+    const final = (reference: string | null) => ({
       kind: "outcome_unknown",
       final: true,
-      reference: null,
+      reference,
     });
+    expect(classifyFeedbackError(coded({ reference: "FB-0123456789" }), t)).toEqual(
+      final("FB-0123456789"),
+    );
+    // The detail wording is not a contract: a reference only in the text is not read.
+    expect(
+      classifyFeedbackError(coded({}, "Not confirmed (reference FB-0123456789)."), t),
+    ).toEqual(final(null));
+    // A member that is not exactly one reference is ignored.
+    for (const reference of ["FB-012345678", "FB-0123456789X", " FB-0123456789", "FB-012345678I", "fb-0123456789", 42, null]) {
+      expect(classifyFeedbackError(coded({ reference }), t)).toEqual(final(null));
+    }
   });
 
   it("an answer that never came from the platform is a retryable unknown outcome", () => {

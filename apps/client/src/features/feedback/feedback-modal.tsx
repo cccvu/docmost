@@ -82,57 +82,80 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
     initialValues: EMPTY_FEEDBACK_DRAFT,
   });
 
-  // One key per draft: reused for every retry of the same body (so an unconfirmed send is never duplicated),
-  // replaced after a success. An edited body gets a fresh key — the platform refuses a reused key with a
-  // different body (409 idempotency_key_reused), and an edit is the reporter's new report.
-  const keyRef = useRef<{ key: string; body: string } | null>(null);
+  // One key per draft: every retry of the same draft resends the held body under the held key (so an
+  // unconfirmed send is never duplicated), even when only the current page changed since; replaced after a
+  // success. An edited draft gets a fresh key and body — the platform refuses a reused key with a different
+  // body (409 idempotency_key_reused), and an edit is the reporter's new report.
+  const heldRef = useRef<{
+    key: string;
+    draft: string;
+    payload: FeedbackPayload;
+  } | null>(null);
   const submittingRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<FeedbackFailure | null>(null);
   const [sent, setSent] = useState<{ reference: string | null } | null>(null);
   const alertRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement>(null);
-  // "Send more feedback" unmounts the focused button; focus moves into the fresh form instead of <body>.
+  // "Send more feedback" and "Start a new report" unmount the focused button; focus moves into the fresh
+  // form instead of <body>.
   const focusFormRef = useRef(false);
 
   // The status probe already saw a 401: lead with "Sign in again" instead of letting a send fail first.
+  const leadsWithSignIn = !failure && !sent && entry.needsSignIn;
   const shown: FeedbackFailure | null =
-    failure ?? (entry.needsSignIn && !sent ? { kind: "unauthenticated" } : null);
+    failure ?? (leadsWithSignIn ? { kind: "unauthenticated" } : null);
+
+  // An alert that appears while the dialog is open takes focus; one already present when it opens is focused
+  // by the dialog's focus trap (`data-autofocus`).
+  useEffect(() => {
+    if (failure || leadsWithSignIn) alertRef.current?.focus();
+  }, [failure, leadsWithSignIn]);
 
   useEffect(() => {
-    if (failure) alertRef.current?.focus();
-  }, [failure]);
-
-  useEffect(() => {
-    if (sent) {
-      statusRef.current?.focus();
-    } else if (focusFormRef.current) {
-      focusFormRef.current = false;
-      document.getElementById(FIELD_IDS.type)?.focus();
-    }
+    if (sent) statusRef.current?.focus();
   }, [sent]);
 
-  // A platform-coded 504: every same-key retry only answers 409/504 again, so no retry is offered.
-  const sendClosed = shown?.kind === "outcome_unknown" && shown.final;
+  useEffect(() => {
+    if (!focusFormRef.current || sent || failure) return;
+    focusFormRef.current = false;
+    document.getElementById(FIELD_IDS.type)?.focus();
+  }, [sent, failure]);
 
-  function keyFor(payload: FeedbackPayload): string {
-    const body = JSON.stringify(payload);
-    if (!keyRef.current || keyRef.current.body !== body) {
-      keyRef.current = { key: newIdempotencyKey(), body };
+  // A platform-coded 504: every same-key retry only answers 409/504 again, and an edited draft would be a new
+  // key that can file the report twice. So the draft is frozen and nothing can be sent until the reporter
+  // explicitly starts a new report; closing the dialog keeps this state.
+  const sendClosed = failure?.kind === "outcome_unknown" && failure.final;
+
+  function heldFor(values: FeedbackFormValues): {
+    key: string;
+    payload: FeedbackPayload;
+  } {
+    const draft = JSON.stringify([
+      values.type,
+      values.title.trim(),
+      values.description.trim(),
+      values.includePage,
+    ]);
+    if (!heldRef.current || heldRef.current.draft !== draft) {
+      heldRef.current = {
+        key: newIdempotencyKey(),
+        draft,
+        payload: buildFeedbackPayload(values, pageId),
+      };
     }
-    return keyRef.current.key;
+    return heldRef.current;
   }
 
   async function onSubmit(values: FeedbackFormValues) {
-    if (submittingRef.current) return;
-    const payload = buildFeedbackPayload(values, pageId);
-    const key = keyFor(payload);
+    if (submittingRef.current || sendClosed) return;
+    const { key, payload } = heldFor(values);
     submittingRef.current = true;
     setSubmitting(true);
     setFailure(null);
     try {
       const receipt = await submitFeedback(payload, key);
-      keyRef.current = null;
+      heldRef.current = null;
       form.reset();
       setSent({
         reference:
@@ -157,8 +180,16 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
 
   function onClose() {
     entry.close();
-    // The draft stays; a finished send or a stale error message does not.
+    // The draft stays; a finished send or a stale error message does not (a final unknown outcome is not stale).
     setSent(null);
+    if (!sendClosed) setFailure(null);
+  }
+
+  // The only way out of a final unknown outcome: an empty draft under a fresh key.
+  function startNewReport() {
+    heldRef.current = null;
+    form.reset();
+    focusFormRef.current = true;
     setFailure(null);
   }
 
@@ -220,11 +251,14 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
                   )
                 }
                 copied={clipboard.copied}
+                onStartNew={startNewReport}
               />
             )}
 
             <Radio.Group
               label={t("What kind of feedback?")}
+              withAsterisk
+              readOnly={sendClosed}
               errorProps={{ role: "alert" }}
               {...form.getInputProps("type")}
               error={fieldError("type")}
@@ -239,6 +273,8 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
             <TextInput
               id={FIELD_IDS.title}
               label={t("Summary")}
+              withAsterisk
+              readOnly={sendClosed}
               maxLength={TITLE_MAX}
               description={`${form.values.title.length}/${TITLE_MAX}`}
               inputWrapperOrder={["label", "input", "description", "error"]}
@@ -250,6 +286,8 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
             <Textarea
               id={FIELD_IDS.description}
               label={t("Details")}
+              withAsterisk
+              readOnly={sendClosed}
               placeholder={t(PLACEHOLDERS[form.values.type])}
               autosize
               minRows={5}
@@ -265,6 +303,7 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
             {pageId && (
               <Checkbox
                 label={t("Include a link to this page")}
+                disabled={sendClosed}
                 {...form.getInputProps("includePage", { type: "checkbox" })}
               />
             )}
@@ -297,17 +336,20 @@ function FailureAlert({
   alertRef,
   copyText,
   copied,
+  onStartNew,
 }: {
   failure: FeedbackFailure;
   alertRef: RefObject<HTMLDivElement | null>;
   copyText: () => void;
   copied: boolean;
+  onStartNew: () => void;
 }) {
   const { t } = useTranslation();
   const common = {
     ref: alertRef,
     tabIndex: -1,
     role: "alert" as const,
+    "data-autofocus": true,
   };
 
   switch (failure.kind) {
@@ -361,6 +403,9 @@ function FailureAlert({
                     "We couldn't confirm your feedback arrived, and it may have. Please don't send it again.",
                   )}
             </Text>
+            <Button size="xs" variant="default" mt="xs" onClick={onStartNew}>
+              {t("Start a new report")}
+            </Button>
           </Alert>
         );
       }

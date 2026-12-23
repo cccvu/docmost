@@ -64,9 +64,9 @@ const USER = { id: 'user-1' } as never;
 const paras = (...texts: string[]): Para[] => texts.map((text) => ({ type: 'paragraph', text }));
 
 /** A resident real Y.Doc behind a DirectConnection-shaped fake (transact runs the callback, as Hocuspocus does). */
-const setup = (opts: { beforeCallback?: (doc: Y.Doc) => void; gated?: boolean } = {}) => {
-  const doc = new Y.Doc();
-  toFragment(doc, paras('old one', 'old two'));
+const setup = (opts: { beforeCallback?: (doc: Y.Doc) => void; gated?: boolean; doc?: Y.Doc } = {}) => {
+  const doc = opts.doc ?? new Y.Doc();
+  if (!opts.doc) toFragment(doc, paras('old one', 'old two'));
   const connection = {
     ...(opts.gated ? { document: doc } : {}), // #847: what the write gate reads (#827 seam #2)
     transact: async (fn: (d: Y.Doc) => void) => {
@@ -177,6 +177,37 @@ describe('#716 content writes against a real Y.Doc', () => {
     Y.applyUpdate(copy, updates[0]);
     expect(readFragment(copy).content).toEqual(paras('old one', 'old two', 'appended'));
     expect(copy.getMap(WRITE_IDEM_MAP).has(scopedWriteKey('user-1', 'K').entry)).toBe(true);
+  });
+
+  // A keyed write, the document persisted and loaded again into a fresh Y.Doc (an unload and reload, or another
+  // replica), then the same key retried: the entry travels in the persisted state, so the retry replays and applies nothing.
+  it('a keyed append replays after a persist and reload: the retry is a duplicate and appends nothing', async () => {
+    const first = setup();
+    const body = {
+      prosemirrorJson: { type: 'doc' as const, content: paras('appended') },
+      operation: 'append' as const,
+      user: USER,
+      idempotencyKey: 'K-reload',
+    };
+    await expect(first.handlers.conditionalUpdatePageContent(DOC, body)).resolves.toEqual({ applied: true });
+    const persisted = Y.encodeStateAsUpdate(first.doc); // what pages.ydoc holds
+    const reloaded = new Y.Doc();
+    Y.applyUpdate(reloaded, persisted);
+    expect(reloaded.getMap(WRITE_IDEM_MAP).has(scopedWriteKey('user-1', 'K-reload').entry)).toBe(true); // not vacuous
+    const second = setup({ doc: reloaded });
+    const updates: Uint8Array[] = [];
+    reloaded.on('update', (u: Uint8Array) => updates.push(u));
+    await expect(second.handlers.conditionalUpdatePageContent(DOC, body)).resolves.toEqual({
+      applied: false,
+      reason: 'duplicate',
+    });
+    expect(updates).toHaveLength(0);
+    expect(readFragment(reloaded).content).toEqual(paras('old one', 'old two', 'appended')); // appended once
+    // Control: a different key on the reloaded document still applies.
+    await expect(
+      second.handlers.conditionalUpdatePageContent(DOC, { ...body, idempotencyKey: 'K-other' }),
+    ).resolves.toEqual({ applied: true });
+    expect(readFragment(reloaded).content).toEqual(paras('old one', 'old two', 'appended', 'appended'));
   });
 
   // #781 lineage (ledger-userid-exposure), end to end through the real handler and a real Y.Doc: the bytes that
