@@ -160,7 +160,9 @@ export class FeedClosingError extends Error {
  * reads once more. Stale-cursor detection guards outbox retention: the retention sweep records the max
  * `(xact_id, id)` it ever deletes into `authz_outbox_gc`; a cursor STRICTLY below that mark means an un-consumed
  * row was GC'd, so the feed throws (409) and the platform rebaselines rather than skipping the gap (a cursor AT
- * the mark has already consumed the reclaimed row, so it passes).
+ * the mark has already consumed the reclaimed row, so it passes). A transaction held open longer than the retention
+ * window can trip the mark for a caught-up consumer too (its rows carry its start time in `created_at`, and rows
+ * committed behind it wait out the window withheld); the cost is a spurious rebaseline, which is safe.
  */
 @Injectable()
 export class AuthzChangeFeedService implements OnModuleInit, OnModuleDestroy {
