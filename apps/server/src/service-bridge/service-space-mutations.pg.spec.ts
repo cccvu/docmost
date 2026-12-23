@@ -4,6 +4,7 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { UserRepo } from '@docmost/db/repos/user/user.repo';
 import { ServiceSpaceService } from './service-space.service';
 import { ServiceBridgeService } from './service-bridge.service';
+import { AuthzSnapshotService } from './authz-snapshot.service';
 import { shadowEmailFor } from './shadow-user';
 import {
   requirePg,
@@ -284,6 +285,38 @@ d('ServiceSpaceService member mutations on real Postgres (#486)', () => {
         select deleted_at as "deletedAt", extract(epoch from (now() - updated_at))::float8 as "ageSeconds" from spaces where id = ${S}`;
       expect(row.deletedAt).toBeNull();
       expect(Math.abs(row.ageSeconds)).toBeLessThan(60);
+    });
+  });
+
+  describe('archive', () => {
+    it('keeps the members of an archived space in the snapshot (the space is emitted as deleted, its members are not removed)', async () => {
+      const reader = await shadow('alice');
+      const readerRow = await member(S, { userId: reader }, 'reader');
+
+      await svc.archive(S);
+
+      // The membership rows are untouched by the archive: only the space row is soft-deleted.
+      const rows = await pg<{ deletedAt: Date | null }[]>`select deleted_at as "deletedAt" from space_members where id = ${readerRow}`;
+      expect(rows).toHaveLength(1);
+      expect(rows[0].deletedAt).toBeNull();
+      const [spaceRow] = await pg<{ deletedAt: Date | null }[]>`select deleted_at as "deletedAt" from spaces where id = ${S}`;
+      expect(spaceRow.deletedAt).not.toBeNull();
+
+      // Snapshot phase 0 (spaces) then phase 1 (space_members), followed through the opaque cursor.
+      const snapshot = new AuthzSnapshotService(db as any);
+      const phase0 = await snapshot.getSnapshot(undefined, 100);
+      expect(phase0.events).toContainEqual({ seq: 0, type: 'SpaceChanged', spaceId: S, workspaceId: WS, deleted: true });
+      expect(phase0.nextCursor).toMatch(/^1\./); // the short page advanced to the space_members phase
+      const phase1 = await snapshot.getSnapshot(phase0.nextCursor!, 100);
+      expect(phase1.events).toContainEqual({
+        seq: 0,
+        type: 'SpaceMemberChanged',
+        spaceId: S,
+        userId: reader,
+        groupId: null,
+        role: 'reader',
+        removed: false,
+      });
     });
   });
 
