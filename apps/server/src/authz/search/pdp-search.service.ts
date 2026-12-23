@@ -506,7 +506,7 @@ export class PdpSearchService extends SearchService {
       throw new ServiceUnavailableException('search is not available');
     }
     for (const k of ['updatedSince', 'updatedUntil'] as const) {
-      // A Date.parse-lenient but Postgres-invalid bound (bare '2026') must 400 here, not 500 at the cast.
+      // A Date.parse-lenient bound (bare '2026') must 400 here: the driver would coerce it (see `isIsoInstant`).
       const v = filters[k];
       if (v !== undefined && v !== null && !isIsoInstant(v)) {
         throw new BadRequestException(`${k} must be an ISO-8601 timestamp`);
