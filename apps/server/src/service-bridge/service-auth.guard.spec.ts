@@ -176,7 +176,7 @@ describe('ServiceAuthGuard', () => {
     // F6: the anon bucket is a SINGLE constant key, NOT keyed on req.ip, so a caller rotating its address cannot
     // mint a fresh budget per request (bypassing the backstop) or grow the limiter Map without bound. A varying
     // req.ip must therefore NOT create new buckets — once 'anon' is exhausted, other-IP requests still 429.
-    it('F6: a spoofed/varying X-Forwarded-For (req.ip) cannot bypass the anon limit', () => {
+    it('F6: a varying req.ip cannot bypass the anon limit', () => {
       const g = new ServiceAuthGuard(reflectorReturning(ServiceScope.SessionMint));
       exhaustAnon(g);
       const ctxWithIp = (ip: string) =>
