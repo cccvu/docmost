@@ -421,9 +421,11 @@ describe("the picker (#797, #1172)", () => {
 
   const renderPicker = () =>
     render(
-      <MantineProvider env="test">
-        <MultiMemberSelect onChange={() => {}} includeGroups={false} />
-      </MantineProvider>,
+      <QueryClientProvider client={client}>
+        <MantineProvider env="test">
+          <MultiMemberSelect onChange={() => {}} includeGroups={false} />
+        </MantineProvider>
+      </QueryClientProvider>,
     );
 
   it("shows no email in remote mode", async () => {

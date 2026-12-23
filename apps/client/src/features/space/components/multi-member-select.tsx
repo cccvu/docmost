@@ -8,6 +8,7 @@ import { IUser } from "@/features/user/types/user.types.ts";
 import { IconGroupCircle } from "@/components/icons/icon-people-circle.tsx";
 import { useTranslation } from "react-i18next";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
+import { useSpacePeopleEmails } from "@/features/page-restriction/use-space-people-emails";
 
 interface MultiMemberSelectProps {
   value?: string[];
@@ -59,6 +60,8 @@ export function MultiMemberSelect({
     includeGroups,
     spaceId,
   });
+  // In remote mode, the real address a space administrator may see (never the synthetic one).
+  const emails = useSpacePeopleEmails(spaceId, isError ? undefined : suggestion?.users);
 
   // CCC: options come from the current answer only, so a failed search never keeps the last one's list.
   const data = useMemo(() => {
@@ -69,7 +72,7 @@ export function MultiMemberSelect({
         value: `user-${user.id}`,
         label: user.name,
         // CCC (wiki-v2 #1172): remote mode's Docmost email is a synthetic address, never shown.
-        email: isNativeAuthEnabled() ? user.email : undefined,
+        email: isNativeAuthEnabled() ? user.email : emails.get(user.id),
         avatarUrl: user.avatarUrl,
         type: "user",
       }));
@@ -95,7 +98,7 @@ export function MultiMemberSelect({
       }
     }
     return newData;
-  }, [suggestion, isError, t, includeGroups]);
+  }, [suggestion, isError, t, includeGroups, emails]);
   // CCC: "no match" only for a settled answer, never while typing, fetching or after a failure.
   const settled = searchValue && debouncedQuery === searchValue && !isFetching && !isError;
   // A failed search shows in the description slot, above the input, so a row aligned on the input stays level.

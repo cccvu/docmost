@@ -12,6 +12,7 @@ import {
 } from "@/ee/page-permission/queries/page-permission-query";
 import { PagePermissionItem } from "@/ee/page-permission";
 import classes from "./page-permission.module.css"; // CCC #1172
+import { usePagePeopleEmails } from "@/features/page-restriction/use-page-people-emails";
 
 type PagePermissionListProps = {
   pageId: string;
@@ -112,6 +113,8 @@ export function PagePermissionList({
   };
 
   const members = data?.pages.flatMap((page) => page.items) ?? [];
+  // In remote mode, the real addresses a space administrator may see (never the synthetic one).
+  const emails = usePagePeopleEmails(pageId, members.filter((m) => m.type === "user"));
 
   const sortedMembers = [...members].sort((a, b) => {
     if (a.type === "user" && a.id === currentUser?.id) return -1;
@@ -178,6 +181,7 @@ export function PagePermissionList({
             onRoleChange={handleRoleChange}
             onRemove={handleRemove}
             disabled={!canManage}
+            email={member.type === "user" ? emails.get(member.id) : undefined}
           />
         ))}
 

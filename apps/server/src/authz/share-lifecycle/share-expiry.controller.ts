@@ -24,7 +24,7 @@ import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.ser
 import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version';
 import { SetShareExpiryDto, ShareExpiryInfoDto } from './share-expiry.dto';
-import { shareIsLiveSql, shareReportedExpirySql } from './share-expiry.sql';
+import { shareIsLiveSql, shareReportedExpirySql, toIso } from './share-expiry.sql';
 import { SharePublishGate } from './share-publish.gate';
 
 /**
@@ -97,7 +97,7 @@ export class ShareExpiryController {
   ): Promise<ShareExpiryView> {
     const { share, page } = await this.resolve(dto.shareId, workspace);
     // #704: publish authority, decided before any transaction (and before the edit check, as the interceptor's is).
-    await this.publishGate.requirePublish(user.id, page);
+    await this.publishGate.requirePublish(user.id, page, 'POST /api/shares/expiry');
     await this.pageAccessService.validateCanEdit(page, user);
 
     const { before, after } = await this.bounded(async (trx) => {
@@ -172,6 +172,3 @@ export class ShareExpiryController {
 }
 
 const shareNotFound = () => new NotFoundException('Share not found');
-
-const toIso = (d: Date | string | null | undefined): string | null =>
-  d == null ? null : d instanceof Date ? d.toISOString() : new Date(d).toISOString();

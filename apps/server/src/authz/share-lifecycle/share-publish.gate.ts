@@ -2,11 +2,22 @@ import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { HttpAuthzClient } from '../http-authz.client';
 import { authzUnavailable } from '../authz-unavailable';
+import { AuditEventType, AuditResource } from '../../common/events/audit-events';
+import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.service';
 
 /** The PDP permission that lets a principal change a page's publish state (wiki-v2 #704; contract 1.12.0). */
 export const SHARE_PUBLISH_PERMISSION = 'share';
 
 export const SHARE_NOT_PERMITTED_MESSAGE = 'Your role does not allow publishing pages to the web';
+
+/** The audit event of a refused publish (upstream's `AuditEvent` has none; the sink stores the name verbatim). */
+export const SHARE_PUBLISH_REFUSED = 'share.publish_refused' as AuditEventType;
+
+/** The routes that call the gate, as their audit rows name them. */
+export type SharePublishRoute = 'POST /api/shares/create' | 'POST /api/shares/update' | 'POST /api/shares/expiry';
+
+/** Which leg refused: the page's own `share`, or `share` on the space its row is in now. */
+export type SharePublishLeg = 'page' | 'space';
 
 /** 403: the caller may edit the page but holds no `page#share`. A fixed text naming no page, space or role. */
 export function shareNotPermitted(): ForbiddenException {
@@ -38,6 +49,8 @@ export function shareNotPermitted(): ForbiddenException {
  *    (the space-role fallback needs space edit, #542). A refusal names no page, space or role, and it is only ever
  *    given to a caller who already edits the page or its space, after the page resolved (which the handler's own
  *    403-not-404 already reveals), so the gate adds no existence oracle.
+ * Each 403 here also writes one `share.publish_refused` audit row (`{ reason, leg, route }`), best-effort: a failing
+ * audit sink never changes the 403. A 503, an allow and the route's own refusal write none.
  * Native mode: a no-op (upstream's edit check is the whole rule there).
  *
  * Callers: `SharePublishInterceptor` (the upstream `ShareController.create` / `.update`) and the fork-owned
@@ -49,10 +62,15 @@ export class SharePublishGate {
   constructor(
     @Inject(AUTHZ_MODE) private readonly mode: AuthzMode,
     private readonly authz: HttpAuthzClient,
+    @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
   ) {}
 
   /** Resolves when the publish may proceed to the route's own checks; throws 403 / 503 otherwise (remote only). */
-  async requirePublish(userId: string, page: { id: string; spaceId: string }): Promise<void> {
+  async requirePublish(
+    userId: string,
+    page: { id: string; spaceId: string },
+    route: SharePublishRoute,
+  ): Promise<void> {
     if (this.mode !== 'remote') return;
     const results = await this.authz.tryCheckBulk({ provider: 'docmost', externalId: userId }, [
       { permission: 'edit', resourceType: 'page', resourceId: page.id },
@@ -62,7 +80,28 @@ export class SharePublishGate {
     ]);
     if (!results || results.length !== 4) throw authzUnavailable();
     const [pageEdit, pageShare, spaceEdit, spaceShare] = results.map((r) => r === true);
-    if (pageEdit && !pageShare) throw shareNotPermitted();
-    if ((pageEdit || spaceEdit) && !spaceShare) throw shareNotPermitted();
+    if (pageEdit && !pageShare) throw this.refuse(page, 'page', route);
+    if ((pageEdit || spaceEdit) && !spaceShare) throw this.refuse(page, 'space', route);
+  }
+
+  private refuse(
+    page: { id: string; spaceId: string },
+    leg: SharePublishLeg,
+    route: SharePublishRoute,
+  ): ForbiddenException {
+    try {
+      void Promise.resolve(
+        this.auditService.log({
+          event: SHARE_PUBLISH_REFUSED,
+          resourceType: AuditResource.PAGE,
+          resourceId: page.id,
+          spaceId: page.spaceId,
+          metadata: { reason: 'share_not_permitted', leg, route },
+        }),
+      ).catch(() => undefined);
+    } catch {
+      // Audit is best-effort and must never turn the refusal into anything but the 403.
+    }
+    return shareNotPermitted();
   }
 }
