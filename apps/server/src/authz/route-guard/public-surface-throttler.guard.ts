@@ -34,8 +34,8 @@ import { CollabClientTrust } from '../collab-ingress/client-trust';
  *     victim's bucket. The walk cannot be forged on either path (a client-written X-Forwarded-For entry always sits
  *     left of the one the ALB appends). An upgrade-style request it cannot key (two X-Forwarded-For lines, a non-IP
  *     address) shares ONE bucket. While the trust is unknown (the platform not answering yet, an older platform,
- *     native mode) it falls back to `X-Real-IP`, else `req.ip` (Fastify `trustProxy:true`: the leftmost
- *     X-Forwarded-For token, the footgun `service-bridge/service-auth.guard.ts` F6 documents).
+ *     native mode) it falls back to `X-Real-IP`, else `req.ip` (the socket peer while the trust is unknown,
+ *     `authz/trusted-ip/`).
  *   - Availability (`handleRequest`): the limiter reuses the shared Redis storage, which makes the whole
  *     public surface depend on Redis. So it FAILS OPEN — a throttle-storage error or timeout logs a warning
  *     and admits the request, rather than 500-ing (or hanging) the anonymous read surface, which does not

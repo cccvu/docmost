@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { addressKey, collabClientKey, forwardedEntries, resolveClientIp, type ClientKey, type EdgeTrust } from './client-address';
+import { addressKey, collabClientKey, forwardedEntries, requestClientAddress, resolveClientIp, type ClientKey, type EdgeTrust } from './client-address';
 
 /**
  * #810: the collab client address (client-address.ts), a port of the platform's trusted-proxy walk
@@ -103,6 +103,51 @@ describe('#810 the shared trust-proxy vectors (fork walk)', () => {
       const joined = (v: Vector) => outcome(collabClientKey({ ...requestOf(v), headersDistinct: undefined, headers: { 'x-forwarded-for': (v.xff as string[] | string | null)?.toString() } } as never, trustOf(v)));
       expect(failures(joined)).toEqual(vectors.filter((v) => v.expectRefused).map((v) => v.name));
     });
+  });
+});
+
+describe('requestClientAddress: the HTTP request address, the walk or the socket peer', () => {
+  const ALB = '172.31.20.10';
+  const trust: EdgeTrust = { trustedProxies: [PROXY], xffTrusted: true };
+  const req = (xff: string[] | null, peer: string | null = ALB, extra: Record<string, string> = {}) => ({
+    headers: { ...extra, ...(xff ? { 'x-forwarded-for': xff.join(', ') } : {}) },
+    headersDistinct: xff ? { 'x-forwarded-for': xff } : {},
+    socket: peer === null ? undefined : { remoteAddress: peer },
+  });
+
+  it('trust unknown: the socket peer, whatever the client sends', () => {
+    const forged = { 'x-client-ip': '6.6.6.1', 'x-real-ip': '6.6.6.2', 'cf-connecting-ip': '6.6.6.3', 'true-client-ip': '6.6.6.4' };
+    expect(requestClientAddress(req(null), null)).toBe(ALB);
+    expect(requestClientAddress(req(['6.6.6.5'], ALB, forged), null)).toBe(ALB);
+  });
+
+  it('trust known: the walk, direct or through the trusted proxy, a forged left entry never reached', () => {
+    expect(requestClientAddress(req(['6.6.6.6, 198.51.100.7']), trust)).toBe('198.51.100.7');
+    expect(requestClientAddress(req([`6.6.6.6, 198.51.100.7, ${PROXY}`]), trust)).toBe('198.51.100.7');
+    expect(requestClientAddress(req(['[2001:db8::7]']), trust)).toBe('2001:db8::7');
+    expect(requestClientAddress(req(null), trust)).toBe(ALB);
+  });
+
+  it('the socket peer for xffTrusted: false, two X-Forwarded-For lines, or a resolved hop that is not an IP', () => {
+    expect(requestClientAddress(req(['198.51.100.7']), { trustedProxies: [PROXY], xffTrusted: false })).toBe(ALB);
+    expect(requestClientAddress(req(['6.6.6.6', '198.51.100.7']), trust)).toBe(ALB);
+    for (const bad of ['not-an-ip', '198.51.100.7:443', 'fe80::1%eth0']) {
+      expect(requestClientAddress(req([bad]), trust)).toBe(ALB);
+    }
+  });
+
+  it('null only with no socket peer', () => {
+    expect(requestClientAddress(req(null, null), null)).toBeNull();
+    expect(requestClientAddress(req(null, ''), trust)).toBeNull();
+    expect(requestClientAddress(req(['not-an-ip'], null), trust)).toBeNull();
+  });
+
+  it('agrees with collabClientKey on every shared vector the walk keys as IPv4', () => {
+    const ipv4 = vectors.filter((x) => !x.expectRefused && !x.expect!.includes(':'));
+    expect(ipv4.length).toBeGreaterThanOrEqual(10);
+    for (const v of ipv4) {
+      expect([v.name, addressKey(requestClientAddress(requestOf(v), trustOf(v))!)?.key]).toEqual([v.name, v.expect]);
+    }
   });
 });
 

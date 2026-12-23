@@ -9,7 +9,8 @@ import * as ts from 'typescript';
  * key from anywhere else is forgeable or collapses every proxied user onto the proxy's address:
  * - upstream's `client-ip.utils` (v0.97, PR 2580) trusts private ranges, link-local and Cloudflare's `CF-Connecting-IP`;
  * - `proxy-addr` / `forwarded` read the Node-JOINED header, so they cannot see two lines;
- * - Fastify's `request.ip` (main.ts sets `trustProxy: true`) is the leftmost, client-written X-Forwarded-For entry;
+ * - `request.ip` is, in middleware, Fastify's leftmost, client-written X-Forwarded-For entry (main.ts sets
+ *   `trustProxy: true`), and in handlers an address from this walk (authz/trusted-ip/), never a key;
  * - `X-Real-IP` is honest only on the nginx path: the ALB passes a direct client's own value through.
  * So no collab-ingress source (nor the ws adapter, seam §226) imports such a resolver, reads `.ip`, or names one of those
  * headers, and only client-address.ts reads the socket peer or X-Forwarded-For. At the v0.97 merge, keep this resolver.
