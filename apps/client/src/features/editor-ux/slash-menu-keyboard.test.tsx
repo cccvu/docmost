@@ -62,7 +62,11 @@ function mount(items: SlashMenuGroupedItemsType, command = vi.fn()) {
 }
 
 function press(key: string): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", { key, cancelable: true, bubbles: true });
+  const event = new KeyboardEvent("keydown", {
+    key,
+    cancelable: true,
+    bubbles: true,
+  });
   document.dispatchEvent(event);
   return event;
 }
