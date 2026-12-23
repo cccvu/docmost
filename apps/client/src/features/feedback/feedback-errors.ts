@@ -29,8 +29,9 @@ export type FeedbackFailure =
 // The server's `detail` is untrusted text shown verbatim (as React text), so bound it.
 const MAX_DETAIL_CHARS = 200;
 
-// The platform's `FB-` reference: Crockford base32, 10 characters (feedback-issue.renderer.ts).
-const REFERENCE_RE = /\bFB-[0-9A-HJKMNP-TV-Z]{10}\b/;
+// The platform's `FB-` reference (Crockford base32, 10 characters), read only from the problem's own `reference`
+// member: the `detail` wording is never parsed.
+const REFERENCE_RE = /^FB-[0-9A-HJKMNP-TV-Z]{10}$/;
 
 // Gateway answers that never came from the platform: the request may have reached it.
 const UNCONFIRMED_GATEWAY_STATUSES = new Set([500, 502, 504]);
@@ -57,6 +58,15 @@ export function problemCode(error: unknown): string | null {
   return contentType.includes("application/problem+json") ||
     typeof status === "number"
     ? code
+    : null;
+}
+
+function problemReference(error: unknown): string | null {
+  if (!isAxiosError(error)) return null;
+  const reference = (error.response?.data as { reference?: unknown } | undefined)
+    ?.reference;
+  return typeof reference === "string" && REFERENCE_RE.test(reference)
+    ? reference
     : null;
 }
 
@@ -87,8 +97,11 @@ export function classifyFeedbackError(
     };
   }
   if (code === "upstream_timeout") {
-    const reference = problemDetail(error)?.match(REFERENCE_RE)?.[0] ?? null;
-    return { kind: "outcome_unknown", final: true, reference };
+    return {
+      kind: "outcome_unknown",
+      final: true,
+      reference: problemReference(error),
+    };
   }
   if (code === null && status !== null && UNCONFIRMED_GATEWAY_STATUSES.has(status)) {
     return { kind: "outcome_unknown", final: false, reference: null };

@@ -19,7 +19,7 @@ import { boundWaits } from '../service-bridge/resource-version';
 /**
  * CCC authorization integration — NOT upstream Docmost code.
  *
- * PDP-backed, expiry-enforcing ShareRepo (remote mode only; native keeps the stock repo). Two jobs:
+ * PDP-backed, expiry-enforcing ShareRepo (remote mode only; native keeps the stock repo). Three jobs:
  *
  * 1. The shares list (`POST /api/shares`, #660) is filter-then-retrieve. Upstream lists every share in a space the
  *    caller belongs to per the LOCAL `space_members` mirror, with no page check, so it lists the title of a page
@@ -57,8 +57,9 @@ import { boundWaits } from '../service-bridge/resource-version';
  * walk crosses a keyset edge every window — see PdpLabelRepo).
  */
 /**
- * The two-int4 advisory lock class of the per-page publish lock (`insertShare`). Distinct from the other CCC classes
- * (485485 cycle/restriction guards, 616616 page ACL); the single-bigint install keys live in a separate key space.
+ * The two-int4 advisory lock class of the per-page publish lock (`insertShare`). Distinct from the other two-int4
+ * classes (485485 cycle/restriction guards, 616616 page ACL, 10351035 import queue, 797797 group names); the
+ * single-bigint install keys live in a separate key space.
  */
 export const SHARE_PUBLISH_LOCK_CLASS = 335335;
 

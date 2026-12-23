@@ -11,6 +11,7 @@ import {
   vi,
 } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -18,13 +19,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useEffect } from "react";
 import { MantineProvider } from "@mantine/core";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate, type NavigateFunction } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import TopMenu from "@/components/layouts/global/top-menu";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom.ts";
 import { SOURCE_CODE_URL } from "@/features/public/source-offer";
+import { FEEDBACK_STATUS_QUERY_KEY } from "./use-feedback-entry";
 
 const getMock = vi.fn();
 const postMock = vi.fn();
@@ -48,12 +51,15 @@ vi.mock("@/features/auth-native/lib/auth-mode", () => ({
 }));
 
 const PAGE_UUID = "0b6a6f8e-8d1c-4b8a-9c41-1f0c1a2b3c4d";
+const OTHER_PAGE_UUID = "5d2c1b0a-9e8f-4a7b-8c6d-5e4f3a2b1c0d";
 vi.mock("@/features/page/queries/page-query", () => ({
   usePageQuery: ({ pageId }: { pageId?: string }) => ({
     data:
       pageId === "AbC123xyz"
         ? { id: PAGE_UUID, title: "Secret plans", slugId: "AbC123xyz" }
-        : undefined,
+        : pageId === "XyZ987abc"
+          ? { id: OTHER_PAGE_UUID, title: "Other page", slugId: "XyZ987abc" }
+          : undefined,
   }),
 }));
 
@@ -135,14 +141,26 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+// The router's navigate, so a test can move to another page while the dialog keeps its draft.
+let navigate: NavigateFunction;
+function NavigateHandle() {
+  const nav = useNavigate();
+  useEffect(() => {
+    navigate = nav;
+  }, [nav]);
+  return null;
+}
+
+let queryClient: QueryClient;
 function renderMenu(path = "/home") {
-  const client = new QueryClient({
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
-    <QueryClientProvider client={client}>
+    <QueryClientProvider client={queryClient}>
       <MantineProvider env="test">
         <MemoryRouter initialEntries={[path]}>
+          <NavigateHandle />
           <TopMenu />
         </MemoryRouter>
       </MantineProvider>
@@ -150,8 +168,36 @@ function renderMenu(path = "/home") {
   );
 }
 
+/**
+ * Wait until the status query holds `enabled`, then let it reach the menu (the query library notifies its
+ * observers on a later timer tick), so a visibility assertion sees the answer applied.
+ */
+async function statusSettled(enabled: boolean) {
+  await waitFor(() =>
+    expect(queryClient.getQueryState(FEEDBACK_STATUS_QUERY_KEY)?.data).toEqual({ enabled }),
+  );
+  await act(() => new Promise((r) => setTimeout(r, 20)));
+}
+
 function openAccountMenu() {
   fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+}
+
+/** Toggle the account menu closed and open again (the trigger toggles it). */
+async function reopenAccountMenu() {
+  openAccountMenu();
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  openAccountMenu();
+  await screen.findByRole("menuitem", { name: "Logout" });
+}
+
+/** Open the menu, let the status probe answer, then reopen it so that answer applies (visibility is latched). */
+async function openMenuAfterProbe() {
+  openAccountMenu();
+  await waitFor(() => expect(getMock).toHaveBeenCalled());
+  await screen.findByRole("menuitem", { name: "Logout" });
+  await act(async () => {});
+  await reopenAccountMenu();
 }
 
 /**
@@ -195,10 +241,10 @@ function fill(
   v: { type?: string; title?: string; description?: string } = {},
 ) {
   fireEvent.click(within(dialog).getByLabelText(v.type ?? "Bug"));
-  fireEvent.change(within(dialog).getByLabelText("Summary"), {
+  fireEvent.change(within(dialog).getByLabelText(/^Summary/), {
     target: { value: v.title ?? "Search is slow" },
   });
-  fireEvent.change(within(dialog).getByLabelText("Details"), {
+  fireEvent.change(within(dialog).getByLabelText(/^Details/), {
     target: { value: v.description ?? "Every search takes ten seconds." },
   });
 }
@@ -218,10 +264,11 @@ const problem = (
   code: string,
   detail = "d",
   headers: Record<string, string> = {},
+  members: Record<string, unknown> = {},
 ) =>
   httpError(
     status,
-    { type: "about:blank", title: "T", status, code, detail },
+    { type: "about:blank", title: "T", status, code, detail, ...members },
     { "content-type": "application/problem+json", ...headers },
   );
 
@@ -248,13 +295,38 @@ describe("avatar menu entry", () => {
     expect(getMock).not.toHaveBeenCalled();
   });
 
-  it("is hidden when the platform says feedback is off", async () => {
+  it("is hidden when the platform says feedback is off, from the next open (never under the pointer)", async () => {
     getMock.mockResolvedValue({ data: { enabled: false } });
     renderMenu();
     openAccountMenu();
-    await waitFor(() => expect(getMock).toHaveBeenCalled());
-    await waitFor(() => expect(feedbackItem()).toBeNull());
+    await statusSettled(false);
+    // The answer landed while the menu was open: the item stays put until the menu closes.
+    expect(feedbackItem()).toBeTruthy();
+    await reopenAccountMenu();
+    expect(feedbackItem()).toBeNull();
     expect(screen.getByRole("menuitem", { name: "Logout" })).toBeTruthy();
+  });
+
+  it("re-probes a status answer older than five minutes on the next open, not before", async () => {
+    renderMenu();
+    openAccountMenu();
+    await screen.findByRole("menuitem", { name: "Send feedback" });
+    await reopenAccountMenu();
+    expect(getMock).toHaveBeenCalledTimes(1);
+
+    getMock.mockResolvedValue({ data: { enabled: false } });
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 6 * 60 * 1000);
+    try {
+      await reopenAccountMenu();
+      await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
+      await statusSettled(false);
+      expect(feedbackItem()).toBeTruthy();
+      await reopenAccountMenu();
+      expect(feedbackItem()).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("#797: no Manage members link in remote mode (the native screen is not served); native keeps it", async () => {
@@ -328,10 +400,13 @@ describe("avatar menu entry", () => {
     native = isNative;
     getMock.mockResolvedValue({ data: { enabled } });
     renderMenu();
-    openAccountMenu();
-    await screen.findByRole("menuitem", { name: "Logout" });
-    if (!isNative) await waitFor(() => expect(getMock).toHaveBeenCalled());
-    if (!enabled) await waitFor(() => expect(feedbackItem()).toBeNull());
+    if (isNative) {
+      openAccountMenu();
+      await screen.findByRole("menuitem", { name: "Logout" });
+    } else {
+      await openMenuAfterProbe();
+    }
+    if (!enabled) expect(feedbackItem()).toBeNull();
     const item = screen.getByRole("menuitem", { name: "Source code (opens in a new tab)" });
     expect(item.tagName).toBe("A");
     expect(item.getAttribute("href")).toBe(SOURCE_CODE_URL);
@@ -348,11 +423,12 @@ describe("avatar menu entry", () => {
       native = isNative;
       getMock.mockResolvedValue({ data: { enabled } });
       renderMenu();
-      openAccountMenu();
-      await screen.findByRole("menuitem", { name: "Logout" });
-      if (!enabled) {
-        await waitFor(() => expect(getMock).toHaveBeenCalled());
-        await waitFor(() => expect(feedbackItem()).toBeNull());
+      if (isNative) {
+        openAccountMenu();
+        await screen.findByRole("menuitem", { name: "Logout" });
+      } else {
+        await openMenuAfterProbe();
+        expect(feedbackItem()).toBeNull();
       }
       expect(menuTail(5)).toEqual(["Theme", "divider", "Source code", "divider", "Logout"]);
     },
@@ -449,7 +525,7 @@ describe("feedback dialog", () => {
 
     // The draft is cleared only now, after the success; focus lands in the fresh form, not on <body>.
     fireEvent.click(within(dialog).getByRole("button", { name: "Send more feedback" }));
-    expect((within(dialog).getByLabelText("Summary") as HTMLInputElement).value).toBe("");
+    expect((within(dialog).getByLabelText(/^Summary/) as HTMLInputElement).value).toBe("");
     await waitFor(() =>
       expect(document.activeElement).toBe(within(dialog).getByLabelText("Bug")),
     );
@@ -465,6 +541,8 @@ describe("feedback dialog", () => {
         504,
         "upstream_timeout",
         "GitHub did not confirm the feedback (reference FB-ABCDEFGHJK), and it may have been sent.",
+        {},
+        { reference: "FB-ABCDEFGHJK" },
       ),
     );
     const dialog = await openFeedback();
@@ -506,7 +584,7 @@ describe("feedback dialog", () => {
     openAccountMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Send feedback" }));
     const again = await screen.findByRole("dialog");
-    expect((within(again).getByLabelText("Summary") as HTMLInputElement).value).toBe(
+    expect((within(again).getByLabelText(/^Summary/) as HTMLInputElement).value).toBe(
       "Draft survives",
     );
     postMock.mockResolvedValueOnce({ data: { reference: "FB-0123456789", issueNumber: 1 } });
@@ -540,7 +618,7 @@ describe("feedback dialog", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener");
     expect(link.getAttribute("href")).toMatch(/^\/login/);
-    expect((within(dialog).getByLabelText("Summary") as HTMLInputElement).value).toBe(
+    expect((within(dialog).getByLabelText(/^Summary/) as HTMLInputElement).value).toBe(
       "Keep me",
     );
     expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
@@ -605,12 +683,179 @@ describe("feedback dialog", () => {
     send(dialog);
     const alert = await within(dialog).findByRole("alert");
     expect(alert.textContent).toBe("Your feedback wasn't sent. (HTTP 503)");
-    fireEvent.change(within(dialog).getByLabelText("Summary"), {
+    fireEvent.change(within(dialog).getByLabelText(/^Summary/), {
       target: { value: "Search is very slow" },
     });
     postMock.mockResolvedValueOnce({ data: { reference: "FB-0123456789", issueNumber: 1 } });
     send(dialog, "Try again");
     await within(dialog).findByRole("status");
     expect(keyOf(postMock.mock.calls[1])).not.toBe(keyOf(postMock.mock.calls[0]));
+  });
+
+  it("marks the three required fields, and only those", async () => {
+    const dialog = await openFeedback("/s/team-space/p/secret-plans-AbC123xyz");
+    const marked = Array.from(
+      dialog.querySelectorAll<HTMLElement>(".mantine-InputWrapper-required"),
+    ).map((mark) =>
+      (mark.parentElement?.textContent ?? "").replace(mark.textContent ?? "", "").trim(),
+    );
+    expect(marked.sort()).toEqual(["Details", "Summary", "What kind of feedback?"]);
+    // Announced as required too (the asterisk is aria-hidden); noValidate keeps validation inline.
+    expect((within(dialog).getByLabelText(/^Summary/) as HTMLInputElement).required).toBe(true);
+    expect((within(dialog).getByLabelText(/^Details/) as HTMLTextAreaElement).required).toBe(true);
+    expect(
+      within(dialog).getByRole("radiogroup", { name: /What kind of feedback/ }).getAttribute("aria-required"),
+    ).toBe("true");
+    expect(within(dialog).getByLabelText("Include a link to this page").hasAttribute("required")).toBe(false);
+    expect(dialog.querySelector("form")!.noValidate).toBe(true);
+  });
+
+  it("a second submit while the first is in flight sends nothing", async () => {
+    let settle!: (v: unknown) => void;
+    postMock.mockReturnValueOnce(new Promise((r) => (settle = r)));
+    const dialog = await openFeedback();
+    fill(dialog);
+    const form = dialog.querySelector("form")!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await act(async () => {});
+    expect(postMock).toHaveBeenCalledTimes(1);
+    await act(async () => settle({ data: { reference: "FB-0123456789", issueNumber: 1 } }));
+    await within(dialog).findByRole("status");
+    expect(postMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a retry after moving to another page resends the held body and key", async () => {
+    postMock.mockRejectedValueOnce(problem(503, "service_unavailable"));
+    const dialog = await openFeedback("/s/team-space/p/secret-plans-AbC123xyz");
+    fill(dialog);
+    fireEvent.click(within(dialog).getByLabelText("Include a link to this page"));
+    send(dialog);
+    await within(dialog).findByRole("alert");
+    act(() => navigate("/s/team-space/p/other-page-XyZ987abc"));
+    postMock.mockResolvedValueOnce({ data: { reference: "FB-0123456789", issueNumber: 1 } });
+    send(dialog, "Try again");
+    await within(dialog).findByRole("status");
+    expect(postMock.mock.calls[1][1]).toEqual(postMock.mock.calls[0][1]);
+    expect(postMock.mock.calls[1][1].pageId).toBe(PAGE_UUID);
+    expect(keyOf(postMock.mock.calls[1])).toBe(keyOf(postMock.mock.calls[0]));
+  });
+
+  it("unticking the page link after a failure is a new body and key, without the page", async () => {
+    postMock.mockRejectedValueOnce(problem(503, "service_unavailable"));
+    const dialog = await openFeedback("/s/team-space/p/secret-plans-AbC123xyz");
+    fill(dialog);
+    const include = within(dialog).getByLabelText("Include a link to this page");
+    fireEvent.click(include);
+    send(dialog);
+    await within(dialog).findByRole("alert");
+    fireEvent.click(include);
+    postMock.mockResolvedValueOnce({ data: { reference: "FB-0123456789", issueNumber: 1 } });
+    send(dialog, "Try again");
+    await within(dialog).findByRole("status");
+    expect("pageId" in postMock.mock.calls[1][1]).toBe(false);
+    expect(keyOf(postMock.mock.calls[1])).not.toBe(keyOf(postMock.mock.calls[0]));
+  });
+
+  it("the platform's 504 freezes the dialog until the reporter starts a new report", async () => {
+    postMock.mockRejectedValueOnce(
+      problem(504, "upstream_timeout", "It may have been sent.", {}, {
+        reference: "FB-ABCDEFGHJK",
+      }),
+    );
+    const dialog = await openFeedback("/s/team-space/p/secret-plans-AbC123xyz");
+    fill(dialog);
+    send(dialog);
+    await within(dialog).findByRole("alert");
+    expect(postMock).toHaveBeenCalledTimes(1);
+
+    // Implicit submission (Enter in Summary) and a direct submit send nothing.
+    const summary = within(dialog).getByLabelText(/^Summary/);
+    fireEvent.keyDown(summary, { key: "Enter" });
+    fireEvent.submit(dialog.querySelector("form")!);
+    await act(async () => {});
+    expect(postMock).toHaveBeenCalledTimes(1);
+
+    // Closing keeps the result: a reopen shows the same 504, with the draft read-only and no way to send.
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    openAccountMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Send feedback" }));
+    const again = await screen.findByRole("dialog");
+    const alert = within(again).getByRole("alert");
+    expect(alert.textContent).toContain("Please don't send it again. Reference FB-ABCDEFGHJK");
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+    const title = within(again).getByLabelText(/^Summary/) as HTMLInputElement;
+    const details = within(again).getByLabelText(/^Details/) as HTMLTextAreaElement;
+    expect(title.value).toBe("Search is slow");
+    expect(title.readOnly).toBe(true);
+    expect(details.readOnly).toBe(true);
+    expect(
+      (within(again).getByLabelText("Include a link to this page") as HTMLInputElement).disabled,
+    ).toBe(true);
+    fireEvent.click(within(again).getByLabelText("Feature idea"));
+    expect((within(again).getByLabelText("Bug") as HTMLInputElement).checked).toBe(true);
+    expect((within(again).getByLabelText("Feature idea") as HTMLInputElement).checked).toBe(false);
+    expect(within(again).queryByRole("button", { name: "Send feedback" })).toBeNull();
+    expect(within(again).queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.submit(again.querySelector("form")!);
+    await act(async () => {});
+    expect(postMock).toHaveBeenCalledTimes(1);
+
+    // Only an explicit new report gets a fresh, empty draft and a new key.
+    fireEvent.click(within(alert).getByRole("button", { name: "Start a new report" }));
+    expect(within(again).queryByRole("alert")).toBeNull();
+    expect((within(again).getByLabelText(/^Summary/) as HTMLInputElement).value).toBe("");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(again).getByLabelText("Bug")),
+    );
+    postMock.mockResolvedValueOnce({ data: { reference: "FB-0123456789", issueNumber: 2 } });
+    fill(again);
+    send(again);
+    await within(again).findByRole("status");
+    expect(postMock).toHaveBeenCalledTimes(2);
+    expect(keyOf(postMock.mock.calls[1])).not.toBe(keyOf(postMock.mock.calls[0]));
+  });
+
+  it("the platform's 504 without a reference member shows none (the detail text is never parsed)", async () => {
+    postMock.mockRejectedValueOnce(
+      problem(504, "upstream_timeout", "Not confirmed (reference FB-ABCDEFGHJK)."),
+    );
+    const dialog = await openFeedback();
+    fill(dialog);
+    send(dialog);
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("Please don't send it again.");
+    expect(alert.textContent).not.toContain("Reference");
+  });
+
+  it("the session-expired alert takes focus, and clears on a reopen once the session is back", async () => {
+    const expired = httpError(401, { status: 401, code: "unauthenticated" });
+    // The menu's probe and the re-probe on opening the dialog both still answer 401.
+    getMock.mockRejectedValueOnce(expired).mockRejectedValueOnce(expired);
+    const dialog = await openFeedback();
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("Your session has expired");
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The session is back, but the re-probe answers only after the reopened dialog has focused the alert.
+    let answer!: (v: unknown) => void;
+    const answered = new Promise((r) => (answer = r));
+    getMock.mockImplementation(() => answered);
+    openAccountMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Send feedback" }));
+    const again = await screen.findByRole("dialog");
+    const stale = within(again).getByRole("alert");
+    await waitFor(() => expect(document.activeElement).toBe(stale));
+    await act(async () => answer({ data: { enabled: true } }));
+    await waitFor(() => expect(within(again).queryByRole("alert")).toBeNull());
+    // The focused alert went away: focus lands on the first field, not on <body>.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(again).getByLabelText("Bug")),
+    );
+    expect(getMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(within(again).getByRole("button", { name: "Send feedback" })).toBeTruthy();
   });
 });

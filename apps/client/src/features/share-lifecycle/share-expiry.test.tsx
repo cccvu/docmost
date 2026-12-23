@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -110,6 +110,17 @@ function expectNothingRendered(container: HTMLElement) {
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(container.querySelector("input, p, [data-testid]")).toBeNull();
   expect(screen.queryByText(/expire/i)).toBeNull();
+}
+
+// Resolve once the share lookup has run and every query (including one the lookup's result would
+// enable) has settled, so an absence assertion is not racing a fetch that has not started yet.
+async function settled(client: QueryClient, awaitShareLookup = true) {
+  if (awaitShareLookup) {
+    await waitFor(() => expect(calledUrls()).toContain("/shares/for-page"));
+  }
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  await act(async () => {});
+  await waitFor(() => expect(client.isFetching()).toBe(0));
 }
 
 function calledUrls() {
@@ -266,32 +277,125 @@ describe("ShareExpiry (#335)", () => {
     );
   });
 
+  it.each([
+    ["a 500", { status: 500 }],
+    ["a network error", { status: 0 }],
+  ])("shows the error text and no select on %s", async (label, info) => {
+    if (label === "a network error") {
+      postMock.mockImplementation(async (url: string) => {
+        if (url === "/shares/for-page") return { data: DIRECT_SHARE };
+        throw new Error("Network Error");
+      });
+    } else {
+      route({ info });
+    }
+    renderExpiry();
+
+    expect(await screen.findByText("Couldn't load the link expiry.")).toBeTruthy();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("Retry after a failed load shows the date", async () => {
+    route({ info: { status: 500 } });
+    renderExpiry();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    route({});
+    fireEvent.click(retry);
+
+    expect(
+      await screen.findByText(`Expires on ${expectedDate(EXPIRES)}`),
+    ).toBeTruthy();
+    expect(screen.queryByText("Couldn't load the link expiry.")).toBeNull();
+  });
+
+  it("Retry moves focus to the select once it is back, and a first load moves none", async () => {
+    route({});
+    const first = renderExpiry();
+    await screen.findByRole("combobox", { name: "Link expires" });
+    expect(document.activeElement).toBe(document.body);
+    first.unmount();
+
+    route({ info: { status: 500 } });
+    renderExpiry();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    route({});
+    fireEvent.click(retry);
+    const input = await screen.findByRole("combobox", { name: "Link expires" });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("Retry for a read-only user moves focus to the expiry text", async () => {
+    route({ info: { status: 500 } });
+    renderExpiry({ readOnly: true });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    route({});
+    fireEvent.click(retry);
+    const state = await screen.findByTestId("share-expiry-state");
+    await waitFor(() => expect(document.activeElement).toBe(state));
+  });
+
+  const describedTexts = (input: HTMLElement) =>
+    (input.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+
+  it.each([
+    ["editors", false, [`Expires on ${expectedDate(EXPIRES)}`, "Durations are counted from today."]],
+    ["read-only users", true, [`Expires on ${expectedDate(EXPIRES)}`]],
+  ])("the select is described by its text for %s", async (_l, readOnly, texts) => {
+    route({});
+    const { rerender, client } = renderExpiry({ readOnly });
+
+    const input = await screen.findByRole("combobox", { name: "Link expires" });
+    await waitFor(() => expect(describedTexts(input)).toEqual(texts));
+
+    // Still described after a later render.
+    rerender(
+      <QueryClientProvider client={client}>
+        <MantineProvider env="test">
+          <ShareExpiry pageId="page-1" readOnly={readOnly} isRestricted={false} />
+        </MantineProvider>
+      </QueryClientProvider>,
+    );
+    expect(describedTexts(screen.getByRole("combobox", { name: "Link expires" }))).toEqual(texts);
+  });
+
+  it("stays described after a change re-renders the control", async () => {
+    route({ set: { expiresAt: null } });
+    renderExpiry();
+    const input = await openSelect();
+    fireEvent.click(await screen.findByRole("option", { name: "Never" }));
+    expect(await screen.findByText("Never expires")).toBeTruthy();
+    await waitFor(() =>
+      expect(describedTexts(input)).toEqual(["Never expires", "Durations are counted from today."]),
+    );
+  });
+
   it("renders nothing and calls nothing in native mode", async () => {
     nativeState.value = true;
     route({});
-    const { container } = renderExpiry();
+    const { container, client } = renderExpiry();
 
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(client, false);
     expectNothingRendered(container);
     expect(postMock).not.toHaveBeenCalled();
   });
 
   it("renders nothing for an inherited share (level > 0)", async () => {
     route({ share: { ...DIRECT_SHARE, level: 1 } });
-    const { container } = renderExpiry();
+    const { container, client } = renderExpiry();
 
-    await waitFor(() => expect(calledUrls()).toContain("/shares/for-page"));
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(client);
     expectNothingRendered(container);
     expect(calledUrls()).not.toContain("/shares/expiry/info");
   });
 
   it("renders nothing for an unshared page", async () => {
     route({ share: null });
-    const { container } = renderExpiry();
+    const { container, client } = renderExpiry();
 
-    await waitFor(() => expect(calledUrls()).toContain("/shares/for-page"));
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(client);
     expectNothingRendered(container);
     expect(calledUrls()).not.toContain("/shares/expiry/info");
   });
@@ -302,9 +406,9 @@ describe("ShareExpiry (#335)", () => {
     ["space sharing disabled", { spaceSharingDisabled: true }],
   ])("renders nothing when %s", async (_label, props) => {
     route({});
-    const { container } = renderExpiry(props);
+    const { container, client } = renderExpiry(props);
 
-    await new Promise((r) => setTimeout(r, 20));
+    await settled(client, false);
     expectNothingRendered(container);
     expect(calledUrls()).not.toContain("/shares/expiry/info");
   });

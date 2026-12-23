@@ -50,3 +50,7 @@ export function shareIsLiveSql(shareAlias: string): RawBuilder<boolean> {
 export function shareReportedExpirySql(shareAlias: string): RawBuilder<Date | null> {
   return sql<Date | null>`nullif(${shareEffectiveExpirySql(shareAlias)}, 'infinity'::timestamptz)`;
 }
+
+/** A timestamp column as the API and the audit rows report it: ISO-8601, or `null`. */
+export const toIso = (d: Date | string | null | undefined): string | null =>
+  d == null ? null : d instanceof Date ? d.toISOString() : new Date(d).toISOString();

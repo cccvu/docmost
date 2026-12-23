@@ -3,13 +3,13 @@
 // Remote mode only. It renders for a page that is shared DIRECTLY (share level 0), is not restricted, and
 // whose workspace and space allow sharing: the same states in which `PublishTab` shows its share controls.
 // An inherited share (level > 0) belongs to the ancestor's modal. All of this is UX gating; the server
-// re-checks `edit` on every change and enforces expiry on every public read.
+// re-checks `edit` and `share` on every change and enforces expiry on every public read.
 //
 // The Select is an action picker: choosing a duration sets the expiry to now + that duration, so choosing
 // the same duration again renews the link. It therefore shows no selected duration (only "Never", which
 // is a state, not a countdown), and every duration choice fires a change.
-import { useEffect } from "react";
-import { Group, Select, Stack, Text } from "@mantine/core";
+import { useEffect, useId, useRef } from "react";
+import { Button, Group, Select, Stack, Text } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode.ts";
@@ -31,6 +31,7 @@ export type ShareExpiryProps = {
 
 const NEVER = "never";
 
+// Keep in step with the server's accepted presets (`SetShareExpiryDto`'s `@IsIn`, which rejects any other value).
 function toDays(value: string): ShareExpiryDays | undefined {
   if (value === NEVER) return null;
   const n = Number(value);
@@ -47,6 +48,12 @@ export function ShareExpiry({
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const remote = !isNativeAuthEnabled();
+  const stateId = useId();
+  const hintId = useId();
+  const selectRef = useRef<HTMLInputElement>(null);
+  const stateRef = useRef<HTMLParagraphElement>(null);
+  // Set by Retry: once the control is back, focus moves to it instead of dropping to the page.
+  const focusAfterRetry = useRef(false);
 
   const { data: share } = useShareForPageQuery(remote ? pageId : undefined);
   const eligible =
@@ -69,13 +76,40 @@ export function ShareExpiry({
     }
   }, [notFound, queryClient]);
 
+  const describedBy = readOnly ? stateId : `${stateId} ${hintId}`;
+  // Mantine's Input overwrites a passed `aria-describedby` with its own wrapper-derived value (empty
+  // here), so the pointer to our text is set on the rendered input.
+  const ready = eligible && !notFound && expiryQuery.isSuccess;
+  useEffect(() => {
+    if (ready) selectRef.current?.setAttribute("aria-describedby", describedBy);
+  }, [ready, describedBy]);
+  useEffect(() => {
+    if (!ready || !focusAfterRetry.current) return;
+    focusAfterRetry.current = false;
+    // A disabled select cannot take focus; the expiry text can (tabIndex -1).
+    (selectRef.current && !selectRef.current.disabled ? selectRef.current : stateRef.current)?.focus();
+  }, [ready]);
+
   if (!eligible || notFound || expiryQuery.isPending) return null;
 
   if (expiryQuery.isError) {
     return (
-      <Text size="xs" c="dimmed" mt="sm">
-        {t("Couldn't load the link expiry.")}
-      </Text>
+      <Group gap="xs" mt="sm" wrap="nowrap">
+        <Text size="xs" c="dimmed">
+          {t("Couldn't load the link expiry.")}
+        </Text>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          loading={expiryQuery.isFetching}
+          onClick={() => {
+            focusAfterRetry.current = true;
+            expiryQuery.refetch();
+          }}
+        >
+          {t("Retry")}
+        </Button>
+      </Group>
     );
   }
 
@@ -108,13 +142,13 @@ export function ShareExpiry({
       <Group justify="space-between" wrap="nowrap" gap="xl">
         <div>
           <Text size="sm">{t("Link expires")}</Text>
-          <Text size="xs" c="dimmed" data-testid="share-expiry-state">
+          <Text size="xs" c="dimmed" id={stateId} ref={stateRef} tabIndex={-1} data-testid="share-expiry-state">
             {expiresAt
               ? t("Expires on {{date}}", { date: formatted })
               : t("Never expires")}
           </Text>
           {!readOnly && (
-            <Text size="xs" c="dimmed">
+            <Text size="xs" c="dimmed" id={hintId}>
               {t("Durations are counted from today.")}
             </Text>
           )}
@@ -123,6 +157,7 @@ export function ShareExpiry({
           size="xs"
           w={130}
           aria-label={t("Link expires")}
+          ref={selectRef}
           data={options}
           value={expiresAt === null ? NEVER : null}
           placeholder={t("Change")}

@@ -12,6 +12,7 @@ import {
 } from "@/ee/page-permission/queries/page-permission-query";
 import { PagePermissionItem } from "@/ee/page-permission";
 import classes from "./page-permission.module.css"; // CCC #1172
+import { usePagePeopleEmails } from "@/features/page-restriction/use-page-people-emails";
 
 type PagePermissionListProps = {
   pageId: string;
@@ -112,6 +113,9 @@ export function PagePermissionList({
   };
 
   const members = data?.pages.flatMap((page) => page.items) ?? [];
+  // In remote mode, the real addresses an administrator can already see (never the synthetic one); asked only by
+  // a viewer who can manage the list, so a read-only viewer never calls the administrator-only lookup.
+  const emails = usePagePeopleEmails(pageId, canManage ? members.filter((m) => m.type === "user") : undefined);
 
   const sortedMembers = [...members].sort((a, b) => {
     if (a.type === "user" && a.id === currentUser?.id) return -1;
@@ -178,6 +182,7 @@ export function PagePermissionList({
             onRoleChange={handleRoleChange}
             onRemove={handleRemove}
             disabled={!canManage}
+            email={member.type === "user" ? emails.get(member.id) : undefined}
           />
         ))}
 

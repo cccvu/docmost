@@ -54,6 +54,7 @@ import { searchServiceProvider } from '../search/search.provider';
 import { PdpSearchService } from '../search/pdp-search.service';
 import { PdpShareRepo } from '../pdp-share.repo';
 import { ShareExpiryInstaller } from './share-expiry.installer';
+import { ShareExpirySweeper } from './share-expiry.sweeper';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
@@ -74,7 +75,9 @@ import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '
  *  - `GET /files/public`: the use-time share check and `Cache-Control: private, no-cache`.
  *  - `PdpSearchService` anonymous share-search: `isSharingAllowed` first.
  * Each deny case that the stock code would have served carries a "control" that neutralizes the CCC predicate and
- * shows the same request would have answered, so no row here is vacuous. Self-skips without AUTHZ_TEST_PG_URL.
+ * shows the same request would have answered, so no row here is vacuous. The allow/deny tables also run on a native
+ * `ShareService` (the stock `ShareRepo`): the tail is mode-independent, and native never applies expiry.
+ * Self-skips without AUTHZ_TEST_PG_URL.
  */
 const d = requirePg('public share choke point');
 
@@ -133,6 +136,8 @@ d('public share reads over real rows (#660/#334)', () => {
   let db: Kysely<any>;
   let app: NestFastifyApplication;
   let shareService: ShareService;
+  /** Native mode's wiring: the same service over the stock `ShareRepo` (no expiry veto). */
+  let nativeShareService: ShareService;
   let shareRepo: ShareRepo;
   let pagePermissionRepo: PagePermissionRepo;
   let attachmentRepo: AttachmentRepo;
@@ -200,8 +205,8 @@ d('public share reads over real rows (#660/#334)', () => {
    * Control: run `fn` with the CCC tail predicates neutralized (sharing always allowed, never restricted) — what the
    * stock `getShareForPage` decides. A deny row whose control answers proves the deny comes from the CCC seam.
    */
-  const withStockPredicates = async <T>(fn: () => Promise<T>): Promise<T> => {
-    const a = jest.spyOn(shareService, 'isSharingAllowed').mockResolvedValue(true);
+  const withStockPredicates = async <T>(fn: () => Promise<T>, service: ShareService = shareService): Promise<T> => {
+    const a = jest.spyOn(service, 'isSharingAllowed').mockResolvedValue(true);
     const b = jest.spyOn(pagePermissionRepo, 'hasRestrictedAncestor').mockResolvedValue(false);
     try {
       return await fn();
@@ -380,6 +385,14 @@ d('public share reads over real rows (#660/#334)', () => {
     attachmentRepo = app.get(AttachmentRepo);
     tokenService = app.get(TokenService);
     pageRepo = app.get(PageRepo);
+    nativeShareService = new ShareService(
+      new ShareRepo(db as any, {} as any),
+      pageRepo,
+      pagePermissionRepo,
+      db as any,
+      tokenService,
+      app.get(TransclusionService),
+    );
     expect(app.get(SearchService)).toBeInstanceOf(PdpSearchService);
     expect(shareRepo).toBeInstanceOf(PdpShareRepo);
   });
@@ -400,7 +413,10 @@ d('public share reads over real rows (#660/#334)', () => {
     await db?.destroy();
   });
 
-  describe('getShareForPage — the one choke point', () => {
+  describe.each([
+    ['remote', () => shareService],
+    ['native', () => nativeShareService],
+  ] as Array<[string, () => ShareService]>)('getShareForPage — the one choke point (%s ShareService)', (mode, svc) => {
     const allow: Array<[string, string, string]> = [
       ['a direct share, by uuid', DIRECT, S_DIRECT],
       ['a direct share, by slug', 'pdirect', S_DIRECT],
@@ -409,7 +425,7 @@ d('public share reads over real rows (#660/#334)', () => {
       ['an includeSubPages child, by uuid', CHILD, S_ROOT],
     ];
     it.each(allow)('allows %s', async (_n, ref, shareId) => {
-      expect((await shareService.getShareForPage(ref, WS))?.id).toBe(shareId);
+      expect((await svc().getShareForPage(ref, WS))?.id).toBe(shareId);
     });
 
     type Deny = { name: string; ref: string; setup?: () => Promise<unknown>; stockLeaks: boolean; ws?: string };
@@ -439,13 +455,22 @@ d('public share reads over real rows (#660/#334)', () => {
     ];
     it.each(deny)('denies $name', async ({ ref, setup, stockLeaks, ws }) => {
       await setup?.();
-      expect(await shareService.getShareForPage(ref, ws ?? WS)).toBeUndefined();
+      expect(await svc().getShareForPage(ref, ws ?? WS)).toBeUndefined();
       // Control: the stock predicates — would the stock code have answered?
-      const stock = await withStockPredicates(() => shareService.getShareForPage(ref, ws ?? WS));
+      const stock = await withStockPredicates(() => svc().getShareForPage(ref, ws ?? WS), svc());
       if (stockLeaks) expect(stock).toBeTruthy();
       else expect(stock).toBeUndefined();
     });
 
+    it('a share expired in the expiry table: remote denies it; native ignores expiry and still serves it', async () => {
+      await pg`insert into ccc_share_expiry (share_id, expires_at) values (${S_DIRECT}, now() - interval '1 second')`;
+      const got = await svc().getShareForPage(DIRECT, WS);
+      if (mode === 'remote') expect(got).toBeUndefined();
+      else expect(got?.id).toBe(S_DIRECT);
+    });
+  });
+
+  describe('getShareForPage — the remote wiring', () => {
     it('the trashed page still has its share row (the deny is the CTE, not a missing row)', async () => {
       expect(await shareRepo.findById(S_TR)).toBeTruthy();
     });
@@ -712,6 +737,22 @@ d('public share reads over real rows (#660/#334)', () => {
       expect(settings.map((r) => r[0].statement_timeout)).toEqual(['0', '0', '0', '0']);
     });
   });
+
+  describe('a known residual of read-time expiry (remote)', () => {
+    it('known residual: an expired share on a child hides a live ancestor share until the sweep removes it', async () => {
+      const S_CHILD = uuid(508);
+      await pg`insert into shares (id, key, page_id, include_sub_pages, search_indexing, creator_id, space_id, workspace_id)
+               values (${S_CHILD}, 'kchild', ${CHILD}, false, false, ${USER}, ${SP}, ${WS})`;
+      await pg`insert into ccc_share_expiry (share_id, expires_at) values (${S_CHILD}, now() - interval '1 second')`;
+      // The walk stops at the nearest share row, the child's, and the veto refuses it.
+      expect(await shareService.getShareForPage(CHILD, WS)).toBeUndefined();
+      expect((await shareService.getShareForPage(ROOT, WS))?.id).toBe(S_ROOT); // control: the ancestor share is live
+      const sweeper = new ShareExpirySweeper(db as any, 'remote', { logBatchWithContext: jest.fn() } as any);
+      expect(await sweeper.sweep()).toBe(1);
+      expect((await shareService.getShareForPage(CHILD, WS))?.id).toBe(S_ROOT);
+    });
+  });
+
   describe('expiry at READ time, end to end (real PdpShareRepo, no sweeper) (#335)', () => {
     const expire = (shareId: string) =>
       pg`insert into ccc_share_expiry (share_id, expires_at) values (${shareId}, now() - interval '1 second')`;
