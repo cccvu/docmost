@@ -333,7 +333,7 @@ export class PersistenceExtension implements Extension {
 
       // #345: an outer backstop so the "onStoreDocument never rejects post-commit" invariant is STRUCTURAL,
       // not merely per-callsite. Each effect below is already individually isolated (so one failure never
-      // skips the rest), but this guard also catches a throw from `syncTransclusion`'s own handler or from any
+      // skips the rest), but this guard also catches a throw from any
       // FUTURE unwrapped await added to this block — the exact regression that would silently re-poison the
       // debouncer. The row is already committed, so swallowing here can only lose a derived-data effect, never
       // content; the failure is logged + alarmed via COLLAB_POST_STORE_FAILED.
@@ -344,8 +344,9 @@ export class PersistenceExtension implements Extension {
         // risk; the outer try remains a structural backstop for any FUTURE unwrapped await. Concurrency
         // shrinks `onStoreDocument`'s tail latency on the settle→write path — the same path #429's
         // content-write timeout bounds — so a slow store is less likely to trip a false 504 (and the retry
-        // it invites). `syncTransclusion` self-isolates internally, but is wrapped here too so every effect
-        // is uniformly isolated and the never-reject invariant is structural, not per-callsite.
+        // it invites). `syncTransclusion` catches and logs its own errors (an error line, not the post-store
+        // alarm; upstream's isolation stays): its rows are derived data, so the next save converges them. The wrapper
+        // only guards a throw that escapes those catches.
         await Promise.allSettled([
           this.runPostStoreSideEffect('broadcast', pageId, () =>
             document.broadcastStateless(
