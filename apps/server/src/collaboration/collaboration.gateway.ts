@@ -209,8 +209,8 @@ export class CollaborationGateway {
 
   /**
    * CCC integration seam (UPSTREAM_MODIFICATIONS.md): force-disconnect a user's LIVE collab sockets across
-   * EVERY document, for #455 account-disable. Account disable has no single page and must reach all of the
-   * user's open editors at once.
+   * EVERY document, for #455 (callers: `CollabDisconnectController.forceDisconnectUser`). The revocation has no
+   * single page and must reach all of the user's open editors at once.
    *
    * NODE-LOCAL by design: iterate THIS node's resident documents and close every connection whose
    * authenticated user matches. It does NOT route through RedisSync, so it works with
@@ -219,9 +219,9 @@ export class CollaborationGateway {
    * collab deployment would additionally need an all-nodes RedisSync broadcast (a documented follow-up);
    * that is out of scope while `desired_count=1`.
    *
-   * Safe to run even for an already-active user (it just closes their live sockets), but the caller only
-   * invokes it AFTER `deactivateShadowUser` has set `deactivatedAt`, so every reconnect then re-runs
-   * `onAuthenticate` → `isUserDisabled` → rejected, and the socket cannot come back.
+   * Safe to run for an active user (it just closes their live sockets). The caller invokes it after the user is
+   * deactivated or the session revoked, so every reconnect re-runs `onAuthenticate`, which refuses a disabled
+   * user or a revoked session (`isWsConnectionLive`); a socket whose session is still live reconnects once.
    *
    * The matching/closing loop is the CCC `disconnectUserConnections` helper (authz/), so the enforcement
    * predicate is unit-tested there without loading this file's lib0 ESM graph.

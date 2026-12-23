@@ -59,8 +59,8 @@ export class WorkspaceResolver {
 
   /**
    * The workspace a specific Docmost user belongs to (existence check + workspace lookup), and — #871 — the platform
-   * identity it is the SHADOW user of (`externalId`, the local part of its reserved-namespace email), or null for any
-   * other user. Read-only and bounded; 404 if the user id does not exist. The platform calls it for a Docmost user it
+   * identity it is the SHADOW user of (`externalId`, the local part of its exact canonical reserved-namespace email,
+   * `externalIdOfShadow`), or null for any other user, a case variant included. Read-only and bounded; 404 if the user id does not exist. The platform calls it for a Docmost user it
    * has no real mapping for: a shadow user is linked to the identity it was provisioned for (the same derivation
    * `POST /api/service/users` upserts by, so it names the row sign-in would map), anything else gets a PDP anchor.
    * Raw SQL keeps it a single indexed PK read.

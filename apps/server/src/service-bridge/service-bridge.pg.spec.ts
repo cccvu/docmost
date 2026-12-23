@@ -14,9 +14,10 @@ import {
 } from './read-model-pg.testkit';
 
 /**
- * Issue #50 — the provisioning UPSERT against a REAL Postgres (the ticket's `INSERT … ON CONFLICT`
- * boundary). The unit spec (`service-bridge.service.spec.ts`) asserts the conflict callback's shape through
- * a Kysely double; it NEVER compiles or executes SQL, so it cannot prove:
+ * Issue #50 — provisioning against a REAL Postgres: the re-provision heal (a plain UPDATE on the conflict key) and
+ * the first provision's `INSERT … ON CONFLICT`, which a concurrent first provision reaches (T-044). The unit spec
+ * (`service-bridge.service.spec.ts`) asserts both patches' shape through a Kysely double; it NEVER compiles or
+ * executes SQL, so it cannot prove:
  *   - the CamelCasePlugin column mapping in `onConflict(oc => oc.columns(['email','workspaceId']))` matches
  *     the real `users_email_workspace_id_unique` constraint (a mismatch here is a production 500 the fake
  *     can't see);
@@ -25,8 +26,8 @@ import {
  *     `(email, workspace_id)` (T-043);
  *   - concurrent first-time provisions converge on ONE row under real ON CONFLICT semantics (T-044);
  *   - the no-workspace guard 503s before any write (T-045);
- *   - re-provisioning a soft-deleted shadow user restores it (T-046); a re-provision never writes `deactivated_at`,
- *     so a deactivated user stays locked;
+ *   - the heal restores a soft-deleted shadow user (T-046) and de-escalates a tampered one (T-047); it never
+ *     writes `deactivated_at`, so a deactivated user stays locked;
  *   - a re-provision heals an existing row without hashing a password; only a first provision hashes.
  *
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane provides
@@ -67,6 +68,7 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
         created_at timestamptz not null default now(),
         updated_at timestamptz not null default now(),
         deleted_at timestamptz,
+        deactivated_at timestamptz,
         constraint users_email_workspace_id_unique unique (email, workspace_id)
       )`;
   };
@@ -153,7 +155,7 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
     expect((await pg`select deleted_at from users where id = ${bob.userId}`)[0].deleted_at).not.toBeNull(); // never revives
   });
 
-  it('T-041: the real ON CONFLICT upsert is idempotent — same id, one row', async () => {
+  it('T-041: re-provisioning is idempotent — the heal UPDATE returns the same id, one row', async () => {
     const first = await svc.provisionShadowUser({ externalId: 'alice' } as any);
     const second = await svc.provisionShadowUser({ externalId: 'alice' } as any);
 
@@ -208,12 +210,12 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
     expect(await countUsers()).toBe(1);
   });
 
-  it('a first provision hashes once; named and nameless re-provisions hash nothing and heal the same row', async () => {
+  it('a first provision hashes once; named and nameless re-provisions hash nothing and heal the same row, still deactivated', async () => {
     hashPasswordMock.mockClear();
     const first = await svc.provisionShadowUser({ externalId: 'erin', name: 'Erin' } as any);
     expect(hashPasswordMock).toHaveBeenCalledTimes(1);
     const before = (await pg`select password from users where id = ${first.userId}`) as unknown as Array<any>;
-    await pg`update users set role = 'owner', deleted_at = now(), name = 'Stale' where id = ${first.userId}`;
+    await pg`update users set role = 'owner', deleted_at = now(), deactivated_at = now(), name = 'Stale' where id = ${first.userId}`;
 
     hashPasswordMock.mockClear();
     const named = await svc.provisionShadowUser({ externalId: 'erin', name: 'Erin Q' } as any);
@@ -224,6 +226,7 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
     expect(await countUsers()).toBe(1);
     const rows = (await pg`select * from users where id = ${first.userId}`) as unknown as Array<any>;
     expect(rows[0]).toMatchObject({ name: 'Erin Q', role: 'member', deleted_at: null, password: before[0].password });
+    expect(rows[0].deactivated_at).not.toBeNull(); // a re-provision never undoes a deactivation
   });
 
   it('T-045: no workspace provisioned is a 503 BEFORE any write', async () => {
@@ -238,9 +241,8 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
   /**
    * T-046 (companion issue P5 — FIXED). Provisioning is documented as idempotent. A shadow user that was
    * soft-deleted (offboarding / restore to a deleted state) must not stay `deleted_at != null` forever, or
-   * mintSession refuses it and the identity can NEVER log into Docmost again. The conflict upsert now
-   * resurrects the fork-owned row (`deleted_at = null`) against real ON CONFLICT semantics. (Was committed
-   * red-on-purpose; the P5 fix flips it green.)
+   * mintSession refuses it and the identity can NEVER log into Docmost again. The re-provision heal (a plain
+   * UPDATE on the conflict key) resurrects the fork-owned row (`deleted_at = null`) on real Postgres.
    */
   it('T-046: re-provisioning a soft-deleted shadow user resurrects it (deleted_at cleared)', async () => {
     const first = await svc.provisionShadowUser({ externalId: 'bob' } as any);
@@ -254,10 +256,10 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
   });
 
   /**
-   * T-047 (companion F3): the conflict upsert self-heals a TAMPERED/out-of-band-elevated shadow row back to
-   * the "plain, live member" shape — role reset to `member` and `deleted_at` cleared — against real ON
-   * CONFLICT semantics. Proves the de-escalation is a real UPDATE (the sibling `space_members` pattern),
-   * not just a captured callback shape. `password` is deliberately left untouched by the upsert.
+   * T-047 (companion F3): the re-provision heal (a plain UPDATE on the conflict key) restores a
+   * TAMPERED/out-of-band-elevated shadow row to the "plain, live member" shape — role reset to `member` and
+   * `deleted_at` cleared — on real Postgres, not just a captured patch shape. `password` is deliberately left
+   * untouched by the heal.
    */
   it('T-047 (F3): re-provisioning an out-of-band-elevated + deleted shadow row de-escalates and resurrects it', async () => {
     const first = await svc.provisionShadowUser({ externalId: 'carol' } as any);
@@ -277,7 +279,7 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
    * T-048 (companion F2): case-variant `externalId`s must converge on ONE shadow row. The `(email,
    * workspace_id)` unique constraint is case-SENSITIVE and `findByEmail` matches case-INSENSITIVELY, so
    * without the case-normalizing derivation `Dave` and `dave` would insert TWO rows the lookup then resolves
-   * ambiguously. With normalization the upsert matches and there is exactly one row.
+   * ambiguously. With normalization the re-provision heal matches and there is exactly one row.
    */
   it('T-048 (F2): case-variant externalIds converge on ONE shadow row (no duplicate/cross-map)', async () => {
     const a = await svc.provisionShadowUser({ externalId: 'Dave' } as any);
