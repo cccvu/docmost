@@ -175,6 +175,15 @@ describe('loadImportHtml: caps (wiki-v2 issue 1032)', () => {
     expect(performance.now() - started).toBeLessThan(2000); // upstream's adapter: ~5 s (indexOf from the front)
   });
 
+  it('adoption agency detaches from the end in O(1) and stays byte-identical', () => {
+    const small = '<a href="1">a<div>b<a href="2">c</a><!--c--><b>d</b><!---->e</div>f</a><b>1<p>2</b>3</p>';
+    expect(loadImportHtml(small).html()).toBe(load(small).html());
+    const html = '<a><div>' + '<!---->'.repeat(300_000) + '</a>';
+    const started = performance.now();
+    loadImportHtml(html);
+    expect(performance.now() - started).toBeLessThan(2000); // upstream's adapter: ~7.7 s (indexOf from the front)
+  });
+
   it('chars: text, comments and attributes are charged; past 16 Mi is refused', () => {
     const $ = loadImportHtml('<p title="abc">hello</p><!--12345-->');
     expect(importHtmlBudget($)!.chars).toBe('title'.length + 'abc'.length + 'hello'.length + '12345'.length);

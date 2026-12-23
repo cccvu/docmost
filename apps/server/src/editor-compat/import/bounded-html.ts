@@ -190,6 +190,21 @@ function countingAdapter(limits: ImportHtmlLimits, budget: MutableBudget): { ada
       parentNode.children.splice(insertionIdx, 0, newNode);
       newNode.parent = parentNode;
     },
+    // parse5's adoption agency detaches children from the END of a parent; upstream's adapter finds the index with
+    // `indexOf` from the front, O(siblings) per detach. Check the last slot first, then relink exactly as upstream.
+    detachNode(node) {
+      if (node.parent) {
+        const siblings = node.parent.children;
+        const idx = siblings[siblings.length - 1] === node ? siblings.length - 1 : siblings.indexOf(node);
+        const { prev, next } = node;
+        node.prev = null;
+        node.next = null;
+        if (prev) prev.next = next;
+        if (next) next.prev = prev;
+        siblings.splice(idx, 1);
+        node.parent = null;
+      }
+    },
     insertTextBefore(parentNode, text: string, referenceNode) {
       chargeChars(text.length);
       const prevNode = parentNode.children[parentNode.children.lastIndexOf(referenceNode) - 1];
