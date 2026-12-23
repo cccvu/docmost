@@ -1,6 +1,6 @@
 // The slash menu listens for ArrowUp/ArrowDown/Enter on the whole document while it is mounted. With no matching
 // command there is nothing to navigate, so those keys must reach the editor (caret movement, a new line) instead of
-// being swallowed by preventDefault. Lives under editor-ux so the test is not a new file beside command-list.tsx.
+// being swallowed by preventDefault.
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
