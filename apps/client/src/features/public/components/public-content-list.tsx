@@ -24,9 +24,10 @@ export function PublicContentList() {
   // Discovery is an enhancement layered on the hero. Even on error, keep the section wrapper (id="browse"
   // + heading) mounted so the hero's "Browse public content" CTA (an in-page #browse link) still has a
   // target and never dead-clicks; only the inner body degrades to a short message (#29). It never leaks —
-  // the endpoint lists only explicitly-public pages.
+  // the endpoint lists only explicitly-public pages. tabIndex={-1} makes it focusable, so following the
+  // in-page link moves keyboard focus here, not only the scroll position.
   return (
-    <Container size="lg" pb={{ base: 48, sm: 80 }} id="browse">
+    <Container size="lg" pb={{ base: 48, sm: 80 }} id="browse" tabIndex={-1}>
       <Stack gap="lg">
         <Title order={2} size="h3">
           {t("Explore public pages")}

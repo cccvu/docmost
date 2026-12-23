@@ -87,4 +87,13 @@ describe("PublicContentList", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("link")).toBeNull();
   });
+
+  it("makes the #browse target programmatically focusable, so the hero's in-page link moves focus there", () => {
+    mockQuery.mockReturnValue({ isLoading: false, isError: false, data: { items: [item], meta: {} } });
+    const { container } = renderList();
+    const target = container.querySelector("#browse") as HTMLElement;
+    expect(target.getAttribute("tabindex")).toBe("-1");
+    target.focus();
+    expect(document.activeElement).toBe(target);
+  });
 });

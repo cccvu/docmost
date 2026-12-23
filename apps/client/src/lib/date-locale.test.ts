@@ -56,6 +56,19 @@ describe("date-locale (issue #408)", () => {
     expect(getDateFnsLocale("de-DE").code).toBe("en-US");
   });
 
+  it("warns with a prefixed message when a locale chunk fails to load, and keeps en-US", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await preloadDateFnsLocale("de-DE");
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toMatch(/^\[date-locale\] /);
+      expect(warn.mock.calls[0][1]).toBeInstanceOf(Error);
+      expect(getDateFnsLocale("de-DE").code).toBe("en-US");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("formatLocalized keeps en-US output byte-identical (uses the en-US pattern for English)", () => {
     // Local-time construction so the assertion is timezone-independent.
     const date = new Date(2026, 0, 2, 3, 4, 5);
@@ -110,7 +123,8 @@ describe("date-locale (issue #408)", () => {
     walk(srcRoot);
 
     const callers = files
-      .filter((f) => /\bi18n\.changeLanguage\s*\(/.test(readFileSync(f, "utf8")))
+      // Any receiver; a destructured `const { changeLanguage } = i18n` call is the one shape this scan cannot see.
+      .filter((f) => /\.changeLanguage\s*\(/.test(readFileSync(f, "utf8")))
       .map((f) => relative(srcRoot, f).split(sep).join("/"))
       .sort();
     // date-locale.ts is the ONLY allowed home for i18n.changeLanguage (inside changeAppLanguage).

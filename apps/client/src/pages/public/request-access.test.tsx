@@ -6,10 +6,10 @@ import { MemoryRouter } from "react-router-dom";
 /**
  * Regression suite for the request-access page hardening (GitHub #29) — NOT upstream Docmost code.
  *
- * Pins the three fixes: (1) the success feedback is a single inline `role="status"` Alert with NO toast;
- * (2) a submit failure surfaces as an inline, form-associated `role="alert"` Alert (reaches screen
- * readers) with NO toast; (3) the 2.5s post-success redirect timer is CLEARED on unmount, so a visitor
- * who leaves within the window is not yanked to /login and navigate() is not called on an unmounted tree.
+ * Pins: (1) the success feedback is a single inline `role="status"` Alert with NO toast; (2) a submit
+ * failure surfaces as an inline, form-associated `role="alert"` Alert (reaches screen readers) with NO
+ * toast; (3) there is NO timed redirect after success: the visitor leaves through a sign-in link, and focus
+ * moves to the confirmation (WCAG 2.2.1 / 3.2.5).
  */
 
 const requestAccess = vi.fn();
@@ -115,26 +115,8 @@ describe("RequestAccess — feedback is accessible and single-channel (#29)", ()
   });
 });
 
-describe("RequestAccess — the redirect timer is cleaned up (#29)", () => {
-  it("does NOT navigate after unmount within the redirect window", async () => {
-    vi.useFakeTimers();
-    try {
-      requestAccess.mockResolvedValueOnce({ message: SUCCESS_MSG });
-      const { unmount } = renderPage();
-      typeEmail();
-      await submitAndFlush();
-      // leave before the 2.5s timer fires
-      unmount();
-      await act(async () => {
-        vi.advanceTimersByTime(5000);
-      });
-      expect(navigate).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("DOES redirect to sign-in ~2.5s after success (positive control)", async () => {
+describe("RequestAccess — no timed context change after success (WCAG 2.2.1 / 3.2.5)", () => {
+  it("never navigates on its own, however long the visitor waits", async () => {
     vi.useFakeTimers();
     try {
       requestAccess.mockResolvedValueOnce({ message: SUCCESS_MSG });
@@ -142,11 +124,43 @@ describe("RequestAccess — the redirect timer is cleaned up (#29)", () => {
       typeEmail();
       await submitAndFlush();
       await act(async () => {
-        vi.advanceTimersByTime(2500);
+        vi.advanceTimersByTime(60_000);
       });
-      expect(navigate).toHaveBeenCalledWith(APP_ROUTE.AUTH.LOGIN);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(screen.getByRole("status").textContent).toContain(SUCCESS_MSG);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("offers a sign-in link to the login route", async () => {
+    requestAccess.mockResolvedValueOnce({ message: SUCCESS_MSG });
+    renderPage();
+    typeEmail();
+    await submitAndFlush();
+    const link = await screen.findByRole("link", { name: "Go to sign in" });
+    expect(link.getAttribute("href")).toBe(APP_ROUTE.AUTH.LOGIN);
+    expect(screen.getByRole("status").contains(link)).toBe(true);
+  });
+
+  it("moves focus to the confirmation Alert when it renders", async () => {
+    requestAccess.mockResolvedValueOnce({ message: SUCCESS_MSG });
+    renderPage();
+    typeEmail();
+    await submitAndFlush();
+    const status = await screen.findByRole("status");
+    expect(status.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(status);
+  });
+
+  it("still shows the confirmation when the server message is empty", async () => {
+    requestAccess.mockResolvedValueOnce({ message: "" });
+    renderPage();
+    typeEmail();
+    await submitAndFlush();
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Request submitted");
+    expect(status.textContent).toMatch(/An administrator will review it/);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
