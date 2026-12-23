@@ -13,9 +13,12 @@
 // ee/ sources stay in the tree. Billing and the cloud/MFA pages stay: App.tsx gates them by constant.
 // Chunk-load failures reload the document once (see lazy-with-reload.ts).
 import { createElement, Suspense, type ComponentProps } from "react";
+import { Loader } from "@mantine/core";
 import { lazyWithReload } from "./lazy-with-reload";
-// Type-only: erased at build time, so this does NOT put src/ee/base on the eager graph.
+// Type-only: erased at build time, so these do NOT put their modules on the eager graph.
 import type { BaseView as BaseViewImpl } from "@/ee/base/components/base-view";
+import type { SetupVerificationForm as SetupVerificationFormImpl } from "@/ee/page-verification/components/setup-verification-form";
+import type { ManageVerificationForm as ManageVerificationFormImpl } from "@/ee/page-verification/components/manage-verification-form";
 
 // ---- auth / onboarding edges ------------------------------------------------------------------
 export const SetupWorkspace = lazyWithReload(() => import("@/pages/auth/setup-workspace.tsx"));
@@ -77,5 +80,50 @@ export const BaseView = function BaseViewLazy(props: BaseViewProps) {
     Suspense,
     { fallback: null },
     createElement(LazyBaseView, props),
+  );
+};
+
+// The page-verification modal is mounted closed on every page, and its forms pull in @mantine/dates and
+// dayjs (expiration-fields.tsx). Each form loads on first open, behind its own <Suspense> so the
+// app-level boundary never blanks the page while the chunk is fetched.
+const verificationFormFallback = () =>
+  createElement(
+    "div",
+    {
+      "data-testid": "verification-form-loading",
+      style: { display: "flex", justifyContent: "center", padding: "var(--mantine-spacing-md) 0" },
+    },
+    createElement(Loader, { size: "sm" }),
+  );
+
+type SetupVerificationFormProps = ComponentProps<typeof SetupVerificationFormImpl>;
+const LazySetupVerificationForm = lazyWithReload(() =>
+  import("@/ee/page-verification/components/setup-verification-form").then((m) => ({
+    default: m.SetupVerificationForm,
+  })),
+);
+export const SetupVerificationForm = function SetupVerificationFormLazy(
+  props: SetupVerificationFormProps,
+) {
+  return createElement(
+    Suspense,
+    { fallback: verificationFormFallback() },
+    createElement(LazySetupVerificationForm, props),
+  );
+};
+
+type ManageVerificationFormProps = ComponentProps<typeof ManageVerificationFormImpl>;
+const LazyManageVerificationForm = lazyWithReload(() =>
+  import("@/ee/page-verification/components/manage-verification-form").then((m) => ({
+    default: m.ManageVerificationForm,
+  })),
+);
+export const ManageVerificationForm = function ManageVerificationFormLazy(
+  props: ManageVerificationFormProps,
+) {
+  return createElement(
+    Suspense,
+    { fallback: verificationFormFallback() },
+    createElement(LazyManageVerificationForm, props),
   );
 };

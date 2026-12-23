@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
+import { MantineProvider } from "@mantine/core";
 import * as lazyPages from "./lazy-pages";
 import { isEnterpriseLoginEnabled } from "@/features/auth-native/lib/enterprise-login";
 
@@ -16,6 +17,17 @@ const deferredBaseView = vi.hoisted(() => {
   return { promise, resolve };
 });
 vi.mock("@/ee/base/components/base-view", () => deferredBaseView.promise);
+
+// The page-verification forms (and the @mantine/dates + dayjs they pull in) resolve only when the test says so.
+const deferredSetupForm = vi.hoisted(() => {
+  let resolve!: (mod: unknown) => void;
+  const promise = new Promise<unknown>((r) => (resolve = r));
+  return { promise, resolve };
+});
+vi.mock(
+  "@/ee/page-verification/components/setup-verification-form",
+  () => deferredSetupForm.promise,
+);
 
 // Pinned, ASCII-sorted: the exact export surface of lazy-pages.ts. This catches a route being added to
 // or dropped from the lazy set. It cannot see App.tsx: a static re-import of a lazied module there
@@ -63,8 +75,9 @@ const REMOVED_EE_ROUTES = [
 ];
 
 // Plain components that wrap a lazy() in <Suspense> for a NON-route consumer (page.tsx renders
-// BaseView directly, outside <Routes>). Not react.lazy themselves — pinned separately.
-const EXPECTED_LAZY_WRAPPERS = ["BaseView"];
+// BaseView directly, outside <Routes>; the page-verification modal renders the two forms). Not
+// react.lazy themselves — pinned separately.
+const EXPECTED_LAZY_WRAPPERS = ["BaseView", "ManageVerificationForm", "SetupVerificationForm"];
 
 const EXPECTED_EXPORTS = [...EXPECTED_LAZY_ROUTES, ...EXPECTED_LAZY_WRAPPERS].sort();
 
@@ -112,9 +125,10 @@ describe("lazy-pages (issue #309)", () => {
     }
   });
 
-  it("BaseView is a plain Suspense wrapper (a component, not a react.lazy)", () => {
-    expect(typeof lazyPages.BaseView).toBe("function");
-    expect((lazyPages.BaseView as { $$typeof?: symbol }).$$typeof).toBeUndefined();
+  it.each(EXPECTED_LAZY_WRAPPERS)("%s is a plain Suspense wrapper (a component, not a react.lazy)", (name) => {
+    const component = (lazyPages as Record<string, unknown>)[name];
+    expect(typeof component).toBe("function");
+    expect((component as { $$typeof?: symbol }).$$typeof).toBeUndefined();
   });
 
   it("BaseView renders nothing until the Bases chunk resolves, then the real view", async () => {
@@ -136,6 +150,44 @@ describe("lazy-pages (issue #309)", () => {
     expect(real.textContent).toBe("base:page-1:false");
   });
 
+  it("SetupVerificationForm shows its own loader until the form chunk resolves, then the real form", async () => {
+    // jsdom has no matchMedia; MantineProvider reads it for the color scheme.
+    if (!window.matchMedia) {
+      window.matchMedia = ((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as unknown as typeof window.matchMedia;
+    }
+    const onClose = () => {};
+    render(
+      createElement(
+        MantineProvider,
+        null,
+        createElement(lazyPages.SetupVerificationForm, { pageId: "page-1", onClose }),
+      ),
+    );
+    expect(screen.getByTestId("verification-form-loading")).toBeTruthy();
+
+    deferredSetupForm.resolve({
+      SetupVerificationForm: (props: { pageId: string; onClose: () => void }) =>
+        createElement(
+          "div",
+          { "data-testid": "real-setup-form" },
+          `setup:${props.pageId}:${String(props.onClose === onClose)}`,
+        ),
+    });
+
+    const real = await screen.findByTestId("real-setup-form");
+    expect(real.textContent).toBe("setup:page-1:true");
+    expect(screen.queryByTestId("verification-form-loading")).toBeNull();
+  });
+
   // ---- source-level pins ----------------------------------------------------------------------
   // Every lazy here must carry chunk-load recovery (lazy-with-reload.ts): a bare
   // React.lazy caches a post-deploy chunk rejection for the life of the document and blanks the app.
@@ -152,6 +204,19 @@ describe("lazy-pages (issue #309)", () => {
     const source = readSource(file);
     expect(source, file).toContain("lazyWithReload(");
     expect(source, `${file} calls React.lazy directly`).not.toMatch(/\blazy\(/);
+  });
+
+  it("page-verification-modal.tsx takes its forms from lazy-pages, never by a static import", () => {
+    const modal = readSource("../../ee/page-verification/components/page-verification-modal.tsx");
+    expect(modal).not.toMatch(
+      /^\s*import\s+(?!type\b)[^;]*?\bfrom\s+["'][^"']*\/(setup|manage)-verification-form(\.tsx?)?["']/m,
+    );
+    expect(modal).toMatch(
+      /^import\s*\{\s*SetupVerificationForm\s*\}\s*from\s*["']@\/features\/layout\/lazy-pages["'];/m,
+    );
+    expect(modal).toMatch(
+      /^import\s*\{\s*ManageVerificationForm\s*\}\s*from\s*["']@\/features\/layout\/lazy-pages["'];/m,
+    );
   });
 
   it("App.tsx does not statically re-import a module lazy-pages.ts lazies", () => {
