@@ -19,6 +19,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useEffect } from "react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter, useNavigate, type NavigateFunction } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -143,7 +144,10 @@ afterEach(cleanup);
 // The router's navigate, so a test can move to another page while the dialog keeps its draft.
 let navigate: NavigateFunction;
 function NavigateHandle() {
-  navigate = useNavigate();
+  const nav = useNavigate();
+  useEffect(() => {
+    navigate = nav;
+  }, [nav]);
   return null;
 }
 
