@@ -248,12 +248,13 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
     const $ = loadImportHtml(html); // reachable: within the element and depth caps
     expect(importHtmlBudget($)!.elements).toBeLessThanOrEqual(200_000);
     // Normalization against a linear walk of the same DOM, the fastest of REPS each, on fresh input every pass (its only
-    // DOM change is colwidth): a relative bound holds under runner load, while a per-table subtree scan is ~200× a walk.
+    // DOM change is colwidth): a relative bound holds under runner load, while a per-table or per-cell rescan is over 100×.
     const REPS = 5;
     type Pass = { stallMs: number; wallMs: number; gap?: LoopGap };
     const measure = (work: () => void): Pass => {
       const started = performance.now();
-      const monitor = startStallMonitor({ keepOverMs: 0 });
+      // no GC term: Node reports a synchronous pass's GC entries only after the event loop turns, so it would read 0
+      const monitor = startStallMonitor({ keepOverMs: 0, attributeGc: false });
       work();
       const { maxStallMs, gaps } = monitor.stop();
       const wallMs = performance.now() - started;
@@ -295,5 +296,5 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
     for (let i = 1; i < LEVELS; i++) cell = firstCell(cell).children('table');
     expect(cell.length).toBe(1);
     expect(firstCell(cell).attr('colwidth')).toBe('150');
-  }, 60_000);
+  });
 });
