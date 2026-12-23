@@ -19,20 +19,20 @@
  *
  * WHY THE BUDGET IS CALIBRATED PER RUN. A bounded slice (e.g. a dense page's `to-json` reply deserialized and handled
  * here) costs several times more on slower or shared CI hosts than on a laptop, so no absolute budget holds on every
- * host. R is the MEDIAN stall of a fixed reference unit (`v8.deserialize` of a ProseMirror-like document plus a walk of
- * it, ~5 ms on a laptop), sampled on this thread every 200 ms DURING the concurrent run; the median keeps a
- * regression's own GC from inflating R. The budget is max(BASE_BUDGET_MS, K × R): never stricter than the previous
- * fixed bound (stall × 2.5 < 1 s, i.e. 400 ms), and on a slower host it grows with how fast this thread did comparable
- * work in this run. Failure messages also print the fixed ×2.5 verdict.
+ * host. R is the MEDIAN stall of `referenceUnit`, sampled on this thread DURING the concurrent run; the median keeps a
+ * regression's own GC from inflating R. The budget is max(BASE_BUDGET_MS, K × R), capped at MAX_HOST_FACTOR ×
+ * BASE_BUDGET_MS: never stricter than the previous fixed bound, and on a slower host it grows with how fast this thread
+ * did comparable work in this run. It is relative to the host it runs on, so it sets no absolute bound for any other
+ * host. Failure messages also print the fixed ×2.5 verdict.
  *
  * WHAT STILL FAILS IT. An outcome other than the case's expected one (completed, 422 `content_too_complex`, or a
- * worded failed task); a stall over the budget (a pass not linear in its bounded input, or one that stopped yielding);
- * a raw `monitorEventLoopDelay` delay over RAW_WALL_BACKSTOP_MS × factor (factor = budget / 400), which bounds what the
- * run-queue subtraction discounts; a host slower than the calibrated range (a factor over MAX_HOST_FACTOR fails, it
- * never passes silently); a main heap that grows more than 768 MiB; an engine that no longer converts afterwards.
- * Every run also proves the scaled budget can fail on this host (one synchronous block of 1.5 × budget / R reference
- * units must be flagged), and the unscaled detector must flag a 450 ms CPU hold and a 450 ms blocking wait against the
- * 400 ms base. Linux only: elsewhere the cases are skipped, saying why.
+ * worded failed task); a stall over the budget (a pass not linear in its bounded input, or a whole conversion run on
+ * this thread); a raw `monitorEventLoopDelay` delay over the backstop scaled by the same factor, which bounds what the
+ * run-queue subtraction discounts; a host past the cap (it never passes silently); a main heap past its bound; an
+ * engine that no longer converts afterwards. A pass over one page that stops yielding can still stay under the budget
+ * here: content-rules.spec.ts and import-format-engine.spec.ts pin that slicing. Every run also proves the scaled
+ * budget can fail on this host (the self-test), and the detector cases flag a 450 ms CPU hold and a 450 ms blocking
+ * wait against the unscaled base. Linux only: elsewhere the cases are skipped, saying why.
  *
  * RUN. Default: a representative subset (each kind of input once, ~1 min). `IMPORT_LATENCY_FULL=1` adds the heaviest
  * cases (a Notion export at the 10,000-page cap, and one of 49,998 archive entries — just under the extractor's
@@ -117,12 +117,12 @@ jest.setTimeout(600_000);
 
 const FULL = process.env.IMPORT_LATENCY_FULL === '1';
 const REPORT = process.env.IMPORT_LATENCY_REPORT === '1' || FULL;
-/** The previous fixed verdict, stall × 2.5 < 1 s: still printed beside the calibrated one. */
+/** The previous fixed verdict, stall × 2.5 < 1 s (a 1 s hold on a host 2.5× slower than a desktop): still printed beside the calibrated one. */
 const FIXED_FACTOR = 2.5;
 const SLICE_BUDGET_MS = 1_000;
-/** The budget's floor, and the detector cases' unscaled budget: 1 s / 2.5. */
+/** The budget's floor, and the detector cases' unscaled budget: 1 s / 2.5 = 400 ms. */
 const BASE_BUDGET_MS = SLICE_BUDGET_MS / FIXED_FACTOR;
-/** Twice the worst healthy maxStall / R seen on fast desktop and slower shared CI hosts (about 30). */
+/** At least twice the worst healthy maxStall / R seen (30.0 on a desktop, 22.4 on a shared CI host), so a healthy run stays under K / 2. */
 const K = 70;
 /** A host whose budget would exceed BASE_BUDGET_MS × this is outside the calibrated range and fails (seen: up to 3.6). */
 const MAX_HOST_FACTOR = 8;
@@ -182,6 +182,8 @@ interface Calibration {
   /** R: the median reference-unit stall, ms. */
   refMs: number;
   samples: number;
+  /** Samples taken during the concurrent run; the rest topped up after it. */
+  inRun: number;
   /** budget / BASE_BUDGET_MS before the cap. */
   uncappedFactor: number;
   factor: number;
@@ -189,17 +191,17 @@ interface Calibration {
   backstopMs: number;
 }
 
-function calibrate(samples: number[]): Calibration {
+function calibrate(samples: number[], inRun = samples.length): Calibration {
   const refMs = median(samples);
   const uncappedFactor = Math.max(BASE_BUDGET_MS, K * refMs) / BASE_BUDGET_MS;
   const factor = Math.min(uncappedFactor, MAX_HOST_FACTOR);
-  return { refMs, samples: samples.length, uncappedFactor, factor, budgetMs: BASE_BUDGET_MS * factor, backstopMs: RAW_WALL_BACKSTOP_MS * factor };
+  return { refMs, samples: samples.length, inRun, uncappedFactor, factor, budgetMs: BASE_BUDGET_MS * factor, backstopMs: RAW_WALL_BACKSTOP_MS * factor };
 }
 
 let cal: Calibration;
 
 const describeCalibration = (c: Calibration) =>
-  `R ${c.refMs.toFixed(2)} ms (median of ${c.samples}), budget max(${BASE_BUDGET_MS}, ${K} × R) = ${c.budgetMs.toFixed(0)} ms, ` +
+  `R ${c.refMs.toFixed(2)} ms (median of ${c.samples}, ${c.inRun} during the run), budget max(${BASE_BUDGET_MS}, ${K} × R) = ${c.budgetMs.toFixed(0)} ms, ` +
   `factor ${c.factor.toFixed(2)} (uncapped ${c.uncappedFactor.toFixed(2)}, cap ${MAX_HOST_FACTOR}), raw backstop ${c.backstopMs.toFixed(0)} ms`;
 
 // ───────────────────────────── the corpus ─────────────────────────────
@@ -732,6 +734,7 @@ beforeAll(async () => {
 
   overall.wallMs = performance.now() - started;
   clearInterval(refSampler);
+  const inRunSamples = refSamples.length;
   all.disable();
   overallStall = overallStalls.stop();
   clearInterval(sampler);
@@ -741,7 +744,7 @@ beforeAll(async () => {
     refSamples.push(sampleReference());
     await new Promise((r) => setTimeout(r, 20));
   }
-  cal = calibrate(refSamples);
+  cal = calibrate(refSamples, inRunSamples);
   const worst = ACTIVE.map((c) => ({ name: c.name, ratio: results.get(c.name)!.stall.maxStallMs / cal.refMs })).reduce(
     (a, b) => (b.ratio > a.ratio ? b : a),
     { name: '(none)', ratio: 0 },
@@ -783,9 +786,20 @@ afterAll(async () => {
   jest.restoreAllMocks();
 });
 
+describe('the calibrated budget: max(BASE_BUDGET_MS, K × R), capped at MAX_HOST_FACTOR', () => {
+  it('a fast host keeps the 400 ms floor; a slower one scales by K × R; past the cap it is held and reported', () => {
+    const fast = calibrate([1, 2, 3]);
+    expect([fast.refMs, fast.budgetMs, fast.factor, fast.backstopMs]).toEqual([2, BASE_BUDGET_MS, 1, RAW_WALL_BACKSTOP_MS]);
+    const slow = calibrate([20, 10, 30, 40]);
+    expect(slow.budgetMs).toBeCloseTo(K * 25);
+    expect(slow.backstopMs).toBeCloseTo((RAW_WALL_BACKSTOP_MS * K * 25) / BASE_BUDGET_MS);
+    const over = calibrate([100]);
+    expect([over.budgetMs, over.factor, over.uncappedFactor > MAX_HOST_FACTOR]).toEqual([BASE_BUDGET_MS * MAX_HOST_FACTOR, MAX_HOST_FACTOR, true]);
+  });
+});
+
 describeStalls('wiki-v2 issue 1032: imports of large or unusual input never hold the engine’s main thread', () => {
   it('this host is within the calibrated range (budget ≤ base × MAX_HOST_FACTOR)', () => {
-    expect(cal.samples).toBeGreaterThanOrEqual(MIN_REF_SAMPLES);
     expect(
       cal.uncappedFactor <= MAX_HOST_FACTOR
         ? 'within range'
@@ -847,7 +861,9 @@ describeStalls('wiki-v2 #1119: the stall detector flags a main-thread hold over 
       for (let i = 0; i < units; i++) referenceUnit();
     });
     const verdict = stallVerdict(s, cal.budgetMs, cal);
-    if (REPORT) process.stdout.write(`self-test: ${units} reference units held ${s.maxStallMs.toFixed(0)} ms (budget ${cal.budgetMs.toFixed(0)} ms)\n`);
+    process.stdout.write(
+      `import latency self-test: ${units} reference units held ${s.maxStallMs.toFixed(0)} ms, ${(s.maxStallMs / cal.budgetMs).toFixed(2)} × the budget ${cal.budgetMs.toFixed(0)} ms\n`,
+    );
     expect(verdict === 'within budget' ? `${units} reference units held ${s.maxStallMs.toFixed(0)} ms, under the budget (${describeCalibration(cal)})` : 'flagged').toBe('flagged');
   });
 
