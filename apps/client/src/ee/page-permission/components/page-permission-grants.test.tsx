@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 
 // CCC (wiki-v2 #797, INV-6): a restricted page takes per-person grants only. The picker on the
 // page-permission tab never offers groups, and a grandfathered group grant row offers only its
@@ -27,6 +29,7 @@ vi.mock("@/features/user/atoms/current-user-atom", async () => {
   const { atom } = await import("jotai");
   return { userAtom: atom({ id: "me" }) };
 });
+vi.mock("@/lib/platform-client", () => ({ default: { get: vi.fn(() => new Promise(() => {})) } }));
 const i18n = vi.hoisted(() => ({ t: (k: string) => k })); // stable, like the real hook's `t`
 vi.mock("react-i18next", () => ({ useTranslation: () => i18n }));
 
@@ -59,7 +62,11 @@ beforeAll(() => {
 
 afterEach(cleanup);
 
-const wrap = (ui: React.ReactNode) => render(<MantineProvider>{ui}</MantineProvider>);
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const wrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+const wrap = (ui: React.ReactNode) => render(<MantineProvider>{ui}</MantineProvider>, { wrapper });
 
 describe("MultiMemberSelect includeGroups (#797)", () => {
   it("includeGroups={false}: asks for no groups and lists none, only people", () => {
@@ -95,7 +102,7 @@ describe("MultiMemberSelect empty and failed searches", () => {
     searchArgs.answer = { data: good.data, isLoading: false, refetch, ...over } as typeof good;
   };
   const pick = (ui = <MultiMemberSelect onChange={() => {}} />) =>
-    render(<MantineProvider env="test">{ui}</MantineProvider>);
+    render(<MantineProvider env="test">{ui}</MantineProvider>, { wrapper });
   const type = (value: string) => {
     const input = screen.getByPlaceholderText("Search for users and groups");
     fireEvent.click(input);

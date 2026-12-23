@@ -476,7 +476,7 @@ describe('Publish vectors (#704) — changing a page\'s publish state needs page
       expect(SHARE_PUBLISH_ROUTES.has(route)).toBe(true);
     } else {
       const src = readFileSync(join(__dirname, '..', 'share-lifecycle', 'share-expiry.controller.ts'), 'utf8');
-      expect(src).toContain('await this.publishGate.requirePublish(user.id, page);');
+      expect(src).toContain("await this.publishGate.requirePublish(user.id, page, 'POST /api/shares/expiry');");
     }
   });
 
@@ -486,8 +486,8 @@ describe('Publish vectors (#704) — changing a page\'s publish state needs page
 
   it('the gate asks page#share with page#edit, and refuses an editor without share (remote only)', async () => {
     const tryCheckBulk = jest.fn().mockResolvedValue([true, false, true, false]);
-    const gate = new SharePublishGate('remote', { tryCheckBulk } as unknown as HttpAuthzClient);
-    await expect(gate.requirePublish('u-1', { id: 'p-1', spaceId: 's-1' })).rejects.toMatchObject({
+    const gate = new SharePublishGate('remote', { tryCheckBulk } as unknown as HttpAuthzClient, { log: jest.fn() } as never);
+    await expect(gate.requirePublish('u-1', { id: 'p-1', spaceId: 's-1' }, 'POST /api/shares/create')).rejects.toMatchObject({
       response: { code: 'share_not_permitted' },
     });
     expect(tryCheckBulk.mock.calls[0][1]).toEqual([
@@ -503,8 +503,8 @@ describe('Publish vectors (#704) — changing a page\'s publish state needs page
     // The route's own edit check falls back to the space role there (the #524 open-lineage path), so a pass-through
     // on `page#edit=false` would let a space writer without share publish a new or just-moved page.
     const tryCheckBulk = jest.fn().mockResolvedValue([false, false, true, false]);
-    const gate = new SharePublishGate('remote', { tryCheckBulk } as unknown as HttpAuthzClient);
-    await expect(gate.requirePublish('u-1', { id: 'p-1', spaceId: 's-1' })).rejects.toMatchObject({
+    const gate = new SharePublishGate('remote', { tryCheckBulk } as unknown as HttpAuthzClient, { log: jest.fn() } as never);
+    await expect(gate.requirePublish('u-1', { id: 'p-1', spaceId: 's-1' }, 'POST /api/shares/create')).rejects.toMatchObject({
       response: { code: 'share_not_permitted' },
     });
   });

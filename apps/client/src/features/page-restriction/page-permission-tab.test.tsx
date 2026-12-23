@@ -21,6 +21,10 @@ const svc = vi.hoisted(() => ({
 }));
 vi.mock("@/ee/page-permission/services/page-permission-service", () => svc);
 
+// The real addresses lookup: answered here, so no test reaches the network from jsdom.
+const platform = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("@/lib/platform-client", () => ({ default: { get: (...a: unknown[]) => platform.get(...a) } }));
+
 const notify = vi.hoisted(() => vi.fn());
 vi.mock("@mantine/notifications", () => ({ notifications: { show: notify } }));
 
@@ -119,6 +123,8 @@ let client: QueryClient;
 beforeEach(() => {
   Object.values(svc).forEach((f) => f.mockReset());
   notify.mockReset();
+  platform.get.mockReset();
+  platform.get.mockResolvedValue({ data: { viewer: "me", people: [] } });
   authMode.native = false;
   unhandled.length = 0;
   process.on("unhandledRejection", onUnhandled);
@@ -421,9 +427,11 @@ describe("the picker (#797, #1172)", () => {
 
   const renderPicker = () =>
     render(
-      <MantineProvider env="test">
-        <MultiMemberSelect onChange={() => {}} includeGroups={false} />
-      </MantineProvider>,
+      <QueryClientProvider client={client}>
+        <MantineProvider env="test">
+          <MultiMemberSelect onChange={() => {}} includeGroups={false} />
+        </MantineProvider>
+      </QueryClientProvider>,
     );
 
   it("shows no email in remote mode", async () => {
@@ -443,6 +451,11 @@ describe("the picker (#797, #1172)", () => {
   it("a grant row has no secondary line when the server sends none", async () => {
     renderTab(info({ hasDirectRestriction: true }));
     expect(await screen.findByText("Bob")).toBeTruthy();
+    // The lookup answered (successfully, with no address for Bob), so the absence is not a failed request.
+    await waitFor(() =>
+      expect(platform.get).toHaveBeenCalledWith("/admin/spaces/space-1/people", { params: { ids: "u2" } }),
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(screen.queryByText("undefined")).toBeNull();
     expect(screen.queryByText(/@/)).toBeNull();
   });
