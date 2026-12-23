@@ -56,14 +56,14 @@ describe('WsGateway.handleConnection stores the session for the revalidator (wik
   const SUB = 'user-751';
   const WS = 'ws-751';
   const SID = 'sid-751';
-  const gatewayWith = (session: unknown) =>
+  const gatewayWith = (session: unknown, user: unknown = { id: SUB, deactivatedAt: null, deletedAt: null }) =>
     new WsGateway(
       { verifyJwt: async () => ({ sub: SUB, workspaceId: WS, sessionId: SID, type: 'access' }) } as any,
       { getUserSpaceIds: async () => ['s1'] } as any,
       undefined as any,
       undefined as any,
       { isHttps: () => false } as any,
-      { findById: async () => ({ id: SUB, deactivatedAt: null, deletedAt: null }) } as any,
+      { findById: async () => user } as any,
       { findActiveById: async () => session } as any,
     );
   const client = () => ({
@@ -86,6 +86,15 @@ describe('WsGateway.handleConnection stores the session for the revalidator (wik
     const c = client();
     await gatewayWith(undefined).handleConnection(c as any);
     expect(c.data).toEqual({});
+    expect(c.disconnect).toHaveBeenCalled();
+  });
+
+  it('a deactivated user is disconnected even though the session is still live', async () => {
+    const c = client();
+    const live = { id: SID, userId: SUB, workspaceId: WS };
+    await gatewayWith(live, { id: SUB, deactivatedAt: new Date(), deletedAt: null }).handleConnection(c as any);
+    expect(c.data).toEqual({});
+    expect(c.join).not.toHaveBeenCalled();
     expect(c.disconnect).toHaveBeenCalled();
   });
 });

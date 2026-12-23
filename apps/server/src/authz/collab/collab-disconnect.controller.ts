@@ -63,7 +63,9 @@ export class CollabDisconnectController {
   /**
    * #455 — account-disable per-user disconnect: force-close EVERY live REALTIME socket for a user
    * (node-local), across BOTH planes — the collab editor sockets (Hocuspocus) AND the notifications/tree
-   * socket.io sockets. Invoked by the platform ONLY after `/api/service/session/revoke` has set the shadow
+   * socket.io sockets. It accepts any user id; the platform calls it in three situations: after a new sign-in has
+   * revoked a different user's earlier session in the same browser (the fork confirmed that revoke), after an
+   * account disable's `/api/service/session/revoke` has set the shadow
    * user's `deactivatedAt`, or after `/api/service/session/revoke-others` has revoked every other wiki session of
    * the user (wiki-v2 #818, passkey removal) — each a precise, whole-identity signal — so, UNLIKE `revalidate`
    * above (which re-checks each connection against the PDP), this closes the sockets unconditionally. After

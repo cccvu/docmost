@@ -1,5 +1,6 @@
 import * as postgres from 'postgres';
 import { ServiceUnavailableException } from '@nestjs/common';
+import { hashPassword } from '../common/helpers';
 import { ServiceBridgeService } from './service-bridge.service';
 import { WorkspaceResolver } from './workspace-resolver';
 import { shadowEmailFor } from './shadow-user';
@@ -24,12 +25,21 @@ import {
  *     `(email, workspace_id)` (T-043);
  *   - concurrent first-time provisions converge on ONE row under real ON CONFLICT semantics (T-044);
  *   - the no-workspace guard 503s before any write (T-045);
- *   - re-provisioning a soft-deleted shadow user does NOT resurrect it (T-046, RED — companion issue P5).
+ *   - re-provisioning a soft-deleted shadow user restores it (T-046); a re-provision never writes `deactivated_at`,
+ *     so a deactivated user stays locked;
+ *   - a re-provision heals an existing row without hashing a password; only a first provision hashes.
  *
  * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane provides
  * Postgres and sets AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard below reds if that wiring regresses.
  * Full case inventory: the #50 test plan.
  */
+// Counts the bcrypt calls; the real hash still runs.
+jest.mock('../common/helpers', () => {
+  const actual = jest.requireActual('../common/helpers');
+  return { ...actual, hashPassword: jest.fn(actual.hashPassword) };
+});
+const hashPasswordMock = hashPassword as jest.MockedFunction<typeof hashPassword>;
+
 const d = requirePg('provisioning lane');
 
 const SCHEMA = 'service_bridge_provision_pg_spec';
@@ -196,6 +206,24 @@ d('ServiceBridgeService.provisionShadowUser on real Postgres (no-takeover upsert
 
     expect(a.userId).toBe(b.userId);
     expect(await countUsers()).toBe(1);
+  });
+
+  it('a first provision hashes once; named and nameless re-provisions hash nothing and heal the same row', async () => {
+    hashPasswordMock.mockClear();
+    const first = await svc.provisionShadowUser({ externalId: 'erin', name: 'Erin' } as any);
+    expect(hashPasswordMock).toHaveBeenCalledTimes(1);
+    const before = (await pg`select password from users where id = ${first.userId}`) as unknown as Array<any>;
+    await pg`update users set role = 'owner', deleted_at = now(), name = 'Stale' where id = ${first.userId}`;
+
+    hashPasswordMock.mockClear();
+    const named = await svc.provisionShadowUser({ externalId: 'erin', name: 'Erin Q' } as any);
+    const nameless = await svc.provisionShadowUser({ externalId: 'erin' } as any);
+
+    expect(hashPasswordMock).not.toHaveBeenCalled();
+    expect([named.userId, nameless.userId]).toEqual([first.userId, first.userId]);
+    expect(await countUsers()).toBe(1);
+    const rows = (await pg`select * from users where id = ${first.userId}`) as unknown as Array<any>;
+    expect(rows[0]).toMatchObject({ name: 'Erin Q', role: 'member', deleted_at: null, password: before[0].password });
   });
 
   it('T-045: no workspace provisioned is a 503 BEFORE any write', async () => {

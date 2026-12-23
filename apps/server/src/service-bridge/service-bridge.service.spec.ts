@@ -1,10 +1,18 @@
 import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
+import { hashPassword } from '../common/helpers';
 import { ServiceBridgeService } from './service-bridge.service';
 import { shadowEmailFor } from './shadow-user';
 import {
   AuditContext,
   AUDIT_CONTEXT_KEY,
 } from '../common/middlewares/audit-context.middleware';
+
+// A bcrypt hash per call is the cost under test, so the spec counts the calls instead of paying for them.
+jest.mock('../common/helpers', () => ({
+  ...jest.requireActual('../common/helpers'),
+  hashPassword: jest.fn(async () => '$2b$12$stub'),
+}));
+const hashPasswordMock = hashPassword as jest.MockedFunction<typeof hashPassword>;
 
 const EXTERNAL_ID = 'id-123';
 
@@ -38,20 +46,43 @@ const shadow = (over: Record<string, unknown> = {}) => ({
 });
 
 /**
- * A minimal Kysely stand-in that answers ONLY the one query the service issues directly:
+ * A minimal Kysely stand-in that answers ONLY the queries the service issues directly:
+ *  - `updateTable('users').set(…).where(…).where(…).returning('id').executeTakeFirst()` → provisioning's
+ *    heal of an existing row; answers `existingId` (no row when unset) and captures the set and the where terms;
  *  - `insertInto('users')…executeTakeFirstOrThrow()` → provisioning; captures the inserted values AND
  *    (issue #50) the `onConflict` target columns + `doUpdateSet` payload, so the conflict semantics are
  *    asserted rather than assumed.
  * The default-workspace resolution lives in WorkspaceResolver (mocked separately below); the REAL
  * upsert SQL is proven against Postgres in `service-bridge.pg.spec.ts` (T-040…T-046).
  */
-function makeDb(opts: { insertedId?: string } = {}) {
+function makeDb(opts: { insertedId?: string; existingId?: string } = {}) {
   const insertedId = opts.insertedId ?? 'new-id';
   const captured: {
     values?: Record<string, unknown>;
     conflictColumns?: string[];
     conflictUpdate?: Record<string, unknown>;
-  } = {};
+    updateSet?: Record<string, unknown>;
+    updateWhere: unknown[][];
+  } = { updateWhere: [] };
+
+  const updateChain: any = {
+    where: jest.fn((...args: unknown[]) => {
+      captured.updateWhere.push(args);
+      return updateChain;
+    }),
+    returning: () => ({
+      executeTakeFirst: async () => (opts.existingId ? { id: opts.existingId } : undefined),
+    }),
+  };
+  const updateTable = jest.fn((table: string) => {
+    if (table !== 'users') throw new Error(`unexpected updateTable(${table})`);
+    return {
+      set: (v: Record<string, unknown>) => {
+        captured.updateSet = v;
+        return updateChain;
+      },
+    };
+  });
 
   const onConflict = jest.fn((cb: any) => {
     cb({
@@ -73,12 +104,13 @@ function makeDb(opts: { insertedId?: string } = {}) {
   });
 
   const db: any = {
+    updateTable,
     insertInto: jest.fn((table: string) => {
       if (table !== 'users') throw new Error(`unexpected insertInto(${table})`);
       return { values };
     }),
   };
-  return { db, captured, insertInto: db.insertInto };
+  return { db, captured, insertInto: db.insertInto, updateTable };
 }
 
 function makeService(
@@ -87,9 +119,10 @@ function makeService(
     workspaceId?: string | null;
     activeSessions?: number;
     auditCtx?: AuditContext | undefined;
+    existingShadowId?: string;
   } = {},
 ) {
-  const { db, captured, insertInto } = makeDb();
+  const { db, captured, insertInto, updateTable } = makeDb({ existingId: opts.existingShadowId });
   // executeTx(db, cb) → db.transaction().execute(cb); the repo mocks ignore the trx arg, so a passthrough
   // trx is enough to exercise deactivateShadowUser's transactional deactivate + revoke (#455).
   db.transaction = jest.fn(() => ({
@@ -139,6 +172,7 @@ function makeService(
     userSessionRepo,
     captured,
     insertInto,
+    updateTable,
     workspaces,
     cls,
     sessionIp,
@@ -372,6 +406,63 @@ describe('ServiceBridgeService.provisionShadowUser', () => {
 
     expect(captured.conflictUpdate).toMatchObject({ deletedAt: null });
   });
+
+  // Re-provision runs at every sign-in, so an existing row is healed by a plain UPDATE on the same key and never
+  // pays for a password hash; only a missing row hashes and inserts.
+  describe('an existing row is healed without hashing a password', () => {
+    beforeEach(() => hashPasswordMock.mockClear());
+
+    it.each([
+      ['nameless', {}, ['emailVerifiedAt', 'deletedAt', 'role']],
+      ['named', { name: '  Alice Ng  ' }, ['name', 'emailVerifiedAt', 'deletedAt', 'role']],
+    ])('%s re-provision: UPDATE on (email, workspace) only, no hash, no insert', async (_l, extra, keys) => {
+      const { svc, captured, insertInto } = makeService(shadow(), { existingShadowId: 'u1' });
+
+      await expect(svc.provisionShadowUser({ externalId: EXTERNAL_ID, ...extra } as any)).resolves.toEqual({
+        userId: 'u1',
+        workspaceId: 'ws1',
+      });
+
+      expect(hashPasswordMock).not.toHaveBeenCalled();
+      expect(insertInto).not.toHaveBeenCalled();
+      expect(captured.updateWhere).toEqual([
+        ['email', '=', shadowEmailFor(EXTERNAL_ID)],
+        ['workspaceId', '=', 'ws1'],
+      ]);
+      const set = captured.updateSet as Record<string, unknown>;
+      expect(new Set(Object.keys(set))).toEqual(new Set(keys));
+      expect(set).toMatchObject({ deletedAt: null, role: 'member' });
+      expect(set).not.toHaveProperty('password');
+      expect(set).not.toHaveProperty('email');
+      expect(set).not.toHaveProperty('deactivatedAt');
+    });
+
+    it('a missing row hashes once and inserts', async () => {
+      const { svc, insertInto, updateTable } = makeService(shadow());
+
+      await expect(svc.provisionShadowUser({ externalId: EXTERNAL_ID } as any)).resolves.toEqual({
+        userId: 'new-id',
+        workspaceId: 'ws1',
+      });
+
+      expect(updateTable).toHaveBeenCalledTimes(1);
+      expect(hashPasswordMock).toHaveBeenCalledTimes(1);
+      expect(insertInto).toHaveBeenCalledTimes(1);
+    });
+
+    // The heal UPDATE and the insert's conflict update are two literals; pin them equal so they cannot drift.
+    it.each([
+      ['nameless', {}],
+      ['named', { name: 'Alice Ng' }],
+    ])('%s: the UPDATE set equals the conflict set', async (_l, extra) => {
+      const { svc, captured } = makeService(shadow());
+      await svc.provisionShadowUser({ externalId: EXTERNAL_ID, ...extra } as any);
+      const shape = (o: Record<string, unknown> | undefined) =>
+        Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, v instanceof Date ? 'Date' : v]));
+      expect(captured.updateSet).toBeDefined();
+      expect(shape(captured.updateSet)).toEqual(shape(captured.conflictUpdate));
+    });
+  });
 });
 
 // #455 — fork-side instant revocation. Deactivating the shadow user is the single lever that closes EVERY
@@ -402,6 +493,21 @@ describe('ServiceBridgeService.deactivateShadowUser (#455)', () => {
       'ws1',
       expect.anything(), // the transaction handle
     );
+  });
+
+  // No role check on deactivate: an out-of-band elevated shadow row is cut off like any other, never left live.
+  it('deactivates an elevated shadow row too: deactivatedAt set and sessions revoked', async () => {
+    const { svc, userRepo, userSessionRepo } = makeService(shadow({ role: 'owner' }), {
+      activeSessions: 2,
+    });
+
+    const res = await svc.deactivateShadowUser(EXTERNAL_ID);
+
+    expect(res).toEqual({ userId: 'u1', deactivated: true, sessionsRevoked: 2 });
+    const [patch, id, ws] = userRepo.updateUser.mock.calls[0];
+    expect(patch.deactivatedAt).toBeInstanceOf(Date);
+    expect([id, ws]).toEqual(['u1', 'ws1']);
+    expect(userSessionRepo.revokeByUserId).toHaveBeenCalledWith('u1', 'ws1', expect.anything());
   });
 
   it('is a benign no-op success for a never-provisioned identity (no shadow user)', async () => {

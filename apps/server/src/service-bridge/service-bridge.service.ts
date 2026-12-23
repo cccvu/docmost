@@ -70,6 +70,30 @@ export class ServiceBridgeService {
     // so fall back to the externalId there (a later named provision then heals it).
     const providedName = dto.name?.trim() || null;
     const insertName = providedName ?? dto.externalId;
+
+    // An existing row is healed by a plain UPDATE on the conflict key, so a re-provision (every sign-in) never pays
+    // for a password hash. Its patch is the conflict update's, written again as a literal (the namespace-writers
+    // fitness spec reads only literal patches; the unit spec pins the two equal). No row: hash and insert below,
+    // whose ON CONFLICT still covers a concurrent first provision.
+    const healed = await this.db
+      .updateTable('users')
+      .set({
+        ...(providedName ? { name: providedName } : {}),
+        emailVerifiedAt: new Date(),
+        deletedAt: null,
+        role: 'member',
+      })
+      .where('email', '=', email)
+      .where('workspaceId', '=', workspaceId)
+      .returning('id')
+      .executeTakeFirst();
+    if (healed) {
+      this.logger.log(
+        `provisioned shadow member ${healed.id} (externalId=${dto.externalId} ws=${workspaceId})`,
+      );
+      return { userId: healed.id, workspaceId };
+    }
+
     // Unusable password: sessions are minted (not password-logged-in), and native login is disabled in
     // remote mode anyway — so a random hash that no one holds is purely to satisfy the column shape.
     const password = await hashPassword(randomBytes(24).toString('base64url'));

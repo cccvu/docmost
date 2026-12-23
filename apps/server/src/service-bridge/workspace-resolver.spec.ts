@@ -46,12 +46,12 @@ describe('WorkspaceResolver.resolveDefaultWorkspaceId (canonical single-tenant w
 /**
  * #871: `resolveUser` answers the user's workspace AND, for a shadow user, the platform identity it stands for
  * (`externalId`), so a membership an admin wrote before that identity's first sign-in projects onto the identity
- * instead of an inert anchor. Only a well-formed reserved-namespace email names an identity: every other user
+ * instead of an inert anchor. Only the canonical reserved-namespace email names an identity: every other user
  * (a native account, a lookalike, a row with no email) answers null, so the platform can never be talked into
  * linking a real or privileged Docmost user to an identity.
  */
 describe('WorkspaceResolver.resolveUser (#871)', () => {
-  const SHADOW = `9B1F0C2E-0000-4000-8000-00000000AB12@${SHADOW_EMAIL_DOMAIN}`;
+  const SHADOW = `9b1f0c2e-0000-4000-8000-00000000ab12@${SHADOW_EMAIL_DOMAIN}`;
 
   it('returns the workspace and null externalId for a native user, binding the user id as a parameter', async () => {
     const spy = spyKysely(() => [{ workspace_id: 'ws1', email: 'real.person@example.edu' }]);
@@ -63,7 +63,7 @@ describe('WorkspaceResolver.resolveUser (#871)', () => {
     expect(spy.calls[0].parameters).toEqual(['user-42']);
   });
 
-  it('names the identity a shadow user stands for: the lower-cased local part of its reserved email', async () => {
+  it('names the identity a shadow user stands for: the local part of its canonical reserved email', async () => {
     const spy = spyKysely(() => [{ workspace_id: 'ws1', email: SHADOW }]);
     const r = new WorkspaceResolver(spy.db);
     await expect(r.resolveUser('user-42')).resolves.toEqual({
@@ -85,6 +85,9 @@ describe('WorkspaceResolver.resolveUser (#871)', () => {
     ['the reserved domain as a prefix', `abc@${SHADOW_EMAIL_DOMAIN}.attacker.com`],
     ['a subdomain of the reserved domain', `abc@sub.${SHADOW_EMAIL_DOMAIN}`],
     ['an empty local part', `@${SHADOW_EMAIL_DOMAIN}`],
+    // Only the exact canonical address names an identity, so case variants answer null too.
+    ['an upper-case local part', `9B1F0C2E-0000-4000-8000-00000000AB12@${SHADOW_EMAIL_DOMAIN}`],
+    ['an upper-case domain', `9b1f0c2e-0000-4000-8000-00000000ab12@${SHADOW_EMAIL_DOMAIN.toUpperCase()}`],
     ['a docmost-native anchor address', 'docmost-native+x@users.invalid'],
     ['a null email', null],
   ])('answers null externalId for %s', async (_label, email) => {

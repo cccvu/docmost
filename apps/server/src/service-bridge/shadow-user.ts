@@ -40,9 +40,13 @@ export function isShadowEmail(email: string | null | undefined): boolean {
   );
 }
 
-/** The integrator externalId a shadow user stands for (its email's local part), or null outside the namespace. */
+/**
+ * The integrator externalId a shadow user stands for (its email's local part), or null for anything but the exact
+ * canonical address `shadowEmailFor` writes: a case variant names nobody.
+ */
 export function externalIdOfShadow(email: string | null | undefined): string | null {
   if (!isShadowEmail(email)) return null;
   const e = email as string;
-  return e.slice(0, e.lastIndexOf('@')).toLowerCase();
+  const local = e.slice(0, e.lastIndexOf('@'));
+  return e === shadowEmailFor(local) ? local : null;
 }

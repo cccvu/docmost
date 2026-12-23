@@ -1177,7 +1177,7 @@
         "operationId": "forceDisconnectUser",
         "tags": ["collab"],
         "summary": "Force-disconnect ALL of a user's live collab sockets (account disable, #455).",
-        "description": "Close every live REALTIME connection for a user across BOTH planes: the collab editor sockets (Hocuspocus, all documents; node-local) AND the notifications/tree sockets (socket.io; cluster-wide through the Redis adapter). UNLIKE /api/collab/revalidate, this does NOT re-check access: it is invoked only after the platform has deactivated the shadow user via /api/service/session/revoke, or revoked every other session of the user via /api/service/session/revoke-others (wiki-v2 #818; the kept session's tabs reconnect, the others are refused at connect), each a precise whole-identity signal. It closes an already-open connection that the connect-time gate alone cannot cut. Gated by the x-authz-service-secret header (no per-route scope) plus RemoteOnlyGuard.",
+        "description": "Close every live REALTIME connection for a user across BOTH planes: the collab editor sockets (Hocuspocus, all documents; node-local) AND the notifications/tree sockets (socket.io; cluster-wide through the Redis adapter). UNLIKE /api/collab/revalidate, this does NOT re-check access. The platform calls it in three situations: after an account disable has deactivated the shadow user via /api/service/session/revoke; after /api/service/session/revoke-others has revoked every other session of the user (the kept session's tabs reconnect, the others are refused at connect); and after a new sign-in has revoked an earlier session in the same browser that belonged to a different user (the fork confirmed the revoke), for that session's user. It accepts any user id: each caller decides whom to aim it at. It closes an already-open connection that the connect-time gate alone cannot cut. Gated by the x-authz-service-secret header (no per-route scope) plus RemoteOnlyGuard.",
         "requestBody": { "required": true, "content": { "application/json": {
           "schema": { "type": "object", "additionalProperties": false, "required": ["userId"], "properties": { "userId": { "type": "string", "format": "uuid" } } },
           "example": { "userId": "11111111-1111-1111-1111-111111111111" }
@@ -2132,7 +2132,7 @@
         "properties": {
           "userId": { "type": "string", "description": "The Docmost user id the request named." },
           "workspaceId": { "type": "string", "description": "The workspace the user belongs to." },
-          "externalId": { "type": ["string", "null"], "description": "wiki-v2 #871 (1.18.0): the integrator identity this user is the shadow user of (its reserved-namespace email's local part, lower-cased, i.e. the externalId provisionShadowUser derived it from), or null for any other user (a native account, or an address that only resembles the namespace). Always present; a fork before 1.18.0 omits it, which a consumer must read as null." }
+          "externalId": { "type": ["string", "null"], "description": "(1.18.0): the integrator identity this user is the shadow user of, named only by the exact canonical address provisionShadowUser writes (the reserved-namespace email whose local part is the lower-cased externalId), or null for any other user (a native account, an address that only resembles the namespace, or a case variant of the canonical address). Always present; a fork before 1.18.0 omits it, which a consumer must read as null." }
         }
       },
       "WorkspaceSettings": {
