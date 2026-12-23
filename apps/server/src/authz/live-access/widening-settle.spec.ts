@@ -1,4 +1,6 @@
+import { CamelCasePlugin, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely';
 import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
+import { SETTLE_MARGIN_MS } from '../http-authz.client';
 import { CREATE_SETTLE_MAX_MS, settleBestEffort } from './widening-settle';
 
 /**
@@ -87,5 +89,236 @@ describe('settleBestEffort', () => {
     expect(settleProjection).not.toHaveBeenCalled();
     expect(t.spy.calls).toEqual([]);
     expect(t.logger.warn).not.toHaveBeenCalled();
+  });
+});
+
+/** A Kysely whose outbox read answers only when the spec says so (or never). */
+const gatedDb = () => {
+  let release!: (rows: unknown[]) => void;
+  let fail!: (e: Error) => void;
+  const gate = new Promise<unknown[]>((res, rej) => ((release = res), (fail = rej)));
+  const reads = { count: 0 };
+  const connection = {
+    async executeQuery() {
+      reads.count += 1;
+      return { rows: await gate };
+    },
+    // eslint-disable-next-line require-yield
+    async *streamQuery() {
+      throw new Error('not supported');
+    },
+  };
+  const driver = {
+    async init() {},
+    async acquireConnection() {
+      return connection;
+    },
+    async beginTransaction() {},
+    async commitTransaction() {},
+    async rollbackTransaction() {},
+    async releaseConnection() {},
+    async destroy() {},
+  };
+  const db = new Kysely<any>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => driver as any,
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+      createIntrospector: (d: Kysely<any>) => new PostgresIntrospector(d),
+    },
+    plugins: [new CamelCasePlugin()],
+  });
+  return { db: db as never, release, fail, reads };
+};
+
+describe('settleBestEffort with a response budget (remainingMs)', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] }));
+  afterEach(() => jest.useRealTimers());
+
+  const opts = (remainingMs: number | undefined, logger = { warn: jest.fn() }, settleMs = 3000) => ({
+    settleMs,
+    logToken: 'X_SETTLE_PENDING',
+    logger,
+    committed: 'the thing is created',
+    purpose: 'widen' as const,
+    remainingMs,
+  });
+  const watch = <T>(p: Promise<T>) => {
+    const s: { done: boolean; value?: T } = { done: false };
+    void p.then((value) => Object.assign(s, { done: true, value }));
+    return s;
+  };
+  const hanging = () => jest.fn((..._a: unknown[]) => new Promise<never>(() => undefined));
+
+  it('asks the platform to wait min(cap, remaining − margin), whole ms', async () => {
+    expect(SETTLE_MARGIN_MS).toBe(1500);
+    for (const [remaining, sent] of [
+      [10_000, 2000],
+      [3500, 2000],
+      [3000, 1500],
+      [1501.9, 1],
+      [2200.7, 700],
+    ] as const) {
+      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      const spy = spyKysely(() => []);
+      await expect(settleBestEffort({ settleProjection } as never, spy.db, opts(remaining))).resolves.toBe('confirmed');
+      expect(settleProjection.mock.calls[0]).toEqual([expect.any(String), sent, 'widen']);
+    }
+    const short = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    await settleBestEffort({ settleProjection: short } as never, spyKysely(() => []).db, opts(10_000, undefined, 400));
+    expect(short.mock.calls[0][1]).toBe(400); // the configured wait still caps it
+  });
+
+  it.each([1500, 1500.9, 0, -200])('remaining %p (no room past the margin) → pending/budget, no outbox read, no call', async (remaining) => {
+    const settleProjection = jest.fn();
+    const spy = spyKysely(() => []);
+    const logger = { warn: jest.fn() };
+    await expect(settleBestEffort({ settleProjection } as never, spy.db, opts(remaining, logger))).resolves.toBe('pending');
+    expect(settleProjection).not.toHaveBeenCalled();
+    expect(spy.calls).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget remainingMs=\d+: the thing is created; /);
+  });
+
+  it('switched off (settleMs 0) with a budget → undefined, nothing asked or logged', async () => {
+    const settleProjection = jest.fn();
+    const spy = spyKysely(() => []);
+    const logger = { warn: jest.fn() };
+    await expect(settleBestEffort({ settleProjection } as never, spy.db, opts(500, logger, 0))).resolves.toBeUndefined();
+    expect(spy.calls).toEqual([]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('a hanging platform → pending/budget at exactly remainingMs, one line, nothing logged later', async () => {
+    const settleProjection = hanging();
+    const logger = { warn: jest.fn() };
+    const s = watch(settleBestEffort({ settleProjection } as never, spyKysely(() => []).db, opts(3000, logger)));
+    await jest.advanceTimersByTimeAsync(2999);
+    expect(settleProjection).toHaveBeenCalledTimes(1);
+    expect(s.done).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(s).toEqual({ done: true, value: 'pending' });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget /);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0); // the race timer is cleared
+  });
+
+  it('a platform answer that lands after the deadline is neither returned nor logged', async () => {
+    let answer!: (v: unknown) => void;
+    const settleProjection = jest.fn((..._a: unknown[]) => new Promise((r) => (answer = r)));
+    const logger = { warn: jest.fn() };
+    const p = settleBestEffort({ settleProjection } as never, spyKysely(() => []).db, opts(2500, logger));
+    await jest.advanceTimersByTimeAsync(2500);
+    await expect(p).resolves.toBe('pending');
+    answer({ status: 'pending', reason: 'timeout' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(String(logger.warn.mock.calls[0][0])).toMatch(/reason=budget/);
+  });
+
+  it('a hanging outbox read → pending/budget at exactly remainingMs; when it finishes later, no platform call', async () => {
+    const g = gatedDb();
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    const logger = { warn: jest.fn() };
+    const s = watch(settleBestEffort({ settleProjection } as never, g.db, opts(4000, logger)));
+    await jest.advanceTimersByTimeAsync(3999);
+    expect(g.reads.count).toBe(1);
+    expect(s.done).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(s).toEqual({ done: true, value: 'pending' });
+    g.release([]);
+    await jest.advanceTimersByTimeAsync(0);
+    await new Promise((r) => setImmediate(r));
+    expect(settleProjection).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a read that finishes past the deadline but before the timer callback still makes no call', async () => {
+    const g = gatedDb();
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    const p = settleBestEffort({ settleProjection } as never, g.db, opts(3000));
+    // The monotonic clock moves past the deadline without the timer having run (a blocked event loop).
+    const realNow = performance.now.bind(performance);
+    const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => realNow() + 5000);
+    try {
+      g.release([]);
+      await new Promise((r) => setImmediate(r));
+      expect(settleProjection).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+    await jest.advanceTimersByTimeAsync(3000);
+    await expect(p).resolves.toBe('pending');
+  });
+
+  it('a read that leaves less than the margin before the deadline makes no call either', async () => {
+    const g = gatedDb();
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    const p = settleBestEffort({ settleProjection } as never, g.db, opts(3000));
+    await jest.advanceTimersByTimeAsync(1600); // 1400 ms left: under the 1500 ms margin
+    g.release([]);
+    await jest.advanceTimersByTimeAsync(0);
+    await new Promise((r) => setImmediate(r));
+    expect(settleProjection).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1400);
+    await expect(p).resolves.toBe('pending');
+  });
+
+  it('a read that finishes in time asks only for the time left (minus the margin)', async () => {
+    const g = gatedDb();
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    const p = settleBestEffort({ settleProjection } as never, g.db, opts(3000));
+    await jest.advanceTimersByTimeAsync(1000);
+    g.release([]);
+    await expect(p).resolves.toBe('confirmed');
+    expect(settleProjection.mock.calls[0]).toEqual([expect.any(String), 500, 'widen']);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('a read that rejects after losing raises no unhandled rejection and logs nothing more', async () => {
+    const unhandled = jest.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const g = gatedDb();
+      const logger = { warn: jest.fn() };
+      const p = settleBestEffort({ settleProjection: jest.fn() } as never, g.db, opts(2000, logger));
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(p).resolves.toBe('pending');
+      g.fail(new Error('db down late'));
+      await jest.advanceTimersByTimeAsync(0);
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('a read that fails within the budget answers pending/error, as without a budget', async () => {
+    const g = gatedDb();
+    const logger = { warn: jest.fn() };
+    const p = settleBestEffort({ settleProjection: jest.fn() } as never, g.db, opts(3000, logger));
+    g.fail(new Error('db down'));
+    await expect(p).resolves.toBe('pending');
+    expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=error: /);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('no remainingMs: no race timer, the platform asked for the plain cap, a hanging read just waits', async () => {
+    const g = gatedDb();
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    const s = watch(settleBestEffort({ settleProjection } as never, g.db, opts(undefined)));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(jest.getTimerCount()).toBe(0);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(s.done).toBe(false);
+    g.release([]);
+    await jest.advanceTimersByTimeAsync(0);
+    await new Promise((r) => setImmediate(r));
+    expect(s).toEqual({ done: true, value: 'confirmed' });
+    expect(settleProjection.mock.calls[0]).toEqual([expect.any(String), 2000, 'widen']);
   });
 });

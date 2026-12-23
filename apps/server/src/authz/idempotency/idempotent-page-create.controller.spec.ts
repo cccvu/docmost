@@ -1,4 +1,4 @@
-import { ForbiddenException, HttpException, NotFoundException, RequestMethod } from '@nestjs/common';
+import { ForbiddenException, HttpException, NotFoundException, RequestMethod, ValidationPipe } from '@nestjs/common';
 import { GUARDS_METADATA, HTTP_CODE_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -186,6 +186,24 @@ describe('IdempotentCreatePageDto', () => {
   it('accepts the bounds exactly', async () => {
     expect(await check({ ...body(), idempotencyKey: 'k'.repeat(255), idempotencyNamespace: 'n'.repeat(128) })).toEqual([]);
   });
+
+  describe('awaitPropagation, through the pipe main.ts mounts (whitelist + transform)', () => {
+    const pipe = new ValidationPipe({ whitelist: true, stopAtFirstError: true, transform: true });
+    const run = (plain: Record<string, unknown>) =>
+      pipe.transform(plain, { type: 'body', metatype: IdempotentCreatePageDto }) as Promise<IdempotentCreatePageDto>;
+
+    it('`false` and `true` survive the whitelist; absent stays absent', async () => {
+      expect((await run({ ...body(), awaitPropagation: false })).awaitPropagation).toBe(false);
+      expect((await run({ ...body(), awaitPropagation: true })).awaitPropagation).toBe(true);
+      expect((await run({ ...body() })).awaitPropagation).toBeUndefined();
+    });
+
+    it('anything but a boolean is a 400, never coerced', async () => {
+      for (const v of ['false', 0, 'no']) {
+        await expect(run({ ...body(), awaitPropagation: v })).rejects.toBeInstanceOf(HttpException);
+      }
+    });
+  });
 });
 
 describe('the route', () => {
@@ -264,6 +282,11 @@ describe('a fresh keyed create', () => {
     const [userId, wsId, dto] = t.pageService.create.mock.calls[0];
     expect([userId, wsId]).toEqual(['user-1', 'ws-1']);
     expect(dto).toEqual({ spaceId: SPACE, title: 'Created', parentPageId: 'parent-1', icon: 'i' });
+
+    const opted = build();
+    await opted.controller.create(body({ awaitPropagation: false }), USER, WS);
+    expect(opted.pageService.create.mock.calls[0][2]).toEqual({ spaceId: SPACE, title: 'Created' });
+    expect(opted.ledger.reserve.mock.calls[0][1]).toMatchObject({ fingerprint: FP });
   });
 
   it('the audit payload is the native one', async () => {
@@ -643,6 +666,50 @@ describe('a keyed create under a restricted section', () => {
     expect(res).toMatchObject({ id: 'page-new', replayed: false });
     expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
     expect(t.auditService.log).toHaveBeenCalledTimes(1);
+  });
+
+  describe('awaitPropagation: false (a caller that never reads the page right away)', () => {
+    it('an open create and the replay of an open page skip the settle and answer no Authz-Propagation', async () => {
+      for (const reservation of [undefined, { outcome: 'replay' as const, resourceId: 'page-old' }]) {
+        const t = build({ reservation });
+        const p = port('confirmed', t.calls, t.spy);
+        const r = reply();
+        const res = await inRequest(() => t.controller.create(body({ awaitPropagation: false }), USER, WS, r as never));
+        expect(res).toMatchObject({ permissions: { canEdit: true, hasRestriction: false }, replayed: !!reservation });
+        expect(p.settleOpen).not.toHaveBeenCalled();
+        expect(p.settle).not.toHaveBeenCalled();
+        expect(r.header).not.toHaveBeenCalled();
+      }
+    });
+
+    it('absent or true still settles', async () => {
+      for (const awaitPropagation of [undefined, true]) {
+        const t = build();
+        const p = port('confirmed', t.calls, t.spy);
+        const r = reply();
+        await inRequest(() => t.controller.create(body({ awaitPropagation }), USER, WS, r as never));
+        expect(p.settleOpen).toHaveBeenCalledTimes(1);
+        expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
+      }
+    });
+
+    it('a restricted create, or the replay of a restricted page, settles anyway', async () => {
+      const fresh = freshRestricted();
+      const p1 = port('confirmed', fresh.calls, fresh.spy);
+      const r1 = reply();
+      await inRequest(() => fresh.controller.create(body({ parentPageId: 'parent-1', awaitPropagation: false }), USER, WS, r1 as never));
+      expect(p1.settle).toHaveBeenCalledTimes(1);
+      expect(p1.audit).toHaveBeenCalledTimes(1);
+      expect(r1.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
+
+      const replay = build({ reservation: { outcome: 'replay', resourceId: 'page-old' }, restrictedNow: true });
+      const p2 = port('confirmed', replay.calls, replay.spy);
+      const r2 = reply();
+      await inRequest(() => replay.controller.create(body({ awaitPropagation: false }), USER, WS, r2 as never));
+      expect(p2.settle).toHaveBeenCalledTimes(1);
+      expect(p2.settleOpen).not.toHaveBeenCalled();
+      expect(r2.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
+    });
   });
 
   it('a failed create never settles', async () => {

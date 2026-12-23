@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useAtom, useStore } from "jotai";
 import { notifications } from "@mantine/notifications";
 import { useTranslation } from "react-i18next";
@@ -132,7 +132,7 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
     [setData, store, movePageMutation, spaceId, emit, t],
   );
 
-  const handleCreate = useCallback(
+  const createUnguarded = useCallback(
     async (parentId: string | null) => {
       const payload: { spaceId: string; parentPageId?: string } = { spaceId };
       if (parentId) payload.parentPageId = parentId;
@@ -190,6 +190,23 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
       navigate(pageUrl);
     },
     [spaceId, createPageMutation, setData, store, emit, navigate, spaceSlug],
+  );
+
+  // CCC: one create per parent in flight, so a double click makes one page. A ref, not `isPending`: two clicks
+  // within one render both see the same stale state.
+  const creatingUnder = useRef(new Set<string>());
+  const handleCreate = useCallback(
+    async (parentId: string | null) => {
+      const key = parentId ?? "";
+      if (creatingUnder.current.has(key)) return;
+      creatingUnder.current.add(key);
+      try {
+        await createUnguarded(parentId);
+      } finally {
+        creatingUnder.current.delete(key);
+      }
+    },
+    [createUnguarded],
   );
 
   const handleRename = useCallback(

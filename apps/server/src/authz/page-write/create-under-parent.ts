@@ -4,7 +4,7 @@ import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version';
 import { lineageRestricted, readPageLineage } from '../../service-bridge/page-lineage';
 import { AuthzMode } from '../mode/authz-mode';
-import { lockPageAcl } from '../page-restriction/acl-lock';
+import { lockPageAclShared } from '../page-restriction/acl-lock';
 
 /**
  * CCC integration — NOT upstream Docmost code. Called from `PageService.create` (seam #121).
@@ -32,7 +32,8 @@ import { lockPageAcl } from '../page-restriction/acl-lock';
  * restricts the new page and keeps its creator's writer grant in the same transaction, only from the creator's own user
  * writer grant on the parent (else `409 restricted_section_needs_grant`, nothing created).
  * LOCK ORDER, never reordered (no wait cycle with the guards or a mover): bounded waits (keyed: the ledger reserve) →
- * the parent's page-ACL lock → the parent `FOR SHARE` → the lineage walk → the insert → the child's `page_access` (g0
+ * the parent's page-ACL lock, SHARED (sibling creates run side by side; an ACL write on the parent excludes them,
+ * `acl-lock.ts`) → the parent `FOR SHARE` → the lineage walk → the insert → the child's `page_access` (g0
  * takes the per-workspace lock) → the grant; a restrict or unrestrict of the parent is seen by the walk or sees the
  * child. The settle and audit run after the COMMIT, never inside the transaction (`finishRestrictedCreate`; under a
  * caller transaction, the caller after its commit); the outcome is left in the request's CLS (`takeRestrictedCreate`).
@@ -66,7 +67,8 @@ export interface RestrictedCreate {
 
 /**
  * The after-commit half, bound at boot by `RestrictedCreateModule` (it holds the PDP client and the audit sink, which
- * this DI-free function cannot). No method throws.
+ * this DI-free function cannot). No method throws. Despite the name, it carries the after-commit effects of every
+ * remote page create, restricted or open.
  */
 export interface RestrictedCreatePort {
   readonly mode: AuthzMode;
@@ -75,7 +77,7 @@ export interface RestrictedCreatePort {
   /** The one `page.restricted` row (`metadata.reason: 'created_in_restricted_section'`), fire-and-forget. */
   audit(created: RestrictedCreate): void;
   /** The best-effort settle after an OPEN create's commit; `undefined` when the settle is switched off. */
-  settleOpen(): Promise<Propagation | undefined>;
+  settleOpen(remainingMs?: number): Promise<Propagation | undefined>;
 }
 
 export const RESTRICTED_SECTION_NEEDS_GRANT = 'restricted_section_needs_grant';
@@ -113,13 +115,13 @@ export async function settleRestrictedCreate(): Promise<Propagation> {
  * request is decided on the projected page. `undefined` (no header: unknown) when the settle is switched off or
  * nothing is bound. Never throws.
  */
-export async function settleOpenCreate(): Promise<Propagation | undefined> {
+export async function settleOpenCreate(remainingMs?: number): Promise<Propagation | undefined> {
   if (!port) {
     logger.error('OPEN_CREATE_UNWIRED: no settle is bound; the create answers no Authz-Propagation');
     return undefined;
   }
   try {
-    return await port.settleOpen();
+    return await port.settleOpen(remainingMs);
   } catch {
     return 'pending';
   }
@@ -221,7 +223,8 @@ export const restrictedSectionNeedsGrant = (parentHasList = true) =>
   });
 
 /**
- * Under the parent's ACL lock, in the create's transaction, after the insert: the creator must hold a writer grant of
+ * Under the parent's ACL lock (shared: an ACL write on the parent, such as a grant change, waits for this transaction),
+ * in the create's transaction, after the insert: the creator must hold a writer grant of
  * their own on the parent (else 409, and the transaction rolls back); then the new page's restriction and the
  * creator's writer grant, written as `PageRestrictionService.runRestrict` writes them.
  */
@@ -285,7 +288,7 @@ export async function insertUnderLockedParent<T extends CreatedPageRow>(
   const run = async (trx: KyselyTransaction, ownTransaction: boolean): Promise<T> => {
     restricted = undefined;
     if (ownTransaction) await boundWaits(trx);
-    if (remote) await lockPageAcl(trx, parent.parentPageId);
+    if (remote) await lockPageAclShared(trx, parent.parentPageId);
     await readParentForShare(trx, parent);
     const inSection =
       remote &&
