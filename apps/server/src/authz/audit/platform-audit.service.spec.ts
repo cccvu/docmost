@@ -3,6 +3,11 @@ import { StandaloneAuditService } from './activity-audit.writer';
 import { createAuditService } from './audit.module';
 import { PlatformAuditClient } from './platform-audit.client';
 import { PlatformAuditService } from './platform-audit.service';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// The real fetch, captured before the describe's beforeEach replaces it with a mock.
+const realFetch = global.fetch;
 
 /**
  * CCC audit integration test (part of the fork's compatibility suite). Proves the forwarder is
@@ -64,6 +69,49 @@ describe('PlatformAuditClient (fire-and-forget forwarder)', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('AUDIT_FORWARD_FAILED');
     warn.mockRestore();
+  });
+
+  describe('forward timeout', () => {
+    const savedTimeout = process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS;
+    afterEach(() => {
+      if (savedTimeout === undefined) delete process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS;
+      else process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS = savedTimeout;
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      [undefined, 2000],
+      ['50', 50],
+      ['abc', 2000],
+      ['0', 2000],
+      ['-5', 2000],
+    ])('env %p bounds each forward at %p ms', async (env, expected) => {
+      if (env === undefined) delete process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS;
+      else process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS = env;
+      const timeout = jest.spyOn(AbortSignal, 'timeout');
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 202, json: async () => ({}) });
+      await new PlatformAuditClient().forward([evt]);
+      expect(timeout).toHaveBeenCalledWith(expected);
+      expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('gives up on a sink that accepts and never answers, and warns AUDIT_FORWARD_FAILED transport', async () => {
+      const server: Server = createServer(() => undefined); // never responds
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        process.env.PLATFORM_AUTHZ_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS = '100';
+        (global as unknown as { fetch: typeof fetch }).fetch = realFetch;
+        const slow = new PlatformAuditClient();
+        const warn = jest.spyOn((slow as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+        await expect(slow.forward([evt])).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0]).toContain('AUDIT_FORWARD_FAILED transport');
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }, 5000);
   });
 });
 
