@@ -165,6 +165,15 @@
       "parse5": "8.1.1",
       "@excalidraw/mermaid-to-excalidraw>@mermaid-js/parser": "-"
     },
-    "neverBuiltDependencies": []
+    "onlyBuiltDependencies": [],
+    "ignoredBuiltDependencies": [
+      "@swc/core",
+      "bcrypt",
+      "core-js",
+      "esbuild",
+      "msgpackr-extract",
+      "nx",
+      "unrs-resolver"
+    ]
   }
 }
