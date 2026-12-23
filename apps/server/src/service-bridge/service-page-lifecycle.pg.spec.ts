@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ServicePageLifecycleService } from './service-page-lifecycle.service';
 import { CYCLE_GUARD_MAX_DEPTH, PageCycleGuardInstaller } from './page-cycle-guard.installer';
 import { LIFECYCLE_MAX_DEPTH, readPageLineage } from './page-lineage';
@@ -315,6 +315,16 @@ d('ServicePageLifecycleService + PageCycleGuardInstaller on real Postgres', () =
       const last = first.items[0];
       const second = await svc.trash({ spaceId: SPACE, limit: 5, before: { deletedAt: last.deletedAt, id: last.id } });
       expect(second.items.map((i) => i.id)).toEqual([uuid(2), uuid(1)]);
+    });
+
+    it('refuses a cursor timestamp that is not a full calendar date with a 400, never a coerced position', async () => {
+      await page(uuid(1), null, { deleted: '2026-01-01T00:00:00Z' });
+      // The DTO's `@IsISO8601({ strict: true })` accepts both; the driver would serialize them through `new Date()`.
+      for (const deletedAt of ['2026', '2026-02-30T00:00:00Z']) {
+        await expect(svc.trash({ spaceId: SPACE, limit: 5, before: { deletedAt, id: uuid(1) } })).rejects.toThrow(
+          BadRequestException,
+        );
+      }
     });
   });
 
