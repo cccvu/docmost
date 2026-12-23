@@ -129,6 +129,10 @@ describe('Indirect-leakage vectors — §8 coverage matrix (every vector maps to
     // Both CASL (SpaceAbilityFactory) and the collab connect derive the space role from getUserSpaceRoles. #542: the
     // role needs space#view (no view → no role → CASL 404 / collab Unauthorized), and admin needs edit + view.
     { vector: 'CASL / collab space role',              repo: 'space', primitive: 'getUserSpaceRoles' },
+    // #1307: the native space list (space switcher) and its role column come from the PDP, not the local mirror, which
+    // keeps an archived space's member rows; an archived space is listed only where the strict role is admin.
+    { vector: 'space list (POST /api/spaces)',          repo: 'space', primitive: 'getUserSpaces' },
+    { vector: 'space list role column',                repo: 'space', primitive: 'getUserRolesForSpaces' },
     // #615: the native label lists paginate over PDP-viewable pages (upstream scopes them to space membership
     // only, so a label on a restricted page is listed by name). Each gates its windows through
     // page.filterAccessiblePageIds.
@@ -151,7 +155,7 @@ describe('Indirect-leakage vectors — §8 coverage matrix (every vector maps to
 
   it('documents the full mapping (no silent gaps)', () => {
     const distinct = new Set(COVERAGE.map((c) => `${c.repo}.${c.primitive}`));
-    // The whole indirect backbone reduces to these fourteen PDP-overridden primitives.
+    // The whole indirect backbone reduces to these sixteen PDP-overridden primitives.
     expect([...distinct].sort()).toEqual([
       'label.findLabels',
       'label.findPagesByLabelId',
@@ -165,8 +169,10 @@ describe('Indirect-leakage vectors — §8 coverage matrix (every vector maps to
       'share.findByPageId',
       'share.getShares',
       'space.getUserIdsWithSpaceAccess',
+      'space.getUserRolesForSpaces',
       'space.getUserSpaceIds',
       'space.getUserSpaceRoles',
+      'space.getUserSpaces',
     ]);
   });
 });

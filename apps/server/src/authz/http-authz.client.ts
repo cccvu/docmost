@@ -110,6 +110,8 @@ export class HttpAuthzClient {
         },
         body: JSON.stringify(body),
         signal: controller.signal,
+        // The request carries the shared service secret: never re-send it to wherever a redirect points.
+        redirect: 'error',
       });
       if (!res.ok) {
         this.logFailure(path, `-> HTTP ${res.status}`);
@@ -416,6 +418,7 @@ export class HttpAuthzClient {
             : { position, timeoutMs: waitMs, purpose },
         ),
         signal: controller.signal,
+        redirect: 'error', // carries the service secret (see post())
       });
       if (!res.ok)
         return { status: 'pending', reason: `settle-http-${res.status}` };
