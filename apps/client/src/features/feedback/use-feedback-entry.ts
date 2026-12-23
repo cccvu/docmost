@@ -10,7 +10,10 @@ export const FEEDBACK_STATUS_QUERY_KEY = ["feedback-status"] as const;
 export interface FeedbackEntry {
   /** Show the "Send feedback" menu item. Held fixed while the menu is open; a new answer applies on the next open. */
   visible: boolean;
-  /** The status probe answered 401: the platform session lapsed, so the modal leads with "Sign in again". */
+  /**
+   * The status probe answered 401: the platform session lapsed, so the modal leads with "Sign in again". Held
+   * while a re-probe is in flight, so the warning changes only when the new answer lands.
+   */
   needsSignIn: boolean;
   /** Pass to the account `<Menu onChange>`: the status probe runs on the first open, not on page load. */
   onMenuChange: (opened: boolean) => void;
@@ -51,7 +54,10 @@ export function useFeedbackEntry(): FeedbackEntry {
   });
 
   const liveVisible = !native && status.data?.enabled !== false;
-  const needsSignIn = errorStatus(status.error) === 401;
+  // A refetch of a query without data clears its error when it starts; keep the last settled answer instead.
+  const settled401 = status.isFetching ? null : errorStatus(status.error) === 401;
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  if (settled401 !== null && settled401 !== needsSignIn) setNeedsSignIn(settled401);
 
   // First open enables the query; a later open re-checks once the answer is older than staleTime.
   const onMenuChange = (isOpen: boolean) => {

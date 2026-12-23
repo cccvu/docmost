@@ -53,6 +53,11 @@ const PLACEHOLDERS: Record<FeedbackType | "", string> = {
   "": "Tell us what's on your mind.",
 };
 
+// Mantine renders the radiogroup element itself and passes it no props, so it is marked required here.
+function markRadioGroupRequired(root: HTMLDivElement | null) {
+  root?.querySelector('[role="radiogroup"]')?.setAttribute("aria-required", "true");
+}
+
 function newIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -111,6 +116,18 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
   useEffect(() => {
     if (failure || leadsWithSignIn) alertRef.current?.focus();
   }, [failure, leadsWithSignIn]);
+
+  // A re-probe that clears the sign-in alert removes the focused element; focus moves to the first field.
+  const signInShownRef = useRef(false);
+  useEffect(() => {
+    const wasShown = signInShownRef.current;
+    signInShownRef.current = leadsWithSignIn;
+    if (!wasShown || leadsWithSignIn || failure || sent) return;
+    const active = document.activeElement;
+    if (!active || active === document.body) {
+      document.getElementById(FIELD_IDS.type)?.focus();
+    }
+  }, [leadsWithSignIn, failure, sent]);
 
   useEffect(() => {
     if (sent) statusRef.current?.focus();
@@ -256,8 +273,9 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
             )}
 
             <Radio.Group
+              ref={markRadioGroupRequired}
               label={t("What kind of feedback?")}
-              withAsterisk
+              required
               readOnly={sendClosed}
               errorProps={{ role: "alert" }}
               {...form.getInputProps("type")}
@@ -273,7 +291,7 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
             <TextInput
               id={FIELD_IDS.title}
               label={t("Summary")}
-              withAsterisk
+              required
               readOnly={sendClosed}
               maxLength={TITLE_MAX}
               description={`${form.values.title.length}/${TITLE_MAX}`}
@@ -286,7 +304,7 @@ export function FeedbackModal({ entry }: { entry: FeedbackEntry }) {
             <Textarea
               id={FIELD_IDS.description}
               label={t("Details")}
-              withAsterisk
+              required
               readOnly={sendClosed}
               placeholder={t(PLACEHOLDERS[form.values.type])}
               autosize

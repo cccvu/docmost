@@ -26,6 +26,7 @@ import { getDefaultStore } from "jotai";
 import TopMenu from "@/components/layouts/global/top-menu";
 import { currentUserAtom } from "@/features/user/atoms/current-user-atom.ts";
 import { SOURCE_CODE_URL } from "@/features/public/source-offer";
+import { FEEDBACK_STATUS_QUERY_KEY } from "./use-feedback-entry";
 
 const getMock = vi.fn();
 const postMock = vi.fn();
@@ -146,12 +147,13 @@ function NavigateHandle() {
   return null;
 }
 
+let queryClient: QueryClient;
 function renderMenu(path = "/home") {
-  const client = new QueryClient({
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
-    <QueryClientProvider client={client}>
+    <QueryClientProvider client={queryClient}>
       <MantineProvider env="test">
         <MemoryRouter initialEntries={[path]}>
           <NavigateHandle />
@@ -160,6 +162,17 @@ function renderMenu(path = "/home") {
       </MantineProvider>
     </QueryClientProvider>,
   );
+}
+
+/**
+ * Wait until the status query holds `enabled`, then let it reach the menu (the query library notifies its
+ * observers on a later timer tick), so a visibility assertion sees the answer applied.
+ */
+async function statusSettled(enabled: boolean) {
+  await waitFor(() =>
+    expect(queryClient.getQueryState(FEEDBACK_STATUS_QUERY_KEY)?.data).toEqual({ enabled }),
+  );
+  await act(() => new Promise((r) => setTimeout(r, 20)));
 }
 
 function openAccountMenu() {
@@ -282,8 +295,7 @@ describe("avatar menu entry", () => {
     getMock.mockResolvedValue({ data: { enabled: false } });
     renderMenu();
     openAccountMenu();
-    await waitFor(() => expect(getMock).toHaveBeenCalled());
-    await act(async () => {});
+    await statusSettled(false);
     // The answer landed while the menu was open: the item stays put until the menu closes.
     expect(feedbackItem()).toBeTruthy();
     await reopenAccountMenu();
@@ -304,7 +316,7 @@ describe("avatar menu entry", () => {
     try {
       await reopenAccountMenu();
       await waitFor(() => expect(getMock).toHaveBeenCalledTimes(2));
-      await act(async () => {});
+      await statusSettled(false);
       expect(feedbackItem()).toBeTruthy();
       await reopenAccountMenu();
       expect(feedbackItem()).toBeNull();
@@ -684,6 +696,14 @@ describe("feedback dialog", () => {
       (mark.parentElement?.textContent ?? "").replace(mark.textContent ?? "", "").trim(),
     );
     expect(marked.sort()).toEqual(["Details", "Summary", "What kind of feedback?"]);
+    // Announced as required too (the asterisk is aria-hidden); noValidate keeps validation inline.
+    expect((within(dialog).getByLabelText(/^Summary/) as HTMLInputElement).required).toBe(true);
+    expect((within(dialog).getByLabelText(/^Details/) as HTMLTextAreaElement).required).toBe(true);
+    expect(
+      within(dialog).getByRole("radiogroup", { name: /What kind of feedback/ }).getAttribute("aria-required"),
+    ).toBe("true");
+    expect(within(dialog).getByLabelText("Include a link to this page").hasAttribute("required")).toBe(false);
+    expect(dialog.querySelector("form")!.noValidate).toBe(true);
   });
 
   it("a second submit while the first is in flight sends nothing", async () => {
@@ -739,7 +759,7 @@ describe("feedback dialog", () => {
         reference: "FB-ABCDEFGHJK",
       }),
     );
-    const dialog = await openFeedback();
+    const dialog = await openFeedback("/s/team-space/p/secret-plans-AbC123xyz");
     fill(dialog);
     send(dialog);
     await within(dialog).findByRole("alert");
@@ -766,6 +786,12 @@ describe("feedback dialog", () => {
     expect(title.value).toBe("Search is slow");
     expect(title.readOnly).toBe(true);
     expect(details.readOnly).toBe(true);
+    expect(
+      (within(again).getByLabelText("Include a link to this page") as HTMLInputElement).disabled,
+    ).toBe(true);
+    fireEvent.click(within(again).getByLabelText("Feature idea"));
+    expect((within(again).getByLabelText("Bug") as HTMLInputElement).checked).toBe(true);
+    expect((within(again).getByLabelText("Feature idea") as HTMLInputElement).checked).toBe(false);
     expect(within(again).queryByRole("button", { name: "Send feedback" })).toBeNull();
     expect(within(again).queryByRole("button", { name: "Try again" })).toBeNull();
     fireEvent.submit(again.querySelector("form")!);
@@ -810,10 +836,21 @@ describe("feedback dialog", () => {
 
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The session is back, but the re-probe answers only after the reopened dialog has focused the alert.
+    let answer!: (v: unknown) => void;
+    const answered = new Promise((r) => (answer = r));
+    getMock.mockImplementation(() => answered);
     openAccountMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Send feedback" }));
     const again = await screen.findByRole("dialog");
+    const stale = within(again).getByRole("alert");
+    await waitFor(() => expect(document.activeElement).toBe(stale));
+    await act(async () => answer({ data: { enabled: true } }));
     await waitFor(() => expect(within(again).queryByRole("alert")).toBeNull());
+    // The focused alert went away: focus lands on the first field, not on <body>.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(again).getByLabelText("Bug")),
+    );
     expect(getMock.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(within(again).getByRole("button", { name: "Send feedback" })).toBeTruthy();
   });
