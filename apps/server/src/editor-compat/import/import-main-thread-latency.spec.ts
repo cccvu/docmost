@@ -128,6 +128,12 @@ const K = 70;
 const MAX_HOST_FACTOR = 8;
 const REF_SAMPLE_INTERVAL_MS = 200;
 const MIN_REF_SAMPLES = 15;
+/**
+ * The self-test's block, in budgets. R is measured under the run's contention and the block runs after it, so a unit
+ * in the block cost 0.94 × R on a shared CI host and 1.3–1.7 × R on a desktop: 3 keeps the block well over the budget.
+ * The self-test fails once R exceeds 3 × a unit's cost in the block (an R inflated ×10 fails it).
+ */
+const SELF_TEST_BUDGETS = 3;
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
 const PIXEL_PNG = readFileSync(path.join(FIXTURES, 'zip-generic', 'assets', 'pixel.png'));
 
@@ -855,8 +861,8 @@ describeStalls('wiki-v2 #1119: the stall detector flags a main-thread hold over 
     expect(stallVerdict(s, BASE_BUDGET_MS)).not.toBe('within budget');
   });
 
-  it('the calibrated budget can still fail here: one block of 1.5 × budget / R reference units is flagged', () => {
-    const units = Math.ceil((1.5 * cal.budgetMs) / cal.refMs);
+  it('the calibrated budget can still fail here: one block of SELF_TEST_BUDGETS × budget / R reference units is flagged', () => {
+    const units = Math.ceil((SELF_TEST_BUDGETS * cal.budgetMs) / cal.refMs);
     const s = stallOf(() => {
       for (let i = 0; i < units; i++) referenceUnit();
     });
