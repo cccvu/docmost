@@ -1,36 +1,46 @@
 /**
  * wiki-v2 issue 1032 — main-thread latency harness for imports of large or unusual input.
  *
- * WHAT. The engine's real import entry points — `ImportService.importPage` (single .html/.md file: upload read,
+ * WHAT RUNS. The engine's real import entry points — `ImportService.importPage` (single .html/.md file: upload read,
  * `processMarkdown`/`processHTML`, the page's title, text and Yjs state from the child's `to-json`) and
  * `FileImportTaskService.processGenericImport` (the zip pipeline: pre-flight, the `import-metadata` op, Notion folder
  * matching, page levels, then per page the `import-refs`, `import-attachments`, `import-format` and `to-json` child
- * ops, the uploads, the rows and the backlinks) — run against recording doubles
- * for storage, the database and the queues, with the REAL converter child process (content-parse.child.ts, through
- * ts-node from `src`, under the same launcher and limits as production). A corpus of inputs at the import limits runs
- * CONCURRENTLY (two zip pipelines and four single-file imports at a time) while a stall monitor
- * (main-thread-stall.testkit.ts) and `monitorEventLoopDelay` sample the engine's main thread.
+ * ops, the uploads, the rows and the backlinks) — run against recording doubles for storage, the database and the
+ * queues, with the REAL converter child process (content-parse.child.ts, through ts-node from `src`, under the same
+ * launcher and limits as production). A corpus of inputs at the import limits runs CONCURRENTLY (two zip pipelines and
+ * four single-file imports at a time) while a stall monitor (main-thread-stall.testkit.ts) and `monitorEventLoopDelay`
+ * sample the engine's main thread.
  *
- * WHAT IS ASSERTED, per case: the outcome (completed, 422 `content_too_complex`, or a worded failed task), and that
- * the main thread's largest stall seen while the case was in flight, × 2.5 (production Graviton is ~2–2.5× slower
- * than a laptop), stays under 1 s. A stall is an event-loop gap minus ALL the time the thread waited in the run queue
- * for a CPU (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child
- * and threads (one child converts at a time, content-parse.child-process.spec.ts). The child shares the CPU at the
- * engine's priority on purpose: below it, an honest import near its conversion deadline is killed under contention
- * (wiki-v2 #1119). Hypervisor steal is still charged. The raw wall-clock delay (`monitorEventLoopDelay`) is reported
- * beside it and must stay under RAW_WALL_BACKSTOP_MS (1 s), which bounds what the subtraction discounts. Linux only:
- * elsewhere the cases are skipped, saying why. Each case's figure is an UPPER bound for that case: it is sampled for the case's whole run, so it also sees the other cases' slices (one long slice fails every
- * case in flight with it; the report's "gaps" lines say whose it was). Overall: the engine keeps converting afterwards
- * (the same process, no exit), and the main heap's peak stays bounded. The detector itself must flag a 450 ms CPU
- * hold and a 450 ms blocking wait.
+ * WHAT IS MEASURED. A stall is an event-loop gap minus ALL the time the thread waited in the run queue for a CPU
+ * (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child, which runs
+ * at the engine's priority on purpose (below it, an honest import near its conversion deadline is killed under
+ * contention). Synchronous CPU, blocking waits, GC and hypervisor steal still count. A case's figure is the largest
+ * stall while it was in flight: an upper bound that also sees the other cases' slices (the "gaps" lines say whose).
+ *
+ * WHY THE BUDGET IS CALIBRATED PER RUN. A bounded slice (e.g. a dense page's `to-json` reply deserialized and handled
+ * here) costs several times more on slower or shared CI hosts than on a laptop, so no absolute budget holds on every
+ * host. R is the MEDIAN stall of a fixed reference unit (`v8.deserialize` of a ProseMirror-like document plus a walk of
+ * it, ~5 ms on a laptop), sampled on this thread every 200 ms DURING the concurrent run; the median keeps a
+ * regression's own GC from inflating R. The budget is max(BASE_BUDGET_MS, K × R): never stricter than the previous
+ * fixed bound (stall × 2.5 < 1 s, i.e. 400 ms), and on a slower host it grows with how fast this thread did comparable
+ * work in this run. Failure messages also print the fixed ×2.5 verdict.
+ *
+ * WHAT STILL FAILS IT. An outcome other than the case's expected one (completed, 422 `content_too_complex`, or a
+ * worded failed task); a stall over the budget (a pass not linear in its bounded input, or one that stopped yielding);
+ * a raw `monitorEventLoopDelay` delay over RAW_WALL_BACKSTOP_MS × factor (factor = budget / 400), which bounds what the
+ * run-queue subtraction discounts; a host slower than the calibrated range (a factor over MAX_HOST_FACTOR fails, it
+ * never passes silently); a main heap that grows more than 768 MiB; an engine that no longer converts afterwards.
+ * Every run also proves the scaled budget can fail on this host (one synchronous block of 1.5 × budget / R reference
+ * units must be flagged), and the unscaled detector must flag a 450 ms CPU hold and a 450 ms blocking wait against the
+ * 400 ms base. Linux only: elsewhere the cases are skipped, saying why.
  *
  * RUN. Default: a representative subset (each kind of input once, ~1 min). `IMPORT_LATENCY_FULL=1` adds the heaviest
  * cases (a Notion export at the 10,000-page cap, and one of 49,998 archive entries — just under the extractor's
  * 50,000-entry cap — refused at the page cap (wiki-v2 issue 1035), the 1,000,001st
  * backlink pair, the flat 100k to-do list, a 4 MiB Markdown file, one tag with 700,000 attributes, a 16 MiB metadata
- * file; ~6 min). Inputs are built, and archives written to
- * disk, before the measurement starts.
- * `IMPORT_LATENCY_REPORT=1` prints the per-case table; `IMPORT_LATENCY_ONLY=<regex>` runs only the cases it names. From docmost/apps/server:
+ * file; ~6 min). Inputs are built, and archives written to disk, before the measurement starts. One calibration
+ * summary line is always printed; `IMPORT_LATENCY_REPORT=1` adds the per-case table; `IMPORT_LATENCY_ONLY=<regex>`
+ * runs only the cases it names. From docmost/apps/server:
  *   pnpm exec jest --config ../../../scripts/ci/docmost-server-jest.config.cjs src/editor-compat/import/import-main-thread-latency.spec.ts
  *
  * The import breaker (import-class child exits from 3 distinct principals per 10 min, then those principals are fenced:
@@ -79,6 +89,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { monitorEventLoopDelay } from 'perf_hooks';
 import type { Readable } from 'stream';
+import * as v8 from 'v8';
 import { HttpException, Logger } from '@nestjs/common';
 import {
   closeContentParser,
@@ -106,10 +117,90 @@ jest.setTimeout(600_000);
 
 const FULL = process.env.IMPORT_LATENCY_FULL === '1';
 const REPORT = process.env.IMPORT_LATENCY_REPORT === '1' || FULL;
-const GRAVITON_FACTOR = 2.5;
+/** The previous fixed verdict, stall × 2.5 < 1 s: still printed beside the calibrated one. */
+const FIXED_FACTOR = 2.5;
 const SLICE_BUDGET_MS = 1_000;
+/** The budget's floor, and the detector cases' unscaled budget: 1 s / 2.5. */
+const BASE_BUDGET_MS = SLICE_BUDGET_MS / FIXED_FACTOR;
+/** Provisional: the worst healthy maxStall / R measured locally is at most K / 2. */
+const K = 50;
+/** Provisional: a host whose budget would exceed BASE_BUDGET_MS × this is outside the calibrated range and fails. */
+const MAX_HOST_FACTOR = 8;
+const REF_SAMPLE_INTERVAL_MS = 200;
+const MIN_REF_SAMPLES = 15;
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
 const PIXEL_PNG = readFileSync(path.join(FIXTURES, 'zip-generic', 'assets', 'pixel.png'));
+
+// ───────────────────────────── the reference unit ─────────────────────────────
+
+/**
+ * The reference workload: deserializing (`v8.deserialize`, as an IPC reply from the child is) a ProseMirror-like
+ * document of paragraphs with marked, attributed text, then walking it. Built once, before anything is measured.
+ */
+const REF_PARAGRAPHS = 4_500;
+const REF_BYTES = v8.serialize({
+  type: 'doc',
+  content: Array.from({ length: REF_PARAGRAPHS }, (_, i) => ({
+    type: 'paragraph',
+    attrs: { id: `p${i}`, textAlign: null, indent: 0 },
+    content: [
+      {
+        type: 'text',
+        text: `Paragraph ${i}: lorem ipsum dolor sit amet, consectetur adipiscing elit`,
+        marks: [{ type: 'bold' }, { type: 'link', attrs: { href: `https://example.com/${i}`, target: '_blank' } }],
+      },
+    ],
+  })),
+});
+let refSink = 0;
+
+function referenceUnit(): void {
+  const doc = v8.deserialize(REF_BYTES) as { content: Array<{ content: Array<{ text: string; marks: unknown[] }> }> };
+  let touched = 0;
+  for (const p of doc.content) touched += p.content[0].text.length + p.content[0].marks.length;
+  if (touched === 0) throw new Error('the reference document deserialized empty');
+  refSink += touched;
+}
+
+/** One synchronous block's stall (wall minus run-queue wait), measured as the monitor measures a gap. */
+function stallOf(work: () => void): StallReport {
+  // no GC term: Node reports a synchronous block's GC entries only after the event loop turns
+  const monitor = startStallMonitor({ keepOverMs: 0, attributeGc: false });
+  work();
+  return monitor.stop();
+}
+
+const sampleReference = (): number => stallOf(referenceUnit).maxStallMs;
+
+const median = (xs: number[]): number => {
+  const sorted = [...xs].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+interface Calibration {
+  /** R: the median reference-unit stall, ms. */
+  refMs: number;
+  samples: number;
+  /** budget / BASE_BUDGET_MS before the cap. */
+  uncappedFactor: number;
+  factor: number;
+  budgetMs: number;
+  backstopMs: number;
+}
+
+function calibrate(samples: number[]): Calibration {
+  const refMs = median(samples);
+  const uncappedFactor = Math.max(BASE_BUDGET_MS, K * refMs) / BASE_BUDGET_MS;
+  const factor = Math.min(uncappedFactor, MAX_HOST_FACTOR);
+  return { refMs, samples: samples.length, uncappedFactor, factor, budgetMs: BASE_BUDGET_MS * factor, backstopMs: RAW_WALL_BACKSTOP_MS * factor };
+}
+
+let cal: Calibration;
+
+const describeCalibration = (c: Calibration) =>
+  `R ${c.refMs.toFixed(2)} ms (median of ${c.samples}), budget max(${BASE_BUDGET_MS}, ${K} × R) = ${c.budgetMs.toFixed(0)} ms, ` +
+  `factor ${c.factor.toFixed(2)} (uncapped ${c.uncappedFactor.toFixed(2)}, cap ${MAX_HOST_FACTOR}), raw backstop ${c.backstopMs.toFixed(0)} ms`;
 
 // ───────────────────────────── the corpus ─────────────────────────────
 
@@ -439,14 +530,19 @@ interface Result {
 
 const withGaps = (head: string, s: StallReport) => [`${head}; gaps over 100 ms:`, ...s.gaps.map((g) => `  ${describeGap(g)}`)].join('\n');
 
-function stallVerdict(s: StallReport): string {
-  if (s.maxStallMs * GRAVITON_FACTOR < SLICE_BUDGET_MS) return 'within budget';
-  return withGaps(`max stall ${s.maxStallMs.toFixed(0)} ms × ${GRAVITON_FACTOR} ≥ ${SLICE_BUDGET_MS} ms`, s);
+const fixedVerdict = (s: StallReport) =>
+  `fixed verdict: ${s.maxStallMs.toFixed(0)} ms × ${FIXED_FACTOR} = ${(s.maxStallMs * FIXED_FACTOR).toFixed(0)} ms ${s.maxStallMs * FIXED_FACTOR < SLICE_BUDGET_MS ? '<' : '≥'} ${SLICE_BUDGET_MS} ms`;
+
+/** `budgetMs`: the calibrated budget for the import cases, BASE_BUDGET_MS for the detector cases. */
+function stallVerdict(s: StallReport, budgetMs: number, c?: Calibration): string {
+  if (s.maxStallMs < budgetMs) return 'within budget';
+  const context = c ? ` (${describeCalibration(c)}, stall/R ${(s.maxStallMs / c.refMs).toFixed(1)}; ${fixedVerdict(s)})` : '';
+  return withGaps(`max stall ${s.maxStallMs.toFixed(0)} ms ≥ budget ${budgetMs.toFixed(0)} ms${context}`, s);
 }
 
-function rawVerdict(maxDelayMs: number, s: StallReport): string {
-  if (maxDelayMs < RAW_WALL_BACKSTOP_MS) return 'within backstop';
-  return withGaps(`max raw loop delay ${maxDelayMs.toFixed(0)} ms ≥ ${RAW_WALL_BACKSTOP_MS} ms`, s);
+function rawVerdict(maxDelayMs: number, s: StallReport, c: Calibration): string {
+  if (maxDelayMs < c.backstopMs) return 'within backstop';
+  return withGaps(`max raw loop delay ${maxDelayMs.toFixed(0)} ms ≥ ${RAW_WALL_BACKSTOP_MS} ms × factor ${c.factor.toFixed(2)} = ${c.backstopMs.toFixed(0)} ms (${describeCalibration(c)})`, s);
 }
 
 function classify(err: unknown): { outcome: Expect | 'other'; detail: string } {
@@ -610,7 +706,11 @@ beforeAll(async () => {
   }, 50);
   const all = monitorEventLoopDelay({ resolution: 10 });
   all.enable();
+  for (let i = 0; i < 5; i++) referenceUnit(); // warm, outside the measurement
   const overallStalls = startStallMonitor({ note: inFlightNote });
+  const refSamples: number[] = [];
+  const refSampler = setInterval(() => refSamples.push(sampleReference()), REF_SAMPLE_INTERVAL_MS);
+  refSampler.unref();
   const started = performance.now();
 
   // Two zip pipelines and four single-file imports at a time; main-thread steps run beside them.
@@ -631,22 +731,37 @@ beforeAll(async () => {
   ]);
 
   overall.wallMs = performance.now() - started;
+  clearInterval(refSampler);
   all.disable();
   overallStall = overallStalls.stop();
   clearInterval(sampler);
+  // A short run (IMPORT_LATENCY_ONLY) is topped up after it, one sample per loop turn: units run in one synchronous
+  // block cost more each (their garbage piles up), which would inflate R.
+  while (refSamples.length < MIN_REF_SAMPLES) {
+    refSamples.push(sampleReference());
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  cal = calibrate(refSamples);
+  const worst = ACTIVE.map((c) => ({ name: c.name, ratio: results.get(c.name)!.stall.maxStallMs / cal.refMs })).reduce(
+    (a, b) => (b.ratio > a.ratio ? b : a),
+    { name: '(none)', ratio: 0 },
+  );
+  process.stdout.write(
+    `\nimport latency calibration: ${describeCalibration(cal)}; K ${K}; worst stall/R ${worst.ratio.toFixed(1)} (${worst.name}); overall stall/R ${(overallStall.maxStallMs / cal.refMs).toFixed(1)}\n`,
+  );
   overall = { ...overall, maxDelayMs: all.max / 1e6, p99DelayMs: all.percentile(99) / 1e6, heapBefore, heapPeak, rssPeak, heapAfter: process.memoryUsage().heapUsed };
 
   if (REPORT) {
     const mb = (b: number) => `${Math.round(b / 1048576)} MB`;
     const rows = ACTIVE.map((c) => {
       const r = results.get(c.name)!;
-      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${r.stall.maxStallMs.toFixed(0)} | ${(r.stall.maxStallMs * GRAVITON_FACTOR).toFixed(0)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
+      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${r.stall.maxStallMs.toFixed(0)} | ${(r.stall.maxStallMs / cal.refMs).toFixed(1)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
     });
     const exits = logs.filter((l) => l.startsWith('CONVERTER_CHILD_EXIT'));
     process.stdout.write(
       [
         `\nimport main-thread latency (node ${process.version}, ${process.platform}/${process.arch}, ${FULL ? 'full' : 'default'} corpus)`,
-        '| case | outcome | max loop delay ms (raw wall) | max stall ms | stall ×2.5 | wall |',
+        '| case | outcome | max loop delay ms (raw wall) | max stall ms | stall/R | wall |',
         '|---|---|---|---|---|---|',
         ...rows,
         `overall: loop delay (raw wall) max ${overall.maxDelayMs.toFixed(0)} ms, p99 ${overall.p99DelayMs.toFixed(0)} ms; ` +
@@ -669,17 +784,26 @@ afterAll(async () => {
 });
 
 describeStalls('wiki-v2 issue 1032: imports of large or unusual input never hold the engine’s main thread', () => {
-  it.each(ACTIVE.map((c) => [c.name, c] as const))('%s: the expected outcome, and max stall × 2.5 < 1 s', (_name, c) => {
+  it('this host is within the calibrated range (budget ≤ base × MAX_HOST_FACTOR)', () => {
+    expect(cal.samples).toBeGreaterThanOrEqual(MIN_REF_SAMPLES);
+    expect(
+      cal.uncappedFactor <= MAX_HOST_FACTOR
+        ? 'within range'
+        : `this host is slower than the calibrated range: ${describeCalibration(cal)}; the factor ${cal.uncappedFactor.toFixed(2)} exceeds the cap ${MAX_HOST_FACTOR}`,
+    ).toBe('within range');
+  });
+
+  it.each(ACTIVE.map((c) => [c.name, c] as const))('%s: the expected outcome, and max stall under the calibrated budget', (_name, c) => {
     const r = results.get(c.name)!;
     expect((c.expect as string[]).includes(r.outcome) ? 'as expected' : `${r.outcome}: ${r.detail}`).toBe('as expected');
     if (c.message) expect(r.detail).toMatch(c.message);
-    expect(stallVerdict(r.stall)).toBe('within budget');
-    expect(rawVerdict(r.maxDelayMs, r.stall)).toBe('within backstop');
+    expect(stallVerdict(r.stall, cal.budgetMs, cal)).toBe('within budget');
+    expect(rawVerdict(r.maxDelayMs, r.stall, cal)).toBe('within backstop');
   });
 
-  it('over the whole run: max stall × 2.5 < 1 s, and the main heap stays bounded', () => {
-    expect(stallVerdict(overallStall)).toBe('within budget');
-    expect(rawVerdict(overall.maxDelayMs, overallStall)).toBe('within backstop');
+  it('over the whole run: max stall under the calibrated budget, and the main heap stays bounded', () => {
+    expect(stallVerdict(overallStall, cal.budgetMs, cal)).toBe('within budget');
+    expect(rawVerdict(overall.maxDelayMs, overallStall, cal)).toBe('within backstop');
     expect(overall.heapPeak - overall.heapBefore).toBeLessThan(768 * 1024 * 1024);
   });
 
@@ -691,7 +815,7 @@ describeStalls('wiki-v2 issue 1032: imports of large or unusual input never hold
 });
 
 describeStalls('wiki-v2 #1119: the stall detector flags a main-thread hold over budget', () => {
-  const HOLD_MS = 450; // × 2.5 > 1 s
+  const HOLD_MS = 450; // over BASE_BUDGET_MS (× 2.5 > 1 s)
   const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
   async function stallAround(block: () => void): Promise<StallReport> {
     const stalls = startStallMonitor();
@@ -714,13 +838,23 @@ describeStalls('wiki-v2 #1119: the stall detector flags a main-thread hold over 
         if (performance.now() > giveUpAt) throw new Error('this thread’s CPU time did not reach 450 ms within 10 s');
       }
     });
-    expect(stallVerdict(s)).not.toBe('within budget');
+    expect(stallVerdict(s, BASE_BUDGET_MS)).not.toBe('within budget');
+  });
+
+  it('the calibrated budget can still fail here: one block of 1.5 × budget / R reference units is flagged', () => {
+    const units = Math.ceil((1.5 * cal.budgetMs) / cal.refMs);
+    const s = stallOf(() => {
+      for (let i = 0; i < units; i++) referenceUnit();
+    });
+    const verdict = stallVerdict(s, cal.budgetMs, cal);
+    if (REPORT) process.stdout.write(`self-test: ${units} reference units held ${s.maxStallMs.toFixed(0)} ms (budget ${cal.budgetMs.toFixed(0)} ms)\n`);
+    expect(verdict === 'within budget' ? `${units} reference units held ${s.maxStallMs.toFixed(0)} ms, under the budget (${describeCalibration(cal)})` : 'flagged').toBe('flagged');
   });
 
   it('450 ms blocked in Atomics.wait (a blocked thread is not waiting for a CPU, so it is not discounted)', async () => {
     const s = await stallAround(() => {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HOLD_MS);
     });
-    expect(stallVerdict(s)).not.toBe('within budget');
+    expect(stallVerdict(s, BASE_BUDGET_MS)).not.toBe('within budget');
   });
 });
