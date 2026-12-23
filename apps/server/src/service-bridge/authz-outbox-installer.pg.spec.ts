@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import { Kysely } from 'kysely';
 import { AuthzOutboxInstaller } from './authz-outbox.installer';
 import { AuthzChangeFeedService } from './authz-change-feed.service';
+import { AuthzSnapshotService } from './authz-snapshot.service';
 import { AuthzChangeEvent, isExpectedSkip } from './authz-change-event';
 import { PG_URL, uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from './read-model-pg.testkit';
 
@@ -24,6 +25,9 @@ import { PG_URL, uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb 
  *     maps through the REAL `AuthzChangeFeedService` under the PRODUCTION Kysely configuration (CamelCasePlugin
  *     + the bigint parser of database.module.ts) into the expected typed `AuthzChangeEvent`, with the feed's
  *     `AUTHZ_CHANGE_EVENT_DROPPED` detector never firing.
+ *
+ * It also pins SNAPSHOT PARITY: `AuthzSnapshotService` over the same rows and the same Kysely emits, phase by phase,
+ * exactly the events the live feed maps, less the removed members and trashed pages it must leave out.
  *
  * Runs only when AUTHZ_TEST_PG_URL points at a THROWAWAY PostgreSQL 13+ instance (a `postgres:18` container the
  * run owns, never the shared compose PG); otherwise it self-skips so the Docker-less unit lane stays green. The
@@ -700,5 +704,70 @@ d('AuthzOutboxInstaller on real Postgres (legacy upgrade, idempotence, trigger c
     expect(cursor).toMatch(new RegExp(`^\\d+\\.${lastId}$`));
     const dropped = warnSpy.mock.calls.filter((c) => String(c[0]).includes('AUTHZ_CHANGE_EVENT_DROPPED'));
     expect(dropped).toEqual([]);
+  }, 30_000);
+
+  it('snapshot parity: every snapshot phase equals the live mapping of the same rows, minus removed members and trashed pages', async () => {
+    await install();
+    const W = uuid(100);
+    const S = uuid(1);
+    const U = uuid(2);
+    const G = uuid(3);
+    const P1 = uuid(10);
+    const P2 = uuid(11);
+    const PA = uuid(20);
+
+    // One live row per table, plus a soft-deleted member and a trashed page that the snapshot must leave out.
+    await pg`insert into users (id, email) values (${U}, 'u@example.test')`;
+    await pg`insert into groups (id, name) values (${G}, 'g')`;
+    await pg`insert into spaces (id, name, workspace_id) values (${S}, 'space', ${W})`;
+    await pg`insert into space_members (user_id, space_id, role) values (${U}, ${S}, 'writer')`;
+    await pg`insert into space_members (group_id, space_id, role, deleted_at) values (${G}, ${S}, 'reader', now())`;
+    await pg`insert into group_users (group_id, user_id) values (${G}, ${U})`;
+    await pg`insert into pages (id, space_id, workspace_id) values (${P1}, ${S}, ${W})`;
+    await pg`insert into pages (id, parent_page_id, space_id, workspace_id, deleted_at) values (${P2}, ${P1}, ${S}, ${W}, now())`;
+    await pg`insert into page_access (id, page_id, workspace_id, space_id, access_level) values (${PA}, ${P1}, ${W}, ${S}, 'restricted')`;
+    await pg`insert into page_permissions (page_access_id, user_id, role) values (${PA}, ${U}, 'writer')`;
+
+    // The live path: the real feed (payload as text, then mapOutboxRow) under the production Kysely config.
+    const live: AuthzChangeEvent[] = [];
+    let cursor = '0.0';
+    const deadline = Date.now() + 15_000;
+    while (live.length < 8 && Date.now() < deadline) {
+      const res = await feed.getChanges(cursor, 0, 100);
+      for (const { position: _position, ...ev } of res.events) live.push({ ...(ev as AuthzChangeEvent), seq: 0 });
+      cursor = res.nextCursor;
+      if (live.length < 8) await sleep(25);
+    }
+    expect(live).toHaveLength(8);
+
+    // The snapshot path, every page of every phase.
+    const snapshot = new AuthzSnapshotService(db as any);
+    const snap: AuthzChangeEvent[] = [];
+    let next: string | null | undefined;
+    do {
+      const page = await snapshot.getSnapshot(next ?? undefined, 1000);
+      snap.push(...page.events);
+      next = page.nextCursor;
+    } while (next);
+
+    const gone = (e: AuthzChangeEvent) =>
+      (e.type === 'SpaceMemberChanged' && e.removed) || (e.type === 'PageStructureChanged' && e.deleted);
+    expect(live.filter(gone)).toHaveLength(2);
+    const byType = (events: AuthzChangeEvent[]) => {
+      const out: Record<string, string[]> = {};
+      for (const e of events) (out[e.type] ??= []).push(JSON.stringify(e));
+      for (const k of Object.keys(out)) out[k].sort();
+      return out;
+    };
+    const desired = byType(live.filter((e) => !gone(e)));
+    expect(Object.keys(desired).sort()).toEqual([
+      'GroupMemberChanged',
+      'PagePermissionChanged',
+      'PageRestrictionChanged',
+      'PageStructureChanged',
+      'SpaceChanged',
+      'SpaceMemberChanged',
+    ]);
+    expect(byType(snap)).toEqual(desired);
   }, 30_000);
 });
