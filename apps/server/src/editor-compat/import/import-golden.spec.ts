@@ -486,13 +486,22 @@ beforeAll(() => {
 // ───────────────────────────── single-file imports ─────────────────────────────
 
 describe('import golden: single-file imports (processHTML pre-pass, converter)', () => {
-  const htmlFixtures = ['plain.html', 'notion.html', 'xwiki.html', 'tables.html', 'embeds.html'];
+  const htmlFixtures = ['plain.html', 'notion.html', 'xwiki.html', 'tables.html', 'embeds.html', 'attribute-escapes.html'];
   it.each(htmlFixtures)('%s', async (file) => {
     const html = await readFixture('single', file);
     const prepassHtml = await stageSinglePrepass(html);
     const json = await stageToJson(prepassHtml);
     const n = plainNormalizer();
     await expectGolden(`single-${file.replace(/\./g, '-')}`, { prepassHtml: n.text(prepassHtml), json: n.value(json) });
+  });
+
+  it('attribute-escapes.html keeps < and > escaped inside attribute values', async () => {
+    const html = await readFixture('single', 'attribute-escapes.html');
+    const prepassHtml = await stageSinglePrepass(html);
+    expect(prepassHtml).toContain('title="a &lt; b &gt; c"');
+    expect(prepassHtml).toContain('alt="x &lt; y &gt; z"');
+    expect(prepassHtml).toContain('title="p &lt; q &gt; r"');
+    expect(prepassHtml).not.toMatch(/="[^"]*[<>][^"]*"/);
   });
 
   it('markdown.md (markdown to HTML, then the same pre-pass)', async () => {
