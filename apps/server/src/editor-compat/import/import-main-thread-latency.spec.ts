@@ -122,7 +122,7 @@ const FIXED_FACTOR = 2.5;
 const SLICE_BUDGET_MS = 1_000;
 /** The budget's floor, and the detector cases' unscaled budget: 1 s / 2.5 = 400 ms. */
 const BASE_BUDGET_MS = SLICE_BUDGET_MS / FIXED_FACTOR;
-/** At least twice the worst healthy maxStall / R seen (30.0 on a desktop, 22.4 on a shared CI host), so a healthy run stays under K / 2. */
+/** At least twice the worst healthy maxStall / R seen (30.0 on a desktop, 32.8 on a shared CI host), so a healthy run stays under K / 2. */
 const K = 70;
 /** A host whose budget would exceed BASE_BUDGET_MS × this is outside the calibrated range and fails (seen: up to 3.6). */
 const MAX_HOST_FACTOR = 8;
