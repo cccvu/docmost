@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import {
+  ABSENT_ROOT_ICON_PATHS,
   DOCUMENT_CACHE_CONTROL,
   IMMUTABLE_CACHE_CONTROL,
   REVALIDATE_CACHE_CONTROL,
@@ -382,6 +383,63 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.statusCode).toBe(200);
       expect(res.payload).toBe('<html>fallback</html>');
       expect(res.headers['cache-control']).toBe(FALLBACK_CACHE_CONTROL);
+    });
+  });
+
+  describe('root icon probes the build never ships', () => {
+    it.each(['/favicon.svg', '/favicon.png'])('GET %s is a 404 with no HTML body, not the SPA shell', async (url) => {
+      const res = await inject(url, { 'accept-encoding': BROWSER_ACCEPT });
+      expect(res.statusCode).toBe(404);
+      expect(res.headers['content-type']).not.toMatch(/text\/html/);
+      expect(res.headers['cache-control']).toBe(REVALIDATE_CACHE_CONTROL);
+      expect(res.payload).not.toContain('fallback');
+      expect(res.payload).toBe('');
+    });
+
+    it.each(['/favicon.svg', '/favicon.png'])('HEAD %s is the same 404', async (url) => {
+      const res = await inject(url, {}, 'HEAD');
+      expect(res.statusCode).toBe(404);
+      expect(res.headers['content-type']).not.toMatch(/text\/html/);
+    });
+
+    it('the pair is exactly the two probed paths', () => {
+      expect([...ABSENT_ROOT_ICON_PATHS]).toEqual(['/favicon.svg', '/favicon.png']);
+    });
+
+    it('does not widen: a missing asset and a deep SPA route still get the fallback', async () => {
+      for (const url of ['/assets/does-not-exist.js', '/s/space/p/page']) {
+        const res = await inject(url, { 'accept-encoding': BROWSER_ACCEPT });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['content-type']).toMatch(/^text\/html/);
+        expect(res.payload).toBe('<html>fallback</html>');
+        expect(res.headers['cache-control']).toBe(DOCUMENT_CACHE_CONTROL);
+      }
+    });
+
+    it('/favicon.ico is unchanged: it falls through to the SPA fallback like any unmatched path', async () => {
+      const res = await inject('/favicon.ico', { 'accept-encoding': BROWSER_ACCEPT });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toMatch(/^text\/html/);
+      expect(res.payload).toBe('<html>fallback</html>');
+      expect(res.headers['cache-control']).toBe(DOCUMENT_CACHE_CONTROL);
+    });
+
+    it('a build that ships a root icon file fails boot loudly (duplicate route), not silently', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'ccc-client-static-dup-'));
+      try {
+        writeFixture(root);
+        writeFileSync(join(root, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+        const instance = new FastifyAdapter().getInstance();
+        await expect(
+          (async () => {
+            await registerClientStatic(instance, root);
+            await instance.ready();
+          })(),
+        ).rejects.toThrow(/already declared|duplicate/i);
+        await instance.close().catch(() => undefined);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 
