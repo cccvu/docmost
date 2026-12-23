@@ -1,9 +1,10 @@
 import { z } from "zod/v4";
 import { useForm } from "@mantine/form";
 import { zod4Resolver } from "mantine-form-zod-resolver";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  Anchor,
   Button,
   Container,
   Text,
@@ -11,7 +12,7 @@ import {
   Title,
 } from "@mantine/core";
 import { Helmet } from "react-helmet-async";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { PublicShell } from "@/features/public/components/public-shell.tsx";
 import { requestAccess } from "@/features/public/services/public-service.ts";
@@ -26,30 +27,34 @@ type FormValues = z.infer<typeof formSchema>;
 
 export default function RequestAccess() {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const doneRef = useRef<HTMLDivElement>(null);
 
   const form = useForm<FormValues>({
     validate: zod4Resolver(formSchema),
     initialValues: { email: "" },
   });
 
-  // After a successful request, redirect to sign-in. Held in an effect so the timer is cleared if the
-  // visitor navigates away within the window — no navigate() on an unmounted component (#29).
+  // The form is replaced by the confirmation, so move focus to it. No timed redirect: the visitor leaves
+  // through the sign-in link when ready.
   useEffect(() => {
-    if (!done) return;
-    const id = window.setTimeout(() => navigate(APP_ROUTE.AUTH.LOGIN), 2500);
-    return () => window.clearTimeout(id);
-  }, [done, navigate]);
+    if (done) doneRef.current?.focus();
+  }, [done]);
 
   async function onSubmit(values: FormValues) {
     setSubmitting(true);
     setError(null);
     try {
       const res = await requestAccess(values);
-      setDone(res.message);
+      // An empty server message still shows the confirmation.
+      setDone(
+        res.message ||
+          t(
+            "Your request was submitted. An administrator will review it before you can sign in.",
+          ),
+      );
     } catch {
       // Inline, form-associated alert (role="alert") so submit failures reach screen readers — mirrors
       // the success Alert (role="status"). No toast: one accessible feedback channel per state (#29).
@@ -90,8 +95,17 @@ export default function RequestAccess() {
           </Text>
 
           {done ? (
-            <Alert color="green" title={t("Request submitted")} role="status">
+            <Alert
+              ref={doneRef}
+              tabIndex={-1}
+              color="green"
+              title={t("Request submitted")}
+              role="status"
+            >
               {done}
+              <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN} display="block" mt="xs">
+                {t("Go to sign in")}
+              </Anchor>
             </Alert>
           ) : (
             <form onSubmit={form.onSubmit(onSubmit, handleValidationFailure)}>

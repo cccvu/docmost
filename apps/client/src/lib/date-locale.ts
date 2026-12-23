@@ -48,8 +48,9 @@ export async function preloadDateFnsLocale(language?: string): Promise<void> {
       .then((locale) => {
         cache.set(code, locale);
       })
-      .catch(() => {
+      .catch((err) => {
         // keep en-US as the fallback
+        console.warn(`[date-locale] failed to load "${code}"; using en-US`, err);
       })
       .finally(() => {
         inFlight.delete(code);
