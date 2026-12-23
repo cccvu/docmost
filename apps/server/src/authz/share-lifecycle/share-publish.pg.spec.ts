@@ -42,7 +42,7 @@ import { PdpShareRepo } from '../pdp-share.repo';
 import { RetryAfterFilter } from '../request-controls/retry-after.filter';
 import { ShareExpiryInstaller } from './share-expiry.installer';
 import { ShareExpiryController } from './share-expiry.controller';
-import { SharePublishGate, SHARE_NOT_PERMITTED_MESSAGE } from './share-publish.gate';
+import { SharePublishGate, SHARE_NOT_PERMITTED_MESSAGE, SHARE_PUBLISH_REFUSED } from './share-publish.gate';
 import { SharePublishInterceptor } from './share-publish.interceptor';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
@@ -67,6 +67,8 @@ import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '
  *  - a caller with no edit anywhere gets the route's own 403 (expiry included), never `share_not_permitted`;
  *  - update decides on the share's page, never the body `pageId`;
  *  - expiry `set` refuses before its transaction (a held row lock does not delay the 403);
+ *  - every gate 403 writes exactly one `share.publish_refused` audit row; a 503, an allow and the route's own 403
+ *    write none;
  *  - share delete stays edit-only; native mode is unchanged (no PDP call, the edit-only editor publishes).
  * Lives in the `docmost-authz-pg` CI lane; self-skips without AUTHZ_TEST_PG_URL.
  */
@@ -94,6 +96,13 @@ d('share publish gate over real rows and HTTP (#704)', () => {
   let decide: Decide;
   const pdp = { tryCheckBulk: jest.fn() };
   const access = { validateCanEdit: jest.fn(), validateCanView: jest.fn() };
+  const audit = { log: jest.fn() };
+  /** The `share.publish_refused` rows written, as `[leg, route]`. */
+  const refused = () =>
+    audit.log.mock.calls
+      .map(([p]) => p)
+      .filter((p) => p.event === SHARE_PUBLISH_REFUSED)
+      .map((p) => [p.metadata.leg, p.metadata.route]);
 
   /** Everyone may edit every page; only OTHER (and whatever a test says) may be published. */
   const editOnly: Decide = (pageId) => [true, pageId === OTHER, true, pageId === OTHER];
@@ -163,7 +172,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
         { provide: EventEmitter2, useValue: { emit: () => true } },
         { provide: PageAccessService, useValue: access },
         { provide: LicenseCheckService, useValue: { resolveFeatures: () => [] } },
-        { provide: AUDIT_SERVICE, useValue: { log: jest.fn() } },
+        { provide: AUDIT_SERVICE, useValue: audit },
       ],
     })
       // The real guard's contract: an authenticated request carries `req.user = { user, workspace }`.
@@ -235,6 +244,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
     );
     access.validateCanEdit.mockReset().mockResolvedValue({ hasRestriction: false });
     access.validateCanView.mockReset().mockResolvedValue(undefined);
+    audit.log.mockReset();
   });
 
   afterAll(async () => {
@@ -251,6 +261,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(await sharesOf(PAGE)).toEqual([]);
       expect(access.validateCanEdit).not.toHaveBeenCalled();
       expect(asked()).toEqual([[`edit:${PAGE}`, `share:${PAGE}`, `edit:${SP}`, `share:${SP}`]]);
+      expect(refused()).toEqual([['page', 'POST /api/shares/create']]);
     });
 
     it('a publisher (by slug) → 200 and one shares row; the PDP is asked about the uuid', async () => {
@@ -260,6 +271,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(await sharesOf(PAGE)).toEqual([expect.objectContaining({ include_sub_pages: true })]);
       expect(access.validateCanEdit).toHaveBeenCalledTimes(1);
       expect(asked()).toEqual([[`edit:${PAGE}`, `share:${PAGE}`, `edit:${SP}`, `share:${SP}`]]);
+      expect(refused()).toEqual([]);
     });
 
     it('the PDP cannot answer → 503 with Retry-After, and nothing is written', async () => {
@@ -269,6 +281,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(2);
       expect(await sharesOf(PAGE)).toEqual([]);
       expect(access.validateCanEdit).not.toHaveBeenCalled();
+      expect(refused()).toEqual([]);
     });
 
     it('a publisher on a restricted page still gets the handler’s 400, and nothing is written', async () => {
@@ -287,6 +300,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(res.json()).toMatchObject({ code: 'share_not_permitted' });
       expect(await sharesOf(PAGE)).toEqual([]);
       expect(access.validateCanEdit).not.toHaveBeenCalled();
+      expect(refused()).toEqual([['space', 'POST /api/shares/create']]);
     });
 
     it('no edit on the page or its space → the route’s own 403 (not share_not_permitted), nothing written', async () => {
@@ -297,6 +311,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(res.json().code).toBeUndefined();
       expect(access.validateCanEdit).toHaveBeenCalledTimes(1);
       expect(await sharesOf(PAGE)).toEqual([]);
+      expect(refused()).toEqual([]);
     });
 
     it('an unknown page → the handler’s 404 without a PDP call; a missing pageId → 400 without one', async () => {
@@ -312,6 +327,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(res.statusCode).toBe(403);
       expect(res.json()).toMatchObject({ code: 'share_not_permitted' });
       expect(await sharesOf(SHARED)).toEqual([{ id: S_SHARED, include_sub_pages: false, search_indexing: false }]);
+      expect(refused()).toEqual([['page', 'POST /api/shares/update']]);
     });
 
     it('decides on the SHARE’s page: a body pageId the caller may publish does not unlock it', async () => {
@@ -326,6 +342,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       const res = await post('/shares/update', { shareId: S_SHARED, includeSubPages: true, searchIndexing: true });
       expect(res.statusCode).toBe(200);
       expect(await sharesOf(SHARED)).toEqual([{ id: S_SHARED, include_sub_pages: true, search_indexing: true }]);
+      expect(refused()).toEqual([]);
     });
 
     it('an expired share (the PdpShareRepo veto) → 404 Share not found, without a PDP call', async () => {
@@ -345,6 +362,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(res.json()).toMatchObject({ code: 'share_not_permitted' });
       expect(await expiryOf(S_SHARED)).toEqual(before);
       expect(access.validateCanEdit).not.toHaveBeenCalled();
+      expect(refused()).toEqual([['page', 'POST /api/shares/expiry']]);
     });
 
     it('a page the PDP has not placed: a space writer without share → 403, the expiry unchanged', async () => {
@@ -355,6 +373,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(res.json()).toMatchObject({ code: 'share_not_permitted' });
       expect(await expiryOf(S_SHARED)).toEqual(before);
       expect(access.validateCanEdit).not.toHaveBeenCalled();
+      expect(refused()).toEqual([['space', 'POST /api/shares/expiry']]);
     });
 
     it('a non-editor → the route’s own 403 (not share_not_permitted), the expiry unchanged', async () => {
@@ -366,6 +385,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(res.json().code).toBeUndefined();
       expect(access.validateCanEdit).toHaveBeenCalledTimes(1);
       expect(await expiryOf(S_SHARED)).toEqual(before);
+      expect(refused()).toEqual([]);
     });
 
     it('a publisher → 200 and "Never" is stored', async () => {
@@ -373,6 +393,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       const res = await post('/shares/expiry', { shareId: S_SHARED, expiresInDays: null });
       expect(res.statusCode).toBe(200);
       expect(await expiryOf(S_SHARED)).toBeNull();
+      expect(refused()).toEqual([]);
     });
 
     it('refuses before its transaction: a row lock held elsewhere does not delay the 403 (no engine_busy)', async () => {
@@ -406,6 +427,7 @@ d('share publish gate over real rows and HTTP (#704)', () => {
       expect(res.statusCode).toBe(503);
       expect(res.headers['retry-after']).toBeDefined();
       expect(await expiryOf(S_SHARED)).toEqual(before);
+      expect(refused()).toEqual([]);
     });
   });
 
