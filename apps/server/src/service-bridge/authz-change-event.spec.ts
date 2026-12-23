@@ -1,4 +1,5 @@
 import { mapOutboxRow, OutboxRow } from './authz-change-event';
+import { CAPTURED_TABLES } from './authz-outbox.installer';
 
 /**
  * The raw-outbox-row -> typed-event mapping owns ALL of Docmost's schema knowledge (Group D, #171). These
@@ -118,17 +119,18 @@ describe('mapOutboxRow', () => {
     ['page_permissions', 'page_id'],
   ];
 
-  it('covers all six outbox tables, and each complete payload maps to an event', () => {
+  it('covers every captured outbox table, and each complete payload maps to an event', () => {
+    expect(new Set(Object.keys(complete))).toEqual(new Set(CAPTURED_TABLES));
     expect(new Set(required.map(([t]) => t))).toEqual(new Set(Object.keys(complete)));
     for (const [tableName, payload] of Object.entries(complete)) {
-      for (const op of ['INSERT', 'UPDATE'] as const) {
+      for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
         expect(mapOutboxRow(row({ op, tableName, payload }))).not.toBeNull();
       }
     }
   });
 
   it.each(required)('%s with %s null -> null', (tableName, key) => {
-    for (const op of ['INSERT', 'UPDATE'] as const) {
+    for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
       expect(mapOutboxRow(row({ op, tableName, payload: { ...complete[tableName], [key]: null } }))).toBeNull();
     }
   });

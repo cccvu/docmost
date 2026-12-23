@@ -157,7 +157,7 @@ const OUTBOX_STEPS: InstallStep[] = [
 export const AUTHZ_OUTBOX_VERSION = ddlVersion(OUTBOX_STEPS.map((s) => s.sql));
 
 /** The tables that carry a capture trigger, each named `authz_outbox_<table>`. */
-const CAPTURED_TABLES = [...ROW_TRIGGER_TABLES, 'pages', 'spaces'];
+export const CAPTURED_TABLES = [...ROW_TRIGGER_TABLES, 'pages', 'spaces'];
 
 const assertSupportedPg = async (trx: Kysely<any>): Promise<void> => {
   const ver = await sql<{ v: number }>`select current_setting('server_version_num')::int as v`.execute(trx);

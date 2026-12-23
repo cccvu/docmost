@@ -89,7 +89,7 @@ export async function listActivityByPageIds(
     ['until', dto.until],
     ['before.occurredAt', dto.before?.occurredAt],
   ] as const) {
-    // A Date.parse-lenient-but-Postgres-invalid instant (bare '2026') must 400 here, not 500 at the cast.
+    // A Date.parse-lenient instant (bare '2026') must 400 here: the driver would coerce it (see `isIsoInstant`).
     if (v !== undefined && v !== null && !isIsoInstant(v)) {
       throw new BadRequestException(`${name} must be an ISO-8601 timestamp`);
     }

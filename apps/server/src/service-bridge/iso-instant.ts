@@ -11,8 +11,10 @@ const ISO_INSTANT_RE = /^(\d{4})-(\d{2})-(\d{2})([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)
 
 /**
  * An ISO-8601 instant Postgres will cast: a full YYYY-MM-DD date (time optional) that is a real calendar date, so a
- * `Date.parse`-lenient value like bare `'2026'` or a rolled-over `'2026-02-30'` is a 400 instead of a 500 at the
- * cast. The platform's `iso-instant.validator.ts` applies the same rule; it always sends `toISOString()` output.
+ * `Date.parse`-lenient value like bare `'2026'` or a rolled-over `'2026-02-30'` is a 400. Unchecked, it would bind to
+ * a different instant: postgres.js serializes a `::timestamptz` parameter through `new Date(x)`, so `'2026'` becomes
+ * 2026-01-01 and `'2026-02-30'` becomes March 2. The platform's `iso-instant.validator.ts` applies the same rule; it
+ * always sends `toISOString()` output.
  */
 export function isIsoInstant(s: string): boolean {
   const m = typeof s === 'string' ? ISO_INSTANT_RE.exec(s) : null;

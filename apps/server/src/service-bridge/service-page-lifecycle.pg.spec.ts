@@ -319,7 +319,8 @@ d('ServicePageLifecycleService + PageCycleGuardInstaller on real Postgres', () =
 
     it('refuses a cursor timestamp that is not a full calendar date with a 400, never a coerced position', async () => {
       await page(uuid(1), null, { deleted: '2026-01-01T00:00:00Z' });
-      // The DTO's `@IsISO8601({ strict: true })` accepts both; the driver would serialize them through `new Date()`.
+      // The DTO's strict ISO check passes bare '2026' (and a direct caller skips the DTO); postgres.js serializes a
+      // `::timestamptz` param through `new Date(x)`, so unchecked these would bind 2026-01-01 and March 2.
       for (const deletedAt of ['2026', '2026-02-30T00:00:00Z']) {
         await expect(svc.trash({ spaceId: SPACE, limit: 5, before: { deletedAt, id: uuid(1) } })).rejects.toThrow(
           BadRequestException,
