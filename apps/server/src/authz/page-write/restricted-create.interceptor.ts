@@ -10,7 +10,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { FastifyReply } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { InjectKysely } from 'nestjs-kysely';
 import { Observable, catchError, from, map, mergeMap, of, throwError } from 'rxjs';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
@@ -24,6 +24,7 @@ import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
 import { aclAuditPayload } from '../page-restriction/acl-audit';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { settleBestEffort } from '../live-access/widening-settle';
+import { RELAY_BUDGET_HEADER, remainingRelayBudgetMs } from '../live-access/relay-budget';
 import {
   bindRestrictedCreatePort,
   PENDING_CREATE_PERMISSIONS,
@@ -70,8 +71,9 @@ export class RestrictedCreateEffects implements RestrictedCreatePort, OnModuleIn
     return 'pending';
   }
 
-  settleOpen(): Promise<Propagation | undefined> {
+  settleOpen(remainingMs?: number): Promise<Propagation | undefined> {
     return settleBestEffort(this.authz, this.db, {
+      remainingMs,
       settleMs: this.settleMs,
       logToken: 'PAGE_CREATE_SETTLE_PENDING',
       logger: this.logger,
@@ -125,7 +127,9 @@ export function pendingCreateBody(created: RestrictedCreate): Record<string, unk
  * A successful create that restricted nothing settles best effort (`settleOpenCreate`) before the answer leaves, after
  * the handler's commit, so the creator's next request finds the page placed: `Authz-Propagation: confirmed|pending`,
  * none when the settle is switched off. In this interceptor because only the CLS record tells the two creates apart,
- * and `takeRestrictedCreate` consumes it.
+ * and `takeRestrictedCreate` consumes it. A caller that sends its response budget (`RELAY_BUDGET_HEADER`) gets the
+ * settle bounded by what is left of it when the settle starts (`reply.elapsedTime`, or this interceptor's own clock if
+ * that reads less); without the header, the settle's own cap only.
  */
 @Injectable()
 export class RestrictedCreateInterceptor implements NestInterceptor {
@@ -143,7 +147,10 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (this.mode !== 'remote' || context.getType() !== 'http') return next.handle();
     if (`${context.getClass().name}.${context.getHandler().name}` !== RESTRICTED_CREATE_ROUTE) return next.handle();
-    const reply = context.switchToHttp().getResponse<FastifyReply>();
+    const http = context.switchToHttp();
+    const reply = http.getResponse<FastifyReply>();
+    const budget = http.getRequest<FastifyRequest>()?.headers?.[RELAY_BUDGET_HEADER];
+    const startedAt = performance.now();
     const header = (value: Propagation) => {
       if (!reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, value);
     };
@@ -154,7 +161,13 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
           if (created.propagation) header(created.propagation);
           return of(body);
         }
-        return from(settleOpenCreate().catch((): Propagation => 'pending')).pipe(
+        // Fastify's clock starts at route entry (before the body parse and the guards), so it normally reads more.
+        const remaining = remainingRelayBudgetMs(
+          budget,
+          Math.max(Number(reply.elapsedTime) || 0, performance.now() - startedAt),
+        );
+        const settling = remaining === undefined ? settleOpenCreate() : settleOpenCreate(remaining);
+        return from(settling.catch((): Propagation => 'pending')).pipe(
           map((propagation) => {
             if (propagation) header(propagation);
             return body;

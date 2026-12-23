@@ -38,6 +38,12 @@ export const REVALIDATE_CACHE_CONTROL = 'no-cache';
  */
 export const DOCUMENT_CACHE_CONTROL = 'no-cache, no-store, must-revalidate';
 
+/**
+ * Root icon paths a browser may probe but the client build never ships (its icons live under `/icons`). Left
+ * to upstream's `*` fallback they would answer an image request with the 200 HTML shell.
+ */
+export const ABSENT_ROOT_ICON_PATHS = ['/favicon.svg', '/favicon.png'] as const;
+
 /** Vite's content-hashed output directory (relative to the client dist root). */
 const HASHED_DIR = 'assets';
 const PRECOMPRESSED_SUFFIX = /\.(br|gz)$/;
@@ -133,4 +139,12 @@ export async function registerClientStatic(instance: any, root: string): Promise
       reply.header('Cache-Control', cacheControlFor(root, filePath));
     },
   });
+
+  // An explicit 404 beats the `*` fallback (find-my-way prefers a static route). The static plugin registers
+  // one route per file on disk, so if the build ever ships one of these files, this duplicate route fails boot.
+  for (const url of ABSENT_ROOT_ICON_PATHS) {
+    instance.get(url, (_req: unknown, reply: any) =>
+      reply.code(404).header('Cache-Control', REVALIDATE_CACHE_CONTROL).type('text/plain').send(''),
+    );
+  }
 }

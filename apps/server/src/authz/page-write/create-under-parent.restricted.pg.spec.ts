@@ -34,6 +34,8 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  *   - create first ⇒ a racing restrict-of-parent waits, then sees the open child (409 `hides_subpages`);
  *   - restrict-of-parent first ⇒ a racing move into it waits on the per-workspace lock, then is refused (entry);
  *   - move first ⇒ a racing restrict-of-parent waits, then sees the moved child (409 `hides_subpages`).
+ * And sibling creates take the parent's ACL lock shared: they run side by side (restricted ones meet only at the
+ * workspace lock), while a create behind a waiting restrict-of-parent queues behind it.
  * Every race ends with no page visible to nobody (each page under a restricted lineage has its own `page_access`).
  * Deterministic: promise handoffs and a bounded `pg_locks` poll, never a fixed sleep. Self-skips without
  * AUTHZ_TEST_PG_URL.
@@ -123,6 +125,37 @@ d('a create under a restricted section, and a move into one (#625)', () => {
     }
     throw new Error(`fewer than ${n} sessions ever waited on an advisory lock`);
   };
+  type Waiter = { pid: number; lockClass: number; mode: string };
+  /**
+   * The sessions waiting on an advisory lock in this database, polled until `done` holds. Bounded below the test
+   * timeout, and above the 2 s `lock_timeout` a waiter gives up at.
+   */
+  const advisoryWaitersUntil = async (what: string, done: (w: Waiter[]) => boolean): Promise<Waiter[]> => {
+    let seen: Waiter[] = [];
+    const deadline = performance.now() + 3_000;
+    while (performance.now() < deadline) {
+      seen = await pg<Waiter[]>`
+        select pid, classid::int as "lockClass", mode from pg_locks
+         where locktype = 'advisory' and not granted
+           and database = (select oid from pg_database where datname = current_database())`;
+      if (done(seen)) return seen;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`never observed ${what}; last waiters: ${JSON.stringify(seen)}`);
+  };
+  const aclModes = (w: Waiter[]) =>
+    w
+      .filter((x) => x.lockClass === PAGE_ACL_LOCK_CLASS)
+      .map((x) => x.mode)
+      .sort();
+  /** How many sessions hold an ACL-class advisory lock right now. */
+  const aclHolders = async () =>
+    (
+      await pg<{ c: number }[]>`
+        select count(*)::int as c from pg_locks
+         where locktype = 'advisory' and granted and classid::int = ${PAGE_ACL_LOCK_CLASS}
+           and database = (select oid from pg_database where datname = current_database())`
+    )[0].c;
   const create = (creator: string, parent = PARENT, trx?: never) =>
     pages.create(creator, WS, { spaceId: S1, parentPageId: parent, title: 'Child' } as never, trx);
   /** Runs `fn` in a request scope and returns its outcome plus the restricted-create record it left. */
@@ -470,6 +503,107 @@ d('a create under a restricted section, and a move into one (#625)', () => {
       }
       expect(await restricting).toBe('409:hides_subpages');
       expect(await isRestricted(PARENT)).toBe(false);
+      expect(await darkPages()).toEqual([]);
+    });
+  });
+
+  describe('sibling creates share the parent’s ACL lock (an ACL write still excludes them)', () => {
+    it('a second create under the same parent commits while the first still holds the lock after its insert', async () => {
+      const inserted = gate();
+      const release = gate();
+      afterInsert = async () => {
+        inserted.open();
+        await release.wait;
+      };
+      const first = inRequest(() => create(ALICE));
+      await inserted.wait;
+      let second!: { out: string };
+      let heldMeanwhile!: number;
+      try {
+        second = await inRequest(() => create(ALICE));
+        heldMeanwhile = await aclHolders(); // the first is still paused inside its transaction
+      } finally {
+        release.open();
+      }
+      expect(second.out).toMatch(/^ok:/);
+      expect(heldMeanwhile).toBe(1);
+      const { out } = await first;
+      const children = await childrenOf(PARENT);
+      expect(children).toHaveLength(2);
+      expect(out).toBe(`ok:${children[0].id}`);
+      expect(second.out).toBe(`ok:${children[1].id}`);
+      // Both read the same last sibling; the jittered keys still keep them apart.
+      const positions = await pg<{ position: string }[]>`select position from pages where parent_page_id = ${PARENT}`;
+      expect(new Set(positions.map((p) => p.position)).size).toBe(2);
+      expect(await isRestricted(children[0].id)).toBe(false);
+      expect(await isRestricted(children[1].id)).toBe(false);
+      expect(await darkPages()).toEqual([]);
+    });
+
+    it('a create that arrives behind a WAITING restrict-of-parent queues behind it, then both finish correctly', async () => {
+      const inserted = gate();
+      const release = gate();
+      afterInsert = async () => {
+        inserted.open();
+        await release.wait;
+      };
+      const first = inRequest(() => create(ALICE));
+      await inserted.wait;
+      let restricting!: Promise<string>;
+      let second!: Promise<{ out: string }>;
+      let waiters!: Waiter[];
+      try {
+        restricting = outcome(restrict(PARENT));
+        await advisoryWaitersUntil('the restrict waiting', (w) => aclModes(w).length === 1);
+        second = inRequest(() => create(ALICE));
+        waiters = await advisoryWaitersUntil('an exclusive and a shared waiter', (w) => aclModes(w).length === 2);
+      } finally {
+        release.open();
+      }
+      // The shared request is compatible with the held shared lock, yet waits: queued behind the exclusive one.
+      expect(aclModes(waiters)).toEqual(['ExclusiveLock', 'ShareLock']);
+      const exclusive = waiters.find((w) => w.mode === 'ExclusiveLock')!;
+      const shared = waiters.find((w) => w.mode === 'ShareLock')!;
+      const [{ blockers }] = await pg<{ blockers: number[] }[]>`select pg_blocking_pids(${shared.pid}) as blockers`;
+      expect(blockers).toContain(exclusive.pid);
+
+      expect((await first).out).toMatch(/^ok:/);
+      expect(await restricting).toBe('409:hides_subpages'); // it saw the first child, committed before it ran
+      expect((await second).out).toMatch(/^ok:/);
+      const children = await childrenOf(PARENT);
+      expect(children).toHaveLength(2);
+      expect(await isRestricted(PARENT)).toBe(false);
+      expect(await darkPages()).toEqual([]);
+    });
+
+    it('two creates into a restricted section pass the parent’s lock together, meet at the workspace lock, and both commit restricted', async () => {
+      await restrictRow(PARENT, [{ user: ALICE, role: 'writer' }]);
+      const holder = await side.reserve();
+      let a!: Promise<{ out: string }>;
+      let b!: Promise<{ out: string }>;
+      try {
+        await holder`begin`;
+        await holder`select pg_advisory_xact_lock(${CYCLE_LOCK_CLASS}, hashtext(${WS}::text))`;
+        a = inRequest(() => create(ALICE));
+        b = inRequest(() => create(ALICE));
+        // Both inserted under the shared ACL lock; each now waits in g0 for the workspace lock.
+        await advisoryWaitersUntil(
+          'both creates waiting on the workspace lock',
+          (w) => w.filter((x) => x.lockClass === CYCLE_LOCK_CLASS).length === 2,
+        );
+      } finally {
+        await holder`rollback`;
+        holder.release();
+      }
+      const outs = [(await a).out, (await b).out];
+      const children = await childrenOf(PARENT);
+      expect(children).toHaveLength(2);
+      expect(outs.sort()).toEqual(children.map((c) => `ok:${c.id}`).sort());
+      for (const child of children) {
+        expect(await isRestricted(child.id)).toBe(true);
+        expect(await grantsOn(child.id)).toEqual([{ userId: ALICE, groupId: null, role: 'writer', addedById: ALICE }]);
+      }
+      expect(audits).toHaveLength(2);
       expect(await darkPages()).toEqual([]);
     });
   });

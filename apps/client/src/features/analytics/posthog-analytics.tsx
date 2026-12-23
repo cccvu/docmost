@@ -21,7 +21,9 @@ export function PostHogAnalytics({ children }: { children: ReactNode }) {
     if (!(isCloud() && isPostHogEnabled())) return;
     void import("./posthog-init.ts")
       .then(({ initPostHog }) => initPostHog())
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("[posthog] analytics failed to load", err);
+      });
   }, [hash]);
   return <>{children}</>;
 }

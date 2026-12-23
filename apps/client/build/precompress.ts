@@ -8,7 +8,8 @@
 //     land in an initial chunk (a lazy feature that leaks into the eager graph silently re-inflates the
 //     first paint), (b) the initial JS / CSS brotli totals stay under `budget`, and (c) no emitted CSS
 //     carries a base64-inlined woff/woff2 font (vite.config's `assetsInlineLimit` rule). In strict mode
-//     (`strict: true` or `BUNDLE_BUDGET_STRICT=1`) a violation FAILS the build; otherwise it warns.
+//     (`strict: true` or `BUNDLE_BUDGET_STRICT=1`) a violation FAILS the build; otherwise it warns. An
+//     initial total within 2% of its budget only warns, in either mode.
 //
 //  2. `closeBundle` — after Vite has written `dist`, write `<file>.br` + `<file>.gz` siblings for every
 //     compressible text asset >= 1 KiB. `@fastify/static { preCompressed: true }` picks the sibling that
@@ -314,6 +315,30 @@ export function checkBudget(
   return msgs;
 }
 
+/**
+ * Advisory: an initial total above `warnAtRatio` of its budget but still within it. Never a violation (the
+ * plugin only warns); it flags that the next increase will fail the strict build. Over budget is
+ * `checkBudget`'s job, so it is not repeated here.
+ */
+export function budgetHeadroomWarnings(
+  sizes: BundleBudget,
+  budget: BundleBudget,
+  warnAtRatio = 0.98,
+): string[] {
+  const msgs: string[] = [];
+  const check = (label: string, size: number, cap: number) => {
+    if (size > cap * warnAtRatio && size <= cap) {
+      msgs.push(
+        `initial ${label} ${fmt(size)} brotli is ${((size / cap) * 100).toFixed(1)}% of the budget of ${fmt(cap)} ` +
+          `(${fmt(cap - size)} left)`,
+      );
+    }
+  };
+  check("JS", sizes.initialJsBrotli, budget.initialJsBrotli);
+  check("CSS", sizes.initialCssBrotli, budget.initialCssBrotli);
+  return msgs;
+}
+
 // ── Reporting ────────────────────────────────────────────────────────────────────────────────────
 
 const fmt = (n: number): string => n.toLocaleString("en-US");
@@ -518,6 +543,23 @@ export function precompressAndBudget(opts: PrecompressOptions = {}): Plugin {
             ),
           );
           log.info(`[ccc:precompress] wrote ${abs}`);
+        }
+      }
+
+      // Near-cap advisory: warns in strict and non-strict mode alike, never fails the build.
+      const headroom = opts.budget
+        ? budgetHeadroomWarnings(
+            {
+              initialJsBrotli: totals.initialJsBrotli,
+              initialCssBrotli: totals.initialCssBrotli,
+            },
+            opts.budget,
+          )
+        : [];
+      for (const msg of headroom) {
+        this.warn(`[ccc:precompress] ${msg}`);
+        if (process.env.GITHUB_ACTIONS === "true") {
+          process.stdout.write(`::warning title=Bundle budget::${msg}\n`);
         }
       }
 

@@ -65,12 +65,8 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       precompressAndBudget({
-        // Budgets (#309): the post-split initial set measured 789,788 B brotli JS / 48,435 B CSS on 2026-09-18.
-        // #406 (lazy posthog-js) + #408 (lazy date-fns locales) cut it to 722,673 B JS / 48,435 B CSS on
-        // 2026-09-21, so the JS ceiling was tightened to 790,000. #407 (lazy highlight.js grammars) cut it to
-        // 681,334 B JS / 49,001 B CSS (+566 B: the self-hosted @font-face rules, #409) on 2026-11-04, so the JS
-        // ceiling is tightened again to 745,000 (~9% over the measured set). Raising it is a deliberate PR
-        // decision; a dependency bump that crosses it is a conversation, not a number to bump.
+        // The budget is a ratchet held at its cap: growth is met with lazy cuts before any raise, and
+        // raising it is a deliberate, reviewed decision rather than a build fix.
         budget: { initialJsBrotli: 745_000, initialCssBrotli: 60_000 },
         mustStayLazy: [
           "mermaid",
@@ -88,6 +84,10 @@ export default defineConfig(({ mode }) => {
           "highlight.js/es/languages",
           "highlight.js/lib/languages",
           "highlightjs-sap-abap",
+          // Date pickers load only with the forms that use them. `esm/` keeps the eager
+          // `@mantine/dates/styles.css` import (main.tsx) out of the match.
+          "@mantine/dates/esm",
+          "dayjs",
         ],
       }),
     ],

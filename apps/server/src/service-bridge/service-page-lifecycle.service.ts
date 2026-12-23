@@ -6,6 +6,7 @@ import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
 import { WorkspaceResolver } from './workspace-resolver';
 import { PageLifecycleStateDto, TrashListDto } from './dto/page-lifecycle.dto';
 import { LIFECYCLE_MAX_DEPTH, Lineage, readPageLineage } from './page-lineage';
+import { timestamptz } from './iso-instant';
 
 export interface DescendantFacts {
   restricted: boolean;
@@ -132,7 +133,7 @@ export class ServicePageLifecycleService {
   async trash(dto: TrashListDto): Promise<{ items: TrashedPageRow[] }> {
     const ws = await this.workspaces.resolveDefaultWorkspaceId();
     const before = dto.before
-      ? sql`and (date_trunc('milliseconds', c.deleted_at), c.id::text) < (${dto.before.deletedAt}::timestamptz, ${dto.before.id})`
+      ? sql`and (date_trunc('milliseconds', c.deleted_at), c.id::text) < (${timestamptz('before.deletedAt', dto.before.deletedAt)}, ${dto.before.id})`
       : sql``;
     const res = await sql<{
       id: string;

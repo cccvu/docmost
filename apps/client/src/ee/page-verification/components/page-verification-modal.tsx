@@ -20,8 +20,8 @@ import { usePageQuery } from "@/features/page/queries/page-query";
 import { usePageVerificationInfoQuery } from "@/ee/page-verification/queries/page-verification-query";
 import { useHasFeature } from "@/ee/hooks/use-feature";
 import { Feature } from "@/ee/features";
-import { SetupVerificationForm } from "./setup-verification-form";
-import { ManageVerificationForm } from "./manage-verification-form";
+import { SetupVerificationForm } from "@/features/layout/lazy-pages";
+import { ManageVerificationForm } from "@/features/layout/lazy-pages";
 import { getStatusColor, getStatusLabel } from "./verification-status";
 
 type PageVerificationModalProps = {

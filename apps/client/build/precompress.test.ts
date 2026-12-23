@@ -22,6 +22,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import {
   brotliBytes,
   brotliSize,
+  budgetHeadroomWarnings,
   checkBudget,
   compressSiblings,
   findInlinedFonts,
@@ -349,6 +350,41 @@ describe("checkBudget", () => {
   });
 });
 
+describe("budgetHeadroomWarnings", () => {
+  const budget = { initialJsBrotli: 100_000, initialCssBrotli: 10_000 };
+  it("is silent at or under 98% of either budget", () => {
+    expect(
+      budgetHeadroomWarnings({ initialJsBrotli: 98_000, initialCssBrotli: 9_800 }, budget),
+    ).toEqual([]);
+  });
+  it("warns just above 98% of the JS budget, naming the remaining bytes", () => {
+    const msgs = budgetHeadroomWarnings(
+      { initialJsBrotli: 98_001, initialCssBrotli: 0 },
+      budget,
+    );
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toMatch(/^initial JS 98,001 brotli is 98\.0% of the budget of 100,000 \(1,999 left\)$/);
+  });
+  it("warns at exactly the CSS budget (still within it)", () => {
+    const msgs = budgetHeadroomWarnings(
+      { initialJsBrotli: 0, initialCssBrotli: 10_000 },
+      budget,
+    );
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toMatch(/^initial CSS /);
+  });
+  it("leaves over-budget totals to checkBudget", () => {
+    expect(
+      budgetHeadroomWarnings({ initialJsBrotli: 100_001, initialCssBrotli: 10_001 }, budget),
+    ).toEqual([]);
+  });
+  it("honours a custom ratio", () => {
+    expect(
+      budgetHeadroomWarnings({ initialJsBrotli: 90_001, initialCssBrotli: 0 }, budget, 0.9),
+    ).toHaveLength(1);
+  });
+});
+
 // #715: the vite.config `assetsInlineLimit` rule keeps webfonts out of the CSS as base64. KaTeX's Size3 woff2
 // (about 3.6 KB, under Vite's 4 KiB default) is the case that would inline without it.
 describe("findInlinedFonts", () => {
@@ -454,21 +490,26 @@ describe("precompressAndBudget strict mode", () => {
     // Neither env may leak in from the developer's shell: the plugin reads both.
     vi.stubEnv("BUNDLE_BUDGET_STRICT", undefined);
     vi.stubEnv("BUNDLE_REPORT_PATH", undefined);
+    vi.stubEnv("GITHUB_ACTIONS", undefined);
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
   });
 
   /** Run configResolved + generateBundle on a fresh plugin; returns the ctx and what generateBundle threw. */
-  function runGenerate(opts: Parameters<typeof precompressAndBudget>[0]) {
+  function runGenerate(
+    opts: Parameters<typeof precompressAndBudget>[0],
+    bundle: BundleLike = oneEntryBundle(),
+  ) {
     const plugin = precompressAndBudget(opts);
     const hooks = pluginHooks(plugin);
     const ctx = hookCtx();
     hooks.configResolved.call(ctx, fakeConfig(root));
     let thrown: unknown;
     try {
-      hooks.generateBundle.call(ctx, {}, oneEntryBundle());
+      hooks.generateBundle.call(ctx, {}, bundle);
     } catch (e) {
       thrown = e;
     }
@@ -517,6 +558,69 @@ describe("precompressAndBudget strict mode", () => {
       expect(ctx.warn, `strict=${strict}`).not.toHaveBeenCalled();
       expect(ctx.error, `strict=${strict}`).not.toHaveBeenCalled();
     }
+  });
+
+  describe("budget headroom (within 2% of the cap)", () => {
+    // Incompressible entry code (a few KB of brotli), so a ratio just above 98% is reachable in whole
+    // bytes. The entry's brotli size is the whole initial JS total: no CSS, one chunk.
+    const code = `export const r = "${randomBytes(4096).toString("hex")}";\n`;
+    const bundle = (): BundleLike => ({
+      "assets/index-abc.js": chunk({
+        fileName: "assets/index-abc.js",
+        isEntry: true,
+        code,
+        moduleIds: ["/repo/src/main.tsx"],
+        viteMetadata: { importedCss: new Set() },
+      }),
+    });
+    const jsBr = () => brotliSize(code);
+    const nearCap = () => ({
+      initialJsBrotli: Math.ceil(jsBr() / 0.985),
+      initialCssBrotli: 1_000_000,
+    });
+    const annotations = (spy: { mock: { calls: unknown[][] } }): string[] =>
+      spy.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith("::warning"));
+
+    it("under 98% of the budget: no warning in either mode", () => {
+      for (const strict of [true, false]) {
+        const budget = { initialJsBrotli: Math.ceil(jsBr() / 0.9), initialCssBrotli: 1_000_000 };
+        const { ctx, thrown } = runGenerate({ strict, budget }, bundle());
+        expect(thrown, `strict=${strict}`).toBeUndefined();
+        expect(ctx.warn, `strict=${strict}`).not.toHaveBeenCalled();
+      }
+    });
+
+    it("above 98% and within the budget: warns, and strict mode still does not fail", () => {
+      for (const strict of [true, false]) {
+        const { ctx, thrown } = runGenerate({ strict, budget: nearCap() }, bundle());
+        expect(thrown, `strict=${strict}`).toBeUndefined();
+        expect(ctx.error, `strict=${strict}`).not.toHaveBeenCalled();
+        expect(ctx.warn, `strict=${strict}`).toHaveBeenCalledTimes(1);
+        expect(String(ctx.warn.mock.calls[0][0])).toMatch(
+          /^\[ccc:precompress\] initial JS [\d,]+ brotli is 98\.\d% of the budget of /,
+        );
+      }
+    });
+
+    it("prints a GitHub annotation only when GITHUB_ACTIONS=true", () => {
+      const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      runGenerate({ strict: true, budget: nearCap() }, bundle());
+      expect(annotations(write)).toEqual([]);
+
+      vi.stubEnv("GITHUB_ACTIONS", "true");
+      runGenerate({ strict: true, budget: nearCap() }, bundle());
+      const lines = annotations(write);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^::warning title=Bundle budget::initial JS [\d,]+ brotli is 98\.\d% /);
+      expect(lines[0].endsWith("\n")).toBe(true);
+    });
+
+    it("GITHUB_ACTIONS=true with ample headroom prints no annotation", () => {
+      const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      vi.stubEnv("GITHUB_ACTIONS", "true");
+      runGenerate({ strict: true, budget: ROOMY_BUDGET }, bundle());
+      expect(annotations(write)).toEqual([]);
+    });
   });
 
   it("an inlined webfont in emitted CSS is a violation (fails strict, warns otherwise)", () => {

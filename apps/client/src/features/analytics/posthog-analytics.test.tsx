@@ -91,4 +91,23 @@ describe("PostHogAnalytics (issue #406)", () => {
     fireEvent.click(screen.getByRole("button", { name: "clear" }));
     await waitFor(() => expect(initPostHog).toHaveBeenCalledTimes(2));
   });
+
+  it("a failed analytics load is reported with console.warn, never thrown", async () => {
+    isCloud.mockReturnValue(true);
+    isPostHogEnabled.mockReturnValue(true);
+    const err = new Error("chunk failed");
+    initPostHog.mockImplementationOnce(() => {
+      throw err;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      renderAt("/");
+      await waitFor(() =>
+        expect(warn).toHaveBeenCalledWith("[posthog] analytics failed to load", err),
+      );
+      expect(screen.getByTestId("child").textContent).toBe("app");
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

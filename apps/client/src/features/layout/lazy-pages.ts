@@ -12,10 +12,21 @@
 // pages) are not routed in either mode (ADR 0035), so they have no lazy export here; their
 // ee/ sources stay in the tree. Billing and the cloud/MFA pages stay: App.tsx gates them by constant.
 // Chunk-load failures reload the document once (see lazy-with-reload.ts).
-import { createElement, Suspense, type ComponentProps } from "react";
+// The file also lazy-loads modal content (the non-route wrappers at the bottom), not only routes.
+import {
+  createElement,
+  Suspense,
+  type ComponentProps,
+  type ComponentType,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { Loader } from "@mantine/core";
 import { lazyWithReload } from "./lazy-with-reload";
-// Type-only: erased at build time, so this does NOT put src/ee/base on the eager graph.
+// Type-only: erased at build time, so these do NOT put their modules on the eager graph.
 import type { BaseView as BaseViewImpl } from "@/ee/base/components/base-view";
+import type { SetupVerificationForm as SetupVerificationFormImpl } from "@/ee/page-verification/components/setup-verification-form";
+import type { ManageVerificationForm as ManageVerificationFormImpl } from "@/ee/page-verification/components/manage-verification-form";
 
 // ---- auth / onboarding edges ------------------------------------------------------------------
 export const SetupWorkspace = lazyWithReload(() => import("@/pages/auth/setup-workspace.tsx"));
@@ -68,14 +79,57 @@ export const Billing = lazyWithReload(() => import("@/ee/billing/pages/billing.t
 // page.tsx renders BaseView directly (outside <Routes>, so App's <Suspense> does not cover it) and the
 // Bases grid (@tanstack/react-table + src/ee/base) is hidden in this deployment (seam #70). A plain
 // component wrapping lazyWithReload() in its own <Suspense> keeps the call site a one-line import swap.
+// Each wrapper renders its lazy component inside its own <Suspense>, so the app-level boundary never
+// blanks the page while a chunk is fetched.
+function withOwnSuspense<P extends object>(
+  LazyComp: ComponentType<P>,
+  fallback: () => ReactNode,
+): (props: P) => ReactElement {
+  return function WithOwnSuspense(props: P) {
+    return createElement(
+      Suspense,
+      { fallback: fallback() },
+      createElement(LazyComp as ComponentType<object>, props),
+    );
+  };
+}
+
 type BaseViewProps = ComponentProps<typeof BaseViewImpl>;
 const LazyBaseView = lazyWithReload(() =>
   import("@/ee/base/components/base-view").then((m) => ({ default: m.BaseView })),
 );
-export const BaseView = function BaseViewLazy(props: BaseViewProps) {
-  return createElement(
-    Suspense,
-    { fallback: null },
-    createElement(LazyBaseView, props),
+export const BaseView = withOwnSuspense<BaseViewProps>(LazyBaseView, () => null);
+
+// The page-verification modal is mounted closed on every page, and its forms pull in @mantine/dates and
+// dayjs (expiration-fields.tsx). Each form loads on first open.
+const verificationFormFallback = () =>
+  createElement(
+    "div",
+    {
+      "data-testid": "verification-form-loading",
+      style: { display: "flex", justifyContent: "center", padding: "var(--mantine-spacing-md) 0" },
+    },
+    createElement(Loader, { size: "sm" }),
   );
-};
+
+type SetupVerificationFormProps = ComponentProps<typeof SetupVerificationFormImpl>;
+const LazySetupVerificationForm = lazyWithReload(() =>
+  import("@/ee/page-verification/components/setup-verification-form").then((m) => ({
+    default: m.SetupVerificationForm,
+  })),
+);
+export const SetupVerificationForm = withOwnSuspense<SetupVerificationFormProps>(
+  LazySetupVerificationForm,
+  verificationFormFallback,
+);
+
+type ManageVerificationFormProps = ComponentProps<typeof ManageVerificationFormImpl>;
+const LazyManageVerificationForm = lazyWithReload(() =>
+  import("@/ee/page-verification/components/manage-verification-form").then((m) => ({
+    default: m.ManageVerificationForm,
+  })),
+);
+export const ManageVerificationForm = withOwnSuspense<ManageVerificationFormProps>(
+  LazyManageVerificationForm,
+  verificationFormFallback,
+);

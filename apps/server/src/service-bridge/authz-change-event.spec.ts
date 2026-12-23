@@ -1,4 +1,5 @@
 import { mapOutboxRow, OutboxRow } from './authz-change-event';
+import { CAPTURED_TABLES } from './authz-outbox.installer';
 
 /**
  * The raw-outbox-row -> typed-event mapping owns ALL of Docmost's schema knowledge (Group D, #171). These
@@ -96,5 +97,41 @@ describe('mapOutboxRow', () => {
 
   it('missing required id -> null (defensive)', () => {
     expect(mapOutboxRow(row({ op: 'INSERT', tableName: 'space_members', payload: { user_id: 'u1', role: 'reader' } }))).toBeNull();
+  });
+
+  // Every id an event cannot exist without, per table: the full payload maps, and nulling any one of them skips it.
+  const complete: Record<string, Record<string, unknown>> = {
+    spaces: { id: 's1', workspace_id: 'w1' },
+    space_members: { space_id: 's1', user_id: 'u1', group_id: null, role: 'reader' },
+    group_users: { group_id: 'g1', user_id: 'u1' },
+    pages: { id: 'p1', space_id: 's1', parent_page_id: null },
+    page_access: { id: 'pa1', page_id: 'p1' },
+    page_permissions: { page_access_id: 'pa1', page_id: 'p1', user_id: 'u1', group_id: null, role: 'reader' },
+  };
+  const required: [string, string][] = [
+    ['spaces', 'id'],
+    ['space_members', 'space_id'],
+    ['group_users', 'group_id'],
+    ['group_users', 'user_id'],
+    ['pages', 'id'],
+    ['pages', 'space_id'],
+    ['page_access', 'page_id'],
+    ['page_permissions', 'page_id'],
+  ];
+
+  it('covers every captured outbox table, and each complete payload maps to an event', () => {
+    expect(new Set(Object.keys(complete))).toEqual(new Set(CAPTURED_TABLES));
+    expect(new Set(required.map(([t]) => t))).toEqual(new Set(Object.keys(complete)));
+    for (const [tableName, payload] of Object.entries(complete)) {
+      for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
+        expect(mapOutboxRow(row({ op, tableName, payload }))).not.toBeNull();
+      }
+    }
+  });
+
+  it.each(required)('%s with %s null -> null', (tableName, key) => {
+    for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
+      expect(mapOutboxRow(row({ op, tableName, payload: { ...complete[tableName], [key]: null } }))).toBeNull();
+    }
   });
 });
