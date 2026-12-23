@@ -12,7 +12,14 @@ import { load, type CheerioAPI } from 'cheerio';
 import { deriveColumnWidths, normalizeTableColumnWidths } from '../../integrations/import/utils/table-utils';
 import { loadImportHtml, importHtmlBudget } from './bounded-html';
 import { runImportFormat } from './import-prepass';
-import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor } from './main-thread-stall.testkit';
+import {
+  RAW_WALL_BACKSTOP_MS,
+  STALL_MEASURABLE,
+  STALL_SKIP_REASON,
+  describeGap,
+  startStallMonitor,
+  type LoopGap,
+} from './main-thread-stall.testkit';
 import { COLLAB_LIMITS } from '../../authz/collab-ingress/content-rules';
 import { CELL_SPAN_LIMITS, parseCellSpan } from '../../../../../packages/editor-ext/src/lib/ccc/table/safe-spans';
 
@@ -235,18 +242,54 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
   });
 
   if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
-  (STALL_MEASURABLE ? it : it.skip)('T12: 127 nested tables (the deepest the bounded loader admits) over 199,000 leaves are normalized quickly', () => {
+  (STALL_MEASURABLE ? it : it.skip)('T12: 127 nested tables (the deepest the bounded loader admits) over 199,000 leaves normalize in time linear in the document', () => {
     const LEVELS = 127; // html + body + 4 open elements per level, 510 of 512
     const html = '<table><tbody><tr><td>'.repeat(LEVELS) + '<b></b>'.repeat(199_000) + '</td></tr></tbody></table>'.repeat(LEVELS);
     const $ = loadImportHtml(html); // reachable: within the element and depth caps
     expect(importHtmlBudget($)!.elements).toBeLessThanOrEqual(200_000);
-    // wiki-v2 #1093: the hold net of the thread's run-queue wait (#1119), with the raw wall clock as a wedge backstop
-    const started = performance.now();
-    const monitor = startStallMonitor();
-    normalizeTableColumnWidths($, $.root());
-    const { maxStallMs } = monitor.stop();
-    expect(maxStallMs).toBeLessThan(500);
-    expect(performance.now() - started).toBeLessThan(RAW_WALL_BACKSTOP_MS);
+    // Normalization against a linear walk of the same DOM, the fastest of REPS each, on fresh input every pass (its only
+    // DOM change is colwidth): a relative bound holds under runner load, while a per-table or per-cell rescan is over 100×.
+    const REPS = 5;
+    type Pass = { stallMs: number; wallMs: number; gap?: LoopGap };
+    const measure = (work: () => void): Pass => {
+      const started = performance.now();
+      // no GC term: Node reports a synchronous pass's GC entries only after the event loop turns, so it would read 0
+      const monitor = startStallMonitor({ keepOverMs: 0, attributeGc: false });
+      work();
+      const { maxStallMs, gaps } = monitor.stop();
+      const wallMs = performance.now() - started;
+      const gap = gaps.reduce<LoopGap | undefined>((worst, g) => (!worst || g.stallMs > worst.stallMs ? g : worst), undefined);
+      return { stallMs: maxStallMs, wallMs, gap };
+    };
+    const walks: Pass[] = [];
+    const norms: Pass[] = [];
+    for (let round = 0; round < REPS; round++) {
+      let tables = 0;
+      walks.push(
+        measure(() => {
+          tables = $.root().find('table').length;
+        }),
+      );
+      expect(tables).toBe(LEVELS);
+      $('[colwidth]').removeAttr('colwidth');
+      expect($('[colwidth]').length).toBe(0);
+      norms.push(measure(() => normalizeTableColumnWidths($, $.root())));
+      // each level's one first-row cell gets a colwidth
+      expect($('[colwidth]').length).toBe(LEVELS);
+    }
+    const fastest = (passes: Pass[]) => passes.reduce((best, p) => (p.stallMs < best.stallMs ? p : best));
+    const minWalk = fastest(walks);
+    const minNorm = fastest(norms);
+    const minNormWall = Math.min(...norms.map((p) => p.wallMs));
+    // The walk is floored at 1 ms for the bound, so a walk that rounds to 0 ms does not demand a 0 ms normalization.
+    const ratio = minNorm.stallMs / Math.max(minWalk.stallMs, 1);
+    const ok = ratio < 10 && minNormWall < RAW_WALL_BACKSTOP_MS;
+    const details = [
+      `fastest normalization ${minNorm.stallMs.toFixed(1)} ms vs fastest walk ${minWalk.stallMs.toFixed(1)} ms: ratio ${ratio.toFixed(1)} (bound 10, walk floored at 1 ms); fastest normalization raw wall ${minNormWall.toFixed(1)} ms (backstop ${RAW_WALL_BACKSTOP_MS} ms)`,
+      `walk: ${minWalk.gap ? describeGap(minWalk.gap) : 'no gap recorded'}`,
+      `normalization: ${minNorm.gap ? describeGap(minNorm.gap) : 'no gap recorded'}`,
+    ].join('\n');
+    expect(ok ? 'within budget' : details).toBe('within budget');
     let cell = $('body').children('table');
     const firstCell = (table: typeof cell) => table.children('tbody').children('tr').first().children('td').first();
     expect(firstCell(cell).attr('colwidth')).toBe('150');
