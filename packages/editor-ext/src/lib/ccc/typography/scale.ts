@@ -43,12 +43,16 @@ const PX_BY_SIZE = [
   ...ALLOWED_FONT_SIZES.map((v) => parseInt(v, 10)),
 ].sort((a, b) => a - b);
 
+/**
+ * One CSS length: the number `\d*\.?\d+` written without overlapping quantifiers (`\d+` with an optional
+ * fraction, or a bare fraction), so the match is linear in the input's length. Same language as the
+ * ambiguous form, whose backtracking is quadratic on a long digit run that fails to match.
+ */
+const CSS_LENGTH = /^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(px|pt|em|rem)?$/;
+
 /** px value of one CSS length, or null if unparseable. Supports px/pt/em/rem. */
 function toPx(raw: string): number | null {
-  const m = raw
-    .trim()
-    .toLowerCase()
-    .match(/^(-?\d*\.?\d+)\s*(px|pt|em|rem)?$/);
+  const m = raw.trim().toLowerCase().match(CSS_LENGTH);
   if (!m) return null;
   const n = parseFloat(m[1]);
   if (!Number.isFinite(n) || n <= 0) return null;

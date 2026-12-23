@@ -99,3 +99,50 @@ describe('PdpSpaceMemberRepo.getUserSpaceRoles — the native role is the PDP bi
     });
   });
 });
+
+describe('PdpSpaceMemberRepo native space list (#1307): PDP roles, never the mirror', () => {
+  const S = ['s-reader', 's-writer', 's-admin', 's-admin-no-view', 's-edit-no-view', 's-none'];
+  const bits: Record<string, Array<'view' | 'edit' | 'administer'>> = {
+    's-reader': ['view'],
+    's-writer': ['view', 'edit'],
+    's-admin': ['view', 'edit', 'administer'],
+    's-admin-no-view': ['administer'],
+    's-edit-no-view': ['edit'],
+    's-none': [],
+  };
+  const repoWith = (fail?: string) => {
+    const authz = {
+      tryFilterResources: jest.fn(async (_s: unknown, permission: string, _t: string, ids: string[]) =>
+        permission === fail ? null : ids.filter((id) => bits[id]?.includes(permission as any)),
+      ),
+      tryLookupResources: jest.fn(async () => (fail === 'lookup' ? null : S)),
+    };
+    return { repo: new PdpSpaceMemberRepo({} as any, {} as any, {} as any, {} as any, authz as any), authz };
+  };
+
+  it('getUserRolesForSpaces applies the strict #542 mapping, one row per space with a role', async () => {
+    const { repo } = repoWith();
+    expect(await repo.getUserRolesForSpaces(USER, S)).toEqual([
+      { spaceId: 's-reader', role: 'reader' },
+      { spaceId: 's-writer', role: 'writer' },
+      { spaceId: 's-admin', role: 'admin' },
+    ]);
+  });
+
+  it('getUserRolesForSpaces: no ids → no PDP call', async () => {
+    const { repo, authz } = repoWith();
+    expect(await repo.getUserRolesForSpaces(USER, [])).toEqual([]);
+    expect(authz.tryFilterResources).not.toHaveBeenCalled();
+  });
+
+  it.each(['view', 'edit', 'administer'])('#716: getUserRolesForSpaces is a 503 when %s cannot be answered', async (p) => {
+    const { repo } = repoWith(p);
+    await expect(repo.getUserRolesForSpaces(USER, S)).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('#716: getUserSpaces is a 503 before any database read when the PDP cannot list spaces', async () => {
+    // The db stub is `{}`: reaching it would throw a TypeError, not the 503.
+    const { repo } = repoWith('lookup');
+    await expect(repo.getUserSpaces(USER, { limit: 20 } as any)).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+});

@@ -103,7 +103,10 @@ describe('#616 tripwire — the replicated native page-handler preambles', () =>
 
   it('the digest ignores formatting and comments, but not a changed token (the tripwire is not vacuous)', () => {
     const src = method(controller, 'PageController', 'movePage').getText(controller);
-    const reformatted = src.replace(/\n\s*/g, '\n\n      ').replace('{', '{ // a new comment\n /* and another */');
+    const spread = src.replace(/\n\s*/g, '\n\n      ');
+    const brace = spread.indexOf('{'); // a comment after the body's first brace only
+    expect(brace).toBeGreaterThan(-1);
+    const reformatted = `${spread.slice(0, brace + 1)} // a new comment\n /* and another */${spread.slice(brace + 1)}`;
     expect(digest(reformatted)).toBe(digest(src));
     expect(digest(src.replace('SpaceCaslAction.Edit', 'SpaceCaslAction.Read'))).not.toBe(digest(src));
     expect(digest(src.replace('validateCanEdit(targetParent', 'validateCanView(targetParent'))).not.toBe(digest(src));
