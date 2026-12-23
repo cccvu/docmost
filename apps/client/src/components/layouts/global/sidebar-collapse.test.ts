@@ -50,6 +50,14 @@ describe("getSidebarCollapseState (rail-vs-hide truth table)", () => {
     expect(getSidebarCollapseState(AI, true).isRail).toBe(false);
   });
 
+  it("the global sidebar is not shown on space or AI routes, open or collapsed", () => {
+    for (const route of [SPACE, AI]) {
+      for (const desktopOpened of [true, false]) {
+        expect(getSidebarCollapseState(route, desktopOpened).showGlobalSidebar).toBe(false);
+      }
+    }
+  });
+
   it("every navbar sidebar rails — none hides on desktop collapse", () => {
     for (const route of [HOME, SETTINGS, SPACE, AI]) {
       expect(getSidebarCollapseState(route, false).railsWhenCollapsed).toBe(true);

@@ -30,6 +30,15 @@ describe("resolvePageEditMode — precedence: user pref > workspace default > Re
     expect(resolvePageEditMode(null, null)).toBe(PageEditMode.Read);
   });
 
+  it("an unrecognized user preference falls to a valid workspace default, not to Read", () => {
+    expect(resolvePageEditMode("garbage", PageEditMode.Edit)).toBe(
+      PageEditMode.Edit,
+    );
+    expect(resolvePageEditMode("garbage", PageEditMode.Read)).toBe(
+      PageEditMode.Read,
+    );
+  });
+
   it("ignores unrecognized values and falls through to Read", () => {
     expect(resolvePageEditMode("garbage", "also-bad")).toBe(PageEditMode.Read);
     expect(resolvePageEditMode("", "")).toBe(PageEditMode.Read);
