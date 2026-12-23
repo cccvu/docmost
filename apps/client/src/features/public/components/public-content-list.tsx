@@ -25,9 +25,16 @@ export function PublicContentList() {
   // + heading) mounted so the hero's "Browse public content" CTA (an in-page #browse link) still has a
   // target and never dead-clicks; only the inner body degrades to a short message (#29). It never leaks —
   // the endpoint lists only explicitly-public pages. tabIndex={-1} makes it focusable, so following the
-  // in-page link moves keyboard focus here, not only the scroll position.
+  // in-page link moves keyboard focus here, not only the scroll position. scroll-margin-top follows Mantine's
+  // `--app-shell-header-offset` (the fixed header, banner strip included) so the heading lands below the header.
   return (
-    <Container size="lg" pb={{ base: 48, sm: 80 }} id="browse" tabIndex={-1}>
+    <Container
+      size="lg"
+      pb={{ base: 48, sm: 80 }}
+      id="browse"
+      tabIndex={-1}
+      style={{ scrollMarginTop: "var(--app-shell-header-offset, 0px)" }}
+    >
       <Stack gap="lg">
         <Title order={2} size="h3">
           {t("Explore public pages")}

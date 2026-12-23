@@ -96,4 +96,11 @@ describe("PublicContentList", () => {
     target.focus();
     expect(document.activeElement).toBe(target);
   });
+
+  it("clears the fixed shell header when the in-page link scrolls to #browse", () => {
+    mockQuery.mockReturnValue({ isLoading: false, isError: false, data: { items: [item], meta: {} } });
+    const { container } = renderList();
+    const target = container.querySelector("#browse") as HTMLElement;
+    expect(target.style.scrollMarginTop).toBe("var(--app-shell-header-offset, 0px)");
+  });
 });

@@ -29,6 +29,16 @@ vi.mock(
   () => deferredSetupForm.promise,
 );
 
+const deferredManageForm = vi.hoisted(() => {
+  let resolve!: (mod: unknown) => void;
+  const promise = new Promise<unknown>((r) => (resolve = r));
+  return { promise, resolve };
+});
+vi.mock(
+  "@/ee/page-verification/components/manage-verification-form",
+  () => deferredManageForm.promise,
+);
+
 // Pinned, ASCII-sorted: the exact export surface of lazy-pages.ts. This catches a route being added to
 // or dropped from the lazy set. It cannot see App.tsx: a static re-import of a lazied module there
 // (which would silently put the chunk back on the eager graph while the export stays) is caught by the
@@ -150,8 +160,8 @@ describe("lazy-pages (issue #309)", () => {
     expect(real.textContent).toBe("base:page-1:false");
   });
 
-  it("SetupVerificationForm shows its own loader until the form chunk resolves, then the real form", async () => {
-    // jsdom has no matchMedia; MantineProvider reads it for the color scheme.
+  // jsdom has no matchMedia; MantineProvider reads it for the color scheme.
+  const ensureMatchMedia = () => {
     if (!window.matchMedia) {
       window.matchMedia = ((query: string) => ({
         matches: false,
@@ -164,6 +174,10 @@ describe("lazy-pages (issue #309)", () => {
         dispatchEvent: () => false,
       })) as unknown as typeof window.matchMedia;
     }
+  };
+
+  it("SetupVerificationForm shows its own loader until the form chunk resolves, then the real form", async () => {
+    ensureMatchMedia();
     const onClose = () => {};
     render(
       createElement(
@@ -185,6 +199,32 @@ describe("lazy-pages (issue #309)", () => {
 
     const real = await screen.findByTestId("real-setup-form");
     expect(real.textContent).toBe("setup:page-1:true");
+    expect(screen.queryByTestId("verification-form-loading")).toBeNull();
+  });
+
+  it("ManageVerificationForm shows its own loader until the form chunk resolves, then the real form", async () => {
+    ensureMatchMedia();
+    const onClose = () => {};
+    render(
+      createElement(
+        MantineProvider,
+        null,
+        createElement(lazyPages.ManageVerificationForm, { pageId: "page-1", onClose }),
+      ),
+    );
+    expect(screen.getByTestId("verification-form-loading")).toBeTruthy();
+
+    deferredManageForm.resolve({
+      ManageVerificationForm: (props: { pageId: string; onClose: () => void }) =>
+        createElement(
+          "div",
+          { "data-testid": "real-manage-form" },
+          `manage:${props.pageId}:${String(props.onClose === onClose)}`,
+        ),
+    });
+
+    const real = await screen.findByTestId("real-manage-form");
+    expect(real.textContent).toBe("manage:page-1:true");
     expect(screen.queryByTestId("verification-form-loading")).toBeNull();
   });
 
