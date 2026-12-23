@@ -1,6 +1,6 @@
 // Share → Access in remote mode: two people with the same name are told apart by the real address the platform
-// returns to a space administrator. Only the latest successful answer for the current user is shown, never the
-// synthetic account address, and native mode is unchanged.
+// returns to an administrator who can already see them. Only a successful answer for the current user and space is
+// shown, never the synthetic account address, and native mode is unchanged.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
@@ -165,10 +165,10 @@ async function openPicker() {
   expect(await screen.findAllByText("Sam Lee")).toHaveLength(2);
 }
 
-const renderList = () =>
+const renderList = (canManage = true) =>
   render(
     <Providers>
-      <PagePermissionList pageId={PAGE} canManage />
+      <PagePermissionList pageId={PAGE} canManage={canManage} />
     </Providers>,
   );
 
@@ -355,6 +355,81 @@ describe("same-name people in Share → Access", () => {
 
     const options = client.getQueryCache().find({ queryKey: ["space-people-emails"], exact: false })?.options;
     expect(options).toMatchObject({ retry: false, gcTime: 0, staleTime: 0, refetchOnMount: "always" });
+  });
+
+  it("a viewer who cannot manage the list never asks; one who can does", async () => {
+    platform.get.mockResolvedValue(bothPeople());
+    renderList(false);
+    expect(await screen.findAllByText("Sam Lee")).toHaveLength(2);
+    await act(async () => {});
+    expect(peopleCalls()).toHaveLength(0);
+    expect(screen.queryByText(ADDR_A)).toBeNull();
+    cleanup();
+
+    renderList(true);
+    expect(await screen.findByText(ADDR_A)).toBeTruthy();
+    expect(peopleCalls()).toHaveLength(1);
+  });
+
+  describe("while a changed set of people loads", () => {
+    const C = "0190a000-0000-7000-8000-00000000000c";
+    const renderMoving = () =>
+      renderHook(({ space, people }) => useSpacePeopleEmails(space, people), {
+        wrapper: Providers,
+        initialProps: { space: "space-1", people: SAME_NAME as Array<{ id: string }> },
+      });
+
+    it("keeps the earlier addresses of the people still asked about, then shows the new answer", async () => {
+      platform.get.mockResolvedValue(bothPeople());
+      const { result, rerender } = renderMoving();
+      await waitFor(() => expect(result.current.size).toBe(2));
+
+      let land!: (v: unknown) => void;
+      platform.get.mockReturnValue(new Promise((r) => (land = r)));
+      rerender({ space: "space-1", people: [{ id: A }, { id: C }] });
+      await waitFor(() => expect(peopleCalls()).toHaveLength(2));
+      expect([...result.current]).toEqual([[A, ADDR_A]]);
+
+      await act(async () => land(answer([{ id: A, email: ADDR_A }, { id: C, email: "c@example.edu" }])));
+      await waitFor(() => expect(result.current.get(C)).toBe("c@example.edu"));
+    });
+
+    it("shows nothing once the new read fails", async () => {
+      platform.get.mockResolvedValue(bothPeople());
+      const { result, rerender } = renderMoving();
+      await waitFor(() => expect(result.current.size).toBe(2));
+
+      platform.get.mockRejectedValue(httpError(403));
+      rerender({ space: "space-1", people: [{ id: A }, { id: C }] });
+      await waitFor(() => expect(peopleCalls()).toHaveLength(2));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(result.current.size).toBe(0);
+    });
+
+    it("carries nothing across a space change", async () => {
+      platform.get.mockResolvedValue(bothPeople());
+      const { result, rerender } = renderMoving();
+      await waitFor(() => expect(result.current.size).toBe(2));
+
+      platform.get.mockReturnValue(new Promise(() => {}));
+      rerender({ space: "space-2", people: SAME_NAME });
+      await waitFor(() => expect(peopleCalls()).toHaveLength(2));
+      expect(result.current.size).toBe(0);
+    });
+
+    it("carries nothing over from an answer whose refetch failed", async () => {
+      platform.get.mockResolvedValue(bothPeople());
+      const { result, rerender } = renderMoving();
+      await waitFor(() => expect(result.current.size).toBe(2));
+      platform.get.mockRejectedValue(httpError(503));
+      await act(() => client.refetchQueries({ queryKey: ["space-people-emails"] }));
+      await waitFor(() => expect(result.current.size).toBe(0));
+
+      platform.get.mockReturnValue(new Promise(() => {}));
+      rerender({ space: "space-1", people: [{ id: A }, { id: C }] });
+      await waitFor(() => expect(peopleCalls()).toHaveLength(3));
+      expect(result.current.size).toBe(0);
+    });
   });
 
   it("sends nothing without a space, people or a signed-in user", async () => {

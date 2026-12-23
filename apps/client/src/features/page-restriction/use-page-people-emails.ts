@@ -2,7 +2,8 @@ import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
 import { usePageQuery } from "@/features/page/queries/page-query";
 import { useSpacePeopleEmails } from "@/features/page-restriction/use-space-people-emails";
 
-// NOT upstream Docmost code. Apart from the space hook so the picker never imports the page query (and the app entry it imports).
+// NOT upstream Docmost code. Kept apart from use-space-people-emails.ts so the picker never imports the page query
+// (and the app entry it imports).
 
 /** {@link useSpacePeopleEmails} for a page's space, read from the page query the Share dialog already holds. */
 export function usePagePeopleEmails(

@@ -7,19 +7,12 @@ import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
 import { SharePublishGate } from './share-publish.gate';
 
 /**
- * Share publish parity — NOT upstream Docmost code.
- *
- * `SharePublishGate` decides on PDP answers alone, while the route's own edit check (`PageAccessService.validateCanEdit`
- * over the PDP-backed repos) can fall back to the space role on the space the page's row is in now. This drives the
- * SAME facts through both, the real engine check over the real repos and the real gate, over a fake PDP:
- *  - with no `share` anywhere, every case the engine lets edit is a 403 from the gate (the gate is never the weaker
- *    check);
- *  - with `share` on the page and its row's space, every case the engine lets edit passes the gate (no over-refusal).
- * Placement: `placed` (the PDP knows the page in its row's space), `unplaced` (new or re-parented, not projected: the
- * page legs are false, the lineage comes from the fork's rows) and `midMove` (a cross-space move the PDP has not
- * projected: the page legs describe the OLD space, where the caller may edit and share). The fake PDP answers `true`
- * for any permission it does not model, so a new PDP-keyed pass path in the gate goes red here.
- * Blind spot: the lineage is a one-row stub, so facts only the database holds are proved in share-publish.pg.spec.ts.
+ * Share publish parity — NOT upstream Docmost code. Drives the same fake-PDP facts through the real
+ * `SharePublishGate` and the route's real edit check (`PageAccessService.validateCanEdit` over the PDP-backed repos,
+ * which can fall back to the space role), for a placed, unplaced and mid-move page: with no `share` the gate refuses
+ * every edit the engine allows; with `share` it passes them all. The fake PDP answers `true` for any permission it
+ * does not model, so a new PDP-keyed pass path in the gate goes red. Blind spot: the lineage is a one-row stub;
+ * database facts are in share-publish.pg.spec.ts.
  */
 
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -118,9 +111,9 @@ describe('share publish parity: SharePublishGate ⇔ the route’s edit check', 
     if (await engineAllowsEdit(c)) expect(await gate(c)).toBe('pass');
   });
 
-  it('non-vacuity: the engine lets edit in every placement, including through the space-role fallback', async () => {
+  it.each(['noShare', 'share'] as const)('non-vacuity (%s): the engine lets edit in every placement, including through the space-role fallback', async (world) => {
     const allowed: string[] = [];
-    for (const c of cells('noShare')) if (await engineAllowsEdit(c)) allowed.push(`${c.placement}/${c.grant}`);
+    for (const c of cells(world)) if (await engineAllowsEdit(c)) allowed.push(`${c.placement}/${c.grant}`);
     expect(allowed).toEqual([
       'placed/pageEdit',
       'placed/spaceWriter',

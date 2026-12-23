@@ -309,17 +309,67 @@ describe("ShareExpiry (#335)", () => {
     expect(screen.queryByText("Couldn't load the link expiry.")).toBeNull();
   });
 
-  it.each([
-    ["editors", false, "Durations are counted from today."],
-    ["read-only users", true, `Expires on ${expectedDate(EXPIRES)}`],
-  ])("the select is described by its text for %s", async (_l, readOnly, text) => {
+  it("Retry moves focus to the select once it is back, and a first load moves none", async () => {
     route({});
-    renderExpiry({ readOnly });
+    const first = renderExpiry();
+    await screen.findByRole("combobox", { name: "Link expires" });
+    expect(document.activeElement).toBe(document.body);
+    first.unmount();
+
+    route({ info: { status: 500 } });
+    renderExpiry();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    route({});
+    fireEvent.click(retry);
+    const input = await screen.findByRole("combobox", { name: "Link expires" });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("Retry for a read-only user moves focus to the expiry text", async () => {
+    route({ info: { status: 500 } });
+    renderExpiry({ readOnly: true });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    route({});
+    fireEvent.click(retry);
+    const state = await screen.findByTestId("share-expiry-state");
+    await waitFor(() => expect(document.activeElement).toBe(state));
+  });
+
+  const describedTexts = (input: HTMLElement) =>
+    (input.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+
+  it.each([
+    ["editors", false, [`Expires on ${expectedDate(EXPIRES)}`, "Durations are counted from today."]],
+    ["read-only users", true, [`Expires on ${expectedDate(EXPIRES)}`]],
+  ])("the select is described by its text for %s", async (_l, readOnly, texts) => {
+    route({});
+    const { rerender, client } = renderExpiry({ readOnly });
 
     const input = await screen.findByRole("combobox", { name: "Link expires" });
-    const ids = (input.getAttribute("aria-describedby") ?? "").split(" ");
-    expect(ids).toHaveLength(1);
-    expect(document.getElementById(ids[0])?.textContent).toBe(text);
+    await waitFor(() => expect(describedTexts(input)).toEqual(texts));
+
+    // Still described after a later render.
+    rerender(
+      <QueryClientProvider client={client}>
+        <MantineProvider env="test">
+          <ShareExpiry pageId="page-1" readOnly={readOnly} isRestricted={false} />
+        </MantineProvider>
+      </QueryClientProvider>,
+    );
+    expect(describedTexts(screen.getByRole("combobox", { name: "Link expires" }))).toEqual(texts);
+  });
+
+  it("stays described after a change re-renders the control", async () => {
+    route({ set: { expiresAt: null } });
+    renderExpiry();
+    const input = await openSelect();
+    fireEvent.click(await screen.findByRole("option", { name: "Never" }));
+    expect(await screen.findByText("Never expires")).toBeTruthy();
+    await waitFor(() =>
+      expect(describedTexts(input)).toEqual(["Never expires", "Durations are counted from today."]),
+    );
   });
 
   it("renders nothing and calls nothing in native mode", async () => {

@@ -51,6 +51,9 @@ export function ShareExpiry({
   const stateId = useId();
   const hintId = useId();
   const selectRef = useRef<HTMLInputElement>(null);
+  const stateRef = useRef<HTMLParagraphElement>(null);
+  // Set by Retry: once the control is back, focus moves to it instead of dropping to the page.
+  const focusAfterRetry = useRef(false);
 
   const { data: share } = useShareForPageQuery(remote ? pageId : undefined);
   const eligible =
@@ -73,13 +76,19 @@ export function ShareExpiry({
     }
   }, [notFound, queryClient]);
 
-  const describedBy = readOnly ? stateId : hintId;
+  const describedBy = readOnly ? stateId : `${stateId} ${hintId}`;
   // Mantine's Input overwrites a passed `aria-describedby` with its own wrapper-derived value (empty
   // here), so the pointer to our text is set on the rendered input.
   const ready = eligible && !notFound && expiryQuery.isSuccess;
   useEffect(() => {
     if (ready) selectRef.current?.setAttribute("aria-describedby", describedBy);
   }, [ready, describedBy]);
+  useEffect(() => {
+    if (!ready || !focusAfterRetry.current) return;
+    focusAfterRetry.current = false;
+    // A disabled select cannot take focus; the expiry text can (tabIndex -1).
+    (selectRef.current && !selectRef.current.disabled ? selectRef.current : stateRef.current)?.focus();
+  }, [ready]);
 
   if (!eligible || notFound || expiryQuery.isPending) return null;
 
@@ -93,7 +102,10 @@ export function ShareExpiry({
           size="compact-xs"
           variant="subtle"
           loading={expiryQuery.isFetching}
-          onClick={() => expiryQuery.refetch()}
+          onClick={() => {
+            focusAfterRetry.current = true;
+            expiryQuery.refetch();
+          }}
         >
           {t("Retry")}
         </Button>
@@ -130,7 +142,7 @@ export function ShareExpiry({
       <Group justify="space-between" wrap="nowrap" gap="xl">
         <div>
           <Text size="sm">{t("Link expires")}</Text>
-          <Text size="xs" c="dimmed" id={stateId} data-testid="share-expiry-state">
+          <Text size="xs" c="dimmed" id={stateId} ref={stateRef} tabIndex={-1} data-testid="share-expiry-state">
             {expiresAt
               ? t("Expires on {{date}}", { date: formatted })
               : t("Never expires")}
