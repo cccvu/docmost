@@ -28,9 +28,11 @@
  *   (one host holds a whole /64, so a /128 key would rotate freely), and anything that is not an IP (a port, a zone id,
  *   junk) is refused rather than guessed.
  *
- * Never upstream's `client-ip.utils` (v0.97, PR 2580), `proxy-addr`, Fastify's `request.ip` or `X-Real-IP`: they trust
- * private ranges, Cloudflare's header or the leftmost entry, any of which collapses every proxied user onto the proxy's
- * address or lets a direct caller pick its key (client-address.fitness.spec.ts). Nothing here logs an address.
+ * Never upstream's `client-ip.utils` (v0.97, PR 2580), `proxy-addr`, Fastify's own `request.ip` (what middleware sees)
+ * or `X-Real-IP`: they trust private ranges, Cloudflare's header or the leftmost entry, any of which collapses every
+ * proxied user onto the proxy's address or lets a direct caller pick its key (client-address.fitness.spec.ts). The
+ * handler-time `request.ip` is `requestClientAddress` below (authz/trusted-ip/): an address, never this file's key.
+ * Nothing here logs an address.
  */
 import type { IncomingMessage } from 'http';
 import { isIP } from 'node:net';
@@ -97,20 +99,42 @@ function forwardedLines(req: ClientAddressRequest): string[] {
   return Array.isArray(joined) ? joined : [joined];
 }
 
+/** The walk every reader here shares: the resolved address and its hop, or null for two X-Forwarded-For lines. */
+function walk(req: ClientAddressRequest, trust: EdgeTrust): { address: string; hop: number } | null {
+  const lines = forwardedLines(req);
+  if (lines.length > 1) return null;
+  const chain = [req.socket?.remoteAddress ?? '', ...(lines.length === 1 ? forwardedEntries(lines[0]) : [])];
+  return resolveClientIp(chain, buildTrustProxy(trust));
+}
+
 /** The client key of an upgrade under `trust`: never throws, O(header length), logs nothing. */
 export function collabClientKey(req: ClientAddressRequest, trust: EdgeTrust): ClientKey {
-  const lines = forwardedLines(req);
-  if (lines.length > 1) return { status: 'refused', why: 'xff_lines' };
-  const chain = [req.socket?.remoteAddress ?? '', ...(lines.length === 1 ? forwardedEntries(lines[0]) : [])];
-  const { address, hop } = resolveClientIp(chain, buildTrustProxy(trust));
-  const key = addressKey(address);
-  return key ? { status: 'keyed', key: key.key, hop, kind: key.kind } : { status: 'refused', why: 'not_ip' };
+  const resolved = walk(req, trust);
+  if (!resolved) return { status: 'refused', why: 'xff_lines' };
+  const key = addressKey(resolved.address);
+  return key ? { status: 'keyed', key: key.key, hop: resolved.hop, kind: key.kind } : { status: 'refused', why: 'not_ip' };
+}
+
+/**
+ * The client address of an HTTP request: the walk's address under a known `trust`, else the socket peer (trust unknown,
+ * two X-Forwarded-For lines, or a resolved hop that is not an IP). Null only when there is no peer. Never throws.
+ */
+export function requestClientAddress(req: ClientAddressRequest, trust: EdgeTrust | null): string | null {
+  const peer = req.socket?.remoteAddress || null;
+  const resolved = trust ? walk(req, trust) : null;
+  if (!resolved || resolved.hop === 0 || !addressKey(resolved.address)) return peer;
+  return unbracketed(resolved.address);
+}
+
+/** `[x]` as x; anything else as itself. */
+function unbracketed(raw: string): string {
+  const bracketed = /^\[(.*)\]$/.exec(raw);
+  return bracketed ? bracketed[1] : raw;
 }
 
 /** IPv4 as itself, `::ffff:`-mapped IPv4 as its IPv4 form, IPv6 as its /64; null for anything that is not an IP. */
 export function addressKey(raw: string): { key: string; kind: 'ipv4' | 'ipv6' } | null {
-  const bracketed = /^\[(.*)\]$/.exec(raw);
-  const address = bracketed ? bracketed[1] : raw;
+  const address = unbracketed(raw);
   if (address.includes('%')) return null; // a zone id names a local interface, never a remote client
   const version = isIP(address);
   if (version === 4) return { key: address, kind: 'ipv4' };

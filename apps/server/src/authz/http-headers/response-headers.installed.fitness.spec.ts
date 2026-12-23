@@ -1,8 +1,8 @@
 /**
- * Fitness function: `ResponseHeadersModule` is installed in `AppModule`.
+ * Fitness function: the fork's Fastify hook modules (`ResponseHeadersModule`, `TrustedIpModule`) are in `AppModule`.
  *
- * `response-headers.spec.ts` proves the module works when it is imported, so deleting the import from
- * `app.module.ts` would leave that suite green while every response lost its security headers. This reads the
+ * Their behavioural specs (`response-headers.spec.ts`, `trust-proxy.http.spec.ts`) prove a module works when it is
+ * imported, so deleting the import from `app.module.ts` would leave them green while the hook is gone. This reads the
  * real `@Module({ imports })` array of `app.module.ts` with the TypeScript AST (comments and strings do not
  * count) and fails when the module is not in it.
  */
@@ -61,6 +61,12 @@ describe('AppModule installs the response-header seam', () => {
   it('lists ResponseHeadersModule in its imports', () => {
     expect(appModuleImports(readFileSync(APP_MODULE, 'utf8'))).toContain(
       'ResponseHeadersModule',
+    );
+  });
+
+  it('lists TrustedIpModule in its imports (the trusted request.ip hook)', () => {
+    expect(appModuleImports(readFileSync(APP_MODULE, 'utf8'))).toContain(
+      'TrustedIpModule',
     );
   });
 

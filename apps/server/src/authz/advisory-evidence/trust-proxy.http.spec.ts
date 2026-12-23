@@ -1,26 +1,41 @@
 /**
- * wiki-v2 #967: what `trustProxy: true` means on the fastify the fork runs (the root override pins 5.12.8, from 5.8.5),
- * over a real socket, with main.ts's adapter options and its `fastify-ip` + `request.ip` → `raw.ip` wiring.
+ * What `trustProxy: true` means on the fastify the fork runs, over a real socket, with main.ts's adapter options, its
+ * `fastify-ip` + `request.ip` → `raw.ip` wiring, and the trusted request.ip hook (authz/trusted-ip/) as Nest installs it.
  *
- * `true` is "trust every hop" on both versions (only a NUMERIC trustProxy changed meaning between them, see the
- * platform's trust-proxy.ts), so Fastify's `request.host`, `hostname`, `protocol`, `port` and `ips` all follow
+ * `true` is "trust every hop", so Fastify's `request.host`, `hostname`, `protocol`, `port` and `ips` all follow
  * client-supplied X-Forwarded-* headers. That is only safe while no fork code reads them: the fork's consumers read the
- * raw `Host` header instead (origin check, DomainMiddleware's cloud branch, share SEO, the collab adapter), and the
- * client address comes from the platform's trust list (`collab-ingress/client-address.ts`). The scan below pins that.
- * The one difference measured between 5.8.5 and 5.12.8 on these inputs: `request.port` follows a port in
- * X-Forwarded-Host on 5.12.8 (5.8.5 answered null). Nothing reads it.
+ * raw `Host` header instead (origin check, DomainMiddleware's cloud branch, share SEO, the collab adapter). The scan
+ * below pins that. `request.port` follows a port in X-Forwarded-Host on fastify 5.12; nothing reads it.
+ *
+ * The handler-time `request.ip` (and `raw.ip`) is the platform's trusted-proxy walk (`collab-ingress/client-address.ts`),
+ * never a header a client chooses: the production providers fetch the trust from a stand-in platform, and the stock
+ * `ThrottlerGuard` (what the native auth controller uses) keys on it. The control app, without the hook, shows what
+ * `fastify-ip` alone hands handlers.
  */
-import { Controller, Get, Req } from '@nestjs/common';
+import { Controller, Get, Req, UseGuards } from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import fastifyIp from 'fastify-ip';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { join, relative } from 'node:path';
 import { Public } from '../../common/decorators/public.decorator';
+import { CollabClientTrust } from '../collab-ingress/client-trust';
+import { collabClientTrustProvider, collabSocketBoundsProvider } from '../collab-ingress/socket-bounds';
+import { AUTHZ_MODE } from '../mode/authz-mode';
+import { TrustedRequestIpInstaller } from '../trusted-ip/trusted-request-ip';
 
 const SRC = join(__dirname, '..', '..');
 const HOST = 'wiki.example.com';
+const PEER = '127.0.0.1';
+const PROXY = '192.0.2.200';
+const CLIENT = '198.51.100.7';
+const SECRET = 'trust-proxy-spec-secret';
+const LIMIT = 3;
+const ENV_KEYS = ['PLATFORM_AUTHZ_URL', 'PLATFORM_AUTHZ_SERVICE_SECRET', 'PLATFORM_AUTHZ_TIMEOUT_MS'] as const;
+const ORIGINAL_ENV = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 
 @Controller('probe')
 class ProxyProbeController {
@@ -33,37 +48,44 @@ class ProxyProbeController {
       protocol: req.protocol,
       port: req.port ?? null,
       ips: req.ips,
+      ip: req.ip,
       rawHost: req.raw.headers.host,
       rawIp: req.raw.ip,
     };
   }
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Get('throttled')
+  throttled() {
+    return { ok: true };
+  }
 }
 
-let app: NestFastifyApplication;
-let port: number;
+/** What the stand-in platform serves at GET /authz/edge-trust; null answers 404 (the trust stays unknown). */
+let edgeTrust: { trustedProxies: string[]; xffTrusted: boolean } | null = null;
+let platform: Server;
 
-function get(headers: string[]): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const socket = connect(port, '127.0.0.1');
-    let data = '';
-    socket.setEncoding('utf8');
-    socket.on('data', (c) => (data += c));
-    socket.on('error', reject);
-    socket.on('end', () => resolve(JSON.parse(data.split('\r\n\r\n').slice(1).join('\r\n\r\n'))));
-    socket.write([`GET /api/probe/request HTTP/1.1`, `Host: ${HOST}`, ...headers, 'Connection: close', '', ''].join('\r\n'));
-  });
-}
-
-beforeAll(async () => {
-  const moduleRef = await Test.createTestingModule({ controllers: [ProxyProbeController] }).compile();
-  app = moduleRef.createNestApplication<NestFastifyApplication>(
+async function boot(withHook: boolean): Promise<{ app: NestFastifyApplication; port: number }> {
+  const moduleRef = await Test.createTestingModule({
+    imports: [ThrottlerModule.forRoot({ throttlers: [{ name: 'auth', ttl: 60_000, limit: LIMIT }] })],
+    controllers: [ProxyProbeController],
+    providers: [
+      { provide: AUTHZ_MODE, useValue: 'remote' },
+      collabSocketBoundsProvider,
+      collabClientTrustProvider,
+      ...(withHook ? [TrustedRequestIpInstaller] : []),
+    ],
+  }).compile();
+  const app = moduleRef.createNestApplication<NestFastifyApplication>(
     new FastifyAdapter({
       trustProxy: true,
       routerOptions: { maxParamLength: 1000, ignoreTrailingSlash: true, ignoreDuplicateSlashes: true },
     }),
   );
   app.setGlobalPrefix('api');
-  // main.ts registers fastify-ip, then copies `request.ip` onto the raw request for the audit context.
+  // main.ts, in its order: fastify-ip, then its copy of `request.ip` onto the raw request; then `app.init()` (in main.ts,
+  // inside `app.listen`) runs the modules' `onModuleInit`, where the installer adds its hook.
   await app.register(fastifyIp as any);
   app
     .getHttpAdapter()
@@ -73,12 +95,61 @@ beforeAll(async () => {
       done();
     });
   await app.init();
-  await app.getHttpAdapter().getInstance().listen({ port: 0, host: '127.0.0.1' });
-  port = (app.getHttpServer().address() as AddressInfo).port;
+  await app.getHttpAdapter().getInstance().listen({ port: 0, host: PEER });
+  return { app, port: (app.getHttpServer().address() as AddressInfo).port };
+}
+
+function send(port: number, path: string, headers: string[]): Promise<{ status: number; body: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, PEER);
+    let data = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (c) => (data += c));
+    socket.on('error', reject);
+    socket.on('end', () => {
+      const [head, ...rest] = data.split('\r\n\r\n');
+      resolve({ status: Number(head.split(' ')[1]), body: JSON.parse(rest.join('\r\n\r\n')) });
+    });
+    socket.write([`GET /api/probe/${path} HTTP/1.1`, `Host: ${HOST}`, ...headers, 'Connection: close', '', ''].join('\r\n'));
+  });
+}
+
+let hooked: { app: NestFastifyApplication; port: number };
+let control: { app: NestFastifyApplication; port: number };
+const get = async (headers: string[]) => (await send(hooked.port, 'request', headers)).body;
+
+async function setTrust(value: typeof edgeTrust): Promise<void> {
+  edgeTrust = value;
+  const trust = hooked.app.get(CollabClientTrust);
+  await trust.attempt();
+  expect(trust.trust).toEqual(value);
+}
+
+beforeAll(async () => {
+  platform = createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/authz/edge-trust' && req.headers['x-authz-service-secret'] === SECRET && edgeTrust) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(edgeTrust));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => platform.listen(0, PEER, () => r()));
+  process.env.PLATFORM_AUTHZ_URL = `http://${PEER}:${(platform.address() as AddressInfo).port}`;
+  process.env.PLATFORM_AUTHZ_SERVICE_SECRET = SECRET;
+  process.env.PLATFORM_AUTHZ_TIMEOUT_MS = '1000';
+  hooked = await boot(true);
+  control = await boot(false);
 });
 
 afterAll(async () => {
-  await app?.close();
+  await hooked?.app.close();
+  await control?.app.close();
+  await new Promise<void>((r) => platform.close(() => r()));
+  for (const k of ENV_KEYS) {
+    if (ORIGINAL_ENV[k] === undefined) delete process.env[k];
+    else process.env[k] = ORIGINAL_ENV[k];
+  }
 });
 
 describe('trustProxy: true on fastify 5.12 (main.ts options, real socket)', () => {
@@ -95,9 +166,10 @@ describe('trustProxy: true on fastify 5.12 (main.ts options, real socket)', () =
       hostname: HOST,
       protocol: 'http',
       port: null,
-      ips: ['127.0.0.1'],
+      ips: [PEER],
+      ip: PEER,
       rawHost: HOST,
-      rawIp: '',
+      rawIp: PEER,
     });
   });
 
@@ -107,19 +179,59 @@ describe('trustProxy: true on fastify 5.12 (main.ts options, real socket)', () =
       host: 'evil.example',
       hostname: 'evil.example',
       protocol: 'https',
-      ips: ['127.0.0.1', '10.0.0.5', '203.0.113.9'],
+      ips: [PEER, '10.0.0.5', '203.0.113.9'],
       rawHost: HOST,
     });
   });
 
-  it('a port in X-Forwarded-Host now reaches request.port (5.12; 5.8.5 answered null), never the raw Host', async () => {
+  it('a port in X-Forwarded-Host reaches request.port, never the raw Host', async () => {
     const res = await get(['X-Forwarded-Host: evil.example:8443']);
     expect(res).toMatchObject({ host: 'evil.example:8443', hostname: 'evil.example', port: 8443, rawHost: HOST });
   });
+});
 
-  it('fastify-ip’s address (the audit context’s raw.ip) follows its own header order, unchanged by the bump', async () => {
-    const res = await get(['X-Forwarded-For: 203.0.113.9', 'X-Real-IP: 198.51.100.7', 'X-Client-IP: 192.0.2.1']);
-    expect(res.rawIp).toBe('192.0.2.1');
+describe('handler-time request.ip is the trusted-proxy walk (production providers, remote mode)', () => {
+  const FORGED = ['X-Client-IP: 6.6.6.1', 'X-Real-IP: 6.6.6.2', 'CF-Connecting-IP: 6.6.6.3', 'True-Client-IP: 6.6.6.4', 'X-Forwarded-For: 6.6.6.5'];
+
+  it('trust unknown (the platform answers 404): the socket peer, whatever header a client forges', async () => {
+    expect(hooked.app.get(CollabClientTrust).state).toBe('unknown');
+    for (const forged of [[], ...FORGED.map((h) => [h]), FORGED]) {
+      expect(await get(forged)).toMatchObject({ ip: PEER, rawIp: PEER });
+    }
+  });
+
+  it('trust unknown: the stock ThrottlerGuard keys on the peer, so a rotating X-Client-IP reaches the limit', async () => {
+    const statuses: number[] = [];
+    for (let i = 1; i <= LIMIT + 1; i++) statuses.push((await send(hooked.port, 'throttled', [`X-Client-IP: 6.6.7.${i}`])).status);
+    expect(statuses).toEqual([...new Array(LIMIT).fill(200), 429]);
+  });
+
+  it('control, no hook: fastify-ip hands handlers the forged X-Client-IP, and rotating it never reaches the limit', async () => {
+    expect((await send(control.port, 'request', FORGED)).body).toMatchObject({ ip: '6.6.6.1', rawIp: '6.6.6.1' });
+    expect((await send(control.port, 'request', [])).body).toMatchObject({ ip: '', rawIp: '' });
+    const statuses: number[] = [];
+    for (let i = 1; i <= LIMIT + 2; i++) statuses.push((await send(control.port, 'throttled', [`X-Client-IP: 6.6.8.${i}`])).status);
+    expect(statuses).toEqual(new Array(LIMIT + 2).fill(200));
+  });
+
+  it('trust active: the walk’s client, direct or through the trusted proxy; forged headers ignored', async () => {
+    await setTrust({ trustedProxies: [PROXY], xffTrusted: true });
+    const forged = FORGED.slice(0, 4);
+    expect(await get([...forged, `X-Forwarded-For: 6.6.6.5, ${CLIENT}`])).toMatchObject({ ip: CLIENT, rawIp: CLIENT });
+    expect(await get([...forged, `X-Forwarded-For: 6.6.6.5, ${CLIENT}, ${PROXY}`])).toMatchObject({ ip: CLIENT, rawIp: CLIENT });
+    expect(await get(forged)).toMatchObject({ ip: PEER, rawIp: PEER });
+  });
+
+  it('trust active: two X-Forwarded-For lines or a non-IP resolved hop give the peer', async () => {
+    await setTrust({ trustedProxies: [PROXY], xffTrusted: true });
+    expect(await get(['X-Forwarded-For: 6.6.6.5', `X-Forwarded-For: ${CLIENT}, ${PROXY}`])).toMatchObject({ ip: PEER, rawIp: PEER });
+    expect(await get([`X-Forwarded-For: not-an-ip, ${PROXY}`])).toMatchObject({ ip: PEER, rawIp: PEER });
+    expect(await get([`X-Forwarded-For: ${CLIENT}:443`])).toMatchObject({ ip: PEER, rawIp: PEER });
+  });
+
+  it('xffTrusted: false: the peer, X-Forwarded-For not walked', async () => {
+    await setTrust({ trustedProxies: [PROXY], xffTrusted: false });
+    expect(await get(['X-Client-IP: 6.6.6.1', `X-Forwarded-For: ${CLIENT}`])).toMatchObject({ ip: PEER, rawIp: PEER });
   });
 });
 

@@ -21,8 +21,8 @@ import { PlatformAuditService } from './platform-audit.service';
  *   fastify-ip (`redefineIpDecorator`) — registered by main.ts AFTER that, so it runs LATER
  *
  * Because middie wins, middleware-time `request.ip` is Fastify's own `trustProxy: true` result: the
- * leftmost X-Forwarded-For token, NOT parsed as an address. fastify-ip's very different answer (an
- * `x-client-ip`-first scan) only lands at handler time. Both are client-controlled; neither is evidence.
+ * leftmost X-Forwarded-For token, NOT parsed as an address, and client-controlled: not evidence. fastify-ip's
+ * `x-client-ip`-first scan would land only at handler time, where the trusted-ip hook (authz/trusted-ip/) replaces it.
  *
  * WHAT EACH HALF OF THIS FILE ACTUALLY GUARDS — they are not interchangeable:
  *   - The `main.ts` source pins are what catch a REORDERING or a changed `trustProxy` value. The boot

@@ -214,13 +214,14 @@ export class ServiceAuthGuard implements CanActivate {
    * #272: rate-limit the UNAUTHENTICATED path too. The credential's buckets are only charged AFTER a valid
    * credential matches, so without this a missing/wrong-secret flood would be unbounded.
    *
-   * A SINGLE coarse `anon` bucket — deliberately NOT keyed on `req.ip`. `main.ts` sets `trustProxy: true`, so
-   * `req.ip` is derived from a client-supplied `X-Forwarded-For`; keying on it would let an attacker (a) mint
-   * a fresh 600/min budget per spoofed header (bypassing the very backstop this adds) and (b) grow the
-   * limiter's in-memory window Map without bound (a memory-exhaustion vector). Every legitimate caller holds
-   * the secret and uses the separate credential buckets, so all traffic that reaches this path is already
-   * illegitimate; capping it collectively is exactly the intent, and the key space stays bounded and
-   * unspoofable. (`/api/service/*` is east-west/internal, so this is a backstop, not the primary control.)
+   * A SINGLE coarse `anon` bucket — deliberately NOT keyed on `req.ip` (the trusted-proxy walk's address, or
+   * the proxy's own while the trust is unknown: `authz/trusted-ip/`). Keying on it would let a caller holding
+   * many addresses (an IPv6 prefix) (a) mint a fresh 600/min budget per address (bypassing the very backstop
+   * this adds) and (b) grow the limiter's in-memory window Map with every address (a memory-exhaustion vector).
+   * Every legitimate caller holds the secret and uses the separate credential buckets, so all traffic that
+   * reaches this path is already illegitimate; capping it collectively is exactly the intent, and the key space
+   * stays bounded and unspoofable. (`/api/service/*` is east-west/internal, so this is a backstop, not the
+   * primary control.)
    */
   private enforceAnonLimit(context: ExecutionContext, scope: ServiceScope): void {
     // #780: its own code — a refusal here is a credential fault (the caller's secret is missing or wrong), never the

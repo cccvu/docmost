@@ -15,6 +15,7 @@ import { CommentResolutionModule } from './authz/comment-resolution/comment-reso
 // including the static SPA documents an interceptor would miss. main.ts is upstream-owned, so the hook is
 // registered from a CCC module instead.
 import { ResponseHeadersModule } from './authz/http-headers/response-headers.module';
+import { TrustedIpModule } from './authz/trusted-ip/trusted-ip.module';
 import { WsModule } from './ws/ws.module';
 import { DatabaseModule } from '@docmost/db/database.module';
 import { StorageModule } from './integrations/storage/storage.module';
@@ -100,6 +101,7 @@ try {
     PageDeleteModule,
     CommentResolutionModule,
     ResponseHeadersModule,
+    TrustedIpModule,
     WsModule,
     QueueModule,
     StaticModule,
