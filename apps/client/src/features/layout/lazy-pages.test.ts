@@ -283,6 +283,15 @@ describe("lazy-pages (issue #309)", () => {
     expect(collisions).toEqual([]);
   });
 
+  // Matches both JSX forms: path="..." and path={"..."}.
+  const MFA_ROUTE = /path=(?:\{\s*)?["']\/login\/mfa[^"']*["'](?:\s*\})?/g;
+
+  it("the MFA route matcher sees braced and unbraced path props, and not /login", () => {
+    expect('<Route path={"/login/mfa"} />'.match(MFA_ROUTE)).toEqual(['path={"/login/mfa"}']);
+    expect('<Route path="/login/mfa/setup" />'.match(MFA_ROUTE)).toEqual(['path="/login/mfa/setup"']);
+    expect('<Route path="/login" />'.match(MFA_ROUTE)).toBeNull();
+  });
+
   // CCC #133 (ADR 0035): EE MFA login is unsupported, so the /login/mfa routes are registered only
   // inside the isEnterpriseLoginEnabled() gate (false in every mode). The lazy exports stay pinned above.
   it("App.tsx registers the /login/mfa routes only inside the isEnterpriseLoginEnabled() gate", () => {
@@ -291,7 +300,6 @@ describe("lazy-pages (issue #309)", () => {
       /^import\s*\{\s*isEnterpriseLoginEnabled\s*\}\s*from\s*["']@\/features\/auth-native\/lib\/enterprise-login(\.ts)?["'];/m,
     );
 
-    const MFA_ROUTE = /path=\{\s*["']\/login\/mfa[^"']*["']\s*\}/g;
     const gateStart = app.indexOf("{isEnterpriseLoginEnabled() && (");
     expect(gateStart, "isEnterpriseLoginEnabled() route gate").not.toBe(-1);
 

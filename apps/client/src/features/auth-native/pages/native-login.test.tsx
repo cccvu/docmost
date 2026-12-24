@@ -45,6 +45,7 @@ describe("NativeLogin", () => {
     );
     expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
     expect(screen.getByLabelText(/Email/)).toBeTruthy();
+    expect(screen.getByText("Enter your email and password to sign in.")).toBeTruthy();
     expect(screen.queryByText("Set up your workspace")).toBeNull();
     expect(screen.queryByText(/First time here/)).toBeNull();
     expect(document.querySelector('a[href="/setup/register"]')).toBeNull();

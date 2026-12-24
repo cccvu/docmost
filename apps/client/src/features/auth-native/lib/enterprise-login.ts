@@ -6,12 +6,7 @@
  * code is present (`apps/server/src/authz/mode/enterprise-code.ts`). This constant keeps the EE login UI
  * (the invite page's `<SsoLogin/>`, the `/login/mfa` routes) unreachable; the EE code stays untouched.
  *
- * RE-ENABLE CHECKLIST (all required):
- * 1. Reverse ADR 0035 and remove the server boot guard.
- * 2. Every EE login success path calls `openDocmostSession()` before navigating, and on failure calls
- *    `logout()` and surfaces an error, as `features/public/hooks/use-passwordless.ts` does. The #133 gap:
- *    `ee/components/ldap-login-modal.tsx` navigates without exchanging the session.
- * 3. Add ALB/edge routing for the EE route families and update the route-families SSOT.
+ * To re-enable EE login, see the decision record referenced above.
  */
 export function isEnterpriseLoginEnabled(): boolean {
   return false;

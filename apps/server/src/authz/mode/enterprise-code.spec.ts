@@ -84,6 +84,8 @@ describe('enterprise-code boot refusal (#133)', () => {
     expect(enterpriseCodePresent(dir)).toBe(true);
     expect(() => assertNoEnterpriseCode(dir)).toThrow(/ADR 0035/);
     expect(() => assertNoEnterpriseCode(dir)).toThrow(/every AUTHZ_MODE/);
+    // A fixed message prefix that CI greps for; keep it as the first token.
+    expect(() => assertNoEnterpriseCode(dir)).toThrow(/^EE_BOOT_REFUSED /);
   });
 
   it('the default directory is the one app.module.ts requires `./ee/ee.module` from', () => {

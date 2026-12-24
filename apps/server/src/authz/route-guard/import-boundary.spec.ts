@@ -144,6 +144,17 @@ describe('fork import boundary — the fork stays independently buildable (issue
     // Remove it (dead grant) so the allowlist reflects the true seam set.
     expect(stale).toEqual([]);
   });
+
+  it('every upstream import naming an `ee` path segment resolves into src/ee (the directory the boot refusal checks)', () => {
+    const eeNamed = edges.filter(
+      (e) => isUpstream(e.file) && !e.file.endsWith('.spec.ts') && e.specifier.split('/').includes('ee'),
+    );
+    expect(eeNamed.length).toBeGreaterThanOrEqual(15);
+    // A wrong-depth require would load EE code from a directory `enterprise-code.ts` never looks at.
+    expect(eeNamed.filter((e) => e.kind !== 'ee').map((e) => `${e.file}  ->  ${e.specifier}`)).toEqual([]);
+    // Negative fixture: one `..` short of src/ from core/auth/ does not resolve into src/ee.
+    expect(classifySpecifier(join(SRC_ROOT, 'core', 'auth', 'probe.ts'), '../ee/x', SRC_ROOT)).not.toBe('ee');
+  });
 });
 
 // The tree scan is only as strong as the shapes the classifier recognizes. This pins that strength: every
