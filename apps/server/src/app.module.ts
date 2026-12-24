@@ -148,7 +148,9 @@ try {
     // JwtAuthGuard runs AFTER the global guards but BEFORE interceptors, so req.user is resolved here.
     // ORDER (see UPSTREAM_MODIFICATIONS.md seam #4): ApiAccessAuditInterceptor MUST wrap (be registered
     // before) PrincipalRateLimitInterceptor so it records the final outcome INCLUDING a 429 the limiter raises;
-    // AuditActorInterceptor (above) going first is convention, not load-bearing. The limiter rejects before the
+    // AuditActorInterceptor (above) MUST precede RemotePurgeInterceptor: that one never calls the handler, and the
+    // audit rows its services write take their actor from the CLS context AuditActor stamps. Its place before the
+    // access audit is convention. The limiter rejects before the
     // handler runs. RemoteNativeRefusalInterceptor (#502, #598, #636) is registered after these, so its 404s are
     // rate-limited and land in the access row too. RemoteStepUpInterceptor (wiki-v2 #713) follows it and must stay
     // BEFORE RemotePurgeInterceptor (#636 W6), which never calls the handler, so a purge is step-up checked first;

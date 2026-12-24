@@ -23,9 +23,9 @@ import { PrincipalRateLimitInterceptor } from './principal-rate-limit.intercepto
 /**
  * Wiring + composition fitness for the #467 request controls — NOT upstream Docmost code.
  *
- * A source pin guards the seam-#4 registration + ORDER (dropping an interceptor would disable a control, and
- * moving the rate limiter outside the access audit would stop 429s being audited, with the suite otherwise
- * green), and an integration test proves the load-bearing composition property: an authenticated `/api`
+ * A source pin guards the seam-#4 registration + ORDER (dropping an interceptor would disable a control, moving
+ * the rate limiter outside the access audit would stop 429s being audited, and stamping the audit actor after the
+ * purge interceptor would leave its audit rows without an actor, each with the suite otherwise green), and an integration test proves the load-bearing composition property: an authenticated `/api`
  * request over the per-principal limit is BOTH rejected (429) AND audited — because the audit interceptor
  * wraps the rate-limit interceptor and observes the 429 it raises.
  */
@@ -40,13 +40,17 @@ describe('request-controls wiring (#467) — app.module.ts source pin', () => {
     expect(src).toMatch(/import\s*\{\s*ApiAccessAuditService\s*\}/);
   });
 
-  it('keeps the order: AuditActor → ApiAccessAudit → PrincipalRateLimit (outer→inner)', () => {
+  it('keeps the order: AuditActor → ApiAccessAudit → PrincipalRateLimit (outer→inner); AuditActor before RemotePurge', () => {
     const iAudit = src.indexOf('useClass: AuditActorInterceptor');
     const iAccess = src.indexOf('useClass: ApiAccessAuditInterceptor');
     const iRate = src.indexOf('useClass: PrincipalRateLimitInterceptor');
+    const iPurge = src.indexOf('useClass: RemotePurgeInterceptor');
     expect(iAudit).toBeGreaterThan(-1);
-    expect(iAccess).toBeGreaterThan(iAudit); // pins convention only: AuditActor first is not load-bearing
+    expect(iAccess).toBeGreaterThan(iAudit); // convention: AuditActor before the access audit
     expect(iRate).toBeGreaterThan(iAccess); // REQUIRED: access-audit wraps the rate limiter, so it records the 429
+    // REQUIRED: RemotePurge never calls the handler, and the audit rows its services write read the CLS actor that
+    // AuditActor stamps; registered after it, AuditActor never runs for those routes and the rows lose their actor.
+    expect(iPurge).toBeGreaterThan(iAudit);
   });
 });
 

@@ -252,14 +252,15 @@ describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
 
   it('self-heals: with the real in-memory storage, a blocked principal is admitted again after the block window', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
-    const app = await boot({
-      env: {
-        PRINCIPAL_RATE_LIMIT_MAX: '1',
-        PRINCIPAL_RATE_LIMIT_TTL_MS: '60000',
-        PRINCIPAL_RATE_LIMIT_BLOCK_MS: '5000',
-      },
-    });
+    let app: NestFastifyApplication | undefined;
     try {
+      app = await boot({
+        env: {
+          PRINCIPAL_RATE_LIMIT_MAX: '1',
+          PRINCIPAL_RATE_LIMIT_TTL_MS: '60000',
+          PRINCIPAL_RATE_LIMIT_BLOCK_MS: '5000',
+        },
+      });
       const u = { 'x-user-id': 'user-S' };
       expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
       expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
@@ -268,7 +269,7 @@ describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
       jest.advanceTimersByTime(2001); // past the block, still inside the 60s window: the block alone expires
       expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
     } finally {
-      await app.close();
+      await app?.close();
       jest.useRealTimers();
     }
   });
