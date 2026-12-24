@@ -40,21 +40,24 @@ function RouteLoadFailed() {
   const sourceOfferInScope = useSourceOfferInScope();
   return (
     <>
-      <EmptyState
-        icon={IconAlertTriangle}
-        title={t("Failed to load page. An error occurred.")}
-        action={
-          <Button
-            variant="default"
-            size="sm"
-            mt="xs"
-            // A full document reload: a failed lazy chunk stays rejected until the document reloads.
-            onClick={() => window.location.reload()}
-          >
-            {t("Reload")}
-          </Button>
-        }
-      />
+      {/* An alert, so a screen reader announces the failure that replaced the page. */}
+      <div role="alert">
+        <EmptyState
+          icon={IconAlertTriangle}
+          title={t("Failed to load page. An error occurred.")}
+          action={
+            <Button
+              variant="default"
+              size="sm"
+              mt="xs"
+              // A full document reload: a failed lazy chunk stays rejected until the document reloads.
+              onClick={() => window.location.reload()}
+            >
+              {t("Reload")}
+            </Button>
+          }
+        />
+      </div>
       {!sourceOfferInScope && <SourceCodeFooter />}
     </>
   );

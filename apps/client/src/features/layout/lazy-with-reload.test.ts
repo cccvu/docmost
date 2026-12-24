@@ -4,7 +4,7 @@ import { act, render, screen } from "@testing-library/react";
 import {
   CHUNK_RELOAD_KEY,
   CHUNK_RELOAD_WINDOW_MS,
-  defaultChunkReloadEnv,
+  defaultChunkRecoveryEnv,
   lazyWithReload,
   recoverFromChunkLoadError,
   type ChunkRecoveryEnv,
@@ -149,9 +149,9 @@ describe("recoverFromChunkLoadError (issue #309)", () => {
   });
 });
 
-describe("defaultChunkReloadEnv", () => {
+describe("defaultChunkRecoveryEnv", () => {
   it("uses Date.now and the document's sessionStorage in a browser", () => {
-    const env = defaultChunkReloadEnv();
+    const env = defaultChunkRecoveryEnv();
     expect(typeof env.now()).toBe("number");
     expect(env.storage).not.toBeNull();
     env.storage!.setItem("ccc:test-probe", "1");
@@ -163,9 +163,9 @@ describe("defaultChunkReloadEnv", () => {
     const onLine = vi.spyOn(navigator, "onLine", "get");
     try {
       onLine.mockReturnValue(false);
-      expect(defaultChunkReloadEnv().online()).toBe(false);
+      expect(defaultChunkRecoveryEnv().online()).toBe(false);
       onLine.mockReturnValue(true);
-      expect(defaultChunkReloadEnv().online()).toBe(true);
+      expect(defaultChunkRecoveryEnv().online()).toBe(true);
     } finally {
       onLine.mockRestore();
     }
@@ -180,7 +180,7 @@ describe("defaultChunkReloadEnv", () => {
       },
     });
     try {
-      expect(defaultChunkReloadEnv().storage).toBeNull();
+      expect(defaultChunkRecoveryEnv().storage).toBeNull();
     } finally {
       if (original) Object.defineProperty(window, "sessionStorage", original);
       else delete (window as { sessionStorage?: unknown }).sessionStorage;

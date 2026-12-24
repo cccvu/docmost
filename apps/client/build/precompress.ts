@@ -135,8 +135,9 @@ function walk(dir: string, out: string[] = []): string[] {
  * Write `<file>.br` / `<file>.gz` next to every eligible file under `dir`. A sibling is written only when
  * it is smaller than the source, and always from the source's current bytes (an existing sibling is never
  * trusted: `preCompressed` would serve a stale one in place of the file). A sibling that is not written is
- * removed, so none survives from an earlier run into an output dir that was not emptied. `.br`/`.gz`
- * files are never themselves compressed. HTML is never eligible.
+ * removed, so no stale sibling of a file still in `dir` survives from an earlier run. A sibling whose source
+ * file is gone is left alone (Vite empties the output dir before each build). `.br`/`.gz` files are never
+ * themselves compressed. HTML is never eligible.
  */
 export function compressSiblings(
   dir: string,

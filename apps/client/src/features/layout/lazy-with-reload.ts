@@ -30,7 +30,7 @@ export interface ChunkRecoveryEnv extends ChunkReloadEnv {
 }
 
 /** The browser env. Resolved lazily (per call) so importing this module touches no browser global. */
-export function defaultChunkReloadEnv(): ChunkRecoveryEnv {
+export function defaultChunkRecoveryEnv(): ChunkRecoveryEnv {
   let storage: ChunkReloadEnv["storage"] = null;
   try {
     // The accessor itself throws in some private/blocked-storage modes.
@@ -52,7 +52,7 @@ export function defaultChunkReloadEnv(): ChunkRecoveryEnv {
  * stamp) returns false WITHOUT reloading: a reload we cannot record is a reload we cannot stop repeating.
  */
 export function recoverFromChunkLoadError(
-  env: ChunkRecoveryEnv = defaultChunkReloadEnv(),
+  env: ChunkRecoveryEnv = defaultChunkRecoveryEnv(),
 ): boolean {
   if (!env.online()) return false;
   return reloadOncePerWindow(CHUNK_RELOAD_KEY, env);
@@ -65,7 +65,7 @@ export function recoverFromChunkLoadError(
  */
 export function reloadOncePerWindow(
   key: string,
-  env: ChunkReloadEnv = defaultChunkReloadEnv(),
+  env: ChunkReloadEnv = defaultChunkRecoveryEnv(),
   windowMs: number = CHUNK_RELOAD_WINDOW_MS,
 ): boolean {
   const { storage } = env;
@@ -107,7 +107,7 @@ export function lazyWithReload<T extends ComponentType<any>>(
     factory().catch((err: unknown) => {
       // Resolve the env HERE, not at definition time: module evaluation must not read browser globals,
       // and tests inject their own env.
-      if (recoverFromChunkLoadError(env ?? defaultChunkReloadEnv())) {
+      if (recoverFromChunkLoadError(env ?? defaultChunkRecoveryEnv())) {
         return new Promise<never>(() => {});
       }
       throw err;

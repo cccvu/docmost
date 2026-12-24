@@ -117,6 +117,39 @@ describe("RouteBoundary", () => {
     expect(reload).toHaveBeenCalledTimes(1); // the user's reload is unconditional
   });
 
+  it("an ordinary route that throws while rendering shows the Reload screen", async () => {
+    function Throws(): ReactElement {
+      throw new Error("render failed");
+    }
+    renderAt(
+      "/throws",
+      <Routes>
+        <Route path="/throws" element={<Throws />} />
+      </Routes>,
+    );
+
+    await screen.findByRole("button", { name: "Reload" });
+    expect(screen.getByText("Failed to load page. An error occurred.")).toBeTruthy();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("the error screen is an alert, so a screen reader announces it (the source offer stays outside)", async () => {
+    online = false;
+    const Broken = lazyWithReload(staleChunk);
+    renderAt(
+      "/broken",
+      <Routes>
+        <Route path="/broken" element={<Broken />} />
+      </Routes>,
+    );
+    await screen.findByRole("button", { name: "Reload" });
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Failed to load page. An error occurred.");
+    expect(alert.contains(screen.getByRole("button", { name: "Reload" }))).toBe(true);
+    expect(alert.contains(screen.getByRole("contentinfo"))).toBe(false);
+  });
+
   it("offline: never reloads by itself, leaves the stamp unset and shows the Reload screen", async () => {
     online = false;
     const Broken = lazyWithReload(staleChunk);
