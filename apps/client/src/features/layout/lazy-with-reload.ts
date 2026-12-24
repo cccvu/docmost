@@ -2,9 +2,10 @@
 //
 // After a deploy, a tab that was already open still holds the OLD chunk hashes. The server answers a
 // missing `/assets/<oldhash>.js` with `200 text/html` (the SPA fallback), the browser rejects the module
-// (wrong MIME type), React.lazy caches that rejection for the life of the document, and with no error
-// boundary above <Routes> the whole app unmounts to a blank page. One reload fetches the new index.html
-// and hashes; a sessionStorage stamp caps it at once per CHUNK_RELOAD_WINDOW_MS so it can never loop.
+// (wrong MIME type), and React.lazy caches that rejection for the life of the document, so the screen can
+// never render again in this tab. One reload fetches the new index.html and hashes; a sessionStorage stamp
+// caps it at once per CHUNK_RELOAD_WINDOW_MS so it can never loop. When the browser reports itself offline
+// it does not reload (a reload would only show the browser's offline page and spend the stamp).
 //
 // No `vite:preloadError` listener: Vite's preload helper dispatches that event and then RETHROWS when
 // nobody calls preventDefault, so the rejection reaches the factory's catch below anyway. Catching at
@@ -22,8 +23,14 @@ export interface ChunkReloadEnv {
   reload(): void;
 }
 
+/** The chunk-recovery env: the reload guard's env plus the browser's online signal. */
+export interface ChunkRecoveryEnv extends ChunkReloadEnv {
+  /** false only when the browser says it is offline (`navigator.onLine === false`); true is not a promise. */
+  online(): boolean;
+}
+
 /** The browser env. Resolved lazily (per call) so importing this module touches no browser global. */
-export function defaultChunkReloadEnv(): ChunkReloadEnv {
+export function defaultChunkReloadEnv(): ChunkRecoveryEnv {
   let storage: ChunkReloadEnv["storage"] = null;
   try {
     // The accessor itself throws in some private/blocked-storage modes.
@@ -35,17 +42,19 @@ export function defaultChunkReloadEnv(): ChunkReloadEnv {
     now: Date.now,
     storage,
     reload: () => window.location.reload(),
+    online: () => typeof navigator === "undefined" || navigator.onLine !== false,
   };
 }
 
 /**
- * Reload the document once per window. Returns true iff it triggered a reload. Every "cannot guard"
- * branch (no storage, unreadable or unwritable stamp) returns false WITHOUT reloading: a reload we
- * cannot record is a reload we cannot stop repeating.
+ * Reload the document once per window. Returns true iff it triggered a reload. Offline returns false
+ * without reloading or stamping. Every "cannot guard" branch (no storage, unreadable or unwritable
+ * stamp) returns false WITHOUT reloading: a reload we cannot record is a reload we cannot stop repeating.
  */
 export function recoverFromChunkLoadError(
-  env: ChunkReloadEnv = defaultChunkReloadEnv(),
+  env: ChunkRecoveryEnv = defaultChunkReloadEnv(),
 ): boolean {
+  if (!env.online()) return false;
   return reloadOncePerWindow(CHUNK_RELOAD_KEY, env);
 }
 
@@ -85,12 +94,14 @@ export function reloadOncePerWindow(
 /**
  * `React.lazy` whose chunk-load failure reloads the document once (see above). On the reload path the
  * returned promise never settles, so React keeps the <Suspense> fallback up while the reload takes over
- * instead of caching a rejection or flashing an error. If a reload already happened inside the window
- * the original error propagates to the nearest error boundary, exactly as a bare lazy() would.
+ * instead of caching a rejection or flashing an error. When it does not reload (offline, or a reload
+ * already happened inside the window) the original error propagates to the nearest error boundary:
+ * `RouteBoundary` (route-boundary.tsx) shows a Reload screen for a route; a wrapper's own boundary, or
+ * the one above it, handles a non-route lazy.
  */
 export function lazyWithReload<T extends ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
-  env?: ChunkReloadEnv,
+  env?: ChunkRecoveryEnv,
 ): LazyExoticComponent<T> {
   return lazy(() =>
     factory().catch((err: unknown) => {

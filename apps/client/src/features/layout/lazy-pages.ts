@@ -1,9 +1,10 @@
 // CCC (issue #309): route-level code splitting for rarely-visited pages.
 //
 // Fork-owned on purpose: `App.tsx` is an upstream file (UPSTREAM_MODIFICATIONS.md #6, "modify
-// minimally"), so the lazy definitions live here and App.tsx only swaps import lines and adds one
-// <Suspense> around <Routes>. Each export is a React.lazy component whose chunk is fetched the
-// first time its route renders, keeping settings/EE/share/auth-edge screens out of the entry bundle.
+// minimally"), so the lazy definitions live here and App.tsx only swaps import lines and wraps <Routes>
+// in the fork-owned RouteBoundary (route-boundary.tsx: loader + Reload screen). Each export is a
+// React.lazy component whose chunk is fetched the first time its route renders, keeping
+// settings/EE/share/auth-edge screens out of the entry bundle.
 //
 // Page / Home / login / Layout (and the other primary cold-load-path routes) stay EAGER on purpose:
 // the page view is the primary cold-load path, and an extra round trip there would cost more than
@@ -46,10 +47,14 @@ export const CloudLogin = lazyWithReload(() => import("@/ee/pages/cloud-login.ts
 export const VerifyEmail = lazyWithReload(() => import("@/ee/pages/verify-email.tsx"));
 
 // ---- public share -----------------------------------------------------------------------------
-export const ShareLayout = lazyWithReload(
-  () => import("@/features/share/components/share-layout.tsx"),
-);
-export const SharedPage = lazyWithReload(() => import("@/pages/share/shared-page.tsx"));
+const loadSharedPage = () => import("@/pages/share/shared-page.tsx");
+// Every ShareLayout route renders SharedPage, so the layout's factory starts the page chunk FIRST: the two
+// chunks load in parallel, not layout-then-page. This call ignores a failure: SharedPage's own lazy handles it.
+export const ShareLayout = lazyWithReload(() => {
+  loadSharedPage().catch(() => {});
+  return import("@/features/share/components/share-layout.tsx");
+});
+export const SharedPage = lazyWithReload(loadSharedPage);
 export const ShareRedirect = lazyWithReload(() => import("@/pages/share/share-redirect.tsx"));
 
 // ---- in-app, behind <Layout/>, but off the page-view path -------------------------------------

@@ -23,8 +23,9 @@ import { useTrackOrigin } from "@/hooks/use-track-origin";
 import SpacesPage from "@/pages/spaces/spaces.tsx";
 import FavoritesPage from "@/pages/favorites/favorites-page";
 import LabelPage from "@/pages/label/label-page";
+// CCC: a loader while a lazy route loads, a Reload screen if it fails (fork-owned route-boundary.tsx)
+import { RouteBoundary } from "@/features/layout/route-boundary";
 // CCC #309: rarely-visited routes load on demand (fork-owned lazy-pages.ts)
-import { Suspense } from "react";
 import {
   AccountPreferences,
   AccountSettings,
@@ -58,7 +59,7 @@ export default function App() {
   const nativeDirectory = isNativeAuthEnabled();
 
   return (
-    <Suspense fallback={null}>
+    <RouteBoundary>
       <Routes>
         <Route index element={<RootGate />} />
         {/* Mode-aware sign-in: native (standalone) → Docmost login; remote → platform passwordless. */}
@@ -147,6 +148,6 @@ export default function App() {
 
         <Route path="*" element={<Error404 />} />
       </Routes>
-    </Suspense>
+    </RouteBoundary>
   );
 }
