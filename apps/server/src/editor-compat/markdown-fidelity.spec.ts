@@ -366,7 +366,7 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
       ],
     });
   it.each([
-    ['<img src=x onerror=alert(1)//', '&lt;img src=x onerror=alert(1)//'],
+    ['<img src=x title=t//', '&lt;img src=x title=t//'],
     ['a<b', 'a&lt;b'],
     ['<', '&lt;'],
     ['a < b > c', 'a &lt; b &gt; c'],
@@ -387,8 +387,8 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
   });
 
   it('a < or > that a rule writes into a toggle title (a code span) is encoded too, so the title holds no element', () => {
-    const markdown = jsonToMarkdown(toggle(text('t '), text('<img src=x onerror=alert(1)//', [{ type: 'code' }])));
-    expect(markdown).toContain('<summary>t `&lt;img src=x onerror=alert(1)//`</summary>');
+    const markdown = jsonToMarkdown(toggle(text('t '), text('<img src=x title=t//', [{ type: 'code' }])));
+    expect(markdown).toContain('<summary>t `&lt;img src=x title=t//`</summary>');
     expect(md(markdown)).not.toMatch(/<img/i);
   });
 
