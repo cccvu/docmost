@@ -51,7 +51,8 @@ type AuthedRequest = FastifyRequest & {
  * rate-limited, and the access row records the 404. It runs before the handler, so before CASL and any write, and
  * before `ValidationPipe`, so the body is raw. It is read only where the table asks: a `when` predicate (a throw
  * counts as refuse, fail closed) and a UUID-only `resourceIdField`; everything else in it is free text and is not
- * evidence. The refusal writes one domain row through `PlatformAuditClient` directly, so the `API_AUDIT_ENABLED` kill
+ * evidence. A key in several families refuses with the first entry (table order) that refuses, so one request writes
+ * one row. The refusal writes one domain row through `PlatformAuditClient` directly, so the `API_AUDIT_ENABLED` kill
  * switch cannot drop it, and best-effort, so a failing sink still gives the 404. The actor's engine role is recorded
  * only as one of the known enum values, so an attempt by a leftover privileged session stands out, and a member write
  * that names the caller's own user id is flagged `targetsActor` (the #542 self-grant shape).
@@ -77,10 +78,11 @@ export class RemoteNativeRefusalInterceptor implements NestInterceptor {
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (this.mode !== 'remote' || context.getType() !== 'http') return next.handle();
-    const hit = REMOTE_REFUSED_ROUTES.get(`${context.getClass().name}.${context.getHandler().name}`);
-    if (!hit) return next.handle();
+    const hits = REMOTE_REFUSED_ROUTES.get(`${context.getClass().name}.${context.getHandler().name}`);
+    if (!hits) return next.handle();
     const req = context.switchToHttp().getRequest<AuthedRequest>();
-    if (hit.entry.when && !refuses(hit.entry.when, req)) return next.handle();
+    const hit = hits.find((h) => !h.entry.when || refuses(h.entry.when, req));
+    if (!hit) return next.handle();
 
     try {
       this.recordRefusal(req, hit);
