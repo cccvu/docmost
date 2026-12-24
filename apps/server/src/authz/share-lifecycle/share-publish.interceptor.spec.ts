@@ -12,7 +12,12 @@ import type { HttpAuthzClient } from '../http-authz.client';
 import type { AuthzMode } from '../mode/authz-mode';
 import { AUTHZ_UNAVAILABLE_MESSAGE } from '../authz-unavailable';
 import { SHARE_PUBLISH_ROUTES, SharePublishInterceptor } from './share-publish.interceptor';
-import { SHARE_NOT_PERMITTED_MESSAGE, SHARE_PUBLISH_PERMISSION, SharePublishGate } from './share-publish.gate';
+import {
+  SHARE_NOT_PERMITTED_MESSAGE,
+  SHARE_PUBLISH_PERMISSION,
+  SHARE_PUBLISH_REFUSED,
+  SharePublishGate,
+} from './share-publish.gate';
 
 /**
  * SharePublishInterceptor + SharePublishGate (wiki-v2 #704) — NOT upstream Docmost code.
@@ -22,8 +27,8 @@ import { SHARE_NOT_PERMITTED_MESSAGE, SHARE_PUBLISH_PERMISSION, SharePublishGate
  * target is the handler's own 404 thrown here (never a pass-through to an ungated handler); an unknown answer is a
  * 503; edit without share (on the page, or on the space its row is in now) is a 403 `share_not_permitted`; everything
  * else reaches the handler unchanged. Native mode, other routes (share delete among them) and non-HTTP contexts are
- * untouched. The expiry route's call is in
- * share-lifecycle.pg.spec.ts.
+ * untouched. Each gate 403 writes one `share.publish_refused` audit row, best-effort; nothing else does. The
+ * expiry route's call is in share-lifecycle.pg.spec.ts and share-publish.pg.spec.ts.
  */
 class ShareController {
   create() {}
@@ -82,14 +87,22 @@ function setup(mode: AuthzMode, decide: (pageId: string) => Answer | null) {
   const tryCheckBulk = jest.fn(async (_s: unknown, checks: Array<{ resourceId: string }>) => decide(checks[0].resourceId));
   const pageRepo = { findById: jest.fn(async (id: string) => PAGES[id]) };
   const shareRepo = { findById: jest.fn(async (id: string) => SHARES[id]) };
-  const gate = new SharePublishGate(mode, { tryCheckBulk } as unknown as HttpAuthzClient);
+  const audit = { log: jest.fn() };
+  const gate = new SharePublishGate(mode, { tryCheckBulk } as unknown as HttpAuthzClient, audit as never);
   const interceptor = new SharePublishInterceptor(mode, gate, pageRepo as never, shareRepo as never);
   const handled = jest.fn(() => of('handler-result'));
   const next: CallHandler = { handle: handled };
   const run = (handler: unknown, r: object, target: object = ShareController, type = 'http') =>
     lastValueFrom(interceptor.intercept(ctx(target, handler, r, type), next)) as Promise<any>;
-  return { run, tryCheckBulk, pageRepo, shareRepo, handled };
+  return { run, tryCheckBulk, pageRepo, shareRepo, handled, audit };
 }
+
+/** The `share.publish_refused` rows written, as `[leg, route]`. */
+const refusals = (audit: { log: jest.Mock }) =>
+  audit.log.mock.calls
+    .map(([p]) => p)
+    .filter((p) => p.event === SHARE_PUBLISH_REFUSED)
+    .map((p) => [p.metadata.leg, p.metadata.route]);
 
 const P = ShareController.prototype;
 const editOnly = (): Answer => [true, false, true, false];
@@ -98,8 +111,8 @@ const publisher = (): Answer => [true, true, true, true];
 describe('SharePublishInterceptor — keys', () => {
   it('gates exactly share create (by pageId) and share update (by shareId)', () => {
     expect([...SHARE_PUBLISH_ROUTES.entries()]).toEqual([
-      ['ShareController.create', 'pageId'],
-      ['ShareController.update', 'shareId'],
+      ['ShareController.create', { field: 'pageId', route: 'POST /api/shares/create' }],
+      ['ShareController.update', { field: 'shareId', route: 'POST /api/shares/update' }],
     ]);
   });
 });
@@ -244,28 +257,37 @@ describe('SharePublishInterceptor — the decision', () => {
     expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect(err.message).toBe(AUTHZ_UNAVAILABLE_MESSAGE);
     expect(h.handled).not.toHaveBeenCalled();
+    expect(h.audit.log).not.toHaveBeenCalled(); // an unknown answer is not a refusal
   });
 
   it.each([
-    ['create', P.create, { pageId: PAGE }],
-    ['update', P.update, { shareId: SHARE }],
-  ])('%s: edit without share → 403 share_not_permitted with a human message', async (_n, handler, body) => {
+    ['create', P.create, { pageId: PAGE }, 'POST /api/shares/create'],
+    ['update', P.update, { shareId: SHARE }, 'POST /api/shares/update'],
+  ])('%s: edit without share → 403 share_not_permitted with a human message, and one audit row', async (_n, handler, body, route) => {
     const h = setup('remote', editOnly);
     const err = await h.run(handler, req(body)).catch((e: any) => e);
     expect(err).toBeInstanceOf(ForbiddenException);
     expect(err.getResponse()).toEqual({ message: SHARE_NOT_PERMITTED_MESSAGE, code: 'share_not_permitted' });
     expect(h.handled).not.toHaveBeenCalled();
+    expect(h.audit.log).toHaveBeenCalledTimes(1);
+    expect(h.audit.log).toHaveBeenCalledWith({
+      event: 'share.publish_refused',
+      resourceType: 'page',
+      resourceId: PAGE,
+      spaceId: SPACE,
+      metadata: { reason: 'share_not_permitted', leg: 'page', route },
+    });
   });
 
   // [page#edit, page#share, space#edit, space#share]
   it.each([
     // The space leg: the route's edit check falls back to the space role on the ROW's space when the page is not
     // locked, so a page the PDP has not placed (page legs false) or has placed in its OLD space must still be refused.
-    ['an unplaced page: no page edit, space edit without space share', [false, false, true, false]],
-    ['a cross-space move in flight: page edit and share (old space), new space edit without share', [true, true, true, false]],
-    ['page edit and share, no edit at all on the row’s space', [true, true, false, false]],
-    ['page edit without share, space share', [true, false, true, true]],
-  ])('%s → 403 share_not_permitted, handler never runs', async (_n, answer) => {
+    ['an unplaced page: no page edit, space edit without space share', [false, false, true, false], 'space'],
+    ['a cross-space move in flight: page edit and share (old space), new space edit without share', [true, true, true, false], 'space'],
+    ['page edit and share, no edit at all on the row’s space', [true, true, false, false], 'space'],
+    ['page edit without share, space share', [true, false, true, true], 'page'],
+  ])('%s → 403 share_not_permitted, handler never runs, one audit row per refusal', async (_n, answer, leg) => {
     const h = setup('remote', () => answer as Answer);
     for (const [handler, body] of [
       [P.create, { pageId: PAGE }],
@@ -276,6 +298,10 @@ describe('SharePublishInterceptor — the decision', () => {
       expect(err.getResponse()).toEqual({ message: SHARE_NOT_PERMITTED_MESSAGE, code: 'share_not_permitted' });
     }
     expect(h.handled).not.toHaveBeenCalled();
+    expect(refusals(h.audit)).toEqual([
+      [leg, 'POST /api/shares/create'],
+      [leg, 'POST /api/shares/update'],
+    ]);
   });
 
   it.each([
@@ -283,31 +309,61 @@ describe('SharePublishInterceptor — the decision', () => {
     ['no edit, a stray share', [false, true, false, true]],
     ['an unplaced page: no page edit, space edit and share (the handler decides)', [false, false, true, true]],
     ['edit and share on the page and its space', [true, true, true, true]],
-  ])('%s → the handler runs', async (_n, answer) => {
+  ])('%s → the handler runs, and no audit row is written here', async (_n, answer) => {
     const h = setup('remote', () => answer as Answer);
     await expect(h.run(P.create, req({ pageId: PAGE }))).resolves.toBe('handler-result');
     await expect(h.run(P.update, req({ shareId: SHARE }))).resolves.toBe('handler-result');
     expect(h.handled).toHaveBeenCalledTimes(2);
+    expect(h.audit.log).not.toHaveBeenCalled();
   });
 });
 
 describe('SharePublishGate', () => {
-  const gate = (mode: AuthzMode, results: unknown) => {
+  const ROUTE = 'POST /api/shares/expiry' as const;
+  const gate = (mode: AuthzMode, results: unknown, log: jest.Mock = jest.fn()) => {
     const tryCheckBulk = jest.fn().mockResolvedValue(results);
-    return { gate: new SharePublishGate(mode, { tryCheckBulk } as unknown as HttpAuthzClient), tryCheckBulk };
+    const g = new SharePublishGate(mode, { tryCheckBulk } as unknown as HttpAuthzClient, { log } as never);
+    return { gate: g, tryCheckBulk, log };
   };
 
-  it('native: resolves without asking', async () => {
+  it('native: resolves without asking, and writes no audit row', async () => {
     const g = gate('native', [true, false, true, false]);
-    await expect(g.gate.requirePublish(USER, { id: PAGE, spaceId: SPACE })).resolves.toBeUndefined();
+    await expect(g.gate.requirePublish(USER, { id: PAGE, spaceId: SPACE }, ROUTE)).resolves.toBeUndefined();
     expect(g.tryCheckBulk).not.toHaveBeenCalled();
+    expect(g.log).not.toHaveBeenCalled();
   });
 
-  it('a short answer is "unknown" (503), never an allow', async () => {
+  it('a short answer is "unknown" (503), never an allow, and never audited as a refusal', async () => {
     for (const short of [[true, true, true], [true], []]) {
-      await expect(gate('remote', short).gate.requirePublish(USER, { id: PAGE, spaceId: SPACE })).rejects.toBeInstanceOf(
+      const g = gate('remote', short);
+      await expect(g.gate.requirePublish(USER, { id: PAGE, spaceId: SPACE }, ROUTE)).rejects.toBeInstanceOf(
         ServiceUnavailableException,
       );
+      expect(g.log).not.toHaveBeenCalled();
     }
+  });
+
+  it('the audit row names the route it was given', async () => {
+    const g = gate('remote', [false, false, true, false]);
+    await expect(g.gate.requirePublish(USER, { id: PAGE, spaceId: SPACE }, ROUTE)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(refusals(g)).toEqual([['space', ROUTE]]);
+  });
+
+  it.each([
+    ['throws', () => {
+      throw new Error('audit sink down');
+    }],
+    ['rejects', () => Promise.reject(new Error('audit sink down'))],
+  ])('a log that %s still yields the 403 share_not_permitted', async (_n, impl) => {
+    for (const answer of [[true, false, true, false], [false, false, true, false]]) {
+      const g = gate('remote', answer, jest.fn(impl));
+      const err = await g.gate.requirePublish(USER, { id: PAGE, spaceId: SPACE }, ROUTE).catch((e: any) => e);
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getResponse()).toEqual({ message: SHARE_NOT_PERMITTED_MESSAGE, code: 'share_not_permitted' });
+      expect(g.log).toHaveBeenCalledTimes(1);
+    }
+    await new Promise((r) => setImmediate(r)); // a rejection left unhandled would fail the run here
   });
 });
