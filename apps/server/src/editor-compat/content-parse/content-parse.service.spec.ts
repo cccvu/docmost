@@ -364,17 +364,26 @@ describe('#642 one principal never causes another principal\'s 503', () => {
     expect(validation.waitMs).toBe(CONTENT_PARSE_LIMITS.waitMs);
     expect(zip.waitMs).toBe(CONTENT_PARSE_LIMITS.batchWaitMs); // the import keeps its long wait
 
-    const { pool } = track(makePool({ deadlineMs: 2_000, waitMs: 500 }));
-    const u = [
-      pool.parse('sleep:350', 'html', q(direct, 5_000)),
-      pool.parse('sleep:350', 'html', q(validation.principal, 5_000)),
-      pool.parse('sleep:350', 'html', q(zip.principal, 5_000)),
-    ];
-    await new Promise((r) => setTimeout(r, 20));
-    // Under three keys B would queue behind all three (1050 ms > its 500 ms wait).
-    await expect(pool.parse('b', 'html', q('user:B'))).resolves.toEqual({ type: 'doc', label: 'b' });
-    await Promise.all(u);
-  });
+    // Order, not time: the waits only keep a slow runner from answering busy. U's 2nd and 3rd wait for U's turn before
+    // they queue for the converter, so only U's 1st is ahead of B there (the turn and the converter queue are FIFO).
+    // The real zip queue (batch, import lane) is 2nd, and B is submitted once it is queued: under a turn of its own the
+    // zip import would reach the converter ahead of B.
+    const { pool } = track(makePool({ deadlineMs: 5_000, waitMs: 5_000 }));
+    const done: string[] = [];
+    const u = [q(direct), zip, validation].map((queue) =>
+      pool.parse('sleep:350', 'html', queue).then(() => done.push('u')),
+    );
+    await new Promise((r) => setImmediate(r));
+    const b = pool.parse('b', 'html', q('user:B')).then((r) => {
+      done.push('b');
+      return r;
+    });
+    // One awaited set, so a failed B leaves no U conversion unawaited.
+    const [, , , result] = await Promise.all([...u, b]);
+    expect(result).toEqual({ type: 'doc', label: 'b' });
+    // One key: B is served right after U's first. Three keys, or one queue for everyone: B waits behind all three.
+    expect(done).toEqual(['u', 'b', 'u', 'u']);
+  }, 30_000);
 
   it('work no human started keeps its own key; a request with no actor and no named human is `background`', async () => {
     expect(batchConversion('file-task:1', null).principal).toBe('batch:file-task:1');
