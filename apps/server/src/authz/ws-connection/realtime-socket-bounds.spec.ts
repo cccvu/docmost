@@ -9,6 +9,7 @@ import {
   hardenRealtimeServer,
   REALTIME_GATEWAY_OPTIONS,
   REALTIME_MAX_BUFFERED_CHUNKS,
+  type RealtimeAccessVerifier,
   realtimeAccessVerifier,
   RealtimeWsServer,
 } from './realtime-socket-bounds';
@@ -85,6 +86,8 @@ interface RigOptions {
   pingInterval?: number;
   pingTimeout?: number;
   onConnection?: (socket: Socket) => unknown;
+  /** the hardened gate's verifier (default: the production verifier) */
+  verify?: RealtimeAccessVerifier;
   /** a control's own engine middleware in place of the hardening's gate */
   gate?: (req: IncomingMessage, res: unknown, next: (err?: Error) => void) => void;
 }
@@ -97,6 +100,8 @@ interface Rig {
   upgradeSockets: NetSocket[];
   connectionErrors: number;
   handlerRuns: number;
+  /** every argument the hardened gate passed to engine.io's real `next` */
+  gateNext: Array<Error | undefined>;
 }
 const rigs: Rig[] = [];
 const clients: Array<NetSocket | WebSocket> = [];
@@ -117,9 +122,21 @@ async function rig(o: RigOptions): Promise<Rig> {
     pingInterval: o.pingInterval ?? 10_000,
     pingTimeout: o.pingTimeout ?? 10_000,
   });
-  if (o.hardened) hardenRealtimeServer(io, { verifyAccessToken: verifier });
+  const r: Rig = { io, http, port: 0, url: '', engineSockets: [], upgradeSockets: [], connectionErrors: 0, handlerRuns: 0, gateNext: [] };
+  if (o.hardened) {
+    // observation only: the gate is registered on the real engine, and each `next` it calls is recorded on its way there
+    const engine = io.engine as any;
+    engine.use = (fn: (req: unknown, res: unknown, next: (err?: Error) => void) => void) =>
+      engine.constructor.prototype.use.call(engine, (req: unknown, res: unknown, next: (err?: Error) => void) =>
+        fn(req, res, (err?: Error) => {
+          r.gateNext.push(err);
+          next(err);
+        }),
+      );
+    hardenRealtimeServer(io, { verifyAccessToken: o.verify ?? verifier });
+    delete engine.use;
+  }
   if (o.gate) io.engine.use(o.gate as any);
-  const r = { io, http, port: 0, url: '', engineSockets: [] as any[], upgradeSockets: [] as NetSocket[], connectionErrors: 0, handlerRuns: 0 };
   // observation and cleanup only: an upgrade socket is outside the http server's connection tracking (and half-open)
   http.on('upgrade', (_req, socket: NetSocket) => r.upgradeSockets.push(socket));
   io.engine.on('connection', (s: unknown) => r.engineSockets.push(s));
@@ -153,7 +170,7 @@ interface RawClient {
   status: () => string;
   closed: Promise<number>; // ms after the upgrade request was written
 }
-function rawUpgrade(port: number, cookieHeader?: string): RawClient {
+function rawUpgrade(port: number, cookieHeader?: string, path = '/socket.io/'): RawClient {
   const sock = connect(port, '127.0.0.1');
   clients.push(sock);
   sock.on('error', () => undefined);
@@ -162,7 +179,7 @@ function rawUpgrade(port: number, cookieHeader?: string): RawClient {
   const start = Date.now();
   const closed = new Promise<number>((r) => sock.once('close', () => r(Date.now() - start)));
   sock.write(
-    'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+    `GET ${path}?EIO=4&transport=websocket HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
       'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n' +
       (cookieHeader === undefined ? '' : `Cookie: ${cookieHeader}\r\n`) +
       '\r\n',
@@ -201,51 +218,42 @@ const gatewayRejectAsync = async (s: Socket) => {
   s.disconnect();
 };
 
-describe('#830 the engine middleware gate (exactly one next per request)', () => {
-  // the gate as hardenRealtimeServer installs it, driven directly
-  function gateWith(verifyAccessToken: (c: string | undefined) => Promise<void>) {
-    let gate: any;
-    hardenRealtimeServer({ engine: { use: (fn: unknown) => (gate = fn) }, use: () => undefined } as any, { verifyAccessToken });
-    return async (headers: Record<string, string | undefined>, next = jest.fn()) => {
-      const socket = { destroy: jest.fn() };
-      gate({ headers, socket }, {}, next);
-      await sleep(5);
-      return { next, socket };
-    };
-  }
+describe('#830 the engine middleware gate on a real engine (exactly one next per request)', () => {
+  const throwsSync: RealtimeAccessVerifier = () => {
+    throw new TypeError('boom');
+  };
+  const rejects: RealtimeAccessVerifier = async () => {
+    throw new Error('bad');
+  };
 
-  it('a verifier that throws synchronously, rejects, or resolves: next is called exactly once', async () => {
-    const sync = await gateWith(() => {
-      throw new TypeError('boom');
-    })({});
-    expect(sync.next).toHaveBeenCalledTimes(1);
-    expect(sync.next.mock.calls[0][0]).toBeInstanceOf(Error);
-
-    const rejects = await gateWith(async () => {
-      throw new Error('bad');
-    })({ cookie: 'a=b' });
-    expect(rejects.next).toHaveBeenCalledTimes(1);
-    expect(rejects.next.mock.calls[0][0]).toBeInstanceOf(Error);
-
-    const ok = await gateWith(async () => undefined)({ cookie: 'a=b' });
-    expect(ok.next).toHaveBeenCalledTimes(1);
-    expect(ok.next.mock.calls[0]).toEqual([undefined]);
-  });
-
-  it('the production verifier on a request with no Cookie header (cookie.parse(undefined) throws): one next(err)', async () => {
+  it('the production verifier rejects a request with no Cookie header (cookie.parse(undefined) throws)', async () => {
     await expect(verifier(undefined)).rejects.toBeInstanceOf(TypeError); // the hazard the gate must contain
-    const { next } = await gateWith(verifier)({});
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(next.mock.calls[0][0]).toBeInstanceOf(Error);
   });
 
-  it('engine.io continuation that throws: nothing escapes, and the raw socket is destroyed', async () => {
-    const next = jest.fn(() => {
-      throw new Error('continuation threw');
-    });
-    const { socket } = await gateWith(async () => undefined)({ cookie: 'a=b' }, next);
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(socket.destroy).toHaveBeenCalledTimes(1);
+  it.each([
+    ['a verifier that throws synchronously', throwsSync, 'a=b'],
+    ['a verifier that rejects', rejects, 'a=b'],
+    ['the production verifier with no Cookie header', verifier, undefined],
+  ])('%s: the gate calls next(err) once, and engine.io answers 400 and destroys the socket', async (_name, verify, cookieHeader) => {
+    const r = await rig({ hardened: true, verify });
+    const c = rawUpgrade(r.port, cookieHeader);
+    await c.closed;
+    await sleep(20); // room for a late second call
+    expect(r.gateNext).toHaveLength(1);
+    expect(r.gateNext[0]).toBeInstanceOf(Error);
+    expect(c.status()).toBe('HTTP/1.1 400 Bad Request');
+    expect(r.connectionErrors).toBe(1);
+    expect(r.engineSockets).toHaveLength(0);
+  });
+
+  it('a verifier that resolves: the gate calls next() once, and engine.io upgrades (101)', async () => {
+    const r = await rig({ hardened: true, verify: async () => undefined });
+    const c = await openedRaw(r, 'a=b');
+    await sleep(20);
+    expect(r.gateNext).toHaveLength(1);
+    expect(r.gateNext[0]).toBeUndefined();
+    expect(c.status()).toBe('HTTP/1.1 101 Switching Protocols');
+    expect(r.io.engine.clientsCount).toBe(1);
   });
 });
 
@@ -301,6 +309,22 @@ describe('#830 the upgrade gate on a real socket.io server', () => {
     await sleep(100);
     expect(r.io.engine.clientsCount).toBe(1);
   });
+
+  // engine.io before 6.6.12: an upgrade engine.io does not serve waits for its destroy timer,
+  // and before the fix nothing listened for 'error' on it meanwhile, so a client's TCP reset was an uncaughtException.
+  it('an upgrade outside /socket.io that the client resets raises no uncaughtException', async () => {
+    const r = await rig({ hardened: true });
+    for (let i = 0; i < 20; i++) {
+      const c = rawUpgrade(r.port, VALID_COOKIE, '/elsewhere/');
+      await until(() => r.upgradeSockets.length === i + 1, 2000, 'the server to take the upgrade');
+      const serverClosed = new Promise<void>((res) => r.upgradeSockets[i].once('close', () => res()));
+      c.sock.resetAndDestroy();
+      await serverClosed;
+    }
+    await sleep(50);
+    expect(escaped).toEqual([]);
+    expect(r.engineSockets).toHaveLength(0);
+  });
 });
 
 describe('#830 ws transport bounds (RealtimeWsServer)', () => {
@@ -320,6 +344,19 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     });
     expect(REALTIME_GATEWAY_OPTIONS).toEqual({ wsEngine: RealtimeWsServer, connectTimeout: 10_000 });
     expect(r.io.connectTimeout()).toBe(10_000);
+  });
+
+  // RealtimeWsServer spreads REALTIME_MAX_BUFFERED_CHUNKS over what engine.io passes, so an engine.io or ws upgrade that
+  // tightened the stock bound would be loosened back with every other case green. ws reads the option as `n | 0` and
+  // treats 0 as no bound, so the stock bound is read the same way (never a bare Math.min, where 0 would win).
+  it("the chunk bound is at most the installed engine.io's own (its default, as its ws server reads it)", async () => {
+    const r = await rig({ hardened: false });
+    const stockWs = (r.io.engine as any).ws as WebSocketServer;
+    expect(stockWs).not.toBeInstanceOf(RealtimeWsServer); // anti-vacuity: engine.io's own wsEngine and options
+    const stock = (stockWs.options as { maxBufferedChunks?: number }).maxBufferedChunks! | 0;
+    const stockBound = stock > 0 ? stock : Infinity;
+    expect(REALTIME_MAX_BUFFERED_CHUNKS).toBeGreaterThan(0);
+    expect(REALTIME_MAX_BUFFERED_CHUNKS).toBeLessThanOrEqual(stockBound);
   });
 
   const PINGS = 10_000;
@@ -414,8 +451,12 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     const serverWs = r.engineSockets[0].transport.socket as WebSocket;
     expect((serverWs as any)._socket).toBe(r.upgradeSockets[0]); // the TCP socket ws reads from
     const errors: Array<Error & { code?: string }> = [];
-    serverWs.on('error', (e) => errors.push(e));
     let reads = 0;
+    let readsAtError: number | null = null;
+    serverWs.on('error', (e) => {
+      errors.push(e);
+      readsAtError ??= reads;
+    });
     let readBytes = 0;
     let waiting: { bytes: number; resolve: () => void } | null = null;
     let serverClosed = false;
@@ -446,7 +487,7 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
       await read;
     }
     await until(() => received.length > 0 || r.io.engine.clientsCount === 0, 2000, 'the server to receive or close');
-    return { r, c, serverWs, errors, received, writes, reads, body };
+    return { r, c, serverWs, errors, received, writes, reads, readsAtError, body };
   }
 
   it('the largest message engine.io takes (1e6 B) in 128-byte reads (7,813 held chunks) is received, and the socket stays open', async () => {
@@ -460,8 +501,8 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     expect(writes).toBeLessThan(REALTIME_MAX_BUFFERED_CHUNKS);
   }, 30_000);
 
-  it('the same frame in 10,001 reads is refused: ws closes 1008 (Too many buffered chunks), nothing delivered', async () => {
-    const { r, c, errors, received, writes, reads } = await sendFrameInWrites(100);
+  it('the same frame in 10,001 reads is refused at read 10,001: ws closes 1008 (Too many buffered chunks), nothing delivered', async () => {
+    const { r, c, errors, received, writes, reads, readsAtError } = await sendFrameInWrites(100);
     expect(writes).toBe(10_001);
     expect(reads).toBe(writes);
     expect(received).toEqual([]);
@@ -471,6 +512,9 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     expect(c.rx()).toContain('\x88\x02\x03\xf0'); // the server's close frame, code 1008
     await until(() => r.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
     expect(writes).toBe(REALTIME_MAX_BUFFERED_CHUNKS + 1);
+    // the error fires on the read that finds the bound full, not earlier (writes alone would allow any earlier read)
+    expect(readsAtError).toBe(10_001);
+    expect(readsAtError).toBe(REALTIME_MAX_BUFFERED_CHUNKS + 1);
   }, 30_000);
 });
 

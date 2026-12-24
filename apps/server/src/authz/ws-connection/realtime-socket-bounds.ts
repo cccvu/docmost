@@ -3,8 +3,8 @@
  *
  * The bounds on the /socket.io server (socket.io 4.8.3 → engine.io 6.6.13 → ws 8.23.1), the notifications and tree-event
  * socket. With ws's and socket.io's defaults alone (#830):
- * - ws answers every client ping (`autoPong`), and a client that pings without reading queues about 214 B of heap per
- *   6-byte ping (node:22, measured), the same gap socket-pong.ts closes on /collab (#810);
+ * - ws answers every client ping (`autoPong`), and a client that pings without reading queues about 160 B of heap per
+ *   6-byte ping (node:22, ws 8.23.1: socket-bytes.sizing.spec.ts), the gap socket-pong.ts closes on /collab (#810);
  * - ws accepts 16,384 fragments per message, its default (engine.io 6.6.13 passes its own 10,000 buffered-chunk bound,
  *   see REALTIME_MAX_BUFFERED_CHUNKS; collab caps both, limits.ts, #790);
  * - anyone can open a socket: the gateway authenticates only after the namespace CONNECT;
@@ -40,7 +40,8 @@ import { type AuthCookieEnv, readDocmostAuthCookie } from '../session-cookie/doc
  * engine.io passes to its ws server. It counts the TCP reads ws holds for one unfinished frame, not WebSocket fragments
  * (`maxFragments`, 1024, stays). engine.io's `maxPayload` (1e6) arriving in 128-byte reads is about 7,813 reads, so an
  * honest message fits. REALTIME_WS_OPTIONS is spread last in RealtimeWsServer, so without this value /socket.io would
- * take collab's 65,536 (sized for collab's 8 MiB payload) and loosen engine.io's bound 6.5x.
+ * take collab's 65,536 (sized for collab's 8 MiB payload) and loosen engine.io's bound 6.5x. Because it overrides
+ * engine.io's value, realtime-socket-bounds.spec.ts fails if an engine.io or ws upgrade ships a stock bound below it.
  */
 export const REALTIME_MAX_BUFFERED_CHUNKS = 10_000;
 
@@ -110,9 +111,11 @@ const REALTIME_ONE_CONNECT_ERROR = 'one_connect_per_connection';
  * (a) `io.engine.use`: engine.io runs its middlewares on every request and upgrade before ws builds a socket; a
  * `next(err)` aborts an upgrade with `400 Bad Request` and destroys the raw socket. The gate runs the gateway's own first
  * step (cookie parse, resolved cookie name, `verifyJwt(…, ACCESS)`: an HMAC, no DB), so no socket exists without a
- * signature-valid ACCESS JWT. Liveness (DB) and the PDP listing stay in the gateway. Every throw and every rejection ends
- * in exactly one `next(err)`: `cookie.parse(undefined)` throws, and an escaped throw would leave the raw socket hanging
- * (main.ts swallows uncaught errors), the very hold this gate exists to prevent.
+ * signature-valid ACCESS JWT. Liveness (DB) and the PDP listing stay in the gateway. The verifier's result, a
+ * synchronous throw included (`cookie.parse(undefined)` throws), ends in exactly one `next`: a verdict that never
+ * reached `next` would leave the raw socket hanging, the very hold this gate exists to prevent. engine.io (6.6.12 and
+ * later) runs its middlewares in its own promise chain: `next` only settles this middleware's promise and never
+ * throws, and the upgrade continues in a later microtask, outside anything this function could catch.
  *
  * (b) `io.use` (the main namespace, the only one the SPA uses):
  * - one CONNECT per engine connection. An honest socket.io client sends one, and after a server disconnect it closes
@@ -125,28 +128,13 @@ const REALTIME_ONE_CONNECT_ERROR = 'one_connect_per_connection';
  */
 export function hardenRealtimeServer(io: Server, deps: RealtimeHardeningDeps): void {
   io.engine.use((req: IncomingMessage, _res: unknown, next: (err?: Error) => void) => {
-    let settled = false;
-    const settle = (err?: Error): void => {
-      if (settled) return;
-      settled = true;
-      try {
-        next(err);
-      } catch {
-        // engine.io's own continuation threw: nothing answered, so the raw socket must not be left open
-        req.socket?.destroy();
-      }
-    };
-    let pending: Promise<void>;
-    try {
-      pending = deps.verifyAccessToken(req.headers?.cookie); // a synchronous throw lands in the catch below
-    } catch {
-      settle(new Error('unauthorized'));
-      return;
-    }
-    pending.then(
-      () => settle(),
-      () => settle(new Error('unauthorized')),
-    );
+    // the verifier runs inside a then, so a synchronous throw becomes the rejection: one of the two branches runs, once
+    void Promise.resolve()
+      .then(() => deps.verifyAccessToken(req.headers?.cookie))
+      .then(
+        () => next(),
+        () => next(new Error('unauthorized')),
+      );
   });
 
   const connects = new WeakMap<object, number>();
