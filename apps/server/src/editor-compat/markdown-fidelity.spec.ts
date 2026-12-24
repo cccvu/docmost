@@ -392,6 +392,17 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     expect(md(markdown)).not.toMatch(/<img/i);
   });
 
+  it.each([
+    ['a link href', text('t', [{ type: 'link', attrs: { href: 'https://x.org/<svg/title=t>' } }])],
+    ['a bare-link href', text('https://x.org/<svg/title=t>', [{ type: 'link', attrs: { href: 'https://x.org/<svg/title=t>' } }])],
+  ])('a < or > in %s inside a toggle title is encoded, so the title holds no element', (_name, node) => {
+    const markdown = jsonToMarkdown(toggle(text('see '), node));
+    const summary = /<summary>(.*?)<\/summary>/s.exec(markdown)?.[1] ?? '';
+    expect(summary).toContain('&lt;svg');
+    expect(summary).not.toMatch(/<svg/i);
+    expect(md(markdown)).not.toMatch(/<svg/i);
+  });
+
   it('subscript and superscript in a toggle title are still written as their tags and come back as marks', () => {
     let page = toggle(text('x'), text('2', [{ type: 'subscript' }]), text('y'), text('3', [{ type: 'superscript' }]));
     for (let pass = 0; pass < 2; pass++) {

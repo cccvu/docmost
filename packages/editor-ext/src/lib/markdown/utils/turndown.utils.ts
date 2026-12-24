@@ -140,7 +140,7 @@ function preserveDetail(turndownService: _TurndownService) {
       let detailSummary = '';
 
       if (summary) {
-        detailSummary = `<summary>${withoutTextEscapes(turndownService, () => turndownService.turndown(summary as HTMLElement))}</summary>`; // CCC #145: a node, no new JSDOM; CCC #756: raw HTML, no text escapes
+        detailSummary = `<summary>${withoutTextEscapes(turndownService, () => turndownService.turndown(summary as HTMLElement))}</summary>`; // CCC #145: a node, no new JSDOM; CCC #756: raw HTML, text as character references
       }
 
       const detailsContent = detailsContentMarkdown(content); // CCC #756: the converted children, once
