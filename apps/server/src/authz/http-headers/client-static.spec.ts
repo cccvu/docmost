@@ -22,8 +22,8 @@ import {
   IMMUTABLE_CACHE_CONTROL,
   REVALIDATE_CACHE_CONTROL,
   cacheControlFor,
-  mergeVary,
   registerClientStatic,
+  templateGlobIgnore,
 } from './client-static';
 
 /**
@@ -35,10 +35,9 @@ import {
  * @fastify/send quietly overwrote the policy with its own `public, max-age=0`.
  *
  * The test module also installs an `onRequest` hook that sets `Vary: Origin` on EVERY response through the
- * reply store — a stand-in for a plugin such as @fastify/cors. Whoever adds `Accept-Encoding` (@fastify/static
- * 10.1+ itself, or the module's `onSend` backstop) must append to that value, never replace it; the Vary
- * assertions below therefore prove an append-merge, on static files ONLY, as a token list (the plugin writes
- * the token lower-case, the backstop in its canonical case).
+ * reply store — a stand-in for a plugin such as @fastify/cors. @fastify/static (`preCompressed`) adds
+ * `accept-encoding` itself and must append to that value, never replace it; the Vary assertions below
+ * therefore prove an append-merge, on static files ONLY, as a token list.
  *
  * #409: every HTML document — `/`, `/index.html` and every deep route through the `*` fallback — sends ONE
  * no-store policy (see client-static.ts for the bfcache reasoning). The stand-in fallback below sends the
@@ -85,7 +84,7 @@ class ClientStaticProbeModule implements OnModuleInit {
       reply.header('vary', FOREIGN_VARY);
       done();
     });
-    await registerClientStatic(instance, fixtureRoot);
+    await registerClientStatic(instance, fixtureRoot, join(fixtureRoot, 'index-template.html'));
     // Mimics upstream's SPA fallback (static.module.ts): anything that is not a static file gets index.html
     // with a no-store policy. The regression this spec guards is that policy surviving on a MISSING asset.
     instance.get('*', (_req: unknown, reply: any) =>
@@ -190,6 +189,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.headers['content-encoding']).toBe('gzip');
       expect(res.rawPayload.equals(file('assets/index-abc123.js.gz'))).toBe(true);
       expect(res.headers['cache-control']).toBe(IMMUTABLE_CACHE_CONTROL);
+      expectStaticVary(res);
     });
 
     it('serves the identity file when no Accept-Encoding is sent', async () => {
@@ -216,6 +216,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.headers['content-encoding']).toBeUndefined();
       expect(res.rawPayload.equals(file('assets/br-only-deadbeef.js'))).toBe(true);
       expect(res.headers['cache-control']).toBe(IMMUTABLE_CACHE_CONTROL);
+      expectStaticVary(res);
     });
 
     it('serves an asset with no precompressed siblings as identity, still immutable', async () => {
@@ -224,6 +225,8 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.headers['content-encoding']).toBeUndefined();
       expect(res.rawPayload.equals(file('assets/plain-cafe.js'))).toBe(true);
       expect(res.headers['cache-control']).toBe(IMMUTABLE_CACHE_CONTROL);
+      // No sibling on disk, but the identity body was still chosen by Accept-Encoding negotiation.
+      expectStaticVary(res);
     });
 
     it('answers 304 with an empty body to If-None-Match carrying the br representation ETag', async () => {
@@ -285,6 +288,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.headers['cache-control']).toBe(DOCUMENT_CACHE_CONTROL);
       expect(res.headers['content-encoding']).toBeUndefined();
       expect(res.payload).toContain('<!--window-config-->');
+      expectStaticVary(res);
     });
 
     it('GET / serves index.html under the same document policy', async () => {
@@ -293,6 +297,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.headers['content-type']).toMatch(/^text\/html/);
       expect(res.headers['cache-control']).toBe(DOCUMENT_CACHE_CONTROL);
       expect(res.payload).toContain('<!--window-config-->');
+      expectStaticVary(res);
     });
 
     it('HEAD / carries the document policy too', async () => {
@@ -300,6 +305,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.statusCode).toBe(200);
       expect(res.headers['cache-control']).toBe(DOCUMENT_CACHE_CONTROL);
       expect(res.rawPayload.length).toBe(0);
+      expectStaticVary(res);
     });
 
     it('a deep SPA route (the `*` fallback) sends the same document policy as /', async () => {
@@ -328,6 +334,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       });
       expect(again.statusCode).toBe(304);
       expect(again.rawPayload.length).toBe(0);
+      expectStaticVary(again);
     });
 
     it('manifest.json is identity + no-cache', async () => {
@@ -336,6 +343,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.headers['content-encoding']).toBeUndefined();
       expect(res.rawPayload.equals(file('manifest.json'))).toBe(true);
       expect(res.headers['cache-control']).toBe('no-cache');
+      expectStaticVary(res);
       expect(res.headers['etag']).toBeTruthy();
     });
 
@@ -383,6 +391,26 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       expect(res.statusCode).toBe(200);
       expect(res.payload).toBe('<html>fallback</html>');
       expect(res.headers['cache-control']).toBe(FALLBACK_CACHE_CONTROL);
+    });
+
+    it('the template the caller names is the one kept off the route table, whatever its name', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'ccc-client-static-tpl-'));
+      const instance = new FastifyAdapter().getInstance() as any;
+      try {
+        writeFixture(root);
+        writeFileSync(join(root, 'custom-template.html'), '<html>pristine custom template</html>');
+        await registerClientStatic(instance, root, join(root, 'custom-template.html'));
+        instance.get('*', (_req: unknown, reply: any) => reply.type('text/html').send('<html>fallback</html>'));
+        await instance.ready();
+        const custom = await instance.inject({ method: 'GET', url: '/custom-template.html' });
+        expect(custom.payload).toBe('<html>fallback</html>');
+        // Control: with a custom name, the upstream default name is an ordinary file again.
+        const other = await instance.inject({ method: 'GET', url: '/index-template.html' });
+        expect(other.payload).toContain('template');
+      } finally {
+        await instance.close().catch(() => undefined);
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 
@@ -432,7 +460,7 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
         const instance = new FastifyAdapter().getInstance();
         await expect(
           (async () => {
-            await registerClientStatic(instance, root);
+            await registerClientStatic(instance, root, join(root, 'index-template.html'));
             await instance.ready();
           })(),
         ).rejects.toThrow(/already declared|duplicate/i);
@@ -440,6 +468,26 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('templateGlobIgnore (pure, no HTTP)', () => {
+    const root = join(tmpdir(), 'ccc-policy-root');
+
+    it('is the template path relative to the root, POSIX-separated', () => {
+      expect(templateGlobIgnore(root, join(root, 'index-template.html'))).toBe('index-template.html');
+      expect(templateGlobIgnore(root, join(root, 'nested', 'tpl.html'))).toBe('nested/tpl.html');
+    });
+
+    it.each(['tpl[1].html', 'tpl*.html', 'tpl?.html', 'tpl{a,b}.html', '!tpl.html'])(
+      'refuses %s (a glob metacharacter would match as a pattern, not literally)',
+      (name) => {
+        expect(() => templateGlobIgnore(root, join(root, name))).toThrow(/unusable index template path/);
+      },
+    );
+
+    it('refuses the root itself', () => {
+      expect(() => templateGlobIgnore(root, root)).toThrow(/unusable index template path/);
     });
   });
 
@@ -476,36 +524,6 @@ describe('registerClientStatic — SPA asset delivery (issue #309)', () => {
 
     it('pins the immutable value the ALB and browsers will see', () => {
       expect(IMMUTABLE_CACHE_CONTROL).toBe('public, max-age=31536000, immutable');
-    });
-  });
-
-  describe('mergeVary (pure, no HTTP)', () => {
-    const T = 'Accept-Encoding';
-
-    it('absent or empty -> just the token', () => {
-      expect(mergeVary(undefined, T)).toBe('Accept-Encoding');
-      expect(mergeVary('', T)).toBe('Accept-Encoding');
-    });
-
-    it('appends after a foreign token', () => {
-      expect(mergeVary('Origin', T)).toBe('Origin, Accept-Encoding');
-      expect(mergeVary('Origin, Accept-Language', T)).toBe('Origin, Accept-Language, Accept-Encoding');
-    });
-
-    it('dedupes case-insensitively and leaves the existing value untouched', () => {
-      expect(mergeVary('Accept-Encoding', T)).toBe('Accept-Encoding');
-      expect(mergeVary('Origin, accept-encoding', T)).toBe('Origin, accept-encoding');
-      expect(mergeVary(' origin ,ACCEPT-ENCODING ', T)).toBe(' origin ,ACCEPT-ENCODING ');
-    });
-
-    it('* stays *', () => {
-      expect(mergeVary('*', T)).toBe('*');
-      expect(mergeVary('Origin, *', T)).toBe('Origin, *');
-    });
-
-    it('accepts a multi-valued header (string[]) as Fastify may hand it back', () => {
-      expect(mergeVary(['Origin', 'Accept-Language'], T)).toBe('Origin, Accept-Language, Accept-Encoding');
-      expect(mergeVary(['Origin', 'accept-encoding'], T)).toBe('Origin, accept-encoding');
     });
   });
 });

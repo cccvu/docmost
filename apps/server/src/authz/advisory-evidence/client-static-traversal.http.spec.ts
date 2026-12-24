@@ -61,7 +61,7 @@ class StaticProbeModule implements OnModuleInit {
   constructor(private readonly adapterHost: HttpAdapterHost) {}
   async onModuleInit(): Promise<void> {
     const instance = this.adapterHost.httpAdapter.getInstance();
-    await registerClientStatic(instance, root);
+    await registerClientStatic(instance, root, join(root, 'index-template.html'));
     instance.get('*', (_req: unknown, reply: any) => reply.type('text/html').send(PUBLIC.fallback));
   }
 }

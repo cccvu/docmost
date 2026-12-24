@@ -12,6 +12,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,19 +21,21 @@ import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 import {
-  brotliBytes,
-  brotliSize,
   budgetHeadroomWarnings,
   checkBudget,
-  compressSiblings,
   findInlinedFonts,
   findLazyViolations,
+  initialSet,
+  type BundleLike,
+} from "./bundle-budget";
+import {
+  brotliBytes,
+  brotliSize,
+  compressSiblings,
   gzipBytes,
   gzipSize,
-  initialSet,
   precompressAndBudget,
   shouldPrecompress,
-  type BundleLike,
 } from "./precompress";
 
 describe("shouldPrecompress", () => {
@@ -136,17 +139,56 @@ describe("compressSiblings", () => {
     expect(result.skipped).toContain("assets/noise-abc.json");
   });
 
-  it("is idempotent: a second run writes nothing and leaves the siblings intact", () => {
-    compressSiblings(dir);
-    const before = statSync(join(dir, "assets", "index-abc.js.br")).mtimeMs;
+  it("is idempotent: a second run writes byte-identical siblings and never compresses its own output", () => {
+    const first = compressSiblings(dir);
+    const br = readFileSync(join(dir, "assets", "index-abc.js.br"));
+    const gz = readFileSync(join(dir, "assets", "index-abc.js.gz"));
     const again = compressSiblings(dir);
-    expect(again.written).toEqual([]);
-    expect(statSync(join(dir, "assets", "index-abc.js.br")).mtimeMs).toBe(
-      before,
-    );
-    // and it does not compress its own output (.br/.gz never get siblings)
+    expect(again.written).toEqual(first.written);
+    expect(readFileSync(join(dir, "assets", "index-abc.js.br")).equals(br)).toBe(true);
+    expect(readFileSync(join(dir, "assets", "index-abc.js.gz")).equals(gz)).toBe(true);
+    // .br/.gz never get siblings of their own
     expect(existsSync(join(dir, "assets", "index-abc.js.br.br"))).toBe(false);
     expect(existsSync(join(dir, "assets", "index-abc.js.gz.br"))).toBe(false);
+  });
+
+  it("rewrites a stale sibling even when it is newer than its source (never trusts mtime)", () => {
+    const js = join(dir, "assets", "index-abc.js");
+    const stale = "export const stale = " + JSON.stringify("old build ".repeat(3000)) + ";\n";
+    writeFileSync(js + ".br", brotliBytes(stale));
+    writeFileSync(js + ".gz", gzipBytes(stale));
+    // The siblings look fresh: newer than the source.
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(js + ".br", future, future);
+    utimesSync(js + ".gz", future, future);
+    const result = compressSiblings(dir);
+    expect(brotliDecompressSync(readFileSync(js + ".br")).toString()).toBe(compressible);
+    expect(gunzipSync(readFileSync(js + ".gz")).toString()).toBe(compressible);
+    expect(result.written).toEqual(
+      expect.arrayContaining(["assets/index-abc.js.br", "assets/index-abc.js.gz"]),
+    );
+    expect(result.brBytes).toBe(
+      statSync(js + ".br").size + statSync(join(dir, "assets", "index-abc.css.br")).size,
+    );
+  });
+
+  it("removes a stale sibling when the source is now incompressible", () => {
+    const noise = join(dir, "assets", "noise-abc.json");
+    writeFileSync(noise + ".br", brotliBytes("{}".repeat(2000)));
+    writeFileSync(noise + ".gz", gzipBytes("{}".repeat(2000)));
+    const result = compressSiblings(dir);
+    expect(existsSync(noise + ".br")).toBe(false);
+    expect(existsSync(noise + ".gz")).toBe(false);
+    expect(result.skipped).toContain("assets/noise-abc.json");
+  });
+
+  it("removes a stale sibling when the source is no longer eligible (below the size floor)", () => {
+    const tiny = join(dir, "assets", "tiny-abc.js");
+    writeFileSync(tiny + ".br", brotliBytes("export const t = 0;\n".repeat(200)));
+    writeFileSync(tiny + ".gz", gzipBytes("export const t = 0;\n".repeat(200)));
+    compressSiblings(dir);
+    expect(existsSync(tiny + ".br")).toBe(false);
+    expect(existsSync(tiny + ".gz")).toBe(false);
   });
 });
 

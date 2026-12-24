@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import { Test } from '@nestjs/testing';
+import { get as httpGet } from 'node:http';
 import { connect, type Socket as NetSocket } from 'node:net';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { WebSocket } from 'ws';
@@ -127,6 +128,24 @@ describe('#830 the /socket.io bounds in a real Nest boot (main.ts order)', () =>
     expect(wss).toBeInstanceOf(RealtimeWsServer);
     expect(wss.options).toMatchObject({ autoPong: false, maxFragments: 1024, maxBufferedChunks: 10_000, perMessageDeflate: false, maxPayload: 1e6 });
     expect(rig.io.connectTimeout()).toBe(10_000);
+  });
+
+  // The gateway decorator's `transports: ['websocket']` keeps engine.io's polling transport unreachable; the
+  // REALTIME_GATEWAY_OPTIONS spread after it could override it. The GET carries a valid cookie, so the upgrade gate
+  // passes it and the 400 is engine.io's transport check (code 0), not the gate's (code 3).
+  it("engine.io runs the gateway's websocket-only transports: an authenticated polling handshake is refused 400", async () => {
+    expect(rig.io.engine.opts.transports).toEqual(['websocket']);
+    const res = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      httpGet(`http://127.0.0.1:${rig.port}/socket.io/?EIO=4&transport=polling`, { headers: { cookie: COOKIE } }, (r) => {
+        let body = '';
+        r.setEncoding('utf8');
+        r.on('data', (d: string) => (body += d));
+        r.on('end', () => resolve({ status: r.statusCode ?? 0, body }));
+      }).on('error', reject);
+    });
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({ code: 0, message: 'Transport unknown' });
+    expect(rig.io.engine.clientsCount).toBe(0);
   });
 
   it('an upgrade without a cookie is refused 400 and the socket destroyed', async () => {

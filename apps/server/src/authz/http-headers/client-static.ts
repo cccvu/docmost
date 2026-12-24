@@ -1,4 +1,4 @@
-import { extname, isAbsolute, relative, sep } from 'node:path';
+import { extname, isAbsolute, posix, relative, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type { FastifyReply } from 'fastify';
 
@@ -68,21 +68,17 @@ export function cacheControlFor(root: string, filePath: string): string {
 }
 
 /**
- * Append-merges one member into a `Vary` field value, treating it as the list it is (RFC 9110 §12.5.5).
- * Pure so it is unit-testable without HTTP. The existing value is returned VERBATIM when the token is
- * already present (case-insensitively, whitespace-tolerant) or when `*` is a member (`*` already means
- * "everything"; rewriting what another plugin set is never our call). Fastify may hand a multi-valued
- * header back as an array; it is flattened in order.
+ * The `globIgnore` entry that keeps upstream's pristine index template off the route table: its path
+ * relative to `root`, POSIX-separated, as the plugin's glob matches it. The seam passes the path it writes,
+ * so a renamed template stays unroutable. A name with a glob metacharacter would match as a pattern
+ * instead of literally, so it refuses boot rather than guess.
  */
-export function mergeVary(
-  existing: string | string[] | number | undefined | null,
-  token: string,
-): string {
-  const current = Array.isArray(existing) ? existing.join(', ') : String(existing ?? '');
-  const members = current.split(',').map((m) => m.trim().toLowerCase()).filter(Boolean);
-  if (members.length === 0) return token;
-  if (members.includes('*') || members.includes(token.toLowerCase())) return current;
-  return `${current}, ${token}`;
+export function templateGlobIgnore(root: string, indexTemplateFilePath: string): string {
+  const rel = relative(root, indexTemplateFilePath).split(sep).join(posix.sep);
+  if (!rel || /[*?[\]{}()!+@\\]/.test(rel)) {
+    throw new Error(`registerClientStatic: unusable index template path ${JSON.stringify(rel)}`);
+  }
+  return rel;
 }
 
 /**
@@ -94,9 +90,10 @@ export function mergeVary(
  * - `preCompressed: true` — negotiate `Accept-Encoding` and serve the `.br`/`.gz` sibling when it exists,
  *   with `Content-Encoding` set and the ORIGINAL file's content type; a file with no matching sibling is
  *   served as identity (never a 404). The negotiation happens per request, so `Vary` is mandatory (below).
- * - `globIgnore` — the siblings and `index-template.html` (upstream's pristine copy of index.html, used to
- *   re-inject `window.CONFIG` on boot) are not routes of their own: `/x.js.br` must not be fetchable as a
- *   nameless octet stream, and the template must never be served in place of the injected index.
+ * - `globIgnore` — the siblings and the index template at `indexTemplateFilePath` (upstream's pristine copy
+ *   of index.html, used to re-inject `window.CONFIG` on boot) are not routes of their own: `/x.js.br` must
+ *   not be fetchable as a nameless octet stream, and the template must never be served in place of the
+ *   injected index.
  * - `cacheControl: false` — belt-and-braces: `setHeaders` runs AFTER `reply.headers(sendHeaders)`, so the
  *   policy below wins either way, but with send's Cache-Control off there is never a second value to win
  *   against (ADR 0020). ETag, Last-Modified and Content-Length stay with send.
@@ -105,35 +102,21 @@ export function mergeVary(
  *   only for a real file, so a missing asset keeps the fallback's document policy rather than caching a 200
  *   HTML shell for a year.
  *
- * `Vary: Accept-Encoding`: the plugin (≥ 10.1.0) itself appends a lower-case `vary: accept-encoding` to
- * every precompressed-route response, through the reply store, keeping any token already there (a
- * `Vary: Origin` from `@fastify/cors`, say). The `onSend` hook below stays as an idempotent backstop that
- * does not depend on that plugin behaviour: it append-merges (`mergeVary`) only when the token is missing,
- * so on 10.1+ it leaves the plugin's value verbatim. It is added on the instance the seam passes in
- * (Docmost's root, so it RUNS for every response, a sub-microsecond property test) and ACTS only for
- * @fastify/static's per-file routes — recognised by the `config.file` it stamps on each route it registers
- * (`setUpHeadAndGet`) — never for API routes or the `*` fallback. The hook is added BEFORE the plugin is
- * registered on purpose: a route context snapshots the instance hooks when avvio runs its `after`, and
- * although in the Nest boot that happens at `ready()` (so the order is not load-bearing today — the
- * spec's mutation check confirms both orders pass), adding it first keeps the guarantee independent of
- * avvio scheduling should this ever be called on an instance that is already loading.
+ * `Vary: Accept-Encoding` comes from the plugin itself: with `preCompressed` it appends the token to every
+ * file it serves (identity, a sibling, a 304 or a HEAD; never past a `*`), keeping any token already there
+ * (a `Vary: Origin` from `@fastify/cors`, say). `client-static.spec.ts` pins it on every static route, so
+ * turning `preCompressed` off, or a plugin version that stops adding it, goes red there.
  */
-export async function registerClientStatic(instance: any, root: string): Promise<void> {
-  instance.addHook(
-    'onSend',
-    (request: any, reply: any, payload: unknown, done: (err: Error | null, payload?: unknown) => void) => {
-      if (request?.routeOptions?.config?.file) {
-        reply.header('Vary', mergeVary(reply.getHeader('Vary'), 'Accept-Encoding'));
-      }
-      done(null, payload);
-    },
-  );
-
+export async function registerClientStatic(
+  instance: any,
+  root: string,
+  indexTemplateFilePath: string,
+): Promise<void> {
   await instance.register(fastifyStatic, {
     root,
     wildcard: false,
     preCompressed: true,
-    globIgnore: ['**/*.br', '**/*.gz', 'index-template.html'],
+    globIgnore: ['**/*.br', '**/*.gz', templateGlobIgnore(root, indexTemplateFilePath)],
     cacheControl: false,
     setHeaders(reply: FastifyReply, filePath: string) {
       reply.header('Cache-Control', cacheControlFor(root, filePath));

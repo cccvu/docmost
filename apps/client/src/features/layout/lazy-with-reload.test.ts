@@ -4,18 +4,18 @@ import { act, render, screen } from "@testing-library/react";
 import {
   CHUNK_RELOAD_KEY,
   CHUNK_RELOAD_WINDOW_MS,
-  defaultChunkReloadEnv,
+  defaultChunkRecoveryEnv,
   lazyWithReload,
   recoverFromChunkLoadError,
-  type ChunkReloadEnv,
+  type ChunkRecoveryEnv,
 } from "./lazy-with-reload";
 
 // A fake env: a controllable clock, a Map-backed sessionStorage stand-in and a spy reload. Nothing
 // here touches window.location, so a bug can never reload the test runner's document.
-function fakeEnv(over: Partial<ChunkReloadEnv> & { at?: number } = {}) {
+function fakeEnv(over: Partial<ChunkRecoveryEnv> & { at?: number } = {}) {
   const map = new Map<string, string>();
   const clock = { at: over.at ?? 1_000_000 };
-  const env: ChunkReloadEnv & { clock: typeof clock; map: typeof map } = {
+  const env: ChunkRecoveryEnv & { clock: typeof clock; map: typeof map } = {
     now: () => clock.at,
     storage: {
       getItem: (k) => map.get(k) ?? null,
@@ -24,6 +24,7 @@ function fakeEnv(over: Partial<ChunkReloadEnv> & { at?: number } = {}) {
       },
     },
     reload: vi.fn(),
+    online: () => true,
     clock,
     map,
     ...over,
@@ -95,6 +96,22 @@ describe("recoverFromChunkLoadError (issue #309)", () => {
     expect(env.map.get(CHUNK_RELOAD_KEY)).toBe("5000");
   });
 
+  it("refuses a future-dated stamp (clock moved back): no reload, stamp kept", () => {
+    // Fail closed: a stamp ahead of now cannot be told apart from a reload that just happened.
+    const env = fakeEnv({ at: 5_000 });
+    env.map.set(CHUNK_RELOAD_KEY, String(5_000 + 10_000));
+    expect(recoverFromChunkLoadError(env)).toBe(false);
+    expect(env.reload).not.toHaveBeenCalled();
+    expect(env.map.get(CHUNK_RELOAD_KEY)).toBe("15000");
+  });
+
+  it("offline: does not reload and does not spend the stamp", () => {
+    const env = fakeEnv({ at: 5_000, online: () => false });
+    expect(recoverFromChunkLoadError(env)).toBe(false);
+    expect(env.reload).not.toHaveBeenCalled();
+    expect(env.map.has(CHUNK_RELOAD_KEY)).toBe(false);
+  });
+
   it("never reloads without storage (no storage means no loop guard)", () => {
     const env = fakeEnv({ storage: null });
     expect(recoverFromChunkLoadError(env)).toBe(false);
@@ -132,14 +149,26 @@ describe("recoverFromChunkLoadError (issue #309)", () => {
   });
 });
 
-describe("defaultChunkReloadEnv", () => {
+describe("defaultChunkRecoveryEnv", () => {
   it("uses Date.now and the document's sessionStorage in a browser", () => {
-    const env = defaultChunkReloadEnv();
+    const env = defaultChunkRecoveryEnv();
     expect(typeof env.now()).toBe("number");
     expect(env.storage).not.toBeNull();
     env.storage!.setItem("ccc:test-probe", "1");
     expect(window.sessionStorage.getItem("ccc:test-probe")).toBe("1");
     window.sessionStorage.removeItem("ccc:test-probe");
+  });
+
+  it("online() is false only when navigator.onLine is false", () => {
+    const onLine = vi.spyOn(navigator, "onLine", "get");
+    try {
+      onLine.mockReturnValue(false);
+      expect(defaultChunkRecoveryEnv().online()).toBe(false);
+      onLine.mockReturnValue(true);
+      expect(defaultChunkRecoveryEnv().online()).toBe(true);
+    } finally {
+      onLine.mockRestore();
+    }
   });
 
   it("yields storage: null when the sessionStorage accessor throws (private mode / blocked)", () => {
@@ -151,7 +180,7 @@ describe("defaultChunkReloadEnv", () => {
       },
     });
     try {
-      expect(defaultChunkReloadEnv().storage).toBeNull();
+      expect(defaultChunkRecoveryEnv().storage).toBeNull();
     } finally {
       if (original) Object.defineProperty(window, "sessionStorage", original);
       else delete (window as { sessionStorage?: unknown }).sessionStorage;
@@ -241,6 +270,47 @@ describe("lazyWithReload", () => {
     expect(env.reload).not.toHaveBeenCalled();
     expect(env.map.get(CHUNK_RELOAD_KEY)).toBe(String(42_000 - 1_000));
     expect(screen.queryByTestId("fallback")).toBeNull();
+  });
+
+  it("with no env: a first failure calls the document's real location.reload() and stamps sessionStorage", async () => {
+    // The default binding (`reload: () => window.location.reload()`) is the one line the fake env
+    // cannot reach; a no-op there would leave a stale chunk on a silent null fallback for good.
+    const realLocation = window.location;
+    const reload = vi.fn();
+    Object.defineProperty(window, "location", {
+      value: { href: realLocation.href, origin: realLocation.origin, pathname: "/", reload },
+      writable: true,
+      configurable: true,
+    });
+    window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+    try {
+      const Lazy = lazyWithReload(() => Promise.reject(new TypeError("stale chunk")));
+      render(
+        createElement(
+          Boundary,
+          null,
+          createElement(
+            Suspense,
+            { fallback: createElement("span", { "data-testid": "fallback" }) },
+            createElement(Lazy, {}),
+          ),
+        ),
+      );
+      await tick();
+      await tick();
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY))).toBeGreaterThan(0);
+      expect(screen.getByTestId("fallback")).toBeTruthy();
+      expect(screen.queryByTestId("caught")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", {
+        value: realLocation,
+        writable: true,
+        configurable: true,
+      });
+      window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+    }
   });
 
   it("resolves the env at failure time, not at definition time (no browser globals on import)", async () => {

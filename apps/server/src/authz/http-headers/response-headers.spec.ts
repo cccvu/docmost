@@ -206,7 +206,7 @@ describe('ResponseHeadersModule on @fastify/static responses', () => {
     class StaticProbeModule implements OnModuleInit {
       constructor(private readonly host: HttpAdapterHost) {}
       async onModuleInit() {
-        await registerClientStatic(this.host.httpAdapter.getInstance(), root);
+        await registerClientStatic(this.host.httpAdapter.getInstance(), root, join(root, 'index-template.html'));
       }
     }
 

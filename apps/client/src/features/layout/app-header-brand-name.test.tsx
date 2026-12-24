@@ -120,6 +120,6 @@ describe("AppHeader home link — label in name (#93)", () => {
   it("no brand bundle: the lockup falls back to the app name, and the name still starts with it", () => {
     brand.config = { name: "Test Wiki", assets: {} };
     const link = at(homeLink(), "wide");
-    expectNamed(link, /^Test Wiki ?, Test Wiki home$/);
+    expectNamed(link, "Test Wiki home");
   });
 });

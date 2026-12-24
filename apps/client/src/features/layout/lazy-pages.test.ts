@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
-import { createElement } from "react";
-import { readFileSync } from "node:fs";
+import { createElement, Suspense } from "react";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import * as lazyPages from "./lazy-pages";
 import { isEnterpriseLoginEnabled } from "@/features/auth-native/lib/enterprise-login";
@@ -38,6 +38,17 @@ vi.mock(
   "@/ee/page-verification/components/manage-verification-form",
   () => deferredManageForm.promise,
 );
+
+// The share chunks record the order their imports start in, and the layout renders its route's outlet.
+const shareImports = vi.hoisted(() => [] as string[]);
+vi.mock("@/pages/share/shared-page.tsx", () => {
+  shareImports.push("shared-page");
+  return { default: () => "shared page" };
+});
+vi.mock("@/features/share/components/share-layout.tsx", () => {
+  shareImports.push("share-layout");
+  return { default: () => "share layout" };
+});
 
 // Pinned, ASCII-sorted: the exact export surface of lazy-pages.ts. This catches a route being added to
 // or dropped from the lazy set. It cannot see App.tsx: a static re-import of a lazied module there
@@ -141,10 +152,17 @@ describe("lazy-pages (issue #309)", () => {
     expect((component as { $$typeof?: symbol }).$$typeof).toBeUndefined();
   });
 
-  it("BaseView renders nothing until the Bases chunk resolves, then the real view", async () => {
+  it("BaseView suspends inside its OWN boundary: nothing until the Bases chunk resolves, then the real view", async () => {
+    // An outer boundary with a visible fallback: if BaseView lacked its own <Suspense>, the pending
+    // chunk would reach this one and its fallback would render.
     const { container } = render(
-      createElement(lazyPages.BaseView, { pageId: "page-1", editable: false }),
+      createElement(
+        Suspense,
+        { fallback: createElement("span", { "data-testid": "outer-fallback" }) },
+        createElement(lazyPages.BaseView, { pageId: "page-1", editable: false }),
+      ),
     );
+    expect(screen.queryByTestId("outer-fallback")).toBeNull();
     expect(container.innerHTML).toBe("");
 
     deferredBaseView.resolve({
@@ -228,22 +246,83 @@ describe("lazy-pages (issue #309)", () => {
     expect(screen.queryByTestId("verification-form-loading")).toBeNull();
   });
 
-  // ---- source-level pins ----------------------------------------------------------------------
-  // Every lazy here must carry chunk-load recovery (lazy-with-reload.ts): a bare
-  // React.lazy caches a post-deploy chunk rejection for the life of the document and blanks the app.
-  const LAZY_SOURCES = [
-    "./lazy-pages.ts",
-    "../editor-ux/lazy/base-embed-view-lazy.tsx",
-    "../editor-ux/lazy/math-block-lazy.tsx",
-    "../editor-ux/lazy/math-inline-lazy.tsx",
-    "../analytics/posthog-analytics.tsx",
-    "../feedback/feedback-modal-lazy.tsx",
-  ];
+  it("ShareLayout starts the shared-page chunk first, so the two load in parallel; both stay lazy", async () => {
+    expect(shareImports).toEqual([]);
+    // Render the layout alone: the page chunk must be requested without SharedPage ever rendering.
+    render(createElement(Suspense, { fallback: null }, createElement(lazyPages.ShareLayout)));
+    expect(await screen.findByText("share layout")).toBeTruthy();
+    expect(shareImports).toEqual(["shared-page", "share-layout"]);
 
-  it.each(LAZY_SOURCES)("%s goes through lazyWithReload, never a bare lazy()", (file) => {
-    const source = readSource(file);
-    expect(source, file).toContain("lazyWithReload(");
-    expect(source, `${file} calls React.lazy directly`).not.toMatch(/\blazy\(/);
+    render(createElement(Suspense, { fallback: null }, createElement(lazyPages.SharedPage)));
+    expect(await screen.findByText("shared page")).toBeTruthy();
+    await act(async () => {});
+    expect(shareImports).toEqual(["shared-page", "share-layout"]); // one module, imported once
+  });
+
+  // ---- source-level pins ----------------------------------------------------------------------
+  // Every fork-owned lazy must carry chunk-load recovery (lazy-with-reload.ts): a bare React.lazy
+  // caches a post-deploy chunk rejection for the life of the document. The walk covers ALL of src, so
+  // a new bare lazy() anywhere reds this test by design: route it through lazyWithReload, or (for an
+  // upstream file only) add it here with its reason.
+  const BARE_LAZY_ALLOWLIST: Record<string, string> = {
+    "features/layout/lazy-with-reload.ts": "the wrapper itself",
+    "components/ui/emoji-picker.tsx": "upstream-owned",
+    "ee/api-key/components/create-api-key-modal.tsx": "upstream-owned",
+    "features/editor/components/code-block/code-block-view.tsx": "upstream-owned",
+    "features/editor/components/excalidraw/excalidraw-menu-lazy.tsx": "upstream-owned",
+    "features/editor/components/excalidraw/excalidraw-menu.tsx": "upstream-owned",
+    "features/editor/components/excalidraw/excalidraw-view-lazy.tsx": "upstream-owned",
+    "features/editor/components/excalidraw/excalidraw-view.tsx": "upstream-owned",
+  };
+  // Fork-owned files known to use the wrapper: the walk must find each one, or it saw the wrong tree.
+  const KNOWN_WRAPPER_USERS = [
+    "features/analytics/posthog-analytics.tsx",
+    "features/editor-ux/lazy/base-embed-view-lazy.tsx",
+    "features/editor-ux/lazy/math-block-lazy.tsx",
+    "features/editor-ux/lazy/math-inline-lazy.tsx",
+    "features/feedback/feedback-modal-lazy.tsx",
+    "features/layout/lazy-pages.ts",
+  ];
+  // `lazy(`, `React.lazy(`, `lazy<T>(`; never `lazyWithReload(`.
+  const BARE_LAZY = /\blazy\s*(?:<[^()]*>)?\s*\(/;
+  // Block comments and whole-line or trailing `//` comments (not the `//` inside a URL).
+  const stripComments = (src: string) =>
+    src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+
+  const srcRel = "../../"; // a variable: Vite rewrites `new URL("<literal>", import.meta.url)` as an asset
+  const srcRoot = fileURLToPath(new URL(srcRel, import.meta.url));
+  const walk = (): { files: number; bareLazy: string[]; wrapperUsers: string[] } => {
+    const out = { files: 0, bareLazy: [] as string[], wrapperUsers: [] as string[] };
+    for (const entry of readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(?:[cm]?[jt]sx?)$/.test(entry.name)) continue;
+      if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.name) || entry.name.endsWith(".d.ts")) continue;
+      const abs = `${entry.parentPath}/${entry.name}`;
+      const rel = abs.slice(srcRoot.length).split("\\").join("/");
+      const code = stripComments(readFileSync(abs, "utf8"));
+      out.files++;
+      if (BARE_LAZY.test(code)) out.bareLazy.push(rel);
+      if (code.includes("lazyWithReload(")) out.wrapperUsers.push(rel);
+    }
+    out.bareLazy.sort();
+    return out;
+  };
+
+  it("the bare-lazy matcher sees lazy(, React.lazy( and lazy<T>(, and not lazyWithReload( or comments", () => {
+    expect(BARE_LAZY.test("const X = lazy(() => import('x'));")).toBe(true);
+    expect(BARE_LAZY.test("const X = React.lazy(() => import('x'));")).toBe(true);
+    expect(BARE_LAZY.test("const X = lazy<typeof Y>(() => import('x'));")).toBe(true);
+    expect(BARE_LAZY.test("const X = lazyWithReload(() => import('x'));")).toBe(false);
+    expect(BARE_LAZY.test(stripComments("// a bare lazy() here\n/* lazy( */ ok();"))).toBe(false);
+    expect(BARE_LAZY.test(stripComments('fetch("https://x/y"); lazy(f);'))).toBe(true);
+  });
+
+  it("no source file under src calls a bare lazy() outside the exact allowlist", () => {
+    const { files, bareLazy, wrapperUsers } = walk();
+    // Anti-vacuity: the walk saw the whole client tree, and the files known to use the wrapper.
+    expect(files).toBeGreaterThan(500);
+    expect(wrapperUsers).toEqual(expect.arrayContaining(KNOWN_WRAPPER_USERS));
+    // Exact both ways: a new bare lazy() reds, and so does an allowlist entry that no longer needs it.
+    expect(bareLazy).toEqual(Object.keys(BARE_LAZY_ALLOWLIST).sort());
   });
 
   it("page-verification-modal.tsx takes its forms from lazy-pages, never by a static import", () => {
