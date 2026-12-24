@@ -38,6 +38,16 @@ function payloadShape(arg: ts.Expression | undefined, sf: ts.SourceFile): string
   return `{${keys.join(",")}}`;
 }
 
+/** The callee of a call (`updateUser(…)`, `x.updateUser(…)`), an import binding, or the function's own declaration. */
+function isCalleeOrDeclaration(id: ts.Identifier): boolean {
+  const p = id.parent;
+  if (ts.isCallExpression(p) && p.expression === id) return true;
+  if (ts.isPropertyAccessExpression(p) && p.name === id && ts.isCallExpression(p.parent) && p.parent.expression === p) {
+    return true;
+  }
+  return ts.isImportSpecifier(p) || (ts.isFunctionDeclaration(p) && p.name === id);
+}
+
 export function scanUpdateUserCalls(file: string, source: string): string[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
@@ -54,6 +64,10 @@ export function scanUpdateUserCalls(file: string, source: string): string[] {
     // An aliased import would hide its calls from the name match above.
     if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === "updateUser" && node.propertyName) {
       found.push(`${file}: aliased import as ${node.name.text}`);
+    }
+    // `updateUser` passed by reference (`mutationFn: updateUser`, a re-export) would hide its payload too.
+    if (ts.isIdentifier(node) && node.text === "updateUser" && !isCalleeOrDeclaration(node)) {
+      found.push(`${file}: reference ${node.parent.getText(sf)}`);
     }
     if (ts.isStringLiteralLike(node) && node.text.includes("/users/update")) found.push(`${file}: "${node.text}"`);
     ts.forEachChild(node, visit);
@@ -105,6 +119,9 @@ describe("only the account name form sends name or email to /users/update", () =
     expect(s(`updateUser(values);`)).toEqual(["probe.ts: <values>"]);
     expect(s(`import { updateUser as save } from "x";`)).toEqual(["probe.ts: aliased import as save"]);
     expect(s(`api.post("/users/update", body);`)).toEqual(['probe.ts: "/users/update"']);
+    expect(s(`useMutation({ mutationFn: updateUser });`)).toEqual(["probe.ts: reference mutationFn: updateUser"]);
+    expect(s(`export { updateUser } from "x";`)).toEqual(["probe.ts: reference updateUser"]);
+    expect(s(`import { updateUser } from "x"; export async function updateUser() {}`)).toEqual([]);
     expect(s(`updateWorkspace({ name: n });`)).toEqual([]);
   });
 });

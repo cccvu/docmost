@@ -13,7 +13,7 @@ import {
 import { SHADOW_EMAIL_DOMAIN, isShadowEmail } from './shadow-user';
 
 /**
- * Shadow-namespace writers FITNESS TEST (wiki-v2 #871) — NOT upstream Docmost code.
+ * Shadow-namespace and display-name writers FITNESS TEST (wiki-v2 #871) — NOT upstream Docmost code.
  *
  * Since #871 the platform LINKS a Docmost user to the platform identity its email names when that email is in the
  * reserved shadow namespace (`<identityId>@shadow.wiki-v2.internal`, `shadow-user.ts` `externalIdOfShadow`, returned
@@ -233,7 +233,7 @@ export function scanShadowNamespaceSinks(fileName: string, source: string): Sink
   return sites;
 }
 
-describe('only the service bridge can put a shadow-namespace email on a users row in remote mode (#871)', () => {
+describe('in remote mode only the service bridge puts a shadow-namespace email on a users row (#871), and every users.name writer is pinned', () => {
   const routes = scanRoutes(SRC_ROOT);
   const key = (r: { controller: string; handler: string }) => `${r.controller}.${r.handler}`;
   const routeByKey = new Map(routes.map((r) => [key(r), r]));
