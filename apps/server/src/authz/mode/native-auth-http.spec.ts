@@ -120,14 +120,8 @@ describe('native-auth HTTP boundary — AUTHZ_MODE=native (standalone preserved)
     await app?.close();
   });
 
-  it('does NOT 404 POST /auth/forgot-password in native mode (native login lifecycle stays reachable)', async () => {
-    // In native mode the guard is inert, so the route reaches the handler. Without a workspace fixture the
-    // handler typically errors (non-404) — which is exactly the proof: the native-auth guard did not deny it.
-    const res = await app.inject({ method: 'POST', url: '/auth/forgot-password', payload: {} });
-    expect(res.statusCode).not.toBe(HttpStatus.NOT_FOUND);
-  });
-
-  // The existence control for the remote-mode 404s above: each route is reachable when the guard is inert.
+  // The existence control for the remote-mode 404s above: each route is reachable when the guard is inert. Without
+  // a workspace fixture the handler errors with a non-404, which is the proof the guard did not deny it.
   it.each(CREDENTIAL_ROUTES)('does NOT 404 POST /auth/%s in native mode', async (path) => {
     const res = await app.inject({ method: 'POST', url: `/auth/${path}`, payload: {} });
     expect(res.statusCode).not.toBe(HttpStatus.NOT_FOUND);

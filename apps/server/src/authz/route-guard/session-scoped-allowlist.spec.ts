@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join, relative, sep } from 'path';
 import * as ts from 'typescript';
 import { ownerOf, sourceFiles } from './ast-sink-scan';
-import { scanRoutes, NATIVE_SESSION_MINT_RE } from './static-route-scan';
+import { scanRoutes, NATIVE_SESSION_MINT_RE, SESSION_MINT_PRIMITIVES } from './static-route-scan';
 
 /**
  * Native-auth fail-closed ALLOWLIST fitness test — NOT upstream Docmost code (seams #87/#88).
@@ -25,7 +25,9 @@ import { scanRoutes, NATIVE_SESSION_MINT_RE } from './static-route-scan';
  *  - every native `authToken`-minting route THE SCANNER DETECTS (except the fork-owned service-bridge) is
  *    UNDER the guard AND not session-scoped → therefore denied in remote. That closes the invites/accept
  *    class for mints written with the recognized patterns: such a route added without the guard — or wrongly
- *    allowlisted — fails RED here, not in production.
+ *    allowlisted — fails RED here, not in production;
+ *  - the direct callers of the session-mint primitives (`SESSION_MINT_PRIMITIVES`) are EXACTLY the pinned list,
+ *    so a new minting call site anywhere in src/ fails RED until it is classified (indirect callers are not traced).
  *
  * SCOPE (honest limits, not a blanket guarantee): the minter invariant is only as complete as the
  * `mintsNativeSession` text heuristic (see static-route-scan.ts). A future handler that establishes a
@@ -33,6 +35,7 @@ import { scanRoutes, NATIVE_SESSION_MINT_RE } from './static-route-scan';
  * a service) would be invisible to this scan. `AuthController` is backstopped by the fail-closed class-level
  * guard regardless; other controllers rely on the heuristic — widen `NATIVE_SESSION_MINT_RE` when session
  * issuance changes. Tracked as a known limitation (wiki-v2 issue #139 follow-up).
+ * A new session-mint primitive also goes in `SESSION_MINT_PRIMITIVES`, which the caller pin below traces.
  */
 const SRC_ROOT = join(__dirname, '..', '..'); // .../apps/server/src
 const SERVICE_BRIDGE_PREFIX = 'service-bridge/'; // fork-owned remote-mode session broker — intentionally native-session-minting
@@ -43,7 +46,6 @@ const SERVICE_BRIDGE_PREFIX = 'service-bridge/'; // fork-owned remote-mode sessi
 const EXPECTED_SESSION_SCOPED = ['AuthController.collabToken', 'AuthController.logout'].sort();
 
 // Direct callers only, one entry per (file, enclosing owner, callee); the definitions are not calls.
-const MINT_CALLEES = new Set(['createSessionAndToken', 'generateAccessToken', 'setDocmostAuthCookie']);
 function mintCallers(files: Array<{ file: string; src: string }>): string[] {
   const out = new Set<string>();
   for (const { file, src } of files) {
@@ -56,7 +58,7 @@ function mintCallers(files: Array<{ file: string; src: string }>): string[] {
           : ts.isPropertyAccessExpression(callee)
             ? callee.name.text
             : undefined;
-        if (name && MINT_CALLEES.has(name)) out.add(`${file} :: ${ownerOf(node)} -> ${name}`);
+        if (name && SESSION_MINT_PRIMITIVES.has(name)) out.add(`${file} :: ${ownerOf(node)} -> ${name}`);
       }
       ts.forEachChild(node, visit);
     };
@@ -141,12 +143,18 @@ describe('native-auth fail-closed allowlist — @SessionScopedRoute() coverage (
         '}',
       ].join('\n'),
     };
+    const callers = mintCallers(real);
     expect(mintCallers([...real, extra])).toEqual(
-      [...mintCallers(real), 'core/probe/probe.service.ts :: Probe.run -> createSessionAndToken'].sort(),
+      [...callers, 'core/probe/probe.service.ts :: Probe.run -> createSessionAndToken'].sort(),
     );
-    // A new minting caller must be classified BEFORE it joins this list: either its route stays under
-    // NativeAuthModeGuard with no @SessionScopedRoute(), or it is a deliberate session-scoped allowlist entry.
-    expect(mintCallers(real)).toEqual(EXPECTED_MINT_CALLERS);
+    // A new minting caller must be classified BEFORE it joins this list: its route stays under
+    // NativeAuthModeGuard with no @SessionScopedRoute(), it is a deliberate session-scoped allowlist entry, or it
+    // lives in the fork-owned `service-bridge/` broker (the remote-mode session mint).
+    expect(callers).toEqual(EXPECTED_MINT_CALLERS);
+    // The primitives a handler can call directly are also handler-level mint tells for the route scan.
+    for (const name of SESSION_MINT_PRIMITIVES) {
+      if (name !== 'generateAccessToken') expect(NATIVE_SESSION_MINT_RE.test(`${name}(`)).toBe(true);
+    }
   });
 });
 
