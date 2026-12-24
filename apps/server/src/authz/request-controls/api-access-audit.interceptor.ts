@@ -42,13 +42,13 @@ function pathOnly(url: string): string {
 
 @Injectable()
 export class ApiAccessAuditInterceptor implements NestInterceptor {
-  // High-frequency / non-security routes an operator can mute (health/version are anonymous and already
-  // filtered by the principal gate, but kept explicit). Read once at construction.
-  private readonly excludePrefixes = [
-    '/api/health',
-    '/api/version',
-    ...parseCsvSet(process.env.API_AUDIT_EXCLUDE_ROUTES),
-  ];
+  // Routes an operator can mute. `/api/health` is unauthenticated (the principal gate already skips it) and
+  // stays explicit; `/api/version` is NOT excluded: it is JWT-guarded, so the rate limiter charges it and its
+  // 429 must be audited. Read once at construction.
+  //
+  // The mute switches (API_AUDIT_EXCLUDE_ROUTES, API_AUDIT_MUTATIONS_ONLY) also mute those routes' 429s on
+  // purpose: they are the load-relief valve, and auditing every throttled request would defeat them.
+  private readonly excludePrefixes = ['/api/health', ...parseCsvSet(process.env.API_AUDIT_EXCLUDE_ROUTES)];
   // Extreme-load relief valve: when true, only mutations (non-GET/HEAD/OPTIONS) are audited.
   private readonly mutationsOnly = process.env.API_AUDIT_MUTATIONS_ONLY === 'true';
 
@@ -89,8 +89,10 @@ export class ApiAccessAuditInterceptor implements NestInterceptor {
     };
     const res = context.switchToHttp().getResponse<FastifyReply>();
     const startedAt = Date.now();
+    // `outcome` means "the handler threw"; `status` is the real HTTP status, so a 4xx/5xx returned without
+    // throwing is `success` with that status.
     const emit = (outcome: 'success' | 'error', status: number): void =>
-      this.audit.record(facts, status, outcome, Date.now() - startedAt);
+      this.audit.record(facts, { status, outcome, durationMs: Date.now() - startedAt });
 
     return next.handle().pipe(
       tap({
