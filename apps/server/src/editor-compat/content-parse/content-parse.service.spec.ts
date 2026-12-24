@@ -364,17 +364,22 @@ describe('#642 one principal never causes another principal\'s 503', () => {
     expect(validation.waitMs).toBe(CONTENT_PARSE_LIMITS.waitMs);
     expect(zip.waitMs).toBe(CONTENT_PARSE_LIMITS.batchWaitMs); // the import keeps its long wait
 
-    const { pool } = track(makePool({ deadlineMs: 2_000, waitMs: 500 }));
-    const u = [
-      pool.parse('sleep:350', 'html', q(direct, 5_000)),
-      pool.parse('sleep:350', 'html', q(validation.principal, 5_000)),
-      pool.parse('sleep:350', 'html', q(zip.principal, 5_000)),
-    ];
-    await new Promise((r) => setTimeout(r, 20));
-    // Under three keys B would queue behind all three (1050 ms > its 500 ms wait).
-    await expect(pool.parse('b', 'html', q('user:B'))).resolves.toEqual({ type: 'doc', label: 'b' });
+    // Order, not time: the waits only keep a slow runner from answering busy. All four are submitted at once and the
+    // per-principal turn and the converter slot are both FIFO, so the submission order is the queue order.
+    const { pool } = track(makePool({ deadlineMs: 5_000, waitMs: 5_000 }));
+    const done: string[] = [];
+    const u = [direct, validation.principal, zip.principal].map((key) =>
+      pool.parse('sleep:350', 'html', q(key)).then(() => done.push('u')),
+    );
+    const b = pool.parse('b', 'html', q('user:B')).then((r) => {
+      done.push('b');
+      return r;
+    });
+    await expect(b).resolves.toEqual({ type: 'doc', label: 'b' });
     await Promise.all(u);
-  });
+    // One key: B is served right after U's first. Three keys, or one queue for everyone: B waits behind all three.
+    expect(done).toEqual(['u', 'b', 'u', 'u']);
+  }, 30_000);
 
   it('work no human started keeps its own key; a request with no actor and no named human is `background`', async () => {
     expect(batchConversion('file-task:1', null).principal).toBe('batch:file-task:1');
