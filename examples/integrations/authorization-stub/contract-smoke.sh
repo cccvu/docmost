@@ -14,7 +14,7 @@
 #      the reciprocal of #181's INBOUND envelope break (a fork ignoring the stub or fail-opening would flip it),
 #   5. the engine's native space create is refused in remote mode (404, no row) even for a native-phase OWNER
 #      session (#598): creation belongs to the integrating platform (POST /api/service/spaces),
-#   6. so are its native group, workspace-member, workspace, space-member and email-change admin routes (#636): the
+#   6. so are its native group, workspace-member, workspace, space-member, email-change and name-change routes (#636): the
 #      same OWNER session that creates a group in native mode gets 404 on each in remote mode, and the DB is unchanged.
 #
 # Because the stub matches EXACT { externalId, permission, resourceType, resourceId } tuples and the fork
@@ -164,8 +164,9 @@ BOB_ID="$(psql "select id from users where email='bob@example.com'")"
 
 # Native-phase controls for (e) below: the same OWNER session reaches each route (e) refuses, with a body of the same
 # shape, so a remote 404 is the remote refusal, not a wrong path or body. Each control is chosen not to disturb what
-# (e) asserts: Bob is re-roled to the role he has, the workspace is "renamed" to its own name, the email is "changed"
-# to the same address, and the member add puts the (empty) control group into space1, never Bob into space2.
+# (e) asserts: Bob is re-roled to the role he has, the workspace is "renamed" to its own name, the email and Alice's
+# name are "changed" to their current values, and the member add puts the (empty) control group into space1, never Bob
+# into space2.
 log "native-phase controls: the OWNER reaches every route remote mode will refuse (200)"
 native_post() { # $1 = path, $2 = JSON body -> echoes HTTP status, body in $TMP/native.json
   curl -s -o "$TMP/native.json" -w '%{http_code}' -b "$A_JAR" -H 'content-type: application/json' -d "$2" "${BASE}$1"
@@ -194,6 +195,11 @@ n="$(psql "select count(*) from space_members where space_id='$SPACE_ID' and gro
 code="$(native_post /api/users/update '{"email":"alice@example.com","confirmPassword":"AlicePw123!"}')"
 [ "$code" = "200" ] && pass "native /api/users/update {email (unchanged)} by the OWNER → 200 in native mode" \
   || { bad "native users/update {email} control expected 200, got HTTP $code: $(cat "$TMP/native.json" 2>/dev/null)"; exit 1; }
+ALICE_NAME="$(psql "select name from users where id='$ALICE_ID'")"
+[ -n "$ALICE_NAME" ] || { bad "could not read Alice's name"; exit 1; }
+code="$(native_post /api/users/update "$(jq -nc --arg n "$ALICE_NAME" '{name: $n}')")"
+[ "$code" = "200" ] && pass "native /api/users/update {name (unchanged)} by the OWNER → 200 in native mode" \
+  || { bad "native users/update {name} control expected 200, got HTTP $code: $(cat "$TMP/native.json" 2>/dev/null)"; exit 1; }
 
 # ── Phase 2: seed the stub policy with the REAL ids, then flip the fork to REMOTE ──────────────────────
 # Grant Alice AND Bob view on space1/page1; grant NEITHER anything on space2/page2. Bob is a plain workspace
@@ -306,6 +312,13 @@ code="$(owner_post /api/users/update '{"email":"alice-moved@example.com","confir
 alice_email="$(psql "select email from users where id='$ALICE_ID'")"
 [ "$alice_email" = "alice@example.com" ] && pass "… and Alice's email is unchanged" \
   || bad "the refused email change left Alice's email as '$alice_email'"
+
+code="$(owner_post /api/users/update '{"name":"Renamed Alice"}')"
+[ "$code" = "404" ] && pass "native /api/users/update {name} by the OWNER → 404 in remote mode" \
+  || bad "native /api/users/update {name} expected 404 in remote mode, got HTTP $code"
+alice_name="$(psql "select name from users where id='$ALICE_ID'")"
+[ "$alice_name" = "$ALICE_NAME" ] && pass "… and Alice's name is unchanged" \
+  || bad "the refused name change left Alice's name as '$alice_name'"
 
 log "RESULT"
 if [ "$fail" = "0" ]; then

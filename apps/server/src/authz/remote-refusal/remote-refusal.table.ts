@@ -9,9 +9,9 @@
  *    audited, idempotent, connector-posture aware). The engine's own gate on these routes is workspace CASL on
  *    `users.role` (not PDP-backed) or space CASL with no self-dealing check, and a native-phase owner session survives
  *    the switch to remote (#598, #636).
- *  - `identity_platform_owned`: in remote mode a user's email is identity, and the platform owns identity. A session
- *    holder that moves its own email into the reserved shadow namespace could be adopted by a later provisioning
- *    upsert (#636).
+ *  - `identity_platform_owned`: in remote mode a user's email and display name are identity, which the platform owns.
+ *    A session holder that moves its own email into the reserved shadow namespace could be adopted by a later
+ *    provisioning upsert (#636); the display name is the one the platform provisions (`POST /api/service/users`).
  *  - `directory_platform_owned` (#797): the workspace directory — who is in the workspace, who is invited, which groups
  *    exist and who is in them, who is in a space — is not shown to wiki users in remote mode. Upstream lets any
  *    member read it (workspace CASL `Read` on Member/Group, space CASL `Read` on Member for any space reader); the
@@ -20,9 +20,11 @@
  *    whose group results `PdpSearchService` gives only to a caller who administers the workspace or a space).
  * `invites/info` (public, the invitation-acceptance page) stays reachable.
  *
- * Every key is pinned to a real route whose path equals `route`, families are disjoint, and each family's key set is
- * pinned both ways against the code that reaches its sink (`remote-refusal.fitness.spec.ts` and the family specs
- * beside it). Native (standalone) mode refuses nothing here.
+ * Every key is pinned to a real route whose path equals `route`. A key shared by families is conditional in each; the
+ * first that refuses writes the row. Each family's key set is pinned both ways against the code that reaches its sink
+ * (`remote-refusal.fitness.spec.ts` and the family specs beside it); `userName` shares `userEmail`'s pin
+ * (`shadow-namespace-writers.fitness.spec.ts`: `UserService.update` is reached only by `UserController.updateUser`),
+ * which is not an inventory of every `users.name` writer. Native (standalone) mode refuses nothing here.
  */
 
 export type RefusalFamilyId =
@@ -32,6 +34,7 @@ export type RefusalFamilyId =
   | 'groupAdmin'
   | 'spaceMember'
   | 'userEmail'
+  | 'userName'
   | 'directoryRead';
 
 export interface RefusedRoute {
@@ -68,17 +71,24 @@ export interface RefusalFamily {
   readonly routes: ReadonlyMap<string, RefusedRoute>;
 }
 
+/** Whether the raw body is an object with an own `key`. JSON cannot express `undefined`, so that is the whole test. */
+function namesOwnKey(body: unknown, key: string): boolean {
+  return (
+    body !== null &&
+    typeof body === 'object' &&
+    !Array.isArray(body) &&
+    // `Object.hasOwn` (ES2022) is outside this tsconfig's lib; this is its definition.
+    Object.prototype.hasOwnProperty.call(body, key)
+  );
+}
+
 /**
- * `POST /api/users/update` is refused only when the body names `email` at all (`{email: null}` too): the name and
- * preference forms never send it, and a change to the same address is still a write of the identity field. JSON
- * cannot express `undefined`, so an own `email` key is the whole test.
+ * `POST /api/users/update` is refused only when the body names `email` or `name` at all (`null`, empty or unchanged
+ * too): the preference forms never send either, the remote-mode name field is read-only, and a write of the same value
+ * is still a write of the identity field.
  */
-export const changesEmail = (body: unknown): boolean =>
-  body !== null &&
-  typeof body === 'object' &&
-  !Array.isArray(body) &&
-  // `Object.hasOwn` (ES2022) is outside this tsconfig's lib; this is its definition.
-  Object.prototype.hasOwnProperty.call(body, 'email');
+export const changesEmail = (body: unknown): boolean => namesOwnKey(body, 'email');
+export const changesName = (body: unknown): boolean => namesOwnKey(body, 'name');
 
 export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
   {
@@ -159,6 +169,14 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
     routes: new Map([['UserController.updateUser', { route: 'POST /api/users/update', when: changesEmail }]]),
   },
   {
+    id: 'userName',
+    privilegedSignal: true,
+    event: 'user.native_name_change_refused',
+    resourceType: 'user',
+    reason: 'identity_platform_owned',
+    routes: new Map([['UserController.updateUser', { route: 'POST /api/users/update', when: changesName }]]),
+  },
+  {
     // #797: no `resourceIdField`: the rows' resource is the workspace directory, and a space or group id the caller
     // named is not recorded against a `workspace` resource type.
     id: 'directoryRead',
@@ -182,19 +200,35 @@ export interface RefusalHit {
   readonly entry: RefusedRoute;
 }
 
-/** One lookup map over every family. Throws on a key in two families: the interceptor could only honour one. */
-export function buildRefusalIndex(families: readonly RefusalFamily[]): ReadonlyMap<string, RefusalHit> {
-  const index = new Map<string, RefusalHit>();
+/**
+ * One lookup map over every family, each key's hits in table order. A key may sit in several families only when every
+ * one of its entries has a `when`: an unconditional entry would shadow the others or be shadowed. Throws otherwise.
+ */
+export function buildRefusalIndex(families: readonly RefusalFamily[]): ReadonlyMap<string, readonly RefusalHit[]> {
+  const index = new Map<string, RefusalHit[]>();
   for (const family of families) {
     for (const [key, entry] of family.routes) {
-      if (index.has(key)) throw new Error(`remote refusal table: ${key} is in two families`);
-      index.set(key, { family, entry });
+      const hits = [...(index.get(key) ?? []), { family, entry }];
+      if (hits.length > 1 && hits.some((h) => !h.entry.when)) {
+        throw new Error(`remote refusal table: ${key} is in two families and not conditional in each`);
+      }
+      index.set(key, hits);
     }
   }
   return index;
 }
 
-export const REMOTE_REFUSED_ROUTES: ReadonlyMap<string, RefusalHit> = buildRefusalIndex(REMOTE_REFUSAL_FAMILIES);
+export const REMOTE_REFUSED_ROUTES: ReadonlyMap<string, readonly RefusalHit[]> =
+  buildRefusalIndex(REMOTE_REFUSAL_FAMILIES);
+
+export interface RefusalEntry extends RefusalHit {
+  readonly key: string;
+}
+
+/** Every (key, family, entry) of the table, in table order: one flat list for the specs to iterate. */
+export const REMOTE_REFUSAL_ENTRIES: readonly RefusalEntry[] = REMOTE_REFUSAL_FAMILIES.flatMap((family) =>
+  [...family.routes].map(([key, entry]) => ({ key, family, entry })),
+);
 
 /** The `Controller.handler` keys of one family. Throws on an unknown id, so a typo cannot read as an empty family. */
 export function routesOf(id: RefusalFamilyId): ReadonlySet<string> {

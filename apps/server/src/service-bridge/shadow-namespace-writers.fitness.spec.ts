@@ -316,7 +316,7 @@ describe('only the service bridge can put a shadow-namespace email on a users ro
     expect(sitesOf('userServiceUpdateCall')).toEqual(['core/user/user.controller.ts:UserController.updateUser']);
     const r = routeByKey.get('UserController.updateUser');
     expect(r?.httpPath).toBe('/api/users/update');
-    const hit = REMOTE_REFUSED_ROUTES.get('UserController.updateUser');
+    const hit = REMOTE_REFUSED_ROUTES.get('UserController.updateUser')?.find((h) => h.family.id === 'userEmail');
     expect(hit?.family.id).toBe('userEmail');
     expect(hit?.entry.when).toBe(changesEmail);
     expect(changesEmail({ email: `x@${SHADOW_EMAIL_DOMAIN}` })).toBe(true);
@@ -327,7 +327,7 @@ describe('only the service bridge can put a shadow-namespace email on a users ro
   it('the member delete (the tombstone writer) is refused in remote mode too', () => {
     const deleting = routes.filter((r) => /\.deleteUser\s*\(/.test(r.handlerText)).map(key);
     expect(deleting).toEqual(['WorkspaceController.deleteWorkspaceMember']);
-    expect(REMOTE_REFUSED_ROUTES.get('WorkspaceController.deleteWorkspaceMember')?.family.id).toBe('workspaceAdmin');
+    expect(REMOTE_REFUSED_ROUTES.get('WorkspaceController.deleteWorkspaceMember')?.[0].family.id).toBe('workspaceAdmin');
   });
 
   it('AuthService and UserService are injected only where the receiver-name match expects them', () => {

@@ -244,8 +244,11 @@ public `invites/info` stays reachable. Native mode keeps every route.
 - Group admin: `POST /api/groups/create`, `.../update`, `.../delete` and `/api/groups/members/{add,remove}`
   (`group.native_admin_refused`). Use `/api/service/groups` (1.16.0).
 - Email change: `POST /api/users/update` when the body has an `email` key, even `null` or unchanged
-  (`user.native_email_change_refused`). In remote mode a user's email is identity, which the platform owns. The
-  name and preference forms still work.
+  (`user.native_email_change_refused`). In remote mode a user's email is identity, which the platform owns.
+- Display-name change (1.23.0): `POST /api/users/update` when the body has a `name` key, even `null`, empty or
+  unchanged (`user.native_name_change_refused`). The display name is identity too: the platform sets it through
+  `POST /api/service/users`. A body with both `email` and `name` records only the email refusal. The preference
+  forms still work.
 - Directory reads (1.16.0, wiki-v2 #797): `POST /api/workspace/members`, `/api/workspace/invites`, `/api/groups`,
   `/api/groups/info`, `/api/groups/members` and `/api/spaces/members` (`directory.native_read_refused`). The
   platform console is the governed view.
