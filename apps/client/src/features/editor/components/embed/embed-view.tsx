@@ -82,6 +82,13 @@ export default function EmbedView(props: NodeViewProps) {
           color: "red",
         });
       }
+    } else {
+      // CCC: with no known provider there is no rule to check the link against, so refuse it visibly.
+      notifications.show({
+        message: t("Unsupported embed provider"),
+        position: "top-right",
+        color: "red",
+      });
     }
   }
 
