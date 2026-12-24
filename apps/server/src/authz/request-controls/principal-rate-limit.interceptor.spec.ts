@@ -4,6 +4,7 @@ import {
   ExecutionContext,
   HttpStatus,
   Injectable,
+  Logger,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -20,8 +21,9 @@ import { PrincipalRateLimitInterceptor } from './principal-rate-limit.intercepto
  * Proves: an authenticated route is limited per VERIFIED principal (`req.user.user.id`) with a 429 +
  * Retry-After once the limit is exceeded; a SINGLE bucket spans all endpoints (`principal:<id>`, NOT the
  * stock per-(class,handler) key — the cross-endpoint-scraper evasion the design fixes); distinct principals
- * keep distinct buckets; @Public and no-principal (east-west) traffic is never throttled; it FAILS OPEN when
- * the storage errors or hangs; and `count` mode observes without blocking.
+ * keep distinct buckets; @Public (even with a principal) and no-principal (east-west) traffic is never
+ * throttled; it FAILS OPEN, with a warning, when the storage errors or hangs; `count` mode observes (a warning)
+ * without blocking; and a block self-heals once its window passes.
  */
 
 /** Mimics JwtAuthGuard's population: sets the verified `{user,workspace}` principal from a header. */
@@ -40,6 +42,14 @@ class ProbeController {
   @Public()
   @Post('open')
   open() {
+    return { ok: true };
+  }
+
+  // @Public with a principal attached: the public-route skip, not the no-principal skip, must exempt it.
+  @Public()
+  @UseGuards(FakeAuthGuard)
+  @Post('open-authed')
+  openAuthed() {
     return { ok: true };
   }
 
@@ -115,6 +125,12 @@ async function boot(opts?: {
 const post = (app: NestFastifyApplication, url: string, headers: Record<string, string> = {}) =>
   app.inject({ method: 'POST', url, payload: {}, headers });
 
+/** Captures the interceptor's warn lines (it logs through a Nest `Logger` instance). */
+function spyWarn(): { lines: () => string[]; restore: () => void } {
+  const spy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  return { lines: () => spy.mock.calls.map((c) => String(c[0])), restore: () => spy.mockRestore() };
+}
+
 describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
   it('limits an authenticated route per principal: 429 + Retry-After once the limit is exceeded', async () => {
     const app = await boot({ storage: countingStorage() });
@@ -172,7 +188,21 @@ describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
     }
   });
 
-  it('fails OPEN (admits, not 500) when the throttle storage REJECTS', async () => {
+  it('never throttles a @Public route even when a principal is attached (storage never touched)', async () => {
+    const storage = countingStorage();
+    const app = await boot({ storage });
+    try {
+      const u = { 'x-user-id': 'user-P' };
+      for (let i = 0; i < 5; i++) {
+        expect((await post(app, '/probe/open-authed', u)).statusCode).toBe(HttpStatus.CREATED);
+      }
+      expect(storage.keys).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('fails OPEN (admits, not 500) when the throttle storage REJECTS, and warns', async () => {
     const app = await boot({
       storage: {
         increment: async () => {
@@ -180,29 +210,66 @@ describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
         },
       },
     });
+    const warn = spyWarn();
     try {
       expect((await post(app, '/probe/authed', { 'x-user-id': 'user-E' })).statusCode).toBe(HttpStatus.CREATED);
+      expect(warn.lines()).toEqual([expect.stringMatching(/failing OPEN .*redis down/)]);
     } finally {
+      warn.restore();
       await app.close();
     }
   });
 
-  it('fails OPEN when the throttle storage HANGS (fast-fail via the 1s storage timeout)', async () => {
+  it('fails OPEN when the throttle storage HANGS (fast-fail via the 1s storage timeout), and warns', async () => {
     const app = await boot({ storage: { increment: () => new Promise(() => undefined) as never } });
+    const warn = spyWarn();
     try {
       expect((await post(app, '/probe/authed', { 'x-user-id': 'user-F' })).statusCode).toBe(HttpStatus.CREATED);
+      expect(warn.lines()).toEqual([expect.stringMatching(/failing OPEN .*throttle storage timeout/)]);
     } finally {
+      warn.restore();
       await app.close();
     }
   }, 10_000);
 
-  it('count mode: over-limit is ADMITTED (never 429) so the limit can be tuned before enforcing', async () => {
+  it('count mode: over-limit is ADMITTED (never 429) and logs PRINCIPAL_RATE_LIMIT_WOULD_BLOCK', async () => {
     const app = await boot({ storage: countingStorage(), env: { PRINCIPAL_RATE_LIMIT_MODE: 'count' } });
+    const warn = spyWarn();
     try {
       const u = { 'x-user-id': 'user-G' };
       for (let i = 0; i < 5; i++) expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
+      // limit 2: hits 3, 4 and 5 would have been blocked
+      expect(warn.lines()).toEqual(
+        [3, 4, 5].map((n) =>
+          expect.stringContaining(`PRINCIPAL_RATE_LIMIT_WOULD_BLOCK principal=user-G hits=${n} limit=2`),
+        ),
+      );
+    } finally {
+      warn.restore();
+      await app.close();
+    }
+  });
+
+  it('self-heals: with the real in-memory storage, a blocked principal is admitted again after the block window', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const app = await boot({
+      env: {
+        PRINCIPAL_RATE_LIMIT_MAX: '1',
+        PRINCIPAL_RATE_LIMIT_TTL_MS: '60000',
+        PRINCIPAL_RATE_LIMIT_BLOCK_MS: '5000',
+      },
+    });
+    try {
+      const u = { 'x-user-id': 'user-S' };
+      expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
+      expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      jest.advanceTimersByTime(3000); // still inside the 5s block (and the 60s window)
+      expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      jest.advanceTimersByTime(2001); // past the block, still inside the 60s window: the block alone expires
+      expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
     } finally {
       await app.close();
+      jest.useRealTimers();
     }
   });
 

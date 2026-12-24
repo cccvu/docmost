@@ -1,10 +1,12 @@
-import { Controller, Get, ValidationPipe } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
+import { Controller, Get, Logger, ValidationPipe } from '@nestjs/common';
+import { APP_FILTER, Reflector } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import { TransformHttpResponseInterceptor } from '../common/interceptors/http-response.interceptor';
 import { RemoteOnlyGuard } from '../authz/mode/remote-only.guard';
-import { attachServiceCredential, ServiceAuthGuard } from './service-auth.guard';
+import { RetryAfterFilter } from '../authz/request-controls/retry-after.filter';
+import { attachServiceCredential, RATE_PRINCIPAL_HEADER, rateLimitsFor, ServiceAuthGuard } from './service-auth.guard';
+import { ServiceScope } from './service-scope';
 import { ServiceWorkspaceController } from './service-workspace.controller';
 import { ServiceContentController } from './service-content.controller';
 import { AuthzChangeController } from './authz-change.controller';
@@ -672,5 +674,67 @@ describe('conditional-update snapshot reply: declared schema = the fork type (#5
     expect(schema.properties.status).toMatchObject({ type: 'string' });
     expect([...schema.properties.status.enum].sort()).toEqual(Object.keys(STATUSES).sort());
     expect(schema.properties.historyId).toMatchObject({ type: ['string', 'null'], format: 'uuid' });
+  });
+});
+
+/**
+ * The rate limit through the real pipeline: the REAL ServiceAuthGuard (every block above stands one in) with the
+ * `APP_FILTER` AuthzModule registers. What an integrator reads is the status, the body's `code` and `Retry-After`.
+ */
+describe('service-bridge rate limit on the wire', () => {
+  const SECRET = 'wire-service-secret-0123456789';
+  let app: NestFastifyApplication;
+  let saved: string | undefined;
+
+  beforeAll(async () => {
+    saved = process.env.PLATFORM_AUTHZ_SERVICE_SECRET;
+    process.env.PLATFORM_AUTHZ_SERVICE_SECRET = SECRET;
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ServicePageController],
+      providers: [
+        { provide: ServiceContentService, useValue: {} },
+        { provide: ServicePageLifecycleService, useValue: {} },
+        { provide: ServicePageImportService, useValue: { titleCandidates: async () => ({ matches: [] }) } },
+        { provide: APP_FILTER, useClass: RetryAfterFilter },
+      ],
+    })
+      .overrideGuard(RemoteOnlyGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+    app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
+    app.setGlobalPrefix('api'); // main.ts
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    if (saved === undefined) delete process.env.PLATFORM_AUTHZ_SERVICE_SECRET;
+    else process.env.PLATFORM_AUTHZ_SERVICE_SECRET = saved;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('the attributed call past its bucket answers 429 rate_limited with Retry-After', async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(performance, 'now').mockReturnValue(performance.now()); // a stopped clock: no refill mid-run
+    const call = () =>
+      app.inject({
+        method: 'POST',
+        url: '/api/service/pages/title-candidates',
+        headers: { 'x-authz-service-secret': SECRET, [RATE_PRINCIPAL_HEADER]: `user:${PAGE}` },
+        payload: { spaceId: WS, titles: ['A'] },
+      });
+    const limit = rateLimitsFor(ServiceScope.PagesImportRead).principal;
+    const admitted: number[] = [];
+    for (let i = 0; i < limit; i++) admitted.push((await call()).statusCode);
+    expect(admitted).toEqual(Array(limit).fill(200));
+
+    const res = await call();
+    expect(res.statusCode).toBe(429);
+    expect(res.json()).toEqual({ message: 'service rate limit exceeded', code: 'rate_limited' });
+    expect(res.headers['retry-after']).toBe('1');
   });
 });

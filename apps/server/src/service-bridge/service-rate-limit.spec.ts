@@ -93,22 +93,25 @@ describe('TokenBucketRateLimiter (#780)', () => {
     expect(rl.take([{ key: 'busy', limit: 60 }]).ok).toBe(false);
   });
 
-  it('runs on the injected monotonic clock only (wall-clock jumps do not refill)', () => {
-    const { rl } = clocked();
-    drain(rl, 'k', 1);
-    const realNow = Date.now;
-    Date.now = () => realNow() + 3_600_000; // a wall-clock jump of an hour
+  it('refills by performance.now alone: a wall clock that jumps either way changes nothing', () => {
+    const HOUR = 3_600_000;
+    let mono = 5_000;
+    jest.useFakeTimers({ doNotFake: ['performance'] }); // fakes `Date` (both `Date.now()` and `new Date()`)
+    jest.spyOn(performance, 'now').mockImplementation(() => mono);
     try {
-      expect(rl.take([{ key: 'k', limit: 1 }]).ok).toBe(false);
+      const wall = Date.now();
+      const rl = new TokenBucketRateLimiter(); // the default clock
+      const take = () => rl.take([{ key: 'k', limit: 60 }]).ok; // one token a second
+      expect(drain(rl, 'k', 60)).toBe(60);
+      jest.setSystemTime(wall + HOUR);
+      expect(take()).toBe(false);
+      mono += 1_000;
+      jest.setSystemTime(wall - HOUR);
+      expect(take()).toBe(true); // the second that really passed
+      expect(take()).toBe(false);
     } finally {
-      Date.now = realNow;
+      jest.useRealTimers();
+      jest.restoreAllMocks();
     }
-  });
-
-  it('defaults to a monotonic clock (performance.now)', () => {
-    const rl = new TokenBucketRateLimiter();
-    const a = rl.now();
-    expect(typeof a).toBe('number');
-    expect(rl.now()).toBeGreaterThanOrEqual(a);
   });
 });

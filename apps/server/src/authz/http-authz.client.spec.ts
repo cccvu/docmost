@@ -364,6 +364,30 @@ describe('HttpAuthzClient', () => {
       }
       fetchMock.mockReset();
     });
+
+    it('a 2xx with a non-object body is a logged failure: tryCheckBulk is null and one ERROR names it', async () => {
+      fetchMock.mockResolvedValueOnce(ok(null));
+      expect(
+        await client.tryCheckBulk({ principalId: 'p1' }, [
+          { permission: 'locked', resourceType: 'page', resourceId: 'x' },
+        ]),
+      ).toBeNull();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy.mock.calls[0][0]).toBe('authz /authz/check-bulk -> 2xx with a non-object body');
+    });
+
+    it.each([
+      ['a scalar', 5],
+      ['an array', [true]],
+    ])('a 2xx with %s body is the same logged failure', async (_label, body) => {
+      fetchMock.mockResolvedValueOnce(ok(body));
+      expect(
+        await client.tryCheckBulk({ principalId: 'p1' }, [
+          { permission: 'view', resourceType: 'page', resourceId: 'x' },
+        ]),
+      ).toBeNull();
+      expect(errorSpy.mock.calls).toEqual([['authz /authz/check-bulk -> 2xx with a non-object body']]);
+    });
   });
 
   // #615: the service leg of an on-behalf-of search names the SERVICE ACCOUNT. The subject must cross verbatim —

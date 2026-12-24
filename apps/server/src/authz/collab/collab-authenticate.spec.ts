@@ -5,7 +5,7 @@ jest.mock('../../collaboration/collaboration.util', () => ({
   getPageId: (documentName: string) => documentName.split('.')[1],
 }));
 
-import { UnauthorizedException } from '@nestjs/common';
+import { ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { AuthenticationExtension } from '../../collaboration/extensions/authentication.extension';
 import { COLLAB_INVALID_TOKEN_REASON } from '../collab-ingress/auth-refusal';
 import { CollabSocketBounds } from '../collab-ingress/socket-bounds';
@@ -96,6 +96,31 @@ describe('#524 — the collab connect refuses a page the PDP has not placed in a
       sessionId: 'sid1', // wiki-v2 #751: the session rides the connection context
     });
     expect(data.connectionConfig.readOnly).toBe(true);
+  });
+});
+
+/**
+ * A PDP that cannot answer the page batch (`tryCheckBulk` returns null) refuses the collab connect with a retryable
+ * 503. `locked=false` relaxes access (the connect then falls back to the space role), so an unknown batch must never
+ * be read as all-false: a space writer would open the document read-write. The lineage is open, so nothing but the
+ * PDP answer stands between the writer and the document. Drives the REAL extension over the REAL PDP repo.
+ */
+describe('the collab connect refuses when the PDP cannot answer the page batch', () => {
+  it('rejects a space writer with a 503 when tryCheckBulk returns null', async () => {
+    const tryCheckBulk = jest.fn(async () => null);
+    const openLineage = spyKysely((q) => [{ id: q.parameters[0], parent_page_id: null, depth: 0, restricted: false }]).db;
+    const ext = new AuthenticationExtension(
+      { verifyJwt: async () => ({ sub: 'u1', workspaceId: 'w1', sessionId: 'sid1' }) } as any,
+      { findById: async () => ({ id: 'u1', deactivatedAt: null, deletedAt: null }) } as any,
+      { findById: async () => ({ id: 'p1', spaceId: 's1', deletedAt: null }) } as any,
+      { getUserSpaceRoles: async () => [{ userId: 'u1', role: 'writer' }] } as any,
+      new PdpPagePermissionRepo(openLineage, {} as any, {} as any, { tryCheckBulk } as any),
+      liveSessions,
+      new CollabSocketBounds(),
+    );
+    const data = { documentName: 'page.p1', token: 't', connectionConfig: { readOnly: false } } as any;
+    await expect(ext.onAuthenticate(data)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(tryCheckBulk).toHaveBeenCalledTimes(1);
   });
 });
 

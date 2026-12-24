@@ -48,8 +48,8 @@ interface ServiceCredential {
 }
 
 const envLimit = (name: string, def: number): number => {
-  const n = Number.parseInt(process.env[name] ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : def;
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : def;
 };
 
 /**
@@ -58,8 +58,9 @@ const envLimit = (name: string, def: number): number => {
  * (a service account acting for nobody), the id in the service bridge's `PRINCIPAL_ID_PATTERN`.
  *
  * A RATE-LIMIT KEY ONLY — never identity or authority: nothing reads it but the limiter, and it is read only after the
- * secret and scope checks (only the platform, which holds the secret, sets it). Absent = an unattributed call (the
- * page projector, the outbox relay, the reconcilers, a session mint), which has its own bucket per scope.
+ * secret and scope checks (only the platform, which holds the secret, sets it). A session mint carries its caller's
+ * key. Absent = an unattributed call (background work such as the page projector, the outbox relay and the
+ * reconcilers, the shared workspace lookup, east-west callbacks), which has its own bucket per scope.
  */
 export const RATE_PRINCIPAL_HEADER = 'x-ccc-rate-principal';
 export const RATE_PRINCIPAL_PATTERN = new RegExp(`^(user|service):${PRINCIPAL_ID_PATTERN.source.replace(/^\^|\$$/g, '')}$`);
@@ -110,6 +111,8 @@ const scopeLimits = (prefix: string, principal: number, global: number, unattrib
  * - `pages:import:read` (#616) is smaller: a validate-content call parses up to 1 MiB of HTML/Markdown (two calls per
  *   import submit or preview).
  * - every other scope: 2x the platform's per-owner limit per principal.
+ * - `content:search` keeps that high backstop: the search admission lane (per-process and per-principal concurrency,
+ *   a deadline) bounds what a search costs, and the platform's limits refuse a caller first.
  */
 const SCOPE_RATE_LIMITS: Partial<Record<ServiceScope, ScopeRateLimits>> = {
   [ServiceScope.PagesAuthzRead]: scopeLimits('SERVICE_BRIDGE_PAGES_AUTHZ', 6000, 60000, 6000),
