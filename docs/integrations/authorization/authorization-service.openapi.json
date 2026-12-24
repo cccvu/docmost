@@ -74,7 +74,7 @@
         "operationId": "checkBulk",
         "tags": ["authz"],
         "summary": "Batched permission checks for one subject.",
-        "description": "Decide a batch of (permission, resourceType, resourceId) checks for one subject. Returns one boolean per check, in the SAME order as the input. On any non-2xx / malformed body the fork substitutes an all-false array of the request length, so callers can always index results positionally.",
+        "description": "Decide a batch of (permission, resourceType, resourceId) checks for one subject. Returns one boolean per check, in the SAME order as the input. On any non-2xx, a timeout or a malformed body (a `results` that is not an array of exactly the request length, or a non-boolean element) the outcome of the whole batch is unknown: the fork's decision paths answer their caller a retryable 503 and never read the batch as all-false.",
         "requestBody": {
           "required": true,
           "content": {
@@ -93,7 +93,7 @@
                       "additionalProperties": false,
                       "required": ["permission", "resourceType", "resourceId"],
                       "properties": {
-                        "permission": { "type": "string", "description": "A permission name in the authorization service's vocabulary (the fork asks e.g. `view`, `edit`, `locked` on `page`, `administer` on `space`). Since 1.12.0 (wiki-v2 #704) the fork also asks `edit` and `share` on the `page` and on the `space` its row is in now, in one batch, before any change to a page's publish state; page `edit: true, share: false`, or `edit: true` on the page or the space with space `share: false`, refuses the publish with 403, and a failed batch is a retryable 503. A name you do not model must be answered as false or a non-2xx, never true." },
+                        "permission": { "type": "string", "description": "A permission name in the authorization service's vocabulary (the fork asks e.g. `view`, `edit`, `locked` on `page`, `administer` on `space`). Since integration contract 1.12.0 (this document 1.2.0) the fork also asks `edit` and `share` on the `page` and on the `space` its row is in now, in one batch, before any change to a page's publish state; page `edit: true, share: false`, or `edit: true` on the page or the space with space `share: false`, refuses the publish with 403, and a failed batch is a retryable 503. A name you do not model must be answered as false or a non-2xx, never true. The exception is `locked`: `false` RELAXES access (the fork then falls back to the space role), so an implementation that does not model restriction answers `locked: true`, and an unknown result is never read as `false`." },
                         "resourceType": { "type": "string" },
                         "resourceId": { "type": "string" }
                       }

@@ -68,9 +68,10 @@ export class PlatformAuditClient {
    * Per-forward wall-clock bound (env `PLATFORM_AUDIT_FORWARD_TIMEOUT_MS`, default 2000ms). undici's global
    * `fetch` has no default timeout (~300s headers timeout), and #467 routes a PER-REQUEST `/api` access
    * stream through here — so a slow-not-down sink under `/api` load would let in-flight forwards accumulate
-   * unbounded on the fork container. A timeout aborts the request; the abort surfaces as a transport error in
-   * the catch below (logged `AUDIT_FORWARD_FAILED`, the row dropped loudly) exactly like any other failure, so
-   * loss stays alarmed and the request path is never touched. NaN/≤0 env falls back to the 2000ms default.
+   * unbounded on the fork container. A timeout aborts the wait and is logged by the catch below as
+   * `AUDIT_FORWARD_FAILED transport error=…aborted due to timeout`, but it does NOT prove the row was lost: the
+   * platform may already have received and persisted it. The request path is never touched. NaN/≤0 env falls
+   * back to the 2000ms default.
    */
   private readonly forwardTimeoutMs = (() => {
     const n = Number(process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS);

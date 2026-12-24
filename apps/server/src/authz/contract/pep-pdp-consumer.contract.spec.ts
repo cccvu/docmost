@@ -315,6 +315,44 @@ describe('PEP↔PDP consumer contract — real clients over a loopback PDP (#13)
   });
 
   // ---------------------------------------------------------------------------------------------
+  // tryCheckBulk() — the same op, with a failure reported as `null` (unknown) instead of all-false. Required
+  // where `false` is not a deny: `locked=false` relaxes access.
+  // ---------------------------------------------------------------------------------------------
+  describe('tryCheckBulk()', () => {
+    const F = CONTRACT.checkBulk;
+
+    it('POSTs the canonical /authz/check-bulk request and returns the parsed results array', async () => {
+      nextResponse = { status: 200, body: F.response };
+      const out = await authz.tryCheckBulk(F.request.subject, [...F.request.checks]);
+      expect(out).toEqual(F.expected);
+      expectEnvelope(F.path);
+      expect(captured!.body).toEqual(F.request);
+    });
+
+    it('short-circuits to [] without any PDP call for an empty check set', async () => {
+      expect(await authz.tryCheckBulk(F.request.subject, [])).toEqual([]);
+      expect(captured).toBeUndefined();
+    });
+
+    it('reports a 503 as null, never as all-false', async () => {
+      nextResponse = { status: 503, body: { error: 'unavailable' } };
+      expect(await authz.tryCheckBulk(F.request.subject, [...F.request.checks])).toBeNull();
+    });
+
+    it('reports a transport error as null', async () => {
+      nextResponse = { destroy: true };
+      expect(await authz.tryCheckBulk(F.request.subject, [...F.request.checks])).toBeNull();
+    });
+
+    it('reports a malformed 200 as null: a wrong-length results array, or a non-boolean element', async () => {
+      nextResponse = { status: 200, body: { results: [true] } };
+      expect(await authz.tryCheckBulk(F.request.subject, [...F.request.checks])).toBeNull();
+      nextResponse = { status: 200, body: { results: F.request.checks.map(() => 'false') } };
+      expect(await authz.tryCheckBulk(F.request.subject, [...F.request.checks])).toBeNull();
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------
   // filterResources()
   // ---------------------------------------------------------------------------------------------
   describe('filterResources()', () => {

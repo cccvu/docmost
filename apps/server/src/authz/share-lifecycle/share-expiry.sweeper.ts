@@ -5,7 +5,7 @@ import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { AuditEvent, AuditLogPayload, AuditResource } from '../../common/events/audit-events';
 import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.service';
-import { shareEffectiveExpirySql, shareIsLiveSql } from './share-expiry.sql';
+import { shareEffectiveExpirySql, shareIsLiveSql, toIso } from './share-expiry.sql';
 
 export const SHARE_SWEEP_INTERVAL_MS = 60 * 1000;
 /** ≤ the platform audit ingest's 500-event batch cap, so one batch is at most one forward per workspace. */
@@ -155,6 +155,3 @@ export class ShareExpirySweeper implements OnApplicationBootstrap, OnModuleDestr
     }
   }
 }
-
-const toIso = (d: Date | string | null): string | null =>
-  d == null ? null : d instanceof Date ? d.toISOString() : new Date(d).toISOString();

@@ -117,7 +117,13 @@ export class HttpAuthzClient {
         this.logFailure(path, `-> HTTP ${res.status}`);
         return null;
       }
-      return (await res.json()) as T;
+      // Every caller reads an object envelope; a 2xx `null`, scalar or array is the same failure as a non-2xx.
+      const parsed: unknown = await res.json();
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        this.logFailure(path, '-> 2xx with a non-object body');
+        return null;
+      }
+      return parsed as T;
     } catch (e) {
       this.logFailure(path, `failed: ${(e as Error).message}`);
       return null;

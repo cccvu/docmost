@@ -30,6 +30,7 @@ type PagePermissionItemProps = {
   onRoleChange: (memberId: string, type: "user" | "group", role: string) => void;
   onRemove: (memberId: string, type: "user" | "group") => void;
   disabled?: boolean;
+  email?: string; // remote mode: the real address, when the platform returned one
 };
 
 export function PagePermissionItem({
@@ -37,6 +38,7 @@ export function PagePermissionItem({
   onRoleChange,
   onRemove,
   disabled,
+  email,
 }: PagePermissionItemProps) {
   const { t } = useTranslation();
   const currentUser = useAtomValue(userAtom);
@@ -48,7 +50,7 @@ export function PagePermissionItem({
     member.type === "user"
       ? isNativeAuthEnabled() && member.email
         ? member.email
-        : null
+        : (email ?? null)
       : typeof member.memberCount === "number"
         ? formatMemberCount(member.memberCount, t)
         : null;

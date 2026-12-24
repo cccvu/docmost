@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { connect } from 'net';
 import { Logger } from '@nestjs/common';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -79,6 +80,11 @@ describe('in-flight request tracking', () => {
       const app = Fastify();
       const check = installInflightTracking(app as never, { staleAfterMs, logger: new Logger('Test') });
       app.get('/fast', async () => 'ok');
+      app.post('/echo', async (req) => req.body ?? null);
+      app.get('/throw-late/:id', async () => {
+        await new Promise<void>((r) => (release = r));
+        throw new Error('handler failed after the client left');
+      });
       app.get('/hang/:id', async () => {
         await new Promise<void>((r) => (release = r));
         return 'late';
@@ -139,6 +145,51 @@ describe('in-flight request tracking', () => {
         await until(() => check.tracker.size === 0);
       } finally {
         release();
+        await app.close();
+      }
+    });
+
+    it('a handler that throws after its client left clears its entry once the error response is sent', async () => {
+      const { app, check } = await build(0);
+      try {
+        await app.listen({ port: 0, host: '127.0.0.1' });
+        const { port } = app.server.address() as { port: number };
+        const ac = new AbortController();
+        const req = fetch(`http://127.0.0.1:${port}/throw-late/x`, { signal: ac.signal }).catch(() => undefined);
+        await until(() => check.tracker.size === 1);
+        ac.abort();
+        await req;
+        await until(() => check.tracker.stale(-1)?.aborted === true);
+        expect(check.tracker.size).toBe(1); // still running: counted, marked aborted
+        release(); // the handler now rejects: the error reply goes through onSend and settles the entry
+        await until(() => check.tracker.size === 0);
+        expect(check.tracker.stale(-1)).toBeNull();
+      } finally {
+        release();
+        await app.close();
+      }
+    });
+
+    it('a request body cut off mid-stream leaves no entry behind', async () => {
+      const { app, check } = await build(0);
+      try {
+        await app.listen({ port: 0, host: '127.0.0.1' });
+        const { port } = app.server.address() as { port: number };
+        const socket = connect(port, '127.0.0.1');
+        socket.on('error', () => undefined);
+        await new Promise<void>((r) => socket.once('connect', () => r()));
+        // Announce 1000 body bytes, send 5, then drop the connection.
+        socket.write(
+          'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"a":1',
+        );
+        await until(() => check.tracker.size === 1); // counted from onRequest, while the body streams
+        socket.destroy();
+        await until(() => check.tracker.size === 0);
+        expect(check.tracker.stale(-1)).toBeNull();
+        // The server is still healthy and counts a following request normally.
+        await app.inject({ method: 'GET', url: '/fast' });
+        expect(check.tracker.size).toBe(0);
+      } finally {
         await app.close();
       }
     });

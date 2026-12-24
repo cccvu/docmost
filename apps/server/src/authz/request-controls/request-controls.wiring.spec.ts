@@ -2,6 +2,7 @@ import {
   CanActivate,
   Controller,
   ExecutionContext,
+  HttpCode,
   HttpStatus,
   Injectable,
   Post,
@@ -22,11 +23,11 @@ import { PrincipalRateLimitInterceptor } from './principal-rate-limit.intercepto
 /**
  * Wiring + composition fitness for the #467 request controls — NOT upstream Docmost code.
  *
- * A source pin guards the seam-#4 registration + ORDER (dropping or reordering an interceptor would disable
- * a control, or stop 429s being audited, with the suite otherwise green), and an integration test proves the
- * load-bearing composition property: an authenticated `/api` request over the per-principal limit is BOTH
- * rejected (429) AND audited — because the audit interceptor wraps the rate-limit interceptor and observes
- * the 429 it raises.
+ * A source pin guards the seam-#4 registration + ORDER (dropping an interceptor would disable a control, moving
+ * the rate limiter outside the access audit would stop 429s being audited, and stamping the audit actor after the
+ * purge interceptor would leave its audit rows without an actor, each with the suite otherwise green), and an integration test proves the load-bearing composition property: an authenticated `/api`
+ * request over the per-principal limit is BOTH rejected (429) AND audited — because the audit interceptor
+ * wraps the rate-limit interceptor and observes the 429 it raises.
  */
 describe('request-controls wiring (#467) — app.module.ts source pin', () => {
   const src = readFileSync(join(__dirname, '..', '..', 'app.module.ts'), 'utf8');
@@ -39,22 +40,26 @@ describe('request-controls wiring (#467) — app.module.ts source pin', () => {
     expect(src).toMatch(/import\s*\{\s*ApiAccessAuditService\s*\}/);
   });
 
-  it('keeps the load-bearing order: AuditActor → ApiAccessAudit → PrincipalRateLimit (outer→inner)', () => {
+  it('keeps the order: AuditActor → ApiAccessAudit → PrincipalRateLimit (outer→inner); AuditActor before RemotePurge', () => {
     const iAudit = src.indexOf('useClass: AuditActorInterceptor');
     const iAccess = src.indexOf('useClass: ApiAccessAuditInterceptor');
     const iRate = src.indexOf('useClass: PrincipalRateLimitInterceptor');
+    const iPurge = src.indexOf('useClass: RemotePurgeInterceptor');
     expect(iAudit).toBeGreaterThan(-1);
-    expect(iAccess).toBeGreaterThan(iAudit); // access-audit wraps the rate limiter, so it records the 429
-    expect(iRate).toBeGreaterThan(iAccess); // rate limiter runs inside the access audit — rejects before the handler
+    expect(iAccess).toBeGreaterThan(iAudit); // convention: AuditActor before the access audit
+    expect(iRate).toBeGreaterThan(iAccess); // REQUIRED: access-audit wraps the rate limiter, so it records the 429
+    // REQUIRED: RemotePurge never calls the handler, and the audit rows its services write read the CLS actor that
+    // AuditActor stamps; registered after it, AuditActor never runs for those routes and the rows lose their actor.
+    expect(iPurge).toBeGreaterThan(iAudit);
   });
 });
 
-/** Mimics JwtAuthGuard: sets the verified principal from a header. */
+/** Mimics JwtAuthGuard: sets the verified principal (`x-user-id`, default `user-1`). */
 @Injectable()
 class FakeAuthGuard implements CanActivate {
   canActivate(ctx: ExecutionContext): boolean {
     const req = ctx.switchToHttp().getRequest();
-    req.user = { user: { id: 'user-1' }, workspace: { id: 'ws1' } };
+    req.user = { user: { id: req.headers['x-user-id'] ?? 'user-1' }, workspace: { id: 'ws1' } };
     return true;
   }
 }
@@ -65,6 +70,17 @@ class ProbeController {
   @Post('authed')
   authed() {
     return { ok: true };
+  }
+}
+
+/** Stands in for the JWT-guarded (not @Public) `POST /api/version`, which the limiter charges. */
+@Controller('api/version')
+class VersionProbeController {
+  @UseGuards(FakeAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post()
+  version() {
+    return { version: 'probe' };
   }
 }
 
@@ -96,6 +112,7 @@ describe('request-controls composition — an over-limit /api request is BOTH li
     process.env.PRINCIPAL_RATE_LIMIT_MODE = 'enforce';
     delete process.env.API_AUDIT_ENABLED;
     delete process.env.API_AUDIT_MUTATIONS_ONLY;
+    delete process.env.API_AUDIT_EXCLUDE_ROUTES;
 
     const fakeClient: Pick<PlatformAuditClient, 'forward'> = {
       forward: async (events) => {
@@ -105,7 +122,7 @@ describe('request-controls composition — an over-limit /api request is BOTH li
 
     const moduleRef = await Test.createTestingModule({
       imports: [ThrottlerModule.forRoot({ throttlers: [{ name: 'ignored', ttl: 60_000, limit: 1000 }] })],
-      controllers: [ProbeController],
+      controllers: [ProbeController, VersionProbeController],
       providers: [
         Reflector,
         FakeAuthGuard,
@@ -149,5 +166,20 @@ describe('request-controls composition — an over-limit /api request is BOTH li
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
     expect(forwarded.length).toBe(before + 1); // the 429 produced exactly one audit row
     expect(forwarded[forwarded.length - 1].metadata).toMatchObject({ status: 429, outcome: 'error' });
+  });
+
+  it('an over-limit POST /api/version (authenticated, so charged) is audited as a 429 by default', async () => {
+    const version = () =>
+      app.inject({ method: 'POST', url: '/api/version', payload: {}, headers: { 'x-user-id': 'user-v' } });
+    expect((await version()).statusCode).toBe(HttpStatus.OK);
+    const before = forwarded.length;
+    expect((await version()).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
+    expect(forwarded.length).toBe(before + 1);
+    expect(forwarded[forwarded.length - 1]).toMatchObject({ actorId: 'user-v', event: 'api.post' });
+    expect(forwarded[forwarded.length - 1].metadata).toMatchObject({
+      route: '/api/version',
+      status: 429,
+      outcome: 'error',
+    });
   });
 });

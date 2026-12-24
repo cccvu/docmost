@@ -12,14 +12,17 @@ import { defer, mergeMap, Observable } from 'rxjs';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { ShareRepo } from '@docmost/db/repos/share/share.repo';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
-import { SharePublishGate } from './share-publish.gate';
+import { SharePublishGate, SharePublishRoute } from './share-publish.gate';
+
+type PublishTarget = { field: 'pageId' | 'shareId'; route: SharePublishRoute };
 
 /** The upstream routes that change a page's publish state (`Controller.handler`), with the body field each one
- *  names its target by. `share-publish.fitness.spec.ts` pins this set, plus the fork-owned `ShareExpiryController.set`
- *  (which calls the gate itself), to exactly the routes whose handler reaches a share-widening sink. */
-export const SHARE_PUBLISH_ROUTES: ReadonlyMap<string, 'pageId' | 'shareId'> = new Map([
-  ['ShareController.create', 'pageId'],
-  ['ShareController.update', 'shareId'],
+ *  names its target by and the route its audit row names. `share-publish.fitness.spec.ts` pins this set, plus the
+ *  fork-owned `ShareExpiryController.set` (which calls the gate itself), to exactly the routes whose handler reaches
+ *  a share-widening sink. */
+export const SHARE_PUBLISH_ROUTES: ReadonlyMap<string, PublishTarget> = new Map([
+  ['ShareController.create', { field: 'pageId', route: 'POST /api/shares/create' }],
+  ['ShareController.update', { field: 'shareId', route: 'POST /api/shares/update' }],
 ]);
 
 /** What the gate decides on: the resolved page id and the space its row is in now (never the share's `spaceId`). */
@@ -67,14 +70,13 @@ export class SharePublishInterceptor implements NestInterceptor {
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (this.mode !== 'remote' || context.getType() !== 'http') return next.handle();
-    const route = `${context.getClass().name}.${context.getHandler().name}`;
-    const field = SHARE_PUBLISH_ROUTES.get(route);
-    if (!field) return next.handle();
+    const target = SHARE_PUBLISH_ROUTES.get(`${context.getClass().name}.${context.getHandler().name}`);
+    if (!target) return next.handle();
     const req = context.switchToHttp().getRequest<AuthedRequest>();
-    return defer(() => this.authorize(req, field)).pipe(mergeMap(() => next.handle()));
+    return defer(() => this.authorize(req, target)).pipe(mergeMap(() => next.handle()));
   }
 
-  private async authorize(req: AuthedRequest, field: 'pageId' | 'shareId'): Promise<void> {
+  private async authorize(req: AuthedRequest, { field, route }: PublishTarget): Promise<void> {
     const body: unknown = req.body;
     const raw = body !== null && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>)[field] : undefined;
     if (typeof raw !== 'string' || raw.length === 0) throw new BadRequestException([`${field} should not be empty`]);
@@ -87,7 +89,7 @@ export class SharePublishInterceptor implements NestInterceptor {
     }
 
     const page = field === 'pageId' ? await this.pageOf(raw, workspaceId) : await this.pageOfShare(raw, workspaceId);
-    await this.gate.requirePublish(userId, page);
+    await this.gate.requirePublish(userId, page, route);
   }
 
   /** create: the page the handler would share (its id and the space its row is in now). */

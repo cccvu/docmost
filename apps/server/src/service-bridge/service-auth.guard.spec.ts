@@ -519,3 +519,111 @@ describe('ServiceAuthGuard', () => {
     });
   });
 });
+
+// The bucket sizes are read when the module loads, so each case loads its own copy under the environment it names.
+describe('ServiceAuthGuard rate-limit environment overrides', () => {
+  const ANON_VAR = 'SERVICE_BRIDGE_ANON_RATE_LIMIT';
+  const VARS = [
+    'SERVICE_BRIDGE_PAGES_AUTHZ_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_AUTHZ_GLOBAL_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_AUTHZ_UNATTRIBUTED_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_READ_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_READ_GLOBAL_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_READ_UNATTRIBUTED_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_IMPORT_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_IMPORT_GLOBAL_RATE_LIMIT',
+    'SERVICE_BRIDGE_PAGES_IMPORT_UNATTRIBUTED_RATE_LIMIT',
+    'SERVICE_BRIDGE_RATE_LIMIT',
+    'SERVICE_BRIDGE_GLOBAL_RATE_LIMIT',
+    'SERVICE_BRIDGE_UNATTRIBUTED_RATE_LIMIT',
+    ANON_VAR,
+  ];
+  const saved = new Map<string, string | undefined>();
+  beforeAll(() => {
+    for (const name of [...VARS, 'PLATFORM_AUTHZ_SERVICE_SECRET']) saved.set(name, process.env[name]);
+  });
+  beforeEach(() => {
+    for (const name of VARS) delete process.env[name];
+    process.env.PLATFORM_AUTHZ_SERVICE_SECRET = SECRET;
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+  afterAll(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  /** The sizes a freshly loaded guard module uses; `anon` is counted by behaviour, on a stopped clock. */
+  function loadLimits() {
+    let mod!: typeof import('./service-auth.guard');
+    let limiter!: typeof import('./service-rate-limit');
+    jest.isolateModules(() => {
+      // The loaded copy has its own `@nestjs/common`: quiet the refusal's warn line there.
+      jest.spyOn(require('@nestjs/common').Logger.prototype, 'warn').mockImplementation(() => undefined);
+      mod = require('./service-auth.guard');
+      limiter = require('./service-rate-limit');
+    });
+    const guard = new mod.ServiceAuthGuard(reflectorReturning(ServiceScope.ContentRead));
+    (guard as any).limiter = new limiter.TokenBucketRateLimiter(() => 1_000);
+    let anon = 0;
+    for (; anon < 100_000; anon++) {
+      try {
+        guard.canActivate(ctx('wrong-secret'));
+      } catch (e: any) {
+        if (e.getStatus() === 429) break;
+      }
+    }
+    return {
+      pagesAuthz: mod.rateLimitsFor(ServiceScope.PagesAuthzRead),
+      pagesRead: mod.rateLimitsFor(ServiceScope.PagesRead),
+      pagesImport: mod.rateLimitsFor(ServiceScope.PagesImportRead),
+      other: mod.rateLimitsFor(ServiceScope.ContentRead),
+      anon,
+    };
+  }
+
+  const DEFAULTS = {
+    pagesAuthz: { principal: 6000, global: 60000, unattributed: 6000 },
+    pagesRead: { principal: 6000, global: 60000, unattributed: 6000 },
+    pagesImport: { principal: 120, global: 1200, unattributed: 120 },
+    other: { principal: 1200, global: 6000, unattributed: 600 },
+    anon: 600,
+  };
+  const setAll = (value: string) => {
+    for (const name of VARS) process.env[name] = value;
+  };
+  const allOf = (n: number) => {
+    const sizes = { principal: n, global: n, unattributed: n };
+    return { pagesAuthz: sizes, pagesRead: sizes, pagesImport: sizes, other: sizes, anon: n };
+  };
+
+  it('uses the defaults when nothing is set', () => {
+    expect(loadLimits()).toEqual(DEFAULTS);
+  });
+
+  it('each variable sizes its own bucket', () => {
+    VARS.forEach((name, i) => {
+      process.env[name] = String(101 + i);
+    });
+    expect(loadLimits()).toEqual({
+      pagesAuthz: { principal: 101, global: 102, unattributed: 103 },
+      pagesRead: { principal: 104, global: 105, unattributed: 106 },
+      pagesImport: { principal: 107, global: 108, unattributed: 109 },
+      other: { principal: 110, global: 111, unattributed: 112 },
+      anon: 113,
+    });
+  });
+
+  it.each(['', '0', '-5', 'abc', '12abc', '1.5'])('%j is not a positive integer: the defaults stand', (value) => {
+    setAll(value);
+    expect(loadLimits()).toEqual(DEFAULTS);
+  });
+
+  it("'6e4' is 60000, not 6", () => {
+    setAll('6e4');
+    expect(loadLimits()).toEqual(allOf(60000));
+  });
+});

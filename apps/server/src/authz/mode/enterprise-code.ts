@@ -44,6 +44,7 @@ export function assertNoEnterpriseCode(
 ): void {
   if (enterpriseCodePresent(dir)) {
     throw new Error(
+      'EE_BOOT_REFUSED ' +
       `Docmost enterprise (EE) code found at ${dir}. EE authentication (LDAP, SSO, MFA, API keys, SCIM) is ` +
         'unsupported in this fork in every AUTHZ_MODE (ADR 0035, wiki-v2 #133); refusing to boot. The ' +
         'apps/server/src/ee gitlink must stay uninitialized.',

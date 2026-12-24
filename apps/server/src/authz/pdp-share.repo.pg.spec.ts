@@ -1,7 +1,8 @@
 import * as postgres from 'postgres';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Kysely, sql } from 'kysely';
 import { ShareRepo } from '@docmost/db/repos/share/share.repo';
+import { ShareService } from '../core/share/share.service';
 import { emptyCursorPaginationResult } from '@docmost/db/pagination/cursor-pagination';
 import { PdpShareRepo, SHARE_PUBLISH_LOCK_CLASS } from './pdp-share.repo';
 import { PdpPagePermissionRepo } from './pdp-page-permission.repo';
@@ -25,7 +26,9 @@ import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '
  *    evaluating expiry throws instead of returning the share;
  *  - a re-share after expiry deletes the dead row in the same transaction and yields one fresh share;
  *  - one live share per page: two concurrent publishes serialize on the per-page lock and both get the same share
- *    (the stock repo, as a control, writes two), and the lock wait is bounded.
+ *    (the stock repo, as a control, writes two), and the lock wait is bounded: through upstream `createShare` a
+ *    timed-out wait is its 400 "Failed to share page" with nothing written, and a caller's own transaction keeps its
+ *    own timeouts.
  * Concurrency is deterministic: promise handoffs and `pg_locks` polling, no sleeps on the pass path.
  * Lives in the `docmost-authz-pg` CI lane; self-skips without AUTHZ_TEST_PG_URL.
  */
@@ -480,6 +483,42 @@ d('PdpShareRepo on real Postgres (#660, #335)', () => {
         await lock.done();
       }
     }, 15_000);
+
+    it('through upstream createShare, a timed-out lock wait (55P03) is its 400 "Failed to share page" and writes nothing', async () => {
+      const errors = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const service = new ShareService(repo, {} as any, {} as any, db as any, {} as any, {} as any);
+      const lock = holdPublishLock();
+      try {
+        await lock.held;
+        const err = await service
+          .createShare({ authUserId: CREATOR, workspaceId: WS, page: { id: P, spaceId: SPACE_A } as any, createShareDto: {} as any })
+          .catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(BadRequestException);
+        expect((err as BadRequestException).message).toBe('Failed to share page');
+        // The 400 is the bounded wait's, not some other failure.
+        expect(errors.mock.calls.map((c) => (c[0] as { code?: string })?.code)).toEqual(['55P03']);
+        expect((await pg`select count(*)::int as n from shares where page_id = ${P}`)[0].n).toBe(0);
+      } finally {
+        errors.mockRestore();
+        await lock.done();
+      }
+    }, 15_000);
+
+    it('a caller\'s transaction keeps its own lock_timeout and statement_timeout (the bound is only for its own)', async () => {
+      const setting = async (trx: any, name: string) =>
+        (await sql<{ v: string }>`select current_setting(${name}) as v`.execute(trx)).rows[0].v;
+      await db.transaction().execute(async (trx) => {
+        await sql`set local lock_timeout = '7s'`.execute(trx);
+        await sql`set local statement_timeout = '9s'`.execute(trx);
+        const got = await repo.insertShare(
+          { key: 'callertrx', pageId: P, spaceId: SPACE_A, workspaceId: WS, creatorId: CREATOR },
+          trx as any,
+        );
+        expect(got.pageId).toBe(P);
+        expect(await setting(trx, 'lock_timeout')).toBe('7s');
+        expect(await setting(trx, 'statement_timeout')).toBe('9s');
+      });
+    });
 
     it('a different page is not serialized behind another page\'s publish lock', async () => {
       await page(uuid(11), SPACE_A);

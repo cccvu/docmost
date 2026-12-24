@@ -14,6 +14,9 @@ import { SESSION_SCOPED_ROUTE_KEY } from './native-auth-mode.decorator';
  *
  * Server-side disable of native authentication in `AUTHZ_MODE=remote`, wired class-level onto the upstream
  * `AuthController` (seam #87) and method-level onto `WorkspaceController.acceptInvite` (seam #88).
+ * SCOPE: only `AuthController` is covered by construction (the class-level guard); elsewhere coverage rests on
+ * the static route scan (`session-scoped-allowlist.spec.ts`) and its pin of the session-mint call sites (direct
+ * callers only).
  *
  * FAIL-CLOSED ALLOWLIST: in `remote` mode every route the guard runs on is 404'd UNLESS its handler is
  * marked `@SessionScopedRoute()` — so a new, unmarked credential route added under the guard is denied by

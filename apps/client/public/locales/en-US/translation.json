@@ -1037,6 +1037,7 @@
   "Thanks — sent.": "Thanks — sent.",
   "Thanks — sent. Reference {{reference}}": "Thanks — sent. Reference {{reference}}",
   "Send more feedback": "Send more feedback",
+  "Start a new report": "Start a new report",
   "Your session has expired": "Your session has expired",
   "Sign in again in a new tab, then come back and select Try again. Your draft is kept.": "Sign in again in a new tab, then come back and select Try again. Your draft is kept.",
   "Sign in again": "Sign in again",
@@ -1494,5 +1495,17 @@
   "Restrict this page to choose who can open it": "Restrict this page to choose who can open it",
   "Grantees must also be members of this space.": "Grantees must also be members of this space.",
   "No matching people to add": "No matching people to add",
-  "Couldn't load suggestions.": "Couldn't load suggestions."
+  "Couldn't load suggestions.": "Couldn't load suggestions.",
+  "Link expires": "Link expires",
+  "Expires on {{date}}": "Expires on {{date}}",
+  "Never expires": "Never expires",
+  "Durations are counted from today.": "Durations are counted from today.",
+  "7 days": "7 days",
+  "30 days": "30 days",
+  "90 days": "90 days",
+  "1 year": "1 year",
+  "Change": "Change",
+  "Link expiry updated": "Link expiry updated",
+  "Failed to update link expiry": "Failed to update link expiry",
+  "Couldn't load the link expiry.": "Couldn't load the link expiry."
 }

@@ -105,6 +105,17 @@ describe('ApiAccessAuditInterceptor (#467)', () => {
     expect(events()[0].metadata).toMatchObject({ status: 429, outcome: 'error' });
   });
 
+  it('audits a plain (non-HTTP) Error from the handler as status 500, outcome error', async () => {
+    const { svc, events } = makeService();
+    const { ctx, reflector } = makeCtx({ method: 'POST', url: '/api/pages/update', user: AUTHED });
+    const it = new ApiAccessAuditInterceptor(reflector, svc);
+    await expect(
+      lastValueFrom(it.intercept(ctx, handlerOf(throwError(() => new Error('boom'))))),
+    ).rejects.toThrow('boom');
+    expect(events()).toHaveLength(1);
+    expect(events()[0].metadata).toMatchObject({ status: 500, outcome: 'error' });
+  });
+
   it('skips @Public, no-principal (east-west), and env-excluded routes', async () => {
     // @Public
     let s = makeService();
