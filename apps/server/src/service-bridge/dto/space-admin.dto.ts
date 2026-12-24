@@ -13,6 +13,7 @@ import {
   ValidatorConstraintInterface,
 } from 'class-validator';
 import { IsExpectedVersion } from '../resource-version';
+import { EXTERNAL_ID, externalIdMessage } from './external-id';
 import {
   IsIdempotencyKey,
   IsIdempotencyNamespace,
@@ -26,9 +27,6 @@ import {
  */
 export const SPACE_ROLES = ['admin', 'writer', 'reader'] as const;
 export type SpaceMemberRole = (typeof SPACE_ROLES)[number];
-
-/** An integrator identity's opaque externalId (never a Docmost id). Shared by every service-bridge DTO that names one. */
-export const EXTERNAL_ID = /^[A-Za-z0-9._+-]{1,128}$/;
 
 /**
  * #797: how an add treats an existing live membership. `set` (the default) writes exactly
@@ -73,7 +71,7 @@ export class CreateSpaceDto {
    * (the creator FK + the initial `admin` member). Never a Docmost user id.
    */
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'creatorExternalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('creatorExternalId') })
   creatorExternalId!: string;
 
   /**
@@ -133,7 +131,7 @@ export class AddSpaceMemberDto {
    */
   @ValidateIf((o: AddSpaceMemberDto) => o.groupId === undefined)
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'externalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('externalId') })
   externalId?: string;
 
   /** #797: the Docmost group to add (a group of this workspace, never the default group). */
@@ -152,7 +150,7 @@ export class AddSpaceMemberDto {
 
   /** The acting admin's externalId (the `added_by` FK). */
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'addedByExternalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('addedByExternalId') })
   addedByExternalId!: string;
 }
 
@@ -165,7 +163,7 @@ export class UpdateSpaceMemberDto {
    * rather than skipping the self-raise check. Compared against the member row, never written.
    */
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'actorExternalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('actorExternalId') })
   actorExternalId!: string;
 
   /** #616: the membership's version (its list item `version`), or `"*"`; compared under the row lock. */
@@ -190,7 +188,7 @@ export class SpaceMemberPreviewDto {
 
   @IsOptional()
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'externalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('externalId') })
   externalId?: string;
 
   /** #797: an add of a GROUP (instead of `externalId`; exactly one of the two for `add`). */
@@ -205,7 +203,7 @@ export class SpaceMemberPreviewDto {
 
   @IsOptional()
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'addedByExternalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('addedByExternalId') })
   addedByExternalId?: string;
 
   @IsOptional()
@@ -218,7 +216,7 @@ export class SpaceMemberPreviewDto {
 
   @IsOptional()
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'actorExternalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('actorExternalId') })
   actorExternalId?: string;
 
   @IsExpectedVersion()

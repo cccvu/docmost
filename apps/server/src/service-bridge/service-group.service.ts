@@ -18,7 +18,7 @@ import {
   EnsureDefaultGroupDto,
   UpdateGroupDto,
 } from './dto/group-admin.dto';
-import { EXTERNAL_ID } from './dto/space-admin.dto';
+import { EXTERNAL_ID, externalIdMessage } from './dto/external-id';
 import { externalIdOfShadow } from './shadow-user';
 import { asEngineBusy, refusal } from './resource-version';
 import { BASIC_GROUP_HAS_GRANTS, findDefaultGroup, groupGrantCounts, hasGrants } from './default-group';
@@ -308,7 +308,7 @@ export class ServiceGroupService {
    * identity was not a member (or has no shadow user — then it is in no group; nothing is created to find out).
    */
   async removeMember(groupId: string, externalId: string): Promise<{ removed: boolean }> {
-    if (!EXTERNAL_ID.test(externalId)) throw new BadRequestException('externalId must be 1-128 chars of [A-Za-z0-9._+-]');
+    if (!EXTERNAL_ID.test(externalId)) throw new BadRequestException(externalIdMessage('externalId'));
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
     const userId = await this.bridge.findShadowUserId(externalId);
     return this.tx(async (trx) => {

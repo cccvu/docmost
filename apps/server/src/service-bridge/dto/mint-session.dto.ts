@@ -1,5 +1,5 @@
 import { IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
-import { EXTERNAL_ID } from './space-admin.dto';
+import { EXTERNAL_ID, externalIdMessage } from './external-id';
 
 /** CCC service-bridge — NOT upstream Docmost code. Input for `POST /api/service/session`. */
 export class MintSessionDto {
@@ -12,7 +12,7 @@ export class MintSessionDto {
    */
   @IsString()
   @Matches(EXTERNAL_ID, {
-    message: 'externalId must be 1-128 chars of [A-Za-z0-9._+-]',
+    message: externalIdMessage('externalId'),
   })
   externalId: string;
 
