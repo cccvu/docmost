@@ -80,7 +80,7 @@ export class StaticModule implements OnModuleInit {
 
       const RENDER_PATH = '*';
 
-      await registerClientStatic(app, clientDistPath);
+      await registerClientStatic(app, clientDistPath, indexTemplateFilePath);
 
       app.get(RENDER_PATH, (req: any, res: any) => {
         const stream = fs.createReadStream(indexFilePath);
