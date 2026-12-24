@@ -262,10 +262,10 @@ export class PageRestrictionService {
    * A2: the role the actor keeps on a page they are about to restrict — exactly the access they have now.
    * The page has no `page_access` row yet (restrict returns early otherwise), and an unrestricted page cannot
    * hold grants, so inside an unrestricted section the actor's page access IS their space access: space
-   * view+edit → writer, view only → reader, neither → none. Under a restricted ancestor nobody but that
-   * section's own grantees can see the page, so the actor keeps nothing. `hasRestrictedAncestor` reads the
-   * local tables (read-only upstream repo use), so a freshly created page has no projection lag. A PDP error
-   * refuses the restrict (503) before anything is written.
+   * view+edit → writer, view only → reader, neither → none. Under a restricted ancestor nobody can see the
+   * page (grants are page-local and never flow down), so the actor keeps nothing. `hasRestrictedAncestor`
+   * reads the local tables (read-only upstream repo use), so a freshly created page has no projection lag.
+   * A PDP error refuses the restrict (503) before anything is written.
    */
   private async retainedRole(page: Page, user: User): Promise<PageGrantRole | null> {
     if (this.mode !== 'remote') return 'writer'; // native standalone: upstream behaviour, unchanged
