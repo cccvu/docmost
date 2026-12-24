@@ -9,7 +9,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { EXTERNAL_ID } from './space-admin.dto';
+import { EXTERNAL_ID, externalIdMessage } from './external-id';
 
 /**
  * CCC service-bridge — NOT upstream Docmost code (wiki-v2 #797). DTOs for the group control plane the platform calls
@@ -33,7 +33,7 @@ const trim = ({ value }: TransformFnParams): unknown => (typeof value === 'strin
 function ActorExternalId(): PropertyDecorator {
   return (target: object, key: string | symbol) => {
     IsString()(target, key);
-    Matches(EXTERNAL_ID, { message: 'actorExternalId must be 1-128 chars of [A-Za-z0-9._+-]' })(target, key);
+    Matches(EXTERNAL_ID, { message: externalIdMessage('actorExternalId') })(target, key);
   };
 }
 
@@ -43,7 +43,7 @@ function ExternalIdList(min: number): PropertyDecorator {
     ArrayMinSize(min)(target, key);
     ArrayMaxSize(GROUP_MEMBER_BATCH_MAX)(target, key);
     IsString({ each: true })(target, key);
-    Matches(EXTERNAL_ID, { each: true, message: 'each externalId must be 1-128 chars of [A-Za-z0-9._+-]' })(target, key);
+    Matches(EXTERNAL_ID, { each: true, message: externalIdMessage('each externalId') })(target, key);
   };
 }
 
@@ -96,7 +96,7 @@ export class AddGroupMembersDto {
 /** `POST service/groups/memberships/lookup` — the live groups one identity is in (a read). */
 export class GroupMembershipLookupDto {
   @IsString()
-  @Matches(EXTERNAL_ID, { message: 'externalId must be 1-128 chars of [A-Za-z0-9._+-]' })
+  @Matches(EXTERNAL_ID, { message: externalIdMessage('externalId') })
   externalId!: string;
 }
 

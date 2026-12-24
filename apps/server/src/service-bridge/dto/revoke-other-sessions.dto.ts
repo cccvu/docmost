@@ -1,4 +1,5 @@
 import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { EXTERNAL_ID, externalIdMessage } from './external-id';
 
 /** The longest `keepToken` accepted: a fork access token is a few hundred characters. */
 export const KEEP_TOKEN_MAX_LENGTH = 4096;
@@ -20,8 +21,8 @@ export const KEEP_TOKEN_PATTERN =
  */
 export class RevokeOtherSessionsDto {
   @IsString()
-  @Matches(/^[A-Za-z0-9._+-]{1,128}$/, {
-    message: 'externalId must be 1-128 chars of [A-Za-z0-9._+-]',
+  @Matches(EXTERNAL_ID, {
+    message: externalIdMessage('externalId'),
   })
   externalId: string;
 

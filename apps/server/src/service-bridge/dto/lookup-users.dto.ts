@@ -5,6 +5,7 @@ import {
   IsString,
   Matches,
 } from 'class-validator';
+import { EXTERNAL_ID, externalIdMessage } from './external-id';
 
 /**
  * CCC service-bridge — NOT upstream Docmost code. Input for `POST /api/service/users/lookup` (#486).
@@ -18,9 +19,9 @@ export class LookupUsersDto {
   @ArrayMinSize(1)
   @ArrayMaxSize(256)
   @IsString({ each: true })
-  @Matches(/^[A-Za-z0-9._+-]{1,128}$/, {
+  @Matches(EXTERNAL_ID, {
     each: true,
-    message: 'each externalId must be 1-128 chars of [A-Za-z0-9._+-]',
+    message: externalIdMessage('each externalId'),
   })
   externalIds: string[];
 }
