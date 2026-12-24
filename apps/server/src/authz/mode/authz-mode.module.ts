@@ -17,6 +17,8 @@ import { RemoteOnlyGuard } from './remote-only.guard';
  * The same factory refuses to boot, in EVERY mode, when any Docmost EE code is present (`enterprise-code.ts`,
  * wiki-v2 #133, ADR 0035): EE authentication is unsupported in this fork. It runs first, before the mode is
  * resolved or used, so there is no mode branch to get wrong and no env override.
+ * `app.module.ts` try-requires the EE module at load, before Nest runs this factory, so EE module-level code may
+ * already have executed; the refusal still aborts boot before the server listens.
  *
  * Registered in the graph via AuthzModule (which database.module.ts already imports). Being @Global,
  * one registration makes AUTHZ_MODE injectable everywhere, including the module-local search seam.

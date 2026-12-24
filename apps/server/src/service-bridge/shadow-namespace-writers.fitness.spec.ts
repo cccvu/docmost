@@ -38,7 +38,7 @@ import { SHADOW_EMAIL_DOMAIN, isShadowEmail } from './shadow-user';
  * service-bridge code, so nothing outside the bridge spells a namespace address.
  *
  * Existing pins this relies on rather than repeats: `native-auth-mode.guard.spec.ts` (the guard 404s an unmarked
- * route in remote), `native-credential-routes.spec.ts` (the session-scoped allowlist; `acceptInvite` guarded),
+ * route in remote), `session-scoped-allowlist.spec.ts` (the session-scoped allowlist; `acceptInvite` guarded),
  * `remote-refusal.fitness.spec.ts` (each refused key is a real route; the interceptor registered once),
  * `remote-refusal.interceptor.spec.ts` (`changesEmail` refuses), `enterprise-code.spec.ts` / `.wiring.spec.ts`.
  * A static inventory: a write through an unrecognized indirection (a method passed by reference, a dynamic

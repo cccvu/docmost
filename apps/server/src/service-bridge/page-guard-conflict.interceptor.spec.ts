@@ -107,13 +107,17 @@ describe('PageGuardConflictInterceptor in the app topology', () => {
     const res = await app.inject({ method: 'POST', url: '/api/pages/move' });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ message: PAGE_GUARD_CONFLICTS[RESTRICTION_STRIP], code: RESTRICTION_STRIP });
-    expect(record).toHaveBeenCalledWith(expect.objectContaining({ route: '/api/pages/move' }), 409, 'error', expect.any(Number));
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ route: '/api/pages/move' }), {
+      status: 409,
+      outcome: 'error',
+      durationMs: expect.any(Number),
+    });
   });
 
   it('negative control: any other driver error is untouched (still a 500, audited as one)', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/pages/other' });
     expect(res.statusCode).toBe(500);
-    expect(record).toHaveBeenCalledWith(expect.anything(), 500, 'error', expect.any(Number));
+    expect(record).toHaveBeenCalledWith(expect.anything(), { status: 500, outcome: 'error', durationMs: expect.any(Number) });
   });
 
   it('the real registrations match this topology: audit in AppModule, the mapper in ServiceBridgeModule', () => {

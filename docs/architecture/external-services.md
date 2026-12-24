@@ -32,8 +32,10 @@ Behavior you must design around:
   A list is never answered empty or partial (one failed chunk fails the whole call), because an empty list reads
   as "you have nothing" and a partial one would make a move-to-space or duplicate act on part of a page tree.
   This includes the page `locked` check, where `false` means *unrestricted*: a failed or malformed `check-bulk`
-  carrying `locked` is a 503, never "unrestricted", and never falls back to the space role. The one degrade is
-  the realtime socket connect, which joins no space rooms rather than dropping the socket. A well-formed empty
+  carrying `locked` is a 503, never "unrestricted", and never falls back to the space role. A PDP that does not
+  model restriction must answer `locked: true`: `locked` works the opposite way to `view` and `edit`, whose safe
+  answer is `false`. The one degrade is the realtime socket connect, which joins no space rooms rather than
+  dropping the socket. A well-formed empty
   answer from you (`{ "ids": [] }`) is a real "none" and is passed on as such.
 - **"No view, not locked" is checked against the fork's own rows.** When you answer `view=false` AND
   `locked=false` for a page (as a PDP does for a page it has no placement for: trashed, or not yet synced), the

@@ -23,6 +23,13 @@ export interface ApiAccessFacts {
   userAgent?: string;
 }
 
+/** The completed request's result, known only once the handler settles. */
+export interface ApiAccessResult {
+  status: number;
+  outcome: 'success' | 'error';
+  durationMs: number;
+}
+
 /**
  * Forwards ONE uniform per-request `access` audit row for an authenticated Docmost `/api` request to the
  * platform's hash-chained sink (`POST /audit/ingest`), reusing the existing `AUDIT_SERVICE` seam's
@@ -45,13 +52,8 @@ export class ApiAccessAuditService {
     this.enabled = mode === 'remote' && process.env.API_AUDIT_ENABLED !== 'false';
   }
 
-  /** Fire-and-forget: emit the row. `status`/`outcome`/`durationMs` are the completed request's result. */
-  record(
-    facts: ApiAccessFacts,
-    status: number,
-    outcome: 'success' | 'error',
-    durationMs: number,
-  ): void {
+  /** Fire-and-forget: emit the row for the completed request. */
+  record(facts: ApiAccessFacts, { status, outcome, durationMs }: ApiAccessResult): void {
     if (!this.enabled) return;
     // The client already swallows every error, but `.catch` here makes the fire-and-forget guarantee hold
     // even if that contract ever changed — a rejected forward must never become an unhandled rejection.
