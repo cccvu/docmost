@@ -101,7 +101,7 @@ export function AppHeader() {
             </Box>
             <Box visibleFrom="md" className={classes.brandIcon}>
               <Brand variant="lockup" height={38} />
-              <VisuallyHidden>{`, ${getAppName()} home`}</VisuallyHidden>
+              <Brand.HomeLinkSuffix />{/* CCC: the suffix fits the lockup (no comma after a text fallback) */}
             </Box>
           </Link>
         </Group>

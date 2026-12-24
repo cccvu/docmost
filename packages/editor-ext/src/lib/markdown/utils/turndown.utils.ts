@@ -6,7 +6,7 @@ import { collapseTableCellBreaks } from '../../ccc/markdown/table-row-breaks'; /
 import { taskItemMarkdown } from '../../ccc/markdown/task-item'; // CCC #145
 import { summaryOf } from '../../ccc/markdown/turndown-node'; // CCC #145
 import { detailsContentMarkdown, detailsSummaryRule } from '../../ccc/markdown/details'; // CCC #756
-import { escapeLiteralDelimiters, withoutLiteralEscapes } from '../../ccc/markdown/literal-escape'; // CCC #756
+import { installLiteralTextRules, withoutTextEscapes } from '../../ccc/markdown/literal-escape'; // CCC #756
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -25,7 +25,7 @@ export function htmlToMarkdown(html: string): string {
     hr: '---',
     bulletListMarker: '-',
   });
-  escapeLiteralDelimiters(turndownService); // CCC #756: literal `==` and `~` stay literal
+  installLiteralTextRules(turndownService); // CCC #756: literal `==` and `~` stay literal
 
   turndownService.use([
     TurndownPluginGfm.tables,
@@ -140,7 +140,7 @@ function preserveDetail(turndownService: _TurndownService) {
       let detailSummary = '';
 
       if (summary) {
-        detailSummary = `<summary>${withoutLiteralEscapes(turndownService, () => turndownService.turndown(summary as HTMLElement))}</summary>`; // CCC #145: a node, no new JSDOM; CCC #756: raw HTML, no literal escapes
+        detailSummary = `<summary>${withoutTextEscapes(turndownService, () => turndownService.turndown(summary as HTMLElement))}</summary>`; // CCC #145: a node, no new JSDOM; CCC #756: raw HTML, no text escapes
       }
 
       const detailsContent = detailsContentMarkdown(content); // CCC #756: the converted children, once

@@ -5,7 +5,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import type { NodeViewProps } from "@tiptap/react";
 import type { ReactElement } from "react";
@@ -34,10 +34,10 @@ beforeAll(async () => {
   });
 });
 
-const props = (attrs: Record<string, unknown>) =>
+const props = (attrs: Record<string, unknown>, isEditable = false) =>
   ({
     node: { attrs, nodeSize: 1 },
-    editor: { isEditable: false, state: { selection: {} }, commands: {} },
+    editor: { isEditable, state: { selection: {} }, commands: {} },
     getPos: () => 0,
     updateAttributes: vi.fn(),
     deleteNode: vi.fn(),
@@ -80,11 +80,39 @@ describe("frame titles (#144)", () => {
     expect(iframe.getAttribute("title")).toBe("Embed YouTube");
   });
 
-  it("an embed stored with no provider still renders its frame (the title must not throw)", () => {
-    const iframe = frame(
-      <EmbedView {...props({ src: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", provider: null })} />,
+  it.each([null, "bogus"])(
+    "an embed stored with provider %s still renders its frame, titled exactly \"Embed\"",
+    (provider) => {
+      const iframe = frame(
+        <EmbedView {...props({ src: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", provider })} />,
+      );
+      expect(iframe.getAttribute("title")).toBe("Embed");
+    },
+  );
+});
+
+describe("the empty embed placeholder with no known provider", () => {
+  it.each([null, "bogus"])("provider %s: renders plain \"Embed\" and \"Enter link to embed\"", (provider) => {
+    render(
+      <MantineProvider env="test">
+        <EmbedView {...props({ src: null, provider }, true)} />
+      </MantineProvider>,
     );
-    expect(iframe.getAttribute("title")).toMatch(/^Embed/);
+    const label = screen.getByText((_, el) => el?.tagName === "SPAN" && /^Embed/.test(el.textContent ?? ""));
+    expect(label.textContent).toBe("Embed");
+    fireEvent.click(label);
+    expect(screen.getByRole("textbox").getAttribute("placeholder")).toBe("Enter link to embed");
+  });
+
+  it("a known provider still names it in both strings", () => {
+    render(
+      <MantineProvider env="test">
+        <EmbedView {...props({ src: null, provider: "youtube" }, true)} />
+      </MantineProvider>,
+    );
+    const label = screen.getByText("Embed YouTube");
+    fireEvent.click(label);
+    expect(screen.getByRole("textbox").getAttribute("placeholder")).toBe("Enter YouTube link to embed");
   });
 });
 

@@ -19,6 +19,7 @@ import { runInNewContext } from 'node:vm';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
+import { bareLinkBoundary, URL_AT, URL_START } from '../../../../packages/editor-ext/src/lib/ccc/markdown/literal-escape';
 
 type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
 
@@ -334,8 +335,103 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
       expect(plain(findAll(page, 'detailsContent')[0])).toBe('body ~z~');
     }
   });
+
+  // Turndown's own escapes are off in the title too: marked never unescapes a raw HTML block, so `\\`, `*` or `_`
+  // escaped there would gain backslashes on every pass. Turndown's `<…>` → `&lt;…&gt;` encoding still applies.
+  it('a toggle title with Markdown syntax and a tag-shaped run comes back verbatim over two round trips', () => {
+    const title = 'a \\ b *c* _d_ [e] `f` # g <i>h</i> ~x~ ==y==';
+    let page = doc({
+      type: 'details',
+      content: [
+        { type: 'detailsSummary', content: [text(title)] },
+        { type: 'detailsContent', content: [para(text('body'))] },
+      ],
+    });
+    for (let pass = 0; pass < 2; pass++) {
+      const markdown = jsonToMarkdown(page);
+      expect(markdown).toContain('<summary>a \\ b *c* _d_ [e] `f` # g &lt;i&gt;h&lt;/i&gt; ~x~ ==y==</summary>');
+      page = htmlToJson(md(markdown)) as Json;
+      expect(plain(findAll(page, 'detailsSummary')[0])).toBe(title);
+    }
+  });
 });
 
+
+// A bare-URL link is written `<url>` only when Turndown wrote it bare because it linkified it (an http(s) href equal to
+// its text). Other bare output is link text whose href Turndown dropped, which must stay text, never a live autolink.
+describe('bareLinkBoundary wraps only a linkified http(s) URL', () => {
+  it.each<[string, string, string]>([
+    ['https (wrapped)', '<p><a href="https://x.com/">https://x.com/</a>~b</p>', '<https://x.com/>\\~b'],
+    ['javascript: (href dropped, text kept)', '<p><a href="javascript:alert(1)">javascript:alert(1)</a>b</p>', 'javascript:alert(1)b'],
+    ['file:// (linkified bare, not http)', '<p><a href="file:///etc/x">file:///etc/x</a>b</p>', 'file:///etc/xb'],
+    ['mailto:', '<p><a href="mailto:a@x.org">mailto:a@x.org</a>b</p>', '[mailto:a@x.org](mailto:a@x.org)b'],
+  ])('%s', (_name, html, expected) => {
+    expect(htmlToMarkdown(html)).toBe(expected);
+  });
+
+  it('reads only the first character of the next sibling, never its whole textContent', () => {
+    const JSDOM = turndownJsdom();
+    const dom = new JSDOM(
+      '<p><a id="a1" href="https://x.com/">https://x.com/</a><span id="s1"><b></b><!--c--><i>~y</i> tail</span></p>' +
+        '<p><a id="a2" href="https://x.com/">https://x.com/</a><span id="s2"><b></b> y</span></p>' +
+        '<p><a id="a3" href="https://x.com/">https://x.com/</a><span id="s3"><b></b><!--only a comment--></span></p>',
+    );
+    const document = dom.window.document;
+    for (const id of ['s1', 's2', 's3']) {
+      Object.defineProperty(document.getElementById(id), 'textContent', {
+        get() {
+          throw new Error('textContent read');
+        },
+      });
+    }
+    const rule = bareLinkBoundary({ filter: () => true, replacement: (content: string) => content });
+    try {
+      expect(rule.filter(document.getElementById('a1'), {})).toBe(true); // `~` glues to the URL
+      expect(rule.filter(document.getElementById('a2'), {})).toBe(false); // a space ends the URL
+      expect(rule.filter(document.getElementById('a3'), {})).toBe(false); // no text at all
+    } finally {
+      dom.window.close();
+    }
+  });
+});
+
+// `URL_START`/`URL_AT` are a hand copy of marked's GFM `url` rule (marked 17.0.5), so the bare-URL spans the escape
+// skips are exactly the ones marked autolinks. A marked bump that changes the rule reds the pin.
+describe('the bare-URL span agrees with marked\'s GFM url rule', () => {
+  const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
+  // jest's require (not fromEditorExt's) so jest transforms marked's ESM build; the path is the one editor-ext loads.
+  const { Lexer } = require(fromEditorExt.resolve('marked')) as {
+    Lexer: { rules: { inline: { gfm: { url: RegExp } } } };
+  };
+  const markedUrl = Lexer.rules.inline.gfm.url;
+
+  it('pins marked\'s rule', () => {
+    expect(markedUrl.source).toBe(
+      '^((?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\\/\\/|www\\.)(?:[a-zA-Z0-9\\-]+\\.?)+[^\\s<]*' +
+        '|^[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![-_])',
+    );
+  });
+
+  it.each<[string]>([
+    ['https://x.org/~a b'],
+    ['HTTP://X.ORG/a<b'],
+    ['ftp://f.org/x~y z'],
+    ['www.example.com/~a/~b/ and'],
+    ['https://x.org/a)b. end'],
+    ['https:// x.org'],
+    ['wwwx.org/a'],
+    ['user@x.org rest'],
+  ])('%s', (input) => {
+    const theirs = markedUrl.exec(input);
+    const markedSpan = theirs && theirs[1] !== undefined ? theirs[0] : null; // the url branch, not the email branch
+    URL_AT.lastIndex = 0;
+    expect(URL_AT.exec(input)?.[0] ?? null).toBe(markedSpan);
+  });
+
+  it('URL_START is the url branch\'s own start group', () => {
+    expect(markedUrl.source.startsWith(`^(${URL_START.source})(?:`)).toBe(true);
+  });
+});
 describe('underline stays lossy on Markdown (ADR 0012 §4, owner decision #145)', () => {
   it('<u>x</u> exports as plain x — no HTML-in-Markdown', () => {
     expect(htmlToMarkdown('<p><u>x</u></p>')).toBe('x');

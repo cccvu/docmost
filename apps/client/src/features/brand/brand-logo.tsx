@@ -2,6 +2,7 @@ import { Group, Text } from "@mantine/core";
 import clsx from "clsx";
 import classes from "./brand-logo.module.css";
 import { useBrandConfig } from "./brand-hooks";
+import { BrandHomeLinkSuffix, lockupHasArtwork } from "./brand-home-link";
 
 /**
  * Institution brand mark, rendered from the runtime brand bundle (#30).
@@ -77,7 +78,7 @@ export function Brand({
   }
 
   // No runtime bundle (or the artwork failed to load): name as text, no trademark artwork.
-  if (!icon || !wordmark) {
+  if (!lockupHasArtwork(brand)) {
     return fallbackName ? (
       <Text
         component="span"
@@ -132,3 +133,6 @@ export function Brand({
     </Group>
   );
 }
+
+/** `<Brand.HomeLinkSuffix />`: the home link's visually hidden suffix after a lockup (see brand-home-link.tsx). */
+Brand.HomeLinkSuffix = BrandHomeLinkSuffix;

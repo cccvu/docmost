@@ -34,6 +34,11 @@ export default function EmbedView(props: NodeViewProps) {
   const { t } = useTranslation();
   const { node, selected, updateAttributes, editor } = props;
   const { src, provider, width: nodeWidth, height: nodeHeight } = node.attrs;
+  // CCC: a stored provider may be null or an id this build does not know; the view must still render.
+  const embedProvider = useMemo(
+    () => (typeof provider === "string" ? getEmbedProviderById(provider) : undefined),
+    [provider],
+  );
 
   const embedUrl = useMemo(() => {
     if (src) {
@@ -61,8 +66,7 @@ export default function EmbedView(props: NodeViewProps) {
       return;
     }
 
-    if (provider) {
-      const embedProvider = getEmbedProviderById(provider);
+    if (embedProvider) {
       if (embedProvider.id === "iframe") {
         updateAttributes({ src: sanitizeUrl(data.url) });
         return;
@@ -102,9 +106,7 @@ export default function EmbedView(props: NodeViewProps) {
             <iframe
               className={classes.embedIframe}
               src={sanitizeUrl(embedUrl)}
-              title={t("Embed {{provider}}", {
-                provider: provider ? getEmbedProviderById(provider)?.name : undefined,
-              })}
+              title={embedProvider ? t("Embed {{provider}}", { provider: embedProvider.name }) : t("Embed")}
               allow="encrypted-media; clipboard-read; clipboard-write; picture-in-picture;"
               loading="lazy"
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
@@ -143,9 +145,7 @@ export default function EmbedView(props: NodeViewProps) {
                 </ActionIcon>
 
                 <Text component="span" size="lg" c="dimmed">
-                  {t("Embed {{provider}}", {
-                    provider: getEmbedProviderById(provider)?.name,
-                  })}
+                  {embedProvider ? t("Embed {{provider}}", { provider: embedProvider.name }) : t("Embed")}
                 </Text>
               </div>
             </Card>
@@ -154,9 +154,11 @@ export default function EmbedView(props: NodeViewProps) {
             <form onSubmit={embedForm.onSubmit(onSubmit)}>
               <FocusTrap active={true}>
                 <TextInput
-                  placeholder={t("Enter {{provider}} link to embed", {
-                    provider: getEmbedProviderById(provider).name,
-                  })}
+                  placeholder={
+                    embedProvider
+                      ? t("Enter {{provider}} link to embed", { provider: embedProvider.name })
+                      : t("Enter link to embed")
+                  }
                   key={embedForm.key("url")}
                   {...embedForm.getInputProps("url")}
                   data-autofocus

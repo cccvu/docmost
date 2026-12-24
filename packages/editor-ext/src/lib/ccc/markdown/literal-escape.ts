@@ -21,8 +21,9 @@
  *    When such a URL comes back as a link whose text is its href, Turndown writes it bare; if the text after it starts
  *    with a non-space character (a `~` its trim gave back is one), the next export would glue that text, escapes
  *    included, onto the URL. `bareLinkBoundary` writes that link as a `<…>` autolink instead, which ends at the `>`.
- *  - a toggle title (`withoutLiteralEscapes`): it is written inside a raw `<summary>` HTML block, which marked passes
- *    through without reading marks or unescaping, so an escape there would add a backslash on every round trip.
+ *  - a toggle title (`withoutTextEscapes`): it is written inside a raw `<summary>` HTML block, which marked passes
+ *    through without reading marks or unescaping, so ANY Markdown escape there, Turndown's own included, would add
+ *    backslashes on every round trip. Only Turndown's `<…>` → `&lt;…&gt;` encoding (outside `escape`) still applies.
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
 
@@ -51,9 +52,12 @@ export function escapeTildes(text: string): string {
   return out;
 }
 
-/** marked 17's GFM `url` rule (its start, then the whole match from there), before the trailing-punctuation trim. */
-const URL_START = /(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\./g;
-const URL_AT = /(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/y;
+/**
+ * marked 17's GFM `url` rule (its start, then the whole match from there), before the trailing-punctuation trim. A hand
+ * copy: the editor-compat markdown-fidelity spec pins marked's rule and checks the two agree.
+ */
+export const URL_START = /(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\./g;
+export const URL_AT = /(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/y;
 
 /**
  * Applies `escape` to the text between bare URLs and keeps each URL verbatim. Both escapes look only backwards, and a
@@ -79,16 +83,47 @@ const suspended = new WeakSet<object>();
 /** What marked reads as a `<…>` autolink: a scheme, then no space, control character, `<` or `>`. */
 const ANGLE_AUTOLINK = /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s\x00-\x1f<>]*$/;
 
+const TEXT_NODE = 3;
+const ELEMENT_NODE = 1;
+const CDATA_SECTION_NODE = 4;
+
+/**
+ * The first character of `node.textContent`, read by walking to the first non-empty text node instead of building
+ * the whole subtree's text.
+ */
+function firstTextChar(node: Node): string {
+  if (node.nodeType !== ELEMENT_NODE) return (node.nodeValue ?? "").charAt(0);
+  let at: Node | null = node.firstChild;
+  while (at !== null) {
+    if ((at.nodeType === TEXT_NODE || at.nodeType === CDATA_SECTION_NODE) && at.nodeValue) return at.nodeValue.charAt(0);
+    if (at.nodeType === ELEMENT_NODE && at.firstChild !== null) {
+      at = at.firstChild;
+      continue;
+    }
+    while (at !== node && at.nextSibling === null) at = at.parentNode!;
+    if (at === node) return "";
+    at = at.nextSibling;
+  }
+  return "";
+}
+
 /** Whether the node after a link starts with text that a bare URL would take in (anything but a space). */
 function gluesToNext(node: Element): boolean {
-  const next = node.nextSibling?.textContent ?? "";
-  return next !== "" && !/^\s/.test(next);
+  const next = node.nextSibling;
+  if (!next) return false;
+  const first = firstTextChar(next);
+  return first !== "" && !/^\s/.test(first);
 }
+
+/** A bare `http(s)` URL: the only output Turndown writes bare for a link (a linkified URL), and so the only one wrapped. */
+const HTTP_URL = /^https?:\/\//;
 
 /**
  * Turndown's own link rule, except that a link it would write as a bare URL is written `<url>` when text follows it
  * directly. Without this, the URL would take in that text on the next read (`https://x.com/` + `\~` reads back as the
- * href `https://x.com/%5C`). The rule's filter, content escaping and output are the stock rule's otherwise.
+ * href `https://x.com/%5C`). Only an `http(s)` output equal to the trimmed href is wrapped: any other bare output is
+ * link text Turndown kept after dropping the href (a `javascript:` one), which must stay text, never become a `<…>`
+ * autolink. The rule's filter, content escaping and output are the stock rule's otherwise.
  */
 export function bareLinkBoundary(inlineLink: LinkRule): LinkRule {
   return {
@@ -96,28 +131,32 @@ export function bareLinkBoundary(inlineLink: LinkRule): LinkRule {
     escapeContent: inlineLink.escapeContent && ((node) => inlineLink.escapeContent!(node)),
     replacement: (content, node, options) => {
       const out = inlineLink.replacement(content, node, options);
-      return !out.includes("](") && ANGLE_AUTOLINK.test(out) ? `<${out}>` : out;
+      const bare = HTTP_URL.test(out) && out === node.getAttribute("href")?.trim() && ANGLE_AUTOLINK.test(out);
+      return bare ? `<${out}>` : out;
     },
   };
 }
 
 /**
- * Wraps the service's text escape with the two literal escapes above, outside bare URLs, and installs
- * `bareLinkBoundary` ahead of the stock link rule (Turndown tries rules added later first).
+ * Installs the literal-text rules: wraps the service's text escape with the two literal escapes above, outside bare
+ * URLs (and turns every text escape off inside `withoutTextEscapes`), and installs `bareLinkBoundary` ahead of the
+ * stock link rule (Turndown tries rules added later first).
  */
-export function escapeLiteralDelimiters(service: EscapingTurndown): void {
+export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
   service.escape = (text: string) => {
-    const escaped = base(text);
-    if (suspended.has(service)) return escaped;
-    return escapeOutsideUrls(escaped, (piece) => escapeTildes(escapeHighlightOpeners(piece)));
+    if (suspended.has(service)) return text;
+    return escapeOutsideUrls(base(text), (piece) => escapeTildes(escapeHighlightOpeners(piece)));
   };
   const inlineLink = service.options?.rules?.inlineLink;
   if (inlineLink && service.addRule) service.addRule("cccBareLinkBoundary", bareLinkBoundary(inlineLink));
 }
 
-/** Runs `convert` with the two literal escapes off (Turndown's own escape still runs): for raw-HTML contexts. */
-export function withoutLiteralEscapes<T>(service: object, convert: () => T): T {
+/**
+ * Runs `convert` with every text escape off, Turndown's own and the two literal ones: for raw-HTML contexts, which
+ * marked never unescapes. Turndown's `<…>` → `&lt;…&gt;` encoding is not part of `escape` and still runs.
+ */
+export function withoutTextEscapes<T>(service: object, convert: () => T): T {
   if (suspended.has(service)) return convert();
   suspended.add(service);
   try {
