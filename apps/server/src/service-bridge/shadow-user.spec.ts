@@ -71,15 +71,17 @@ describe('shadow-user namespace (no-impersonation boundary)', () => {
    * #871 (moved here from service-group.service.ts): the inverse of `shadowEmailFor`. `users/resolve` and the group
    * member listing answer it as the identity a shadow user stands for, and the platform LINKS that identity to the
    * user, so it must name an identity only for an exact reserved-namespace address and must round-trip the
-   * derivation (lower-cased, like the provisioning upsert).
+   * derivation exactly: only the canonical address `shadowEmailFor` produces names an identity.
    */
   it('#871: externalIdOfShadow inverts shadowEmailFor and names nobody outside the exact namespace', () => {
     for (const id of ['a', 'abc-123_x.y+z', '9b1f0c2e-0000-4000-8000-000000000001']) {
       expect(externalIdOfShadow(shadowEmailFor(id))).toBe(id);
     }
-    // Lower-cased: a case-variant stored address names the identity provisioning derived it from.
-    expect(externalIdOfShadow(`AbC-1@${SHADOW_EMAIL_DOMAIN.toUpperCase()}`)).toBe('abc-1');
     for (const email of [
+      // Case variants are not the canonical address provisioning writes, so they name nobody.
+      `AbC-1@${SHADOW_EMAIL_DOMAIN.toUpperCase()}`,
+      `AbC-1@${SHADOW_EMAIL_DOMAIN}`,
+      `abc-1@${SHADOW_EMAIL_DOMAIN.toUpperCase()}`,
       `attacker@evil.com@${SHADOW_EMAIL_DOMAIN}`, // F7 embedded-@: never `attacker@evil.com`
       `abc@${SHADOW_EMAIL_DOMAIN}.attacker.com`,
       `abc@sub.${SHADOW_EMAIL_DOMAIN}`,

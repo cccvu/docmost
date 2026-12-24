@@ -7,6 +7,12 @@
  * same boundary the platform's BFF relied on). Session minting (`POST /api/service/session`) refuses any
  * user NOT in this namespace — that is the no-impersonation boundary: no minting for real users,
  * docmost-native anchors (`@users.invalid`), or privileged accounts.
+ *
+ * Only the exact canonical address `shadowEmailFor` writes names an identity (`externalIdOfShadow`; provisioning's
+ * heal UPDATE and insert conflict key match it exactly too). The namespace gate `isShadowEmail` and the lookups by a
+ * derived address (session mint, deactivate, revoke-others, the shadow-id lookups) fold case, like the user repo's
+ * `LOWER(email)` match. `shadowEmailFor` lower-cases the id, so such a lookup reaches only a row whose address is that
+ * same id's shadow address up to case: neither path names a different identity, and a case-variant row names nobody.
  */
 export const SHADOW_EMAIL_DOMAIN = 'shadow.wiki-v2.internal';
 
@@ -40,9 +46,13 @@ export function isShadowEmail(email: string | null | undefined): boolean {
   );
 }
 
-/** The integrator externalId a shadow user stands for (its email's local part), or null outside the namespace. */
+/**
+ * The integrator externalId a shadow user stands for (its email's local part), or null for anything but the exact
+ * canonical address `shadowEmailFor` writes: a case variant names nobody.
+ */
 export function externalIdOfShadow(email: string | null | undefined): string | null {
   if (!isShadowEmail(email)) return null;
   const e = email as string;
-  return e.slice(0, e.lastIndexOf('@')).toLowerCase();
+  const local = e.slice(0, e.lastIndexOf('@'));
+  return e === shadowEmailFor(local) ? local : null;
 }

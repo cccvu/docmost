@@ -65,11 +65,48 @@ export class ServiceBridgeService {
     // CCC (real names): the platform owns the user's display name and passes it here. When a
     // name IS provided we (re)write it; when it is NOT — e.g. the space control-plane
     // re-provision, which knows only the externalId — we must NOT clobber an existing good
-    // name with the UUID fallback, so `name` is included in the on-conflict update only when
+    // name with the UUID fallback, so `name` is included in the heal patch only when
     // the caller actually supplied one. On the first INSERT we still need a non-null value,
     // so fall back to the externalId there (a later named provision then heals it).
     const providedName = dto.name?.trim() || null;
     const insertName = providedName ?? dto.externalId;
+
+    // Idempotent re-provision is a self-HEAL, not just a touch (#272): an existing row is healed by a plain UPDATE
+    // on the conflict key, so a re-provision (every sign-in) never pays for a password hash. A shadow row the fork
+    // itself owns (guaranteed by the reserved-domain email = the conflict key) must come back in the exact "plain,
+    // live member" shape provisioning promises. So the heal:
+    //   - clears `deletedAt` — a soft-deleted shadow user (fork DB restore, offboard) is resurrected
+    //     (without this, `mintSession` refuses "deleted"/"disabled" forever — #272 P5);
+    //   - forces `role: 'member'` — an out-of-band-elevated shadow row is de-escalated back to plain
+    //     member (the literal is never caller-supplied, so this STRENGTHENS the no-escalation property:
+    //     provisioning can only ever write `'member'`, never a privileged role — the sibling `space_members`
+    //     upsert resets `role` the same way);
+    //   - refreshes `emailVerifiedAt`;
+    //   - refreshes `name` ONLY when the caller supplied one (see the `providedName` note above) — a
+    //     nameless re-provision preserves the existing name rather than resetting it to the UUID.
+    // It deliberately does NOT touch `password`. NOTE: it does NOT clear `deactivatedAt` — a deliberate admin
+    // deactivation is not undone by a re-provision (and `disqualify` still refuses a deactivated user via
+    // `isUserDisabled`). The insert's conflict update below repeats this patch as a literal (the namespace-writers
+    // fitness spec reads only literal patches; the unit spec pins the two equal). No row: hash and insert below.
+    const healed = await this.db
+      .updateTable('users')
+      .set({
+        ...(providedName ? { name: providedName } : {}),
+        emailVerifiedAt: new Date(),
+        deletedAt: null,
+        role: 'member',
+      })
+      .where('email', '=', email)
+      .where('workspaceId', '=', workspaceId)
+      .returning('id')
+      .executeTakeFirst();
+    if (healed) {
+      this.logger.log(
+        `provisioned shadow member ${healed.id} (externalId=${dto.externalId} ws=${workspaceId})`,
+      );
+      return { userId: healed.id, workspaceId };
+    }
+
     // Unusable password: sessions are minted (not password-logged-in), and native login is disabled in
     // remote mode anyway — so a random hash that no one holds is purely to satisfy the column shape.
     const password = await hashPassword(randomBytes(24).toString('base64url'));
@@ -84,21 +121,7 @@ export class ServiceBridgeService {
         workspaceId,
         emailVerifiedAt: new Date(),
       })
-      // Idempotent re-provision is a self-HEAL, not just a touch (#272): a shadow row
-      // the fork itself owns (guaranteed by the reserved-domain email = the conflict key) must come back in
-      // the exact "plain, live member" shape provisioning promises. So the conflict update:
-      //   - clears `deletedAt` — a soft-deleted shadow user (fork DB restore, offboard) is resurrected
-      //     (without this, `mintSession` refuses "deleted"/"disabled" forever — #272 P5);
-      //   - forces `role: 'member'` — an out-of-band-elevated shadow row is de-escalated back to plain
-      //     member (the literal is never caller-supplied, so this STRENGTHENS the no-escalation property:
-      //     the upsert can only ever write `'member'`, never a privileged role — the sibling `space_members`
-      //     upsert resets `role` the same way);
-      //   - refreshes `emailVerifiedAt`;
-      //   - refreshes `name` ONLY when the caller supplied one (see the `providedName` note above) — a
-      //     nameless re-provision preserves the existing name rather than resetting it to the UUID.
-      // It deliberately does NOT touch `password` (never rewritten by an upsert). NOTE: it does NOT clear
-      // `deactivatedAt` — a deliberate admin deactivation is not undone by a re-provision (and `disqualify`
-      // still refuses a deactivated user via `isUserDisabled`).
+      // The same heal as the UPDATE above, for a row a concurrent first provision inserted between the two.
       .onConflict((oc) =>
         oc.columns(['email', 'workspaceId']).doUpdateSet({
           ...(providedName ? { name: providedName } : {}),

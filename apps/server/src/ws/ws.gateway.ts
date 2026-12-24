@@ -111,17 +111,17 @@ export class WsGateway
   }
 
   /**
-   * CCC seam (UPSTREAM_MODIFICATIONS.md #161b, #455): force-close a user's LIVE notifications socket(s) on
-   * account disable. The connect-time `isWsConnectionLive` gate above only refuses NEW sockets; an
+   * CCC seam (UPSTREAM_MODIFICATIONS.md #161b, #455): force-close a user's LIVE notifications socket(s) after
+   * a revocation. The connect-time `isWsConnectionLive` gate above only refuses NEW sockets; an
    * ALREADY-OPEN socket.io connection is ping-kept-alive and keeps receiving its joined-room broadcasts
-   * (page titles, tree add/move/rename/delete, comment events) until it happens to reconnect — so disable
+   * (page titles, tree add/move/rename/delete, comment events) until it happens to reconnect — so a revocation
    * must ALSO drop the live one, symmetric with the collab force-disconnect. Every client joins
    * `getUserRoomName(userId)` on connect, so disconnecting that room reaches all of the user's sockets.
    *
    * CLUSTER-WIDE: `disconnectSockets` on a room goes through the socket.io Redis adapter, which publishes it
-   * to every node (unlike the collab force-disconnect, which is node-local). Invoked by the platform's
-   * `disable()` via the `/api/collab/force-disconnect-user` seam, AFTER `deactivatedAt` is set, so every
-   * reconnect then re-runs the connect gate → rejected and the socket cannot come back.
+   * to every node (unlike the collab force-disconnect, which is node-local). Invoked through the
+   * `/api/collab/force-disconnect-user` seam after the user is deactivated or the session revoked (callers:
+   * `CollabDisconnectController.forceDisconnectUser`); every reconnect re-runs the connect gate, which refuses both.
    */
   forceDisconnectUser(userId: string): void {
     // `server` is unset until afterInit; a call before the gateway is live is a safe no-op.

@@ -113,9 +113,10 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   `POST /api/service/session` (mint a session), `POST /api/service/session/revoke` and `.../session/restore`
   (account disable and re-enable, #455), and `POST /api/service/session/revoke-others` (sign the other devices
   out, 1.17.0, wiki-v2 #818). `users/resolve` answers `ResolvedUser`, whose `externalId` (1.18.0, wiki-v2 #871)
-  is the identity a shadow user stands for and null for any other user, so a membership written before that
-  identity's first sign-in maps to the identity, not to an inert anchor; a fork before 1.18.0 omits it, which a
-  consumer reads as null.
+  is the identity a shadow user stands for, named only by the exact canonical reserved-namespace address
+  provisioning writes (1.22.0), and null for any other user, so a membership written before that identity's first
+  sign-in maps to the identity, not to an inert anchor; a fork before 1.18.0 omits it, which a consumer reads as
+  no owner, never as a settled answer.
 - **Workspace** (`workspace`): `GET /api/service/workspace/default` (the canonical workspace id),
   `GET`/`PATCH /api/service/workspace/settings`.
 - **Space control plane** (`spaces`): `GET`/`POST /api/service/spaces`, `GET`/`PATCH
@@ -153,8 +154,8 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   `POST /api/service/groups/memberships/lookup` and `POST /api/service/groups/default/ensure`.
 - **Collab** (`collab`): `POST /api/collab/revalidate` (re-check every live realtime connection after a
   narrowing access change and narrow the ones that lost access, #501; it replaced the per-page
-  `force-disconnect` in 1.5.0), `POST /api/collab/force-disconnect-user` (account disable, #455, and after
-  `session/revoke-others`, #818), and (1.19.0, wiki-v2 #919) `POST /api/collab/quiesce` and
+  `force-disconnect` in 1.5.0), `POST /api/collab/force-disconnect-user` (account disable, #455; after
+  `session/revoke-others`, #818; and a sign-in that supersedes another user's session), and (1.19.0, wiki-v2 #919) `POST /api/collab/quiesce` and
   `POST /api/collab/quiesce/abort`: the maintenance freeze. A quiesce runs the engine's shutdown drain (every live
   document stored, a failed store kept in memory and retried) and answers `{ draining: true, resident, failed }`;
   until the abort or a restart no collab frame, load or direct write is accepted (`503 engine_busy`, nothing changed),
