@@ -3,6 +3,7 @@ import {
   Button,
   Container,
   PasswordInput,
+  Text,
   TextInput,
   Title,
 } from "@mantine/core";
@@ -43,9 +44,12 @@ export default function NativeLogin() {
 
       <PublicShell>
         <Container size={460} py={{ base: 32, sm: 64 }}>
-          <Title order={1} size="h2" ta="center" fw={600} mb="lg">
+          <Title order={1} size="h2" ta="center" fw={600} mb="xs">
             {t("Sign in")}
           </Title>
+          <Text c="dimmed" ta="center" mb="lg">
+            {t("Enter your email and password to sign in.")}
+          </Text>
 
           <form onSubmit={onSubmit}>
             <TextInput

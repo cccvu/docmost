@@ -1,4 +1,7 @@
-import { join } from 'path';
+import { readFileSync } from 'fs';
+import { join, relative, sep } from 'path';
+import * as ts from 'typescript';
+import { ownerOf, sourceFiles } from './ast-sink-scan';
 import { scanRoutes, NATIVE_SESSION_MINT_RE } from './static-route-scan';
 
 /**
@@ -38,6 +41,43 @@ const SERVICE_BRIDGE_PREFIX = 'service-bridge/'; // fork-owned remote-mode sessi
 // no native credential). Update DELIBERATELY — this set must equal the ALB `docmost_auth_allow_paths`
 // (collab-token + logout). Adding a row exposes a route in remote; removing one denies a needed route.
 const EXPECTED_SESSION_SCOPED = ['AuthController.collabToken', 'AuthController.logout'].sort();
+
+// Direct callers only, one entry per (file, enclosing owner, callee); the definitions are not calls.
+const MINT_CALLEES = new Set(['createSessionAndToken', 'generateAccessToken', 'setDocmostAuthCookie']);
+function mintCallers(files: Array<{ file: string; src: string }>): string[] {
+  const out = new Set<string>();
+  for (const { file, src } of files) {
+    const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        const name = ts.isIdentifier(callee)
+          ? callee.text
+          : ts.isPropertyAccessExpression(callee)
+            ? callee.name.text
+            : undefined;
+        if (name && MINT_CALLEES.has(name)) out.add(`${file} :: ${ownerOf(node)} -> ${name}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return [...out].sort();
+}
+
+const EXPECTED_MINT_CALLERS = [
+  'core/auth/auth.controller.ts :: AuthController.setAuthCookie -> setDocmostAuthCookie',
+  'core/auth/services/auth.service.ts :: AuthService.login -> createSessionAndToken',
+  'core/auth/services/auth.service.ts :: AuthService.register -> createSessionAndToken',
+  'core/auth/services/auth.service.ts :: AuthService.setup -> createSessionAndToken',
+  'core/auth/services/auth.service.ts :: AuthService.passwordReset -> createSessionAndToken',
+  'core/session/session.service.ts :: SessionService.createSessionAndToken -> generateAccessToken',
+  'core/workspace/controllers/workspace.controller.ts :: WorkspaceController.acceptInvite -> setDocmostAuthCookie',
+  'core/workspace/services/workspace-invitation.service.ts :: WorkspaceInvitationService.acceptInvitation -> createSessionAndToken',
+  'service-bridge/service-bridge.controller.ts :: ServiceBridgeController.mintSession -> setDocmostAuthCookie',
+  'service-bridge/service-bridge.service.ts :: ServiceBridgeService.mintSession -> createSessionAndToken',
+].sort();
+
 
 describe('native-auth fail-closed allowlist — @SessionScopedRoute() coverage (seams #87/#88)', () => {
   const routes = scanRoutes(SRC_ROOT);
@@ -84,6 +124,29 @@ describe('native-auth fail-closed allowlist — @SessionScopedRoute() coverage (
     );
     expect(accept?.guardNames).toContain('NativeAuthModeGuard');
     expect(accept?.isSessionScopedRoute).toBe(false);
+  });
+
+  it('pins every direct caller of the session-mint primitives (a new caller must be classified first)', () => {
+    const real = sourceFiles(SRC_ROOT).map((full) => ({
+      file: relative(SRC_ROOT, full).split(sep).join('/'),
+      src: readFileSync(full, 'utf8'),
+    }));
+    // Negative self-test: the same collector reports an extra caller and ignores a same-named definition.
+    const extra = {
+      file: 'core/probe/probe.service.ts',
+      src: [
+        'class Probe {',
+        '  async createSessionAndToken() {}',
+        '  async run() { return this.sessionService.createSessionAndToken(user); }',
+        '}',
+      ].join('\n'),
+    };
+    expect(mintCallers([...real, extra])).toEqual(
+      [...mintCallers(real), 'core/probe/probe.service.ts :: Probe.run -> createSessionAndToken'].sort(),
+    );
+    // A new minting caller must be classified BEFORE it joins this list: either its route stays under
+    // NativeAuthModeGuard with no @SessionScopedRoute(), or it is a deliberate session-scoped allowlist entry.
+    expect(mintCallers(real)).toEqual(EXPECTED_MINT_CALLERS);
   });
 });
 

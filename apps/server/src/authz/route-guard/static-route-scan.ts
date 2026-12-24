@@ -47,7 +47,7 @@ export interface StaticRoute {
    * differently-named cookie/helper, or delegating the cookie-set to a service) would NOT be flagged.
    * `AuthController` is backstopped by the fail-closed class-level guard regardless of this tell; OTHER
    * controllers rely on this heuristic, so widen the pattern below whenever session issuance changes. See
-   * native-credential-routes.spec.ts.
+   * session-scoped-allowlist.spec.ts.
    */
   mintsNativeSession: boolean;
   /**
@@ -73,9 +73,9 @@ export const handlerCalls = (r: StaticRoute, re: RegExp): boolean => re.test(r.h
 // the `createSessionAndToken(` session-token factory every current mint funnels through. It keys on the
 // SET-options/wrapper, NOT the shared name helper `docmostAuthCookieName(` — that also appears in CLEAR
 // sites (logout, hostname-change), and flagging the @SessionScopedRoute logout as a minter would red
-// native-credential-routes.spec.ts. A HEURISTIC (see the mintsNativeSession doc): it over-reports on purpose
+// session-scoped-allowlist.spec.ts. A HEURISTIC (see the mintsNativeSession doc): it over-reports on purpose
 // but cannot see a session minted via an unrecognized indirection — widen it if session issuance grows a new
-// shape. Exported so native-credential-routes.spec.ts can exercise the CLASSIFIER directly (not just the walk).
+// shape. Exported so session-scoped-allowlist.spec.ts can exercise the CLASSIFIER directly (not just the walk).
 export const NATIVE_SESSION_MINT_RE =
   /setCookie\(\s*['"](?:__Host-)?authToken['"]|setAuthCookie\s*\(|setDocmostAuthCookie\s*\(|docmostAuthCookieSetOptions\s*\(|createSessionAndToken\s*\(/;
 
@@ -84,6 +84,7 @@ const ROUTE_DECORATORS = new Set(['Get', 'Post', 'Put', 'Patch', 'Delete', 'Opti
 const PUBLIC_DECORATORS = new Set(['Public', 'PlatformPublic']);
 const FORK_AUTHZ_DECORATORS = new Set(['PlatformAuthz']);
 const SESSION_SCOPED_DECORATORS = new Set(['SessionScopedRoute']);
+// Skipping `ee` is sound only while it stays empty, which `authz/mode/enterprise-code.ts` enforces at boot.
 const SKIP_DIRS = new Set(['ee', 'node_modules', 'dist']);
 
 function walkControllerFiles(dir: string, out: string[]): void {
