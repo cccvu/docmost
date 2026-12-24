@@ -240,6 +240,29 @@ d('ServiceSpaceService keyed create on real Postgres (#616)', () => {
     expect(await svc.create(body(), CRED)).toEqual({ ...first, replayed: true });
   });
 
+  it('an archived space still holds its slug: unkeyed and keyed creates both 409 and write no space or ledger row', async () => {
+    await pg`
+      insert into spaces (id, name, slug, workspace_id, deleted_at)
+      values (${uuid(9)}, 'Engineering', 'engineering', ${WS}, now())`;
+    // The creator's user row is provisioned before the create runs, so `users` is left out of the comparison.
+    const writes = async () => {
+      const { spaces, members, ledger, outbox } = await counts();
+      return { spaces, members, ledger, outbox };
+    };
+    const before = await writes();
+
+    const unkeyed = body({ idempotencyKey: undefined, idempotencyNamespace: undefined, fingerprint: undefined });
+    expect(await outcome(svc.create(unkeyed, CRED))).toBe('409:a space with the slug "engineering" already exists');
+    expect(await outcome(svc.create(body(), CRED))).toBe('409:a space with the slug "engineering" already exists');
+
+    const after = await writes();
+    expect(after).toEqual(before);
+    expect(after.spaces).toBe(1);
+    expect(after.ledger).toBe(0);
+    const spaces = await pg<{ id: string; archived: boolean }[]>`select id, deleted_at is not null as archived from spaces`;
+    expect(spaces).toEqual([{ id: uuid(9), archived: true }]);
+  });
+
   it('unkeyed is unchanged: the friendly slug pre-check, no ledger row, no `replayed` in the body', async () => {
     const unkeyed = body({ idempotencyKey: undefined, idempotencyNamespace: undefined, fingerprint: undefined });
     const created = await svc.create(unkeyed);

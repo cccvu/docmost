@@ -62,6 +62,8 @@ const CommandList = ({
     const navigationKeys = ["ArrowUp", "ArrowDown", "Enter"];
     const onKeyDown = (e: KeyboardEvent) => {
       if (navigationKeys.includes(e.key)) {
+        // Nothing to navigate: leave the key to the editor.
+        if (!flatItems.length) return false;
         e.preventDefault();
 
         if (e.key === "ArrowUp") {

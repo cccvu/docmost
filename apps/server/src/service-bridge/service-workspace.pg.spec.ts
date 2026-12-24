@@ -106,6 +106,32 @@ d('ServiceWorkspaceService.updateSettings JSONB merge on real Postgres', () => {
     expect(after[0].updated_at.getTime()).toBe(before[0].updated_at.getTime());
   });
 
+  it('an update touches only the resolved workspace row: a second workspace keeps its name, settings and updated_at', async () => {
+    const OTHER_ID = uuid(200);
+    await pg`
+      insert into workspaces (id, name, settings, created_at, updated_at, deleted_at)
+      values (${OTHER_ID}, 'Other Wiki', ${pg.json({ defaultPageEditMode: 'edit', other: 'theirs' })},
+              now(), '2020-01-01T00:00:00Z', null)`;
+    const before = await pg`select name, settings, updated_at from workspaces where id = ${OTHER_ID}`;
+
+    await svc.updateSettings({ name: 'Renamed', defaultPageEditMode: 'read' } as any);
+
+    const after = await pg`select name, settings, updated_at from workspaces where id = ${OTHER_ID}`;
+    expect(after).toEqual(before);
+    expect(after[0].name).toBe('Other Wiki');
+    expect((await readSettings()).defaultPageEditMode).toBe('read'); // the resolved workspace did change
+  });
+
+  it('NULL settings go through coalesce: setting the mode on a NULL column writes an object with just that key', async () => {
+    await pg`update workspaces set settings = null where id = ${WS_ID}`;
+
+    const view = await svc.updateSettings({ defaultPageEditMode: 'read' } as any);
+
+    expect(view).toEqual({ name: 'Example Wiki', defaultPageEditMode: 'read' });
+    // Without the coalesce, `NULL || jsonb` is NULL and the mode would be silently lost.
+    expect(await readSettings()).toEqual({ defaultPageEditMode: 'read' });
+  });
+
   it('getSettings normalizes an unknown defaultPageEditMode to null in the view while preserving the stored value', async () => {
     await pg`update workspaces set settings = ${pg.json({ defaultPageEditMode: 'weird', other: 'keep-me' })} where id = ${WS_ID}`;
     const view = await svc.getSettings();

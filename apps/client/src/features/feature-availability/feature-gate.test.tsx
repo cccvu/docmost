@@ -85,6 +85,17 @@ describe("FeatureGate — hide, don't advertise", () => {
     expect(screen.queryByText("Fallback")).not.toBeNull();
     expect(screen.queryByText("Gated content")).toBeNull();
   });
+
+  it("renders only the children (never the fallback) when available", () => {
+    available.add("templates");
+    render(
+      <FeatureGate feature="templates" fallback={<div>Fallback</div>}>
+        <div>Gated content</div>
+      </FeatureGate>,
+    );
+    expect(screen.queryByText("Gated content")).not.toBeNull();
+    expect(screen.queryByText("Fallback")).toBeNull();
+  });
 });
 
 describe("useAiChatAvailable (#858)", () => {
