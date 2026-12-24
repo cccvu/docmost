@@ -1,6 +1,6 @@
-// CCC (fork-owned test, wiki-v2 #858): in remote mode the platform owns the display name and re-asserts it
-// on every sign-in, so a wiki-side rename is silently undone. The Profile name is read-only there (focusable,
-// with a reason, no Save); native mode keeps upstream's editable form.
+// CCC (fork-owned test, wiki-v2 #858): in remote mode the platform owns the display name and the server refuses
+// a wiki-side rename. The Profile name is read-only there (focusable, with a reason, no Save); native mode keeps
+// upstream's editable form.
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";

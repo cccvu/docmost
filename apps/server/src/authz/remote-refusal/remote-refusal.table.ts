@@ -22,9 +22,10 @@
  *
  * Every key is pinned to a real route whose path equals `route`. A key shared by families is conditional in each; the
  * first that refuses writes the row. Each family's key set is pinned both ways against the code that reaches its sink
- * (`remote-refusal.fitness.spec.ts` and the family specs beside it); `userName` shares `userEmail`'s pin
- * (`shadow-namespace-writers.fitness.spec.ts`: `UserService.update` is reached only by `UserController.updateUser`),
- * which is not an inventory of every `users.name` writer. Native (standalone) mode refuses nothing here.
+ * (`remote-refusal.fitness.spec.ts` and the family specs beside it); `userEmail` and `userName` by
+ * `shadow-namespace-writers.fitness.spec.ts`, a static inventory of the code that writes `users.email` / `users.name`
+ * (each writer is refused here, native-only, or the service bridge's provisioning). Native (standalone) mode refuses
+ * nothing here.
  */
 
 export type RefusalFamilyId =

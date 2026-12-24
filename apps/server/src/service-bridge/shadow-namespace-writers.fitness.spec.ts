@@ -4,7 +4,12 @@ import * as ts from 'typescript';
 import { literalText, ownerOf, sourceFiles } from '../authz/route-guard/ast-sink-scan';
 import { scanRoutes } from '../authz/route-guard/static-route-scan';
 import { ENTERPRISE_CODE_DIR, enterpriseCodePresent } from '../authz/mode/enterprise-code';
-import { REMOTE_REFUSED_ROUTES, changesEmail } from '../authz/remote-refusal/remote-refusal.table';
+import {
+  REMOTE_REFUSED_ROUTES,
+  RefusalFamilyId,
+  changesEmail,
+  changesName,
+} from '../authz/remote-refusal/remote-refusal.table';
 import { SHADOW_EMAIL_DOMAIN, isShadowEmail } from './shadow-user';
 
 /**
@@ -33,7 +38,11 @@ import { SHADOW_EMAIL_DOMAIN, isShadowEmail } from './shadow-user';
  *      patch), fed `email` only by `UserService.update` (the body of `/api/users/update`, whose `email` key the
  *      remote refusal table refuses, `userEmail` family) and `WorkspaceService.deleteUser` (a fixed
  *      `@deleted.docmost.com` tombstone, never the namespace; its route is refused too, `workspaceAdmin`);
- *  (4) `src/ee` holds no code (`enterprise-code.ts`, the boot refusal), which is what makes skipping `ee` sound.
+ *  (4) `src/ee` holds no code (`enterprise-code.ts`, the boot refusal), which is what makes skipping `ee` sound;
+ *  (5) the same inventory as (3) for `users.name`, the display name the platform provisions: the generic patch, fed
+ *      `name` only by `UserService.update` (refused by the `userName` family whenever the body names `name`) and the
+ *      member-delete tombstone (a fixed literal; `workspaceAdmin`), and the bridge provision's own heal patches.
+ *      Row inserts set `name` too; they are (1) and (2).
  * Also: the shadow domain literal appears only in `shadow-user.ts`, and `shadowEmailFor` is called only from
  * service-bridge code, so nothing outside the bridge spells a namespace address.
  *
@@ -58,6 +67,8 @@ type SinkKind =
   | 'usersEmailWrite'
   | 'insertUserCall'
   | 'updateUserEmailCall'
+  | 'usersNameWrite'
+  | 'updateUserNameCall'
   | 'signupCall'
   | 'initialSetupCall'
   | 'authServiceSetupCall'
@@ -93,25 +104,28 @@ function chainTop(call: ts.CallExpression): ts.Node {
   }
 }
 
+type PatchField = 'email' | 'name';
+
 /**
- * How a patch object treats `email`: `none` (an object literal that provably names no `email`), `email:<value>`
- * (it names it; `<value>` is `suffix:<literal>` for `expr + '<literal>'`, else `expr`), or `opaque` (a spread, a
- * computed key, or anything that is not an object literal — it could carry `email`).
+ * How a patch object treats `field`: `none` (an object literal that provably does not name it), `<field>:<value>`
+ * (it names it; `<value>` is `suffix:<literal>` for `expr + '<literal>'`, `literal:<text>` for a string literal,
+ * else `expr`), or `opaque` (a spread, a computed key, or anything that is not an object literal — it could carry it).
  */
-export function emailInPatch(arg: ts.Expression | undefined): string {
+export function fieldInPatch(arg: ts.Expression | undefined, field: PatchField): string {
+  const named = (r: string) => r.startsWith(`${field}:`);
   while (arg && ts.isParenthesizedExpression(arg)) arg = arg.expression;
   // `cond ? {…} : {…}`: the worse of the two branches.
   if (arg && ts.isConditionalExpression(arg)) {
-    const [a, b] = [emailInPatch(arg.whenTrue), emailInPatch(arg.whenFalse)];
-    return a.startsWith('email:') ? a : b.startsWith('email:') ? b : a === 'opaque' || b === 'opaque' ? 'opaque' : 'none';
+    const [a, b] = [fieldInPatch(arg.whenTrue, field), fieldInPatch(arg.whenFalse, field)];
+    return named(a) ? a : named(b) ? b : a === 'opaque' || b === 'opaque' ? 'opaque' : 'none';
   }
   if (!arg || !ts.isObjectLiteralExpression(arg)) return 'opaque';
   let opaque = false;
   for (const p of arg.properties) {
     if (ts.isSpreadAssignment(p)) {
-      // A spread of a readable literal (`...(named ? { name } : {})`) is read; anything else could carry `email`.
-      const inner = emailInPatch(p.expression);
-      if (inner.startsWith('email:')) return inner;
+      // A spread of a readable literal (`...(named ? { name } : {})`) is read; anything else could carry `field`.
+      const inner = fieldInPatch(p.expression, field);
+      if (named(inner)) return inner;
       if (inner === 'opaque') opaque = true;
       continue;
     }
@@ -121,15 +135,16 @@ export function emailInPatch(arg: ts.Expression | undefined): string {
       continue;
     }
     const key = ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined;
-    if (key !== 'email') continue;
+    if (key !== field) continue;
     if (ts.isPropertyAssignment(p)) {
       const v = p.initializer;
       if (ts.isBinaryExpression(v) && v.operatorToken.kind === ts.SyntaxKind.PlusToken) {
         const suffix = literalText(v.right);
-        if (suffix !== undefined) return `email:suffix:${suffix}`;
+        if (suffix !== undefined) return `${field}:suffix:${suffix}`;
       }
+      if (ts.isStringLiteral(v) || ts.isNoSubstitutionTemplateLiteral(v)) return `${field}:literal:${v.text}`;
     }
-    return 'email:expr';
+    return `${field}:expr`;
   }
   return opaque ? 'opaque' : 'none';
 }
@@ -152,26 +167,31 @@ export function scanShadowNamespaceSinks(fileName: string, source: string): Sink
       }
       if (usersTable && (name === 'insertInto' || name === 'updateTable' || name === 'mergeInto' || name === 'replaceInto')) {
         // Every `.set(` / `.doUpdateSet(` anywhere in the chain (an `onConflict` callback included).
-        const writes: string[] = [];
+        const patches: (ts.Expression | undefined)[] = [];
         const find = (n: ts.Node): void => {
           if (
             ts.isCallExpression(n) &&
             ts.isPropertyAccessExpression(n.expression) &&
             (n.expression.name.text === 'set' || n.expression.name.text === 'doUpdateSet')
           ) {
-            writes.push(emailInPatch(n.arguments[0]));
+            patches.push(n.arguments[0]);
           }
           ts.forEachChild(n, find);
         };
         find(chainTop(node));
-        // An update with no readable `.set` in its chain (a split builder) cannot be proven email-free.
-        if (name === 'updateTable' && writes.length === 0) writes.push('opaque');
-        for (const w of writes) if (w !== 'none') sites.push({ kind: 'usersEmailWrite', owner: `${owner}:${w}` });
+        // An update with no readable `.set` in its chain (a split builder) cannot be proven email- or name-free.
+        const unreadable = name === 'updateTable' && patches.length === 0;
+        for (const [field, kind] of [['email', 'usersEmailWrite'], ['name', 'usersNameWrite']] as const) {
+          const writes = unreadable ? ['opaque'] : patches.map((p) => fieldInPatch(p, field));
+          for (const w of writes) if (w !== 'none') sites.push({ kind, owner: `${owner}:${w}` });
+        }
       }
       if (name === 'insertUser') sites.push({ kind: 'insertUserCall', owner });
       if (name === 'updateUser') {
-        const e = emailInPatch(first);
+        const e = fieldInPatch(first, 'email');
         if (e !== 'none') sites.push({ kind: 'updateUserEmailCall', owner: `${owner}:${e}` });
+        const n = fieldInPatch(first, 'name');
+        if (n !== 'none') sites.push({ kind: 'updateUserNameCall', owner: `${owner}:${n}` });
       }
       if (name === 'signup') sites.push({ kind: 'signupCall', owner });
       if (name === 'initialSetup') sites.push({ kind: 'initialSetupCall', owner });
@@ -201,7 +221,10 @@ export function scanShadowNamespaceSinks(fileName: string, source: string): Sink
     const text = literalText(node);
     if (text !== undefined) {
       if (RAW_USERS_INSERT_RE.test(text)) sites.push({ kind: 'usersRowInsert', owner: ownerOf(node) });
-      if (RAW_USERS_UPDATE_RE.test(text)) sites.push({ kind: 'usersEmailWrite', owner: `${ownerOf(node)}:raw` });
+      if (RAW_USERS_UPDATE_RE.test(text)) {
+        sites.push({ kind: 'usersEmailWrite', owner: `${ownerOf(node)}:raw` });
+        sites.push({ kind: 'usersNameWrite', owner: `${ownerOf(node)}:raw` });
+      }
       if (text.toLowerCase().includes(SHADOW_EMAIL_DOMAIN)) sites.push({ kind: 'shadowDomainLiteral', owner: ownerOf(node) });
     }
     ts.forEachChild(node, visit);
@@ -222,6 +245,9 @@ describe('only the service bridge can put a shadow-namespace email on a users ro
   // Every occurrence of a sink kind as `file:Owner.method[:detail]`, one entry per occurrence.
   const sitesOf = (kind: SinkKind) =>
     files.flatMap((f) => f.sinks.filter((s) => s.kind === kind).map((s) => `${f.file}:${s.owner}`)).sort();
+  // The refusal-table entry of `family` on route `k`, chosen by family id (a key may sit in several families).
+  const refusalOf = (k: string, family: RefusalFamilyId) =>
+    REMOTE_REFUSED_ROUTES.get(k)?.find((h) => h.family.id === family);
   const deniedInRemote = (k: string) => {
     const r = routeByKey.get(k);
     expect(r).toBeDefined();
@@ -316,7 +342,7 @@ describe('only the service bridge can put a shadow-namespace email on a users ro
     expect(sitesOf('userServiceUpdateCall')).toEqual(['core/user/user.controller.ts:UserController.updateUser']);
     const r = routeByKey.get('UserController.updateUser');
     expect(r?.httpPath).toBe('/api/users/update');
-    const hit = REMOTE_REFUSED_ROUTES.get('UserController.updateUser')?.find((h) => h.family.id === 'userEmail');
+    const hit = refusalOf('UserController.updateUser', 'userEmail');
     expect(hit?.family.id).toBe('userEmail');
     expect(hit?.entry.when).toBe(changesEmail);
     expect(changesEmail({ email: `x@${SHADOW_EMAIL_DOMAIN}` })).toBe(true);
@@ -324,10 +350,44 @@ describe('only the service bridge can put a shadow-namespace email on a users ro
     expect(changesEmail({ name: 'n' })).toBe(false);
   });
 
-  it('the member delete (the tombstone writer) is refused in remote mode too', () => {
+  it('the member delete (the tombstone writer) is refused unconditionally in remote mode too', () => {
     const deleting = routes.filter((r) => /\.deleteUser\s*\(/.test(r.handlerText)).map(key);
     expect(deleting).toEqual(['WorkspaceController.deleteWorkspaceMember']);
-    expect(REMOTE_REFUSED_ROUTES.get('WorkspaceController.deleteWorkspaceMember')?.[0].family.id).toBe('workspaceAdmin');
+    const hit = refusalOf('WorkspaceController.deleteWorkspaceMember', 'workspaceAdmin');
+    expect(hit?.family.id).toBe('workspaceAdmin');
+    expect(hit?.entry.when).toBeUndefined();
+  });
+
+  // (5) `users.name`. Row inserts set it too: (1) and (2) above pin them to the native-only setup/invite chains and
+  // the bridge provision. The tombstone's only route, the member delete, is refused unconditionally (above).
+  describe('users.name: every writer is the bridge provision or sits behind a remote refusal', () => {
+    it('the only users writes that can set name are UserRepo.updateUser’s generic patch and the bridge provision heal', () => {
+      expect(sitesOf('usersNameWrite')).toEqual([
+        'database/repos/user/user.repo.ts:UserRepo.updateUser:opaque',
+        // The heal `updateTable(...).set(...)` and the insert's `onConflict(...).doUpdateSet(...)`: the legitimate
+        // writer, reached only from service-bridge routes (see above).
+        'service-bridge/service-bridge.service.ts:ServiceBridgeService.provisionShadowUser:name:expr',
+        'service-bridge/service-bridge.service.ts:ServiceBridgeService.provisionShadowUser:name:expr',
+      ]);
+    });
+
+    it('updateUser is fed name only by /api/users/update’s body and the member-delete tombstone', () => {
+      expect(sitesOf('updateUserNameCall')).toEqual([
+        'core/user/user.service.ts:UserService.update:opaque',
+        'core/workspace/services/workspace.service.ts:WorkspaceService.deleteUser:name:literal:Deleted user',
+      ]);
+    });
+
+    it('UserController.updateUser (the only route to UserService.update) is refused whenever the body names name', () => {
+      expect(sitesOf('userServiceUpdateCall')).toEqual(['core/user/user.controller.ts:UserController.updateUser']);
+      const hit = refusalOf('UserController.updateUser', 'userName');
+      expect(hit?.family.id).toBe('userName');
+      expect(hit?.entry.when).toBe(changesName);
+      expect(changesName({ name: 'n' })).toBe(true);
+      expect(changesName({ name: '' })).toBe(true);
+      expect(changesName({ name: null })).toBe(true);
+      expect(changesName({ locale: 'en-US' })).toBe(false);
+    });
   });
 
   it('AuthService and UserService are injected only where the receiver-name match expects them', () => {
@@ -385,22 +445,66 @@ describe('the shadow-namespace sink scanner recognizes every sink shape (meta-gu
     expect(kinds(src).filter((k) => k.startsWith('usersEmailWrite'))).toEqual([`usersEmailWrite@R.u:${detail}`]);
   });
 
-  it('classifies updateUser patches', () => {
-    expect(kinds(`class S { a(e) { this.userRepo.updateUser({ email: e }, id, ws); } }`)).toEqual([
+  it.each([
+    [`class R { u(n) { return this.db.updateTable('users').set({ name: n }).execute(); } }`, 'name:expr'],
+    [`class R { u(n) { return this.db.updateTable('users').set({ 'name': n, updatedAt: 1 }).execute(); } }`, 'name:expr'],
+    [`class R { u(name) { return this.db.updateTable('users as u').set({ name }).execute(); } }`, 'name:expr'],
+    [`class R { u() { return this.db.updateTable('users').set({ name: 'Former member' }).execute(); } }`, 'name:literal:Former member'],
+    [`class R { u(n) { return this.db.updateTable('users').set({ ...(n ? { name: n } : {}), role: 'member' }).execute(); } }`, 'name:expr'],
+    [`class R { u(p) { return this.db.updateTable('users').set({ ...p }).execute(); } }`, 'opaque'],
+    [`class R { u(p) { return this.db.updateTable('users').set(p).execute(); } }`, 'opaque'],
+    [`class R { u() { const q = this.db.updateTable('users'); return q.set({ name: 'x' }).execute(); } }`, 'opaque'],
+    [
+      `class R { u(v) { return this.db.insertInto('users').values(v).onConflict((oc) => oc.column('id').doUpdateSet({ name: v.name })).execute(); } }`,
+      'name:expr',
+    ],
+    ['class R { u(n) { return sql`UPDATE users SET name = ${n}`.execute(this.db); } }', 'raw'],
+  ])('flags a users name write: %s', (src, detail) => {
+    expect(kinds(src).filter((k) => k.startsWith('usersNameWrite'))).toEqual([`usersNameWrite@R.u:${detail}`]);
+  });
+
+  it('does not flag a users write that provably names no name (an email-only patch is still an email write)', () => {
+    expect(kinds(`class R { u() { return this.db.updateTable('users').set({ role: 'member' }).execute(); } }`)).toEqual([]);
+    expect(kinds(`class R { u(e) { return this.db.updateTable('users').set({ email: e }).execute(); } }`)).toEqual([
+      'usersEmailWrite@R.u:email:expr',
+    ]);
+    expect(kinds(`class R { u(n) { return this.db.updateTable('user_names').set({ name: n }).execute(); } }`)).toEqual([]);
+  });
+
+  it('classifies updateUser patches for email', () => {
+    const email = (src: string) => kinds(src).filter((k) => k.startsWith('updateUserEmailCall'));
+    expect(email(`class S { a(e) { this.userRepo.updateUser({ email: e }, id, ws); } }`)).toEqual([
       'updateUserEmailCall@S.a:email:expr',
     ]);
-    expect(kinds(`class S { a() { this.userRepo.updateUser({ email: v4() + '@x.test' }, id, ws); } }`)).toEqual([
+    expect(email(`class S { a() { this.userRepo.updateUser({ email: v4() + '@x.test' }, id, ws); } }`)).toEqual([
       'updateUserEmailCall@S.a:email:suffix:@x.test',
     ]);
-    expect(kinds(`class S { a(dto) { this.userRepo.updateUser(dto, id, ws); } }`)).toEqual(['updateUserEmailCall@S.a:opaque']);
-    expect(kinds(`class S { a(d) { this.userRepo.updateUser({ ...d }, id, ws); } }`)).toEqual(['updateUserEmailCall@S.a:opaque']);
-    expect(kinds(`class S { a(n) { this.userRepo.updateUser({ ...(n ? { name: n } : {}), role: 'member' }, id, ws); } }`)).toEqual([]);
-    expect(kinds(`class S { a(e) { this.userRepo.updateUser({ ...(e ? { email: e } : {}) }, id, ws); } }`)).toEqual([
+    expect(email(`class S { a(dto) { this.userRepo.updateUser(dto, id, ws); } }`)).toEqual(['updateUserEmailCall@S.a:opaque']);
+    expect(email(`class S { a(d) { this.userRepo.updateUser({ ...d }, id, ws); } }`)).toEqual(['updateUserEmailCall@S.a:opaque']);
+    expect(email(`class S { a(n) { this.userRepo.updateUser({ ...(n ? { name: n } : {}), role: 'member' }, id, ws); } }`)).toEqual([]);
+    expect(email(`class S { a(e) { this.userRepo.updateUser({ ...(e ? { email: e } : {}) }, id, ws); } }`)).toEqual([
       'updateUserEmailCall@S.a:email:expr',
     ]);
-    expect(kinds(`class S { a(e, p) { this.userRepo.updateUser({ ...(e ? p : {}) }, id, ws); } }`)).toEqual([
+    expect(email(`class S { a(e, p) { this.userRepo.updateUser({ ...(e ? p : {}) }, id, ws); } }`)).toEqual([
       'updateUserEmailCall@S.a:opaque',
     ]);
+  });
+
+  it('classifies updateUser patches for name', () => {
+    const name = (src: string) => kinds(src).filter((k) => k.startsWith('updateUserNameCall'));
+    expect(name(`class S { a(n) { this.userRepo.updateUser({ name: n }, id, ws); } }`)).toEqual([
+      'updateUserNameCall@S.a:name:expr',
+    ]);
+    expect(name(`class S { a() { this.userRepo.updateUser({ name: 'Deleted user', deletedAt: new Date() }, id, ws); } }`)).toEqual([
+      'updateUserNameCall@S.a:name:literal:Deleted user',
+    ]);
+    expect(name(`class S { a(n) { this.userRepo.updateUser({ ...(n ? { name: n } : {}), role: 'member' }, id, ws); } }`)).toEqual([
+      'updateUserNameCall@S.a:name:expr',
+    ]);
+    expect(name(`class S { a(dto) { this.userRepo.updateUser(dto, id, ws); } }`)).toEqual(['updateUserNameCall@S.a:opaque']);
+    expect(name(`class S { a(k, v) { this.userRepo.updateUser({ [k]: v }, id, ws); } }`)).toEqual(['updateUserNameCall@S.a:opaque']);
+    expect(name(`class S { a(e) { this.userRepo.updateUser({ email: e, locale: 'en-US' }, id, ws); } }`)).toEqual([]);
+    expect(kinds(`class S { a() { this.userRepo.updateUser({ lastActiveAt: new Date() }, id, ws); } }`)).toEqual([]);
   });
 
   it('sees every chain hop, the injections and the namespace spellings', () => {

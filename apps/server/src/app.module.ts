@@ -48,7 +48,7 @@ import { ApiAccessAuditService } from './authz/request-controls/api-access-audit
 import { ApiAccessAuditInterceptor } from './authz/request-controls/api-access-audit.interceptor';
 import { PrincipalRateLimitInterceptor } from './authz/request-controls/principal-rate-limit.interceptor';
 // CCC seam (#502, #598, #636): remote mode refuses the engine's native admin routes (space hard delete and create,
-// workspace/group/space-member admin, email change) — a table in authz/remote-refusal/.
+// workspace/group/space-member admin, email and display-name change) — a table in authz/remote-refusal/.
 import { RemoteNativeRefusalInterceptor } from './authz/remote-refusal/remote-refusal.interceptor';
 import { RemoteStepUpInterceptor } from './authz/step-up/remote-step-up.interceptor';
 // CCC seam (#636 W6): remote mode runs a permanent page delete through the locked, fenced purge routine.
