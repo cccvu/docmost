@@ -23,7 +23,9 @@
  *    included, onto the URL. `bareLinkBoundary` writes that link as a `<…>` autolink instead, which ends at the `>`.
  *  - a toggle title (`withoutTextEscapes`): it is written inside a raw `<summary>` HTML block, which marked passes
  *    through without reading marks or unescaping, so ANY Markdown escape there, Turndown's own included, would add
- *    backslashes on every round trip. Only Turndown's `<…>` → `&lt;…&gt;` encoding (outside `escape`) still applies.
+ *    backslashes on every round trip. The HTML parser that reads it back decodes character references instead, so
+ *    its text is written with `&`, `<` and `>` as references, and so is any other `<` or `>` in it (a code span's
+ *    text): raw HTML in a toggle title stays text.
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
 
@@ -137,15 +139,26 @@ export function bareLinkBoundary(inlineLink: LinkRule): LinkRule {
   };
 }
 
+/** Text as an HTML parser reads it back: `&`, `<` and `>` as character references. */
+export function escapeHtmlText(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Every `<` and `>` as a character reference, except the bare `<sub>`, `<sup>` and `<ins>` tags (open and close) that
+ * Turndown writes for those marks: they carry no attributes, and they read back as the same marks.
+ */
+const RULE_ANGLE = /<(\/?(?:sub|sup|ins))>|[<>]/g;
+
 /**
  * Installs the literal-text rules: wraps the service's text escape with the two literal escapes above, outside bare
- * URLs (and turns every text escape off inside `withoutTextEscapes`), and installs `bareLinkBoundary` ahead of the
- * stock link rule (Turndown tries rules added later first).
+ * URLs (and swaps every text escape for `escapeHtmlText` inside `withoutTextEscapes`), and installs `bareLinkBoundary`
+ * ahead of the stock link rule (Turndown tries rules added later first).
  */
 export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
   service.escape = (text: string) => {
-    if (suspended.has(service)) return text;
+    if (suspended.has(service)) return escapeHtmlText(text);
     return escapeOutsideUrls(base(text), (piece) => escapeTildes(escapeHighlightOpeners(piece)));
   };
   const inlineLink = service.options?.rules?.inlineLink;
@@ -153,15 +166,20 @@ export function installLiteralTextRules(service: EscapingTurndown): void {
 }
 
 /**
- * Runs `convert` with every text escape off, Turndown's own and the two literal ones: for raw-HTML contexts, which
- * marked never unescapes. Turndown's `<…>` → `&lt;…&gt;` encoding is not part of `escape` and still runs.
+ * Runs `convert` for a raw-HTML context, which marked never unescapes and an HTML parser reads back: no Markdown text
+ * escape applies (Turndown's own or the two literal ones); text is written through `escapeHtmlText` instead, so
+ * Turndown's own `<…>` → `&lt;…&gt;` encoding finds nothing left to encode. A `<` or `>` that a rule writes from
+ * unescaped text (a code span, a link title, an image alt, a `<…>` autolink) is then encoded in the output, so the
+ * result holds no element but the bare `<sub>`/`<sup>`/`<ins>` tags.
  */
-export function withoutTextEscapes<T>(service: object, convert: () => T): T {
+export function withoutTextEscapes(service: object, convert: () => string): string {
   if (suspended.has(service)) return convert();
   suspended.add(service);
+  let out: string;
   try {
-    return convert();
+    out = convert();
   } finally {
     suspended.delete(service);
   }
+  return out.replace(RULE_ANGLE, (angle, tag: string | undefined) => (tag ? angle : angle === "<" ? "&lt;" : "&gt;"));
 }

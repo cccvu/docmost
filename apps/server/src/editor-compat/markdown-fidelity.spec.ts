@@ -337,7 +337,7 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
   });
 
   // Turndown's own escapes are off in the title too: marked never unescapes a raw HTML block, so `\\`, `*` or `_`
-  // escaped there would gain backslashes on every pass. Turndown's `<…>` → `&lt;…&gt;` encoding still applies.
+  // escaped there would gain backslashes on every pass. A tag-shaped run is written as character references.
   it('a toggle title with Markdown syntax and a tag-shaped run comes back verbatim over two round trips', () => {
     const title = 'a \\ b *c* _d_ [e] `f` # g <i>h</i> ~x~ ==y==';
     let page = doc({
@@ -352,6 +352,53 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
       expect(markdown).toContain('<summary>a \\ b *c* _d_ [e] `f` # g &lt;i&gt;h&lt;/i&gt; ~x~ ==y==</summary>');
       page = htmlToJson(md(markdown)) as Json;
       expect(plain(findAll(page, 'detailsSummary')[0])).toBe(title);
+    }
+  });
+
+  // The HTML parser that reads the `<summary>` back decodes character references, so its text is written with `&`, `<`
+  // and `>` as references: raw HTML in a toggle title stays text, and the title comes back exactly.
+  const toggle = (...title: Json[]): Json =>
+    doc({
+      type: 'details',
+      content: [
+        { type: 'detailsSummary', content: title },
+        { type: 'detailsContent', content: [para(text('body'))] },
+      ],
+    });
+  it.each([
+    ['<img src=x onerror=alert(1)//', '&lt;img src=x onerror=alert(1)//'],
+    ['a<b', 'a&lt;b'],
+    ['<', '&lt;'],
+    ['a < b > c', 'a &lt; b &gt; c'],
+    ['>', '&gt;'],
+    ['a & b', 'a &amp; b'],
+    ['&amp;', '&amp;amp;'],
+    ['&lt;i&gt; &copy; &#60;', '&amp;lt;i&amp;gt; &amp;copy; &amp;#60;'],
+    ['<i>h</i> & <b', '&lt;i&gt;h&lt;/i&gt; &amp; &lt;b'],
+  ])('a toggle title %j is written as text (%j) and comes back exactly over two round trips', (title, written) => {
+    let page = toggle(text(title));
+    for (let pass = 0; pass < 2; pass++) {
+      const markdown = jsonToMarkdown(page);
+      expect(markdown).toContain(`<summary>${written}</summary>`);
+      expect(md(markdown)).not.toMatch(/<(?!\/?(?:details|summary|p)>)[a-z]/i);
+      page = htmlToJson(md(markdown)) as Json;
+      expect(plain(findAll(page, 'detailsSummary')[0])).toBe(title);
+    }
+  });
+
+  it('a < or > that a rule writes into a toggle title (a code span) is encoded too, so the title holds no element', () => {
+    const markdown = jsonToMarkdown(toggle(text('t '), text('<img src=x onerror=alert(1)//', [{ type: 'code' }])));
+    expect(markdown).toContain('<summary>t `&lt;img src=x onerror=alert(1)//`</summary>');
+    expect(md(markdown)).not.toMatch(/<img/i);
+  });
+
+  it('subscript and superscript in a toggle title are still written as their tags and come back as marks', () => {
+    let page = toggle(text('x'), text('2', [{ type: 'subscript' }]), text('y'), text('3', [{ type: 'superscript' }]));
+    for (let pass = 0; pass < 2; pass++) {
+      const markdown = jsonToMarkdown(page);
+      expect(markdown).toContain('<summary>x<sub>2</sub>y<sup>3</sup></summary>');
+      page = htmlToJson(md(markdown)) as Json;
+      expect(marksOf(findAll(page, 'detailsSummary')[0])).toEqual(['subscript', 'superscript']);
     }
   });
 });
