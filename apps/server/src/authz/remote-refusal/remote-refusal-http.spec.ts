@@ -59,7 +59,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PlatformAuditClient } from '../audit/platform-audit.client';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { RemoteNativeRefusalInterceptor } from './remote-refusal.interceptor';
-import { REMOTE_REFUSED_ROUTES } from './remote-refusal.table';
+import { REMOTE_REFUSAL_ENTRIES } from './remote-refusal.table';
 
 /**
  * HTTP-boundary proof of the whole remote refusal table (#636) — NOT upstream Docmost code.
@@ -93,75 +93,115 @@ type Svc =
   | 'groupUser'
   | 'user';
 
-/** Per table key: a body the upstream handler accepts, and the service call it makes. */
+/**
+ * Per table entry, keyed `<familyId> <Controller.handler>`: a body the upstream handler accepts and only that family
+ * refuses, and the service call it makes.
+ */
 const REQUESTS: Record<string, { body: Record<string, unknown>; svc: Svc; method: string }> = {
-  'SpaceController.deleteSpace': { body: { spaceId: SPACE_ID }, svc: 'space', method: 'deleteSpace' },
-  'SpaceController.createSpace': { body: { name: 'Native Space', slug: 'native-space' }, svc: 'space', method: 'createSpace' },
-  'WorkspaceController.updateWorkspace': { body: { name: 'Renamed' }, svc: 'workspace', method: 'update' },
-  'WorkspaceController.deactivateWorkspaceMember': {
+  'spaceHardDelete SpaceController.deleteSpace': { body: { spaceId: SPACE_ID }, svc: 'space', method: 'deleteSpace' },
+  'spaceNativeCreate SpaceController.createSpace': {
+    body: { name: 'Native Space', slug: 'native-space' },
+    svc: 'space',
+    method: 'createSpace',
+  },
+  'workspaceAdmin WorkspaceController.updateWorkspace': {
+    body: { name: 'Renamed' },
+    svc: 'workspace',
+    method: 'update',
+  },
+  'workspaceAdmin WorkspaceController.deactivateWorkspaceMember': {
     body: { userId: OTHER_USER_ID },
     svc: 'workspace',
     method: 'deactivateUser',
   },
-  'WorkspaceController.activateWorkspaceMember': { body: { userId: OTHER_USER_ID }, svc: 'workspace', method: 'activateUser' },
-  'WorkspaceController.deleteWorkspaceMember': { body: { userId: OTHER_USER_ID }, svc: 'workspace', method: 'deleteUser' },
-  'WorkspaceController.updateWorkspaceMemberRole': {
+  'workspaceAdmin WorkspaceController.activateWorkspaceMember': {
+    body: { userId: OTHER_USER_ID },
+    svc: 'workspace',
+    method: 'activateUser',
+  },
+  'workspaceAdmin WorkspaceController.deleteWorkspaceMember': {
+    body: { userId: OTHER_USER_ID },
+    svc: 'workspace',
+    method: 'deleteUser',
+  },
+  'workspaceAdmin WorkspaceController.updateWorkspaceMemberRole': {
     body: { userId: OTHER_USER_ID, role: 'admin' },
     svc: 'workspace',
     method: 'updateWorkspaceUserRole',
   },
-  'WorkspaceController.inviteUser': {
+  'workspaceAdmin WorkspaceController.inviteUser': {
     body: { emails: ['new@example.com'], role: 'admin' },
     svc: 'invitation',
     method: 'createInvitation',
   },
-  'WorkspaceController.resendInvite': { body: { invitationId: INVITATION_ID }, svc: 'invitation', method: 'resendInvitation' },
-  'WorkspaceController.revokeInvite': { body: { invitationId: INVITATION_ID }, svc: 'invitation', method: 'revokeInvitation' },
-  'WorkspaceController.getInviteLink': {
+  'workspaceAdmin WorkspaceController.resendInvite': {
+    body: { invitationId: INVITATION_ID },
+    svc: 'invitation',
+    method: 'resendInvitation',
+  },
+  'workspaceAdmin WorkspaceController.revokeInvite': {
+    body: { invitationId: INVITATION_ID },
+    svc: 'invitation',
+    method: 'revokeInvitation',
+  },
+  'workspaceAdmin WorkspaceController.getInviteLink': {
     body: { invitationId: INVITATION_ID },
     svc: 'invitation',
     method: 'getInvitationLinkById',
   },
-  'GroupController.createGroup': { body: { name: 'Owners' }, svc: 'group', method: 'createGroup' },
-  'GroupController.updateGroup': { body: { groupId: GROUP_ID, name: 'Owners 2' }, svc: 'group', method: 'updateGroup' },
-  'GroupController.addGroupMember': {
+  'groupAdmin GroupController.createGroup': { body: { name: 'Owners' }, svc: 'group', method: 'createGroup' },
+  'groupAdmin GroupController.updateGroup': {
+    body: { groupId: GROUP_ID, name: 'Owners 2' },
+    svc: 'group',
+    method: 'updateGroup',
+  },
+  'groupAdmin GroupController.addGroupMember': {
     body: { groupId: GROUP_ID, userIds: [USER.id] },
     svc: 'groupUser',
     method: 'addUsersToGroupBatch',
   },
-  'GroupController.removeGroupMember': {
+  'groupAdmin GroupController.removeGroupMember': {
     body: { groupId: GROUP_ID, userId: OTHER_USER_ID },
     svc: 'groupUser',
     method: 'removeUserFromGroup',
   },
-  'GroupController.deleteGroup': { body: { groupId: GROUP_ID }, svc: 'group', method: 'deleteGroup' },
-  'SpaceController.addSpaceMember': {
+  'groupAdmin GroupController.deleteGroup': { body: { groupId: GROUP_ID }, svc: 'group', method: 'deleteGroup' },
+  'spaceMember SpaceController.addSpaceMember': {
     body: { spaceId: SPACE_ID, role: 'admin', userIds: [USER.id], groupIds: [] },
     svc: 'spaceMember',
     method: 'addMembersToSpaceBatch',
   },
-  'SpaceController.removeSpaceMember': {
+  'spaceMember SpaceController.removeSpaceMember': {
     body: { spaceId: SPACE_ID, userId: OTHER_USER_ID },
     svc: 'spaceMember',
     method: 'removeMemberFromSpace',
   },
-  'SpaceController.updateSpaceMemberRole': {
+  'spaceMember SpaceController.updateSpaceMemberRole': {
     body: { spaceId: SPACE_ID, userId: USER.id, role: 'admin' },
     svc: 'spaceMember',
     method: 'updateSpaceMemberRole',
   },
-  'UserController.updateUser': {
+  'userEmail UserController.updateUser': {
     body: { email: 'owner@shadow.wiki-v2.internal', confirmPassword: 'correct-horse' },
     svc: 'user',
     method: 'update',
   },
+  'userName UserController.updateUser': { body: { name: 'Renamed Owner' }, svc: 'user', method: 'update' },
   // #797 directoryRead
-  'WorkspaceController.getWorkspaceMembers': { body: {}, svc: 'workspace', method: 'getWorkspaceUsers' },
-  'WorkspaceController.getInvitations': { body: {}, svc: 'invitation', method: 'getInvitations' },
-  'GroupController.getWorkspaceGroups': { body: {}, svc: 'group', method: 'getWorkspaceGroups' },
-  'GroupController.getGroup': { body: { groupId: GROUP_ID }, svc: 'group', method: 'getGroupInfo' },
-  'GroupController.getGroupMembers': { body: { groupId: GROUP_ID }, svc: 'groupUser', method: 'getGroupUsers' },
-  'SpaceController.getSpaceMembers': { body: { spaceId: SPACE_ID }, svc: 'spaceMember', method: 'getSpaceMembers' },
+  'directoryRead WorkspaceController.getWorkspaceMembers': { body: {}, svc: 'workspace', method: 'getWorkspaceUsers' },
+  'directoryRead WorkspaceController.getInvitations': { body: {}, svc: 'invitation', method: 'getInvitations' },
+  'directoryRead GroupController.getWorkspaceGroups': { body: {}, svc: 'group', method: 'getWorkspaceGroups' },
+  'directoryRead GroupController.getGroup': { body: { groupId: GROUP_ID }, svc: 'group', method: 'getGroupInfo' },
+  'directoryRead GroupController.getGroupMembers': {
+    body: { groupId: GROUP_ID },
+    svc: 'groupUser',
+    method: 'getGroupUsers',
+  },
+  'directoryRead SpaceController.getSpaceMembers': {
+    body: { spaceId: SPACE_ID },
+    svc: 'spaceMember',
+    method: 'getSpaceMembers',
+  },
 };
 
 const stubService = (methods: string[]) =>
@@ -225,11 +265,11 @@ async function bootApp(mode: AuthzMode, { withRefusal = true } = {}) {
 type Booted = Awaited<ReturnType<typeof bootApp>>;
 
 // The table's `route` is `POST /api/<path>`; the test app has no global `api` prefix.
-const CASES = [...REMOTE_REFUSED_ROUTES].map(([key, hit]) => ({
-  key,
-  event: hit.family.event,
-  url: hit.entry.route.replace(/^POST \/api/, ''),
-  ...REQUESTS[key],
+const CASES = REMOTE_REFUSAL_ENTRIES.map(({ key, family, entry }) => ({
+  key: `${family.id} ${key}`,
+  event: family.event,
+  url: entry.route.replace(/^POST \/api/, ''),
+  ...REQUESTS[`${family.id} ${key}`],
 }));
 
 const post = (h: Booted, url: string, payload: unknown) =>
@@ -244,8 +284,8 @@ const serviceCalls = (h: Booted) =>
   Object.values(h.services).reduce((n, svc) => n + Object.values(svc).reduce((m, fn) => m + fn.mock.calls.length, 0), 0);
 
 describe('every remote refusal key over HTTP (#636)', () => {
-  it('has a request for every table key, and no request for a key that is not in the table', () => {
-    expect(Object.keys(REQUESTS).sort()).toEqual([...REMOTE_REFUSED_ROUTES.keys()].sort());
+  it('has a request for every table entry, and no request for an entry that is not in the table', () => {
+    expect(Object.keys(REQUESTS).sort()).toEqual(CASES.map((c) => c.key).sort());
   });
 
   describe('AUTHZ_MODE=remote', () => {
@@ -280,11 +320,32 @@ describe('every remote refusal key over HTTP (#636)', () => {
       expect(serviceCalls(h)).toBe(0);
     });
 
-    it('users/update without an email is not refused: the name form still works', async () => {
-      const res = await post(h, '/users/update', { name: 'New Name' });
+    it.each([
+      ['{locale}', { locale: 'fr-FR' }],
+      ['{fullPageWidth}', { fullPageWidth: true }],
+    ])('users/update with only a preference (%s) is not refused', async (_l, payload) => {
+      const res = await post(h, '/users/update', payload);
       expect(res.statusCode).toBe(HttpStatus.OK);
       expect(h.services.user.update).toHaveBeenCalledTimes(1);
       expect(h.forward).not.toHaveBeenCalled();
+    });
+
+    it('users/update with {email, name} is a 404 with exactly one row, the email one', async () => {
+      const res = await post(h, '/users/update', { email: 'owner@example.com', name: 'Renamed Owner' });
+      expect(res.statusCode).toBe(HttpStatus.NOT_FOUND);
+      expect(h.services.user.update).not.toHaveBeenCalled();
+      expect(h.forward).toHaveBeenCalledTimes(1);
+      const [rows] = h.forward.mock.calls[0];
+      expect(rows.map((r: { event: string }) => r.event)).toEqual(['user.native_email_change_refused']);
+    });
+
+    it('users/update with {name: null} is a 404 before ValidationPipe, with the name row', async () => {
+      const res = await post(h, '/users/update', { name: null });
+      expect(res.statusCode).toBe(HttpStatus.NOT_FOUND);
+      expect(h.services.user.update).not.toHaveBeenCalled();
+      expect(h.forward).toHaveBeenCalledTimes(1);
+      const [[row]] = h.forward.mock.calls[0];
+      expect(row).toMatchObject({ event: 'user.native_name_change_refused', metadata: { reason: 'identity_platform_owned' } });
     });
 
     it('a read outside the directory on a refused controller stays reachable (the SPA uses it as a member)', async () => {

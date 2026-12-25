@@ -4,16 +4,18 @@ import * as ts from 'typescript';
 import { sourceFiles } from '../route-guard/ast-sink-scan';
 import { scanRoutes } from '../route-guard/static-route-scan';
 import { appInterceptors } from '../route-guard/app-module-scan';
-import { REMOTE_REFUSAL_FAMILIES, REMOTE_REFUSED_ROUTES } from './remote-refusal.table';
+import { REMOTE_REFUSAL_ENTRIES, REMOTE_REFUSED_ROUTES } from './remote-refusal.table';
 
 /**
  * Remote refusal table FITNESS TEST (#636) — NOT upstream Docmost code.
  *
  * `RemoteNativeRefusalInterceptor` matches by `Controller.handler` key and writes `entry.route` into the audit row, so
  * the table is only as good as those strings. This pins them statically against the source (no boot):
- *  - every key names a real route, and the route is a `@Post` whose scanned path equals `entry.route` (so neither a
- *    rename nor a path change upstream can leave a key that silently stops matching, or a row naming the wrong path);
- *  - the families are disjoint (`buildRefusalIndex` throws too, but at import, where it reads as a crash);
+ *  - every entry's key names a real route, and the route is a `@Post` whose scanned path equals `entry.route` (so
+ *    neither a rename nor a path change upstream can leave a key that silently stops matching, or a row naming the
+ *    wrong path);
+ *  - a key shared by families is conditional in every one and names the same route (`buildRefusalIndex` throws too,
+ *    but at import, where it reads as a crash);
  *  - app.module.ts registers the interceptor EXACTLY once as an APP_INTERCEPTOR, after the per-principal rate limiter,
  *    read from the TS AST of the `@Module` providers array (a commented-out or stray copy never counts), and nothing
  *    else in the tree references the class (so it is not also registered in a module the collab app loads).
@@ -50,9 +52,9 @@ describe('the remote refusal table names real routes, once each (#636)', () => {
     expect(REMOTE_REFUSED_ROUTES.size).toBeGreaterThanOrEqual(20);
   });
 
-  it.each([...REMOTE_REFUSED_ROUTES].map(([key, hit]) => [key, hit.entry.route]))(
+  it.each(REMOTE_REFUSAL_ENTRIES.map((e) => [`${e.family.id} ${e.key}`, e.entry.route, e.key]))(
     '%s is a real @Post route at %s',
-    (key, route) => {
+    (_label, route, key) => {
       const r = byKey.get(key);
       expect(r).toBeDefined();
       expect(r!.handlerText).toMatch(/@Post\s*\(/);
@@ -60,9 +62,13 @@ describe('the remote refusal table names real routes, once each (#636)', () => {
     },
   );
 
-  it('the families are disjoint', () => {
-    const all = REMOTE_REFUSAL_FAMILIES.flatMap((f) => [...f.routes.keys()]);
-    expect(new Set(all).size).toBe(all.length);
+  it('a key shared by families is conditional in every family and names the same route', () => {
+    const shared = [...REMOTE_REFUSED_ROUTES].filter(([, hits]) => hits.length > 1);
+    expect(shared.map(([key]) => key)).toEqual(['UserController.updateUser']);
+    for (const [key, hits] of shared) {
+      expect([key, hits.every((h) => typeof h.entry.when === 'function')]).toEqual([key, true]);
+      expect([key, new Set(hits.map((h) => h.entry.route)).size]).toEqual([key, 1]);
+    }
   });
 
   it('no refused route is @Public (the interceptor attributes every row to an authenticated actor)', () => {

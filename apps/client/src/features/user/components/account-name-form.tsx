@@ -29,9 +29,9 @@ export default function AccountNameForm() {
     },
   });
 
-  // CCC #858: in remote mode the platform owns the display name and re-asserts it at every sign-in, so an
-  // edit here would be silently undone. Read-only (not disabled: it stays focusable and announced), with the
-  // reason as its description, and no form to submit.
+  // CCC #858: in remote mode the platform owns the display name and the server refuses a change here, so the
+  // field is read-only (not disabled: it stays focusable and announced), with the reason as its description,
+  // and there is no form to submit.
   if (!isNativeAuthEnabled()) {
     return (
       <TextInput

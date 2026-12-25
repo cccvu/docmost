@@ -4,12 +4,14 @@ import type { AuditIngestEvent, PlatformAuditClient } from '../audit/platform-au
 import type { AuthzMode } from '../mode/authz-mode';
 import { PRIVILEGED_REFUSAL_LOG, RemoteNativeRefusalInterceptor } from './remote-refusal.interceptor';
 import {
+  REMOTE_REFUSAL_ENTRIES,
   REMOTE_REFUSAL_FAMILIES,
   REMOTE_REFUSED_ROUTES,
   RefusalFamily,
   RefusedRoute,
   buildRefusalIndex,
   changesEmail,
+  changesName,
   routesOf,
 } from './remote-refusal.table';
 
@@ -61,15 +63,19 @@ function setup(mode: AuthzMode, forward?: jest.Mock) {
   return { interceptor, next, handler, forward: fwd };
 }
 
-/** A body the entry refuses, carrying a free-text canary and (where the entry records one) the target id. */
+/**
+ * A body the entry refuses, carrying a free-text canary and (where the entry records one) the target id. The
+ * `userEmail` case sends `{name, email}`, which both `updateUser` entries would refuse, and expects the email row: it
+ * is the main proof that the first entry in table order writes the one row. `userName` is refused by `name` alone.
+ */
 const refusedBody = (entry: RefusedRoute) => ({
   name: CANARY,
   ...(entry.resourceIdField ? { [entry.resourceIdField]: TARGET_ID } : {}),
-  ...(entry.when ? { email: 'falcon@shadow.wiki-v2.internal' } : {}),
+  ...(entry.when === changesEmail ? { email: 'falcon@shadow.wiki-v2.internal' } : {}),
 });
 
-const CASES: [string, RefusalFamily, string, RefusedRoute][] = REMOTE_REFUSAL_FAMILIES.flatMap((f) =>
-  [...f.routes].map(([key, entry]) => [`${f.id} ${key}`, f, key, entry] as [string, RefusalFamily, string, RefusedRoute]),
+const CASES: [string, RefusalFamily, string, RefusedRoute][] = REMOTE_REFUSAL_ENTRIES.map(
+  ({ key, family, entry }) => [`${family.id} ${key}`, family, key, entry] as [string, RefusalFamily, string, RefusedRoute],
 );
 
 const run = (interceptor: RemoteNativeRefusalInterceptor, context: ExecutionContext, next: CallHandler) =>
@@ -78,10 +84,19 @@ const run = (interceptor: RemoteNativeRefusalInterceptor, context: ExecutionCont
 describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
   it('the parametrisation is not vacuous: every family contributes and every key is a case', () => {
     expect(new Set(CASES.map(([, f]) => f.id))).toEqual(
-      new Set(['spaceHardDelete', 'spaceNativeCreate', 'workspaceAdmin', 'groupAdmin', 'spaceMember', 'userEmail', 'directoryRead']),
+      new Set([
+        'spaceHardDelete',
+        'spaceNativeCreate',
+        'workspaceAdmin',
+        'groupAdmin',
+        'spaceMember',
+        'userEmail',
+        'userName',
+        'directoryRead',
+      ]),
     );
-    expect(CASES).toHaveLength(REMOTE_REFUSED_ROUTES.size);
-    expect(REMOTE_REFUSED_ROUTES.size).toBe(26); // 1 + 1 + 9 + 5 + 3 + 1 + 6 (#797 directoryRead)
+    expect(CASES).toHaveLength(27); // 1 + 1 + 9 + 5 + 3 + 1 + 1 + 6 (#797 directoryRead)
+    expect(REMOTE_REFUSED_ROUTES.size).toBe(26); // userEmail and userName share UserController.updateUser
   });
 
   describe.each(CASES)('%s', (_label, family, key, entry) => {
@@ -231,12 +246,12 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       ['an array role', ['owner']],
       ['no role', NO_ROLE],
     ])('a role outside the enum (%s): no line, and the 404 stands', async (_l, role) => {
-      await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')!.entry, role);
+      await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')![0].entry, role);
       expect(warn).not.toHaveBeenCalled();
     });
 
     it('native mode, owner: passes through with no line', async () => {
-      await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')!.entry, 'owner', 'native');
+      await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')![0].entry, 'owner', 'native');
       expect(warn).not.toHaveBeenCalled();
     });
 
@@ -244,7 +259,7 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       warn.mockImplementation(() => {
         throw new Error('logger down');
       });
-      const forward = await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')!.entry, 'owner');
+      const forward = await refuse('GroupController.createGroup', REMOTE_REFUSED_ROUTES.get('GroupController.createGroup')![0].entry, 'owner');
       expect(forward).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledTimes(1);
     });
@@ -319,12 +334,12 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
     });
 
     it('only the three space-member routes carry a target field', () => {
-      const withTarget = [...REMOTE_REFUSED_ROUTES].filter(([, h]) => h.entry.targetUserField).map(([k]) => k).sort();
+      const withTarget = REMOTE_REFUSAL_ENTRIES.filter((e) => e.entry.targetUserField).map((e) => e.key).sort();
       expect(withTarget).toEqual([...routesOf('spaceMember')].sort());
     });
   });
 
-  describe('UserController.updateUser is refused only when the body names email (fail closed)', () => {
+  describe('UserController.updateUser is refused only when the body names email or name (fail closed)', () => {
     const update = (req: Req) => ctx('UserController', 'updateUser', req);
     it.each([
       ['{email}', { email: 'a@shadow.wiki-v2.internal' }],
@@ -340,8 +355,40 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       expect(JSON.stringify(row)).not.toContain('a@');
     });
 
-    it('refuses when reading the body throws (fail closed)', async () => {
-      const { interceptor, next, handler } = setup('remote');
+    it.each([
+      ['{name}', { name: CANARY }],
+      ['{name: null}', { name: null }],
+      ["{name: ''}", { name: '' }],
+      ['{name} with a preference', { name: CANARY, locale: 'fr-FR' }],
+      ['an own name key on a null-prototype body', Object.assign(Object.create(null), { name: CANARY })],
+    ])('refuses %s as a name change', async (_l, body) => {
+      const { interceptor, next, handler, forward } = setup('remote');
+      await expect(run(interceptor, update(authedReq(body)), next)).rejects.toBeInstanceOf(NotFoundException);
+      expect(handler).not.toHaveBeenCalled();
+      expect(forward).toHaveBeenCalledTimes(1);
+      const [events] = forward.mock.calls[0] as [AuditIngestEvent[]];
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        event: 'user.native_name_change_refused',
+        resourceType: 'user',
+        metadata: { outcome: 'denied', reason: 'identity_platform_owned', route: 'POST /api/users/update' },
+      });
+      expect(JSON.stringify(events)).not.toContain('Falcon');
+    });
+
+    it('{email, name} writes exactly one row, the email one (the first family in table order)', async () => {
+      const { interceptor, next, handler, forward } = setup('remote');
+      await expect(run(interceptor, update(authedReq({ email: 'a@b.c', name: CANARY })), next)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(handler).not.toHaveBeenCalled();
+      expect(forward).toHaveBeenCalledTimes(1);
+      const [events] = forward.mock.calls[0] as [AuditIngestEvent[]];
+      expect(events.map((e) => e.event)).toEqual(['user.native_email_change_refused']);
+    });
+
+    it('refuses when reading the body throws (fail closed), as the first family', async () => {
+      const { interceptor, next, handler, forward } = setup('remote');
       const req = authedReq(undefined);
       Object.defineProperty(req, 'body', {
         get() {
@@ -350,15 +397,23 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       });
       await expect(run(interceptor, update(req), next)).rejects.toBeInstanceOf(NotFoundException);
       expect(handler).not.toHaveBeenCalled();
+      expect(forward).toHaveBeenCalledTimes(1);
+      const [events] = forward.mock.calls[0] as [AuditIngestEvent[]];
+      expect(events.map((e) => e.event)).toEqual(['user.native_email_change_refused']);
     });
 
     it.each([
-      ['{name}', { name: 'New Name' }],
+      ['{locale}', { locale: 'fr-FR' }],
       ['{fullPageWidth}', { fullPageWidth: true }],
+      ['{pageEditMode}', { pageEditMode: 'read' }],
+      ['{editorToolbar}', { editorToolbar: false }],
+      ['a notification preference', { notificationPageUpdates: true }],
       ['an inherited email (not an own key)', Object.create({ email: 'a@b.c' })],
+      ['an inherited name (not an own key)', Object.create({ name: CANARY })],
       ['a null body', null],
       ['an array body', [{ email: 'a@b.c' }]],
-      ['a string body', '{"email":"a@b.c"}'],
+      ['an array body naming name', [{ name: CANARY }]],
+      ['a string body', '{"email":"a@b.c","name":"x"}'],
       ['no body', undefined],
     ])('passes %s through', async (_l, body) => {
       const { interceptor, next, handler, forward } = setup('remote');
@@ -367,10 +422,15 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
       expect(forward).not.toHaveBeenCalled();
     });
 
-    it('the predicate is the table’s, and it is pure', () => {
-      expect(REMOTE_REFUSED_ROUTES.get('UserController.updateUser')?.entry.when).toBe(changesEmail);
+    it('the predicates are the table’s, in table order, and they are pure', () => {
+      const hits = REMOTE_REFUSED_ROUTES.get('UserController.updateUser')!;
+      expect(hits.map((h) => h.family.id)).toEqual(['userEmail', 'userName']);
+      expect(hits[0].entry.when).toBe(changesEmail);
+      expect(hits[1].entry.when).toBe(changesName);
       expect(changesEmail({ email: 'x' })).toBe(true);
       expect(changesEmail({ name: 'x' })).toBe(false);
+      expect(changesName({ name: 'x' })).toBe(true);
+      expect(changesName({ email: 'x' })).toBe(false);
     });
   });
 
@@ -383,18 +443,42 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
         ['groupAdmin', 'group.native_admin_refused', 'group', 'platform_only'],
         ['spaceMember', 'space.native_member_refused', 'space', 'platform_only'],
         ['userEmail', 'user.native_email_change_refused', 'user', 'identity_platform_owned'],
+        ['userName', 'user.native_name_change_refused', 'user', 'identity_platform_owned'],
         ['directoryRead', 'directory.native_read_refused', 'workspace', 'directory_platform_owned'], // #797
       ]);
     });
 
-    it('only the email change carries a predicate', () => {
-      const withWhen = [...REMOTE_REFUSED_ROUTES].filter(([, h]) => h.entry.when).map(([k]) => k);
-      expect(withWhen).toEqual(['UserController.updateUser']);
+    it('only the updateUser entries carry a predicate', () => {
+      const withWhen = REMOTE_REFUSAL_ENTRIES.filter((e) => e.entry.when).map((e) => `${e.family.id} ${e.key}`);
+      expect(withWhen).toEqual(['userEmail UserController.updateUser', 'userName UserController.updateUser']);
     });
 
-    it('buildRefusalIndex throws on a key in two families', () => {
+    const family = (id: RefusalFamily['id']) => REMOTE_REFUSAL_FAMILIES.find((f) => f.id === id)!;
+    const updateUser = (when?: RefusedRoute['when']): RefusalFamily => ({
+      ...family('spaceHardDelete'),
+      routes: new Map([['UserController.updateUser', { route: 'POST /api/users/update', ...(when ? { when } : {}) }]]),
+    });
+
+    it('buildRefusalIndex throws on an unconditional key in two families', () => {
       const a = REMOTE_REFUSAL_FAMILIES[0];
-      expect(() => buildRefusalIndex([a, { ...a, id: 'groupAdmin' }])).toThrow(/SpaceController\.deleteSpace is in two families/);
+      expect(() => buildRefusalIndex([a, { ...a, id: 'groupAdmin' }])).toThrow(
+        /SpaceController\.deleteSpace is in two families and not conditional in each/,
+      );
+    });
+
+    it('buildRefusalIndex keeps a key shared by conditional entries, in table order', () => {
+      const ids = (families: RefusalFamily[]) =>
+        buildRefusalIndex(families).get('UserController.updateUser')!.map((h) => h.family.id);
+      expect(ids([family('userEmail'), family('userName')])).toEqual(['userEmail', 'userName']);
+      expect(ids([family('userName'), family('userEmail')])).toEqual(['userName', 'userEmail']);
+      expect(ids([family('userEmail'), updateUser(changesName)])).toEqual(['userEmail', 'spaceHardDelete']);
+    });
+
+    it.each([
+      ['conditional first', () => [family('userEmail'), updateUser()]],
+      ['unconditional first', () => [updateUser(), family('userEmail')]],
+    ])('buildRefusalIndex throws on a shared key with one unconditional entry (%s)', (_l, families) => {
+      expect(() => buildRefusalIndex(families())).toThrow(/UserController\.updateUser is in two families and not conditional in each/);
     });
 
     it('routesOf throws on an unknown family, so a typo cannot read as an empty set', () => {
