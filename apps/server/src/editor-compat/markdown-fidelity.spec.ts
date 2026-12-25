@@ -18,7 +18,8 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import { isAllowedUri } from '@tiptap/extension-link';
-import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
+import { getSchema } from '@tiptap/core';
+import { htmlToJson, jsonToHtml, jsonToMarkdown, tiptapExtensions } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { bareLinkBoundary, URL_AT, URL_START } from '../../../../packages/editor-ext/src/lib/ccc/markdown/literal-escape';
 
@@ -498,13 +499,60 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     }
   });
 
+  it('a toggle title keeps nested and overlapping marks over two round trips', () => {
+    const link = { type: 'link', attrs: { href: 'https://e.org/' } };
+    let page = toggle(
+      text('bi', [{ type: 'bold' }, { type: 'italic' }]),
+      text(' '),
+      text('lb', [link, { type: 'bold' }]),
+      text('l', [link]),
+    );
+    for (let pass = 0; pass < 2; pass++) {
+      page = htmlToJson(md(jsonToMarkdown(page))) as Json;
+      const summary = findAll(page, 'detailsSummary')[0];
+      expect(plain(summary)).toBe('bi lbl');
+      const sorted = Object.fromEntries(Object.entries(markTypes(summary)).map(([t, m]) => [t, [...m].sort()]));
+      expect(sorted).toEqual({ bi: ['bold', 'italic'], ' ': [], lb: ['bold', 'link'], l: ['link'] });
+      expect(linkOf(summary, 'lb')?.href).toBe('https://e.org/');
+    }
+  });
+
+  // Every mark of the server schema is either written in a title (and read back) or knowingly lossy there, so a mark
+  // added to the schema later fails here until the title writer decides.
+  it('every schema mark is written in a toggle title and read back, or listed as lossy there', () => {
+    const written: Record<string, Json> = {
+      bold: { type: 'bold' }, italic: { type: 'italic' }, strike: { type: 'strike' }, code: { type: 'code' },
+      highlight: { type: 'highlight' }, subscript: { type: 'subscript' }, superscript: { type: 'superscript' },
+      link: { type: 'link', attrs: { href: 'https://e.org/' } },
+    };
+    const lossy = ['underline', 'textStyle', 'comment'];
+    expect(Object.keys(getSchema(tiptapExtensions).marks).sort()).toEqual([...Object.keys(written), ...lossy].sort());
+    for (const [type, mark] of Object.entries(written)) {
+      const page = htmlToJson(md(jsonToMarkdown(toggle(text('x', [mark]))))) as Json;
+      expect(marksOf(findAll(page, 'detailsSummary')[0])).toEqual([type]);
+    }
+  });
+
+  // The writer checks an href with tiptap's default `isAllowedUri`; the server schema's Link mark must accept exactly
+  // the same hrefs on the way back in (no `protocols` or custom validator), or a written link would read back as text.
+  it('the server schema Link mark accepts exactly the hrefs the title writer writes', () => {
+    const hrefs = [
+      'https://e.org/', 'http://e.org/', 'mailto:a@e.org', 'tel:+1', '/rel', '#frag', 'ftp://e.org/', 'xmpp:a@e.org',
+      'javascript:x', ' JaVaScRiPt:x', 'data:text/html,x', 'vbscript:x', 'file:///etc/passwd', 'custom:x',
+    ];
+    for (const href of hrefs) {
+      const page = htmlToJson(`<p><a href="${href}">t</a></p>`) as Json;
+      expect([href, marksOf(page).includes('link')]).toEqual([href, !!isAllowedUri(href)]);
+    }
+  });
+
   // The done criterion: whatever a title holds, the exported `<summary>` holds only the elements the writer builds for
-  // that title (each row names them), the HTML block does not end early, and a link keeps only an href the Link mark
-  // would accept and a title.
+  // that title (each row names them) and all of its text, the HTML block does not end early, and a link keeps only an
+  // href the Link mark would accept and a title.
   describe('a toggle title exports no element of its own content', () => {
     const ALLOWED = new Set(['STRONG', 'EM', 'S', 'CODE', 'MARK', 'SUB', 'SUP', 'BR', 'A']);
     const JSDOM = turndownJsdom();
-    const expectOnly = (markdown: string, tags: string[]) => {
+    const expectOnly = (markdown: string, tags: string[], title: string) => {
       const dom = new JSDOM(md(markdown)) as unknown as { window: { document: Document; close(): void } };
       try {
         const document = dom.window.document;
@@ -515,7 +563,9 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
           expect.stringMatching(/^SUMMARY:/),
           'P:body',
         ]);
-        const elements = Array.from(document.querySelector('summary')!.querySelectorAll('*'));
+        const summary = document.querySelector('summary')!;
+        expect(summary.textContent).toBe(title);
+        const elements = Array.from(summary.querySelectorAll('*'));
         expect(elements.map((el) => el.tagName)).toEqual(tags);
         for (const el of elements) {
           expect(ALLOWED.has(el.tagName)).toBe(true);
@@ -554,35 +604,53 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
       ['no href', [text('n', link(null))], []],
       ['a tag in a code span', [text('<sub>x</sub> <img src=x onerror=alert(1)>', [{ type: 'code' }])], ['CODE']],
     ])('jsonToMarkdown: %s', (_name, title, tags) => {
-      expectOnly(jsonToMarkdown(toggle(...title)), tags);
+      // The title's text, inline math as `$…$`, each HTML whitespace run as one space.
+      const expected = title
+        .map((n) => (n.type === 'mathInline' ? `$${n.attrs!.text}$` : n.text))
+        .join('')
+        .replace(/[ \t\n\r\f]+/g, ' ')
+        .trim();
+      expectOnly(jsonToMarkdown(toggle(...title)), tags, expected);
     });
 
     const enc = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    it.each<[string, string, string[]]>([
-      ['an image whose alt is a tag', 't <img alt="<sub>" src="x" onerror="alert(1)">', []],
-      ['a script', 't <script>alert(1)</script>', []],
-      ['a javascript: link with a handler', '<a onclick="alert(1)" href="javascript:alert(1)">x</a>', []],
-      ['underline and a styled span', '<u>u</u> <span style="color:red" onclick="x()">c</span>', []],
-      ['marks with attributes', '<strong class="c" onclick="x()">b</strong><code style="x">c</code>', ['STRONG', 'CODE']],
-      ['an element inside code', '<code>a<sub>x</sub><img src=x></code>', ['CODE']],
-      ['a breakout in text', `a ${enc(breakout)} b`, []],
-      ['a breakout in code', `<code>${enc(breakout)}</code>`, ['CODE']],
-      ['a breakout in an href', `<a href="https://e.org/${enc(breakout)}">h</a>`, ['A']],
-      ['a breakout in a link title', `<a href="https://e.org/" title="${enc(breakout)}">t</a>`, ['A']],
-      ['a breakout in inline math', `<span data-type="mathInline" data-katex="true">${enc(breakout)}</span>`, []],
-      ['a blank line before a raw element', 'a\n\n<img src=x onerror=alert(1)>', []],
-      ['a blank line in an href', '<a href="https://e.org/a&#10;&#10;&lt;img src=x onerror=alert(1)&gt;">h</a>', ['A']],
-      ['a blank line in a link title', '<a href="https://e.org/" title="a&#13;&#10;&#10;&lt;img src=x&gt;">t</a>', ['A']],
-      ['a control-prefixed javascript: href', '<a href="&#1;javascript:alert(1)">j</a>', []],
-      ['a mixed-case, space-prefixed javascript: href', '<a href=" JaVaScRiPt:alert(1)">j</a>', []],
+    it.each<[string, string, string[], string]>([
+      ['an image whose alt is a tag', 't <img alt="<sub>" src="x" onerror="alert(1)">', [], 't <sub>'],
+      ['a script', 't <script>alert(1)</script>', [], 't alert(1)'],
+      ['a javascript: link with a handler', '<a onclick="alert(1)" href="javascript:alert(1)">x</a>', [], 'x'],
+      ['underline and a styled span', '<u>u</u> <span style="color:red" onclick="x()">c</span>', [], 'u c'],
+      ['marks with attributes', '<strong class="c" onclick="x()">b</strong><code style="x">c</code>', ['STRONG', 'CODE'], 'bc'],
+      ['mark aliases', '<b>b</b><i>i</i><del>d</del><strike>k</strike>', ['STRONG', 'EM', 'S', 'S'], 'bidk'],
+      ['an element inside code', '<code>a<sub>x</sub><img src=x></code>', ['CODE'], 'ax'],
+      ['a breakout in text', `a ${enc(breakout)} b`, [], `a ${breakout} b`],
+      ['a breakout in code', `<code>${enc(breakout)}</code>`, ['CODE'], breakout],
+      ['a breakout in an href', `<a href="https://e.org/${enc(breakout)}">h</a>`, ['A'], 'h'],
+      ['a breakout in a link title', `<a href="https://e.org/" title="${enc(breakout)}">t</a>`, ['A'], 't'],
+      ['a breakout in inline math', `<span data-type="mathInline" data-katex="true">${enc(breakout)}</span>`, [], `$${breakout}$`],
+      ['a blank line before a raw element', 'a\n\n<img src=x onerror=alert(1)>', [], 'a'],
+      ['a blank line in an href', '<a href="https://e.org/a&#10;&#10;&lt;img src=x onerror=alert(1)&gt;">h</a>', ['A'], 'h'],
+      ['a blank line in a link title', '<a href="https://e.org/" title="a&#13;&#10;&#10;&lt;img src=x&gt;">t</a>', ['A'], 't'],
+      ['a control-prefixed javascript: href', '<a href="&#1;javascript:alert(1)">j</a>', [], 'j'],
+      ['a mixed-case, space-prefixed javascript: href', '<a href=" JaVaScRiPt:alert(1)">j</a>', [], 'j'],
       // The first href is the literal text `javascript&#58;x` (a relative URL); the second decodes to `javascript:x`.
-      ['a character reference in an href', '<a href="javascript&amp;#58;x">j</a> <a href="javascript&#58;x">k</a>', ['A']],
-      ['a link with no href', '<a>n</a>', []],
-      ['a link with an empty href', '<a href="">e</a>', []],
-      ['block children', '<p>a</p><p>b</p><div>c</div>', []],
-    ])('htmlToMarkdown: %s', (_name, summary, tags) => {
+      ['a character reference in an href', '<a href="javascript&amp;#58;x">j</a> <a href="javascript&#58;x">k</a>', ['A'], 'j k'],
+      ['a link with no href', '<a>n</a>', [], 'n'],
+      ['a link with an empty href', '<a href="">e</a>', [], 'e'],
+      ['block children', '<p>a</p><p>b</p><div>c</div>', [], 'a b c'],
+    ])('htmlToMarkdown: %s', (_name, summary, tags, title) => {
       const html = `<details><summary>${summary}</summary><div data-type="detailsContent"><p>body</p></div></details>`;
-      expectOnly(htmlToMarkdown(html), tags);
+      expectOnly(htmlToMarkdown(html), tags, title);
+    });
+
+    // Whitespace runs collapse across nodes and block boundaries, with none at either end of the title.
+    it.each<[string, string]>([
+      ['<p>a</p><p>b</p><div>c</div>', 'a b c'],
+      [' <strong> b </strong>  <em>i</em> \n', '<strong>b</strong> <em>i</em>'],
+      ['a <span> </span> <u> b</u>', 'a b'],
+      ['<p> </p><p>a</p><p>\t</p>', 'a'],
+    ])('htmlToMarkdown writes %j as one line with single spaces', (summary, out) => {
+      const html = `<details><summary>${summary}</summary><div data-type="detailsContent"><p>body</p></div></details>`;
+      expect(htmlToMarkdown(html)).toContain(`<summary>${out}</summary>`);
     });
   });
 });

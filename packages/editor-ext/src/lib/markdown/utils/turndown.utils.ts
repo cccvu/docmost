@@ -5,7 +5,7 @@ import { stripTableColgroups } from '../../ccc/markdown/strip-colgroup'; // CCC 
 import { collapseTableCellBreaks } from '../../ccc/markdown/table-row-breaks'; // CCC #145
 import { taskItemMarkdown } from '../../ccc/markdown/task-item'; // CCC #145
 import { summaryOf } from '../../ccc/markdown/turndown-node'; // CCC #145
-import { detailsContentMarkdown, detailsSummaryRule, summaryHtml } from '../../ccc/markdown/details'; // CCC #756
+import { detailsContentMarkdown, detailsSummaryRule, summaryHtml } from '../../ccc/markdown/details'; // CCC #756, #1415
 import { installLiteralTextRules } from '../../ccc/markdown/literal-escape'; // CCC #756
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS

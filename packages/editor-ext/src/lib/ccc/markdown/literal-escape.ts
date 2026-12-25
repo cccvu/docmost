@@ -11,7 +11,7 @@
  * Both run after Turndown's own escape and skip a character already escaped by it (an odd number of backslashes
  * before it), so nothing gains a second backslash. Code is never escaped (Turndown skips code text nodes).
  *
- * Two places are left alone:
+ * One place is left alone:
  *  - a bare URL (`escapeOutsideUrls`): marked's GFM autolink takes the URL before strikethrough or the highlight reader
  *    can see it, and it does not unescape, so a `\~` there would land in the link text and the href
  *    (`/~smith` → `/%5C~smith`). The span is marked's own `url` match, up to the next space or `<`, so a trailing `~`
@@ -131,11 +131,6 @@ export function bareLinkBoundary(inlineLink: LinkRule): LinkRule {
       return bare ? `<${out}>` : out;
     },
   };
-}
-
-/** Text as an HTML parser reads it back: `&`, `<` and `>` as character references. */
-export function escapeHtmlText(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /**

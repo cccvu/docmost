@@ -9,7 +9,6 @@
  */
 
 import { isAllowedUri } from "@tiptap/extension-link";
-import { escapeHtmlText } from "./literal-escape";
 
 interface TurndownRule {
   filter(node: Element): boolean;
@@ -50,8 +49,13 @@ const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 const CDATA_SECTION_NODE = 4;
 
-/** Text for an HTML text context, with each run of HTML whitespace as one space: never a line break. */
-const htmlText = (text: string): string => escapeHtmlText(text.replace(/[ \t\n\r\f]+/g, " "));
+/** A run of HTML whitespace. A no-break space and other Unicode spaces are text. */
+const HTML_SPACE = /[ \t\n\r\f]+/;
+const HTML_SPACES = /[ \t\n\r\f]+/g;
+
+/** Text as an HTML parser reads it back: `&`, `<` and `>` as character references. */
+const escapeHtmlText = (text: string): string =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 const ATTRIBUTE_REFS: Record<string, string> = {
   "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;", "\n": "&#10;", "\r": "&#13;",
@@ -60,36 +64,73 @@ const ATTRIBUTE_REFS: Record<string, string> = {
 /** A value for a double-quoted HTML attribute that reads back exactly, line breaks included, on one line. */
 const htmlAttribute = (value: string): string => value.replace(/[&"<>\n\r]/g, (ch) => ATTRIBUTE_REFS[ch]);
 
-function inlineHtml(node: Node): string {
-  if (node.nodeType === TEXT_NODE || node.nodeType === CDATA_SECTION_NODE) return htmlText(node.nodeValue ?? "");
-  if (node.nodeType !== ELEMENT_NODE) return "";
-  const el = node as Element;
-  const name = el.nodeName;
-  if (name === "BR") return "<br>";
-  // A code span holds text only (the code mark excludes every other mark).
-  if (name === "CODE") return `<code>${htmlText(el.textContent ?? "")}</code>`;
-  // Inline math stays `$…$` text: the math node reads its source from innerHTML, so it would grow each round trip.
-  if (name === "SPAN" && el.getAttribute("data-type") === "mathInline") return htmlText(`$${el.textContent ?? ""}$`);
-  const children = Array.from(el.childNodes, inlineHtml).join("");
-  const tag = MARK_TAGS.get(name);
-  if (tag) return `<${tag}>${children}</${tag}>`;
-  if (name === "A") {
-    // The Link mark's own read-back check: it must follow the Link extension's `protocols` if one is ever set.
-    const href = el.getAttribute("href");
-    if (!href || !isAllowedUri(href)) return children;
-    const title = el.getAttribute("title");
-    return `<a href="${htmlAttribute(href)}"${title ? ` title="${htmlAttribute(title)}"` : ""}>${children}</a>`;
-  }
-  return BLOCK.has(name) ? ` ${children} ` : children;
-}
-
 /**
  * CCC #1415 — a toggle title as inline HTML. The title sits inside a raw `<summary>` HTML block, which Markdown
  * readers pass through without reading Markdown in it, so its marks are written as HTML tags. The output is built,
- * never copied: text and attribute values are character-escaped, the only tags are the bare mark tags above, `<br>`
- * and an `<a>` with an allowed href and a title, and anything else (underline, styles, images, scripts) gives its text
- * only. It holds no line break, so the HTML block cannot end inside it.
+ * never copied: text and attribute values are character-escaped; the only tags are the attribute-free mark tags above,
+ * `<code>` and `<br>`, plus an `<a>` with its href (only one the Link mark's `isAllowedUri` accepts) and its title if
+ * it has one; anything else gives its text only (an image its alt). Each run of HTML whitespace, across nodes and block
+ * boundaries, becomes one space, none at either end, so the title holds no line break and the HTML block cannot end
+ * inside it. One pass over the title's nodes.
  */
 export function summaryHtml(summary: Element): string {
-  return Array.from(summary.childNodes, inlineHtml).join("").replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, "");
+  let out = "";
+  let started = false; // a word has been written
+  let space = false; // a whitespace run waits for the next word or opening tag
+  const open = (html: string) => {
+    if (space && started) out += " ";
+    space = false;
+    out += html;
+  };
+  const word = (html: string) => {
+    open(html);
+    started = true;
+  };
+  const text = (value: string) =>
+    value.split(HTML_SPACE).forEach((part, i) => {
+      if (i > 0) space = true;
+      if (part) word(escapeHtmlText(part));
+    });
+
+  const walk = (node: Node): void => {
+    if (node.nodeType === TEXT_NODE || node.nodeType === CDATA_SECTION_NODE) return text(node.nodeValue ?? "");
+    if (node.nodeType !== ELEMENT_NODE) return;
+    const el = node as Element;
+    const name = el.nodeName;
+    const children = () => walkChildren(el);
+    if (name === "BR") return open("<br>");
+    // A code span holds text only (the code mark excludes every other mark).
+    if (name === "CODE") return word(`<code>${escapeHtmlText((el.textContent ?? "").replace(HTML_SPACES, " "))}</code>`);
+    // Inline math stays `$…$` text: the math node reads its source from innerHTML, so it would grow each round trip.
+    if (name === "SPAN" && el.getAttribute("data-type") === "mathInline") return text(`$${el.textContent ?? ""}$`);
+    if (name === "IMG") return text(el.getAttribute("alt") ?? "");
+    const tag = MARK_TAGS.get(name);
+    if (tag) {
+      open(`<${tag}>`);
+      children();
+      out += `</${tag}>`;
+      return;
+    }
+    if (name === "A") {
+      // The Link mark's own read-back check: it must follow the Link extension's `protocols` if one is ever set.
+      const href = el.getAttribute("href");
+      if (!href || !isAllowedUri(href)) return children();
+      const title = el.getAttribute("title");
+      open(`<a href="${htmlAttribute(href)}"${title ? ` title="${htmlAttribute(title)}"` : ""}>`);
+      children();
+      out += "</a>";
+      return;
+    }
+    if (!BLOCK.has(name)) return children();
+    space = true;
+    children();
+    space = true;
+  };
+
+  const walkChildren = (parent: Node): void => {
+    for (let child = parent.firstChild; child; child = child.nextSibling) walk(child);
+  };
+
+  walkChildren(summary);
+  return out;
 }
