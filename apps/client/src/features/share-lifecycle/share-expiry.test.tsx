@@ -335,14 +335,15 @@ describe("ShareExpiry (#335)", () => {
     await waitFor(() => expect(document.activeElement).toBe(state));
   });
 
-  // Holds the next expiry lookup open, so the in-flight state renders before it fails.
-  async function failRetryLater(whileInFlight: () => void = () => {}) {
+  // Holds the next expiry lookup open, so the in-flight state renders before it settles.
+  async function settleRetryLater(outcome: "fail" | "succeed", whileInFlight: () => void = () => {}) {
     const retry = await screen.findByRole("button", { name: "Retry" });
-    let fail = () => {};
+    let settle = () => {};
     postMock.mockImplementation(async (url: string) => {
       if (url !== "/shares/expiry/info") return { data: DIRECT_SHARE };
-      return new Promise((_resolve, reject) => {
-        fail = () => reject(httpError(500));
+      return new Promise((resolve, reject) => {
+        settle = () =>
+          outcome === "fail" ? reject(httpError(500)) : resolve({ data: { expiresAt: EXPIRES } });
       });
     });
     retry.focus();
@@ -350,8 +351,25 @@ describe("ShareExpiry (#335)", () => {
     // With nothing cached the query is pending again, which unmounts the button.
     await waitFor(() => expect(retry.isConnected).toBe(false));
     whileInFlight();
-    await act(async () => fail());
+    await act(async () => settle());
   }
+  const failRetryLater = (whileInFlight?: () => void) => settleRetryLater("fail", whileInFlight);
+
+  it("a successful Retry leaves focus where the user moved it during the refetch", async () => {
+    route({ info: { status: 500 } });
+    renderExpiry();
+    const other = document.createElement("button");
+    document.body.appendChild(other);
+    try {
+      await settleRetryLater("succeed", () => other.focus());
+
+      await screen.findByRole("combobox", { name: "Link expires" });
+      await act(async () => {});
+      expect(document.activeElement).toBe(other);
+    } finally {
+      other.remove();
+    }
+  });
 
   it("a failed Retry moves focus back to the Retry button", async () => {
     route({ info: { status: 500 } });
