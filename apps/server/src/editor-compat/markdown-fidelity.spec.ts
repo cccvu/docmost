@@ -467,6 +467,16 @@ describe('a link label keeps its ~ and == literal over a Markdown round trip (#1
       '<p><a href="https://x.org/~a~"><strong>https://x.org/~a~</strong></a></p>',
       '[**https://x.org/\\~a\\~**](https://x.org/~a~)',
     ],
+    [
+      'a label equal to its href inside a span is escaped, so it is bracketed',
+      '<p><a href="https://x.org/~a~"><span>https://x.org/~a~</span></a> end</p>',
+      '[https://x.org/\\~a\\~](https://x.org/~a~) end',
+    ],
+    [
+      'a label equal to its href inside a span with nothing to escape stays bare',
+      '<p><a href="https://x.org/a"><span>https://x.org/a</span></a> end</p>',
+      'https://x.org/a end',
+    ],
     ['the text of a javascript: link (dropped) keeps its bare URL', '<p><a href="javascript:x">https://x.org/~a~</a> b</p>', 'https://x.org/~a~ b'],
     [
       'a javascript: link, then a URL-shaped label',

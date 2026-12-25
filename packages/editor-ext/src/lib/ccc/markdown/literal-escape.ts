@@ -142,7 +142,8 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
   /**
    * The stock rule writes the link bare: its href equals its text, the label is text nodes only, and that text gives
    * back the bare href. An element child that changes the converted content (`<em>`, `<strong>`) makes the stock rule
-   * write `[…](…)`; one that does not (a `<span>`) is treated alike, so the link is bracketed with its label escaped.
+   * write `[…](…)`. One that does not (a `<span>`) still gets the full label escape: the stock rule then brackets the
+   * link only if the escape changed the text, and otherwise writes the unchanged href bare.
    */
   const writtenBare = (node: Element): boolean => {
     const text = node.textContent ?? "";
