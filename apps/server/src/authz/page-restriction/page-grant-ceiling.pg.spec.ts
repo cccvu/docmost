@@ -21,8 +21,9 @@ import {
  *     but the relay has not projected it, so the PDP still answers `space->view - locked` = view for a space member.
  *     The fence is read under the ACL lock AFTER the ACL, so it asks the platform to settle PAST the restriction:
  *     unprojected → 503 (never decided on the stale PDP); projected → 403. Nothing is written either way.
- *   - The fence runs while the write's transaction holds NO xid (`pg_stat_activity.backend_xid`), so it never holds
- *     the relay back — on add and on an update raise (whose row lock comes after the fence).
+ *   - The fence runs while the write's transaction holds NO xid (`pg_stat_activity.backend_xid`, sampled on the
+ *     service's own pool by `application_name`), so it never holds the relay back — on add and on an update raise
+ *     (whose row lock comes after the fence).
  *   - The actor's own rows decide without a fence, a grandfathered group grant included (found through `group_users`).
  *   - INV-6 / INV-5: the default (`is_default`) group, like any group, is refused on add, raise and preview; a
  *     grandfathered group grant can be lowered and removed; the read-only report lists the grandfathered grants.
@@ -33,6 +34,7 @@ import {
 const d = requirePg('page grant ceilings');
 
 const SCHEMA = 'page_grant_ceiling_pg_spec';
+const APP = 'page-grant-ceiling-app'; // the service's pool, found by application_name in pg_stat_activity
 const WS = uuid(100);
 const OTHER_WS = uuid(101);
 const SPACE = uuid(1);
@@ -68,17 +70,20 @@ d('PageRestrictionService grant ceilings on real Postgres (#797)', () => {
     admins: new Set<string>(),
     pageBinding: new Map<string, 'view' | 'edit'>(),
     settles: [] as string[],
-    /** `backend_xid` of every OTHER backend in the db, sampled while the fence is awaited. */
+    /** `backend_xid` of the service pool's backends, sampled while the fence is awaited. */
     xidsAtFence: [] as Array<string | null>,
+    /** Open transactions on the service pool per sample: exactly the write's own, so the sample is not vacuous. */
+    openTxAtFence: [] as number[],
     pageChecks: [] as string[],
   };
   const authz = {
     settleProjection: async (position: string) => {
       platform.settles.push(position);
-      const rows = await pg<{ xid: string | null }[]>`
-        select backend_xid::text as xid from pg_stat_activity
-         where datname = current_database() and pid <> pg_backend_pid() and backend_xid is not null`;
-      platform.xidsAtFence.push(...rows.map((r) => r.xid));
+      const rows = await pg<{ xid: string | null; inTx: boolean }[]>`
+        select backend_xid::text as xid, xact_start is not null as "inTx" from pg_stat_activity
+         where datname = current_database() and application_name = ${APP}`;
+      platform.openTxAtFence.push(rows.filter((r) => r.inTx).length);
+      platform.xidsAtFence.push(...rows.filter((r) => r.xid !== null).map((r) => r.xid));
       return atOrPast(platform.cursor, position)
         ? ({ status: 'confirmed' } as const)
         : ({ status: 'pending', reason: 'timeout' } as const);
@@ -136,7 +141,7 @@ d('PageRestrictionService grant ceilings on real Postgres (#797)', () => {
   beforeAll(async () => {
     await bootstrapSchema(SCHEMA);
     pg = mkReadModelPg(SCHEMA, 2);
-    appPg = mkReadModelPg(SCHEMA, 4);
+    appPg = mkReadModelPg(SCHEMA, 4, { connection: { application_name: APP } });
     await createReadModelTables(pg);
     await pg`alter table page_access add column space_id uuid, add column access_level varchar,
              add column creator_id uuid, add column created_at timestamptz not null default now(),
@@ -174,7 +179,14 @@ d('PageRestrictionService grant ceilings on real Postgres (#797)', () => {
   let warn: jest.SpyInstance;
   beforeEach(async () => {
     await pg`truncate pages, page_access, page_permissions, authz_outbox`;
-    Object.assign(platform, { cursor: '0.0', projectedRestricted: new Set(), settles: [], xidsAtFence: [], pageChecks: [] });
+    Object.assign(platform, {
+      cursor: '0.0',
+      projectedRestricted: new Set(),
+      settles: [],
+      xidsAtFence: [],
+      openTxAtFence: [],
+      pageChecks: [],
+    });
     platform.admins.clear();
     platform.pageBinding.clear();
     audits.length = 0;
@@ -211,6 +223,7 @@ d('PageRestrictionService grant ceilings on real Postgres (#797)', () => {
       expect(await outcome(add(P, 'reader', { userIds: [THIRD] }))).toBe('applied');
       expect(await outcome(svc.updatePermission({ pageId: P, userId: OTHER, role: 'writer' } as never, actor))).toBe('applied');
       expect(platform.settles).toHaveLength(2);
+      expect(platform.openTxAtFence).toEqual([1, 1]); // the write's transaction is open and visible to the sample
       expect(platform.xidsAtFence).toEqual([]);
       expect(await grants(P)).toEqual([
         { userId: OTHER, groupId: null, role: 'writer' },
