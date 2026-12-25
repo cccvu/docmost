@@ -69,9 +69,10 @@ import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
 // CCC seam #121: in a space with no restriction rows, a parent whose own lineage is not open lists only the children
-// the user may view AND holds a grant on; a filtered listing's expand arrows show only for a non-empty child listing.
+// the user may view AND holds a grant on; a listing's expand arrows show only for a non-empty child listing.
 import {
   sidebarChildGrants,
+  sidebarOpenListingHiddenArrows,
   sidebarParentsWithListableChildren,
 } from '../../../authz/page-list/sidebar-child-grants';
 
@@ -403,11 +404,26 @@ export class PageService {
             userId,
             result.items.map((p: any) => p.id),
           );
+      // CCC seam #121: the expand arrows' PDP probe asks view only.
+      const viewable = (ids: string[]) =>
+        this.pagePermissionRepo.filterAccessiblePageIds({
+          pageIds: ids,
+          userId,
+        });
 
       if (!hasRestrictions && !grantedChildren) {
+        // CCC seam #121: a listed page with a restriction of its own lists grant-filtered; its arrow follows that.
+        const hiddenArrows = await sidebarOpenListingHiddenArrows(
+          this.db,
+          spaceId,
+          userId,
+          result.items,
+          viewable,
+        );
         result.items = result.items.map((p: any) => ({
           ...p,
           canEdit: spaceCanEdit ?? true,
+          hasChildren: p.hasChildren && !hiddenArrows.has(p.id),
         }));
       } else {
         const pageIds = result.items.map((p: any) => p.id);
@@ -446,11 +462,7 @@ export class PageService {
               userId,
               parentIds,
               grantedChildren !== null,
-              (ids) =>
-                this.pagePermissionRepo.filterAccessiblePageIdsWithPermissions(
-                  ids,
-                  userId,
-                ),
+              viewable,
             );
 
           result.items = result.items.map((p: any) => ({
