@@ -88,11 +88,11 @@ export class AttachmentService {
 
     // CCC #1462: an overwrite is staged at a unique temp key and copied over the served object only
     // after a complete in-limit upload, so a truncated or failed re-save leaves the stored bytes
-    // untouched. The key stays URL-safe (a storage copy may send it unencoded).
+    // untouched. The key stays URL-safe (a storage copy may send it unencoded) and sits under the
+    // row's own id, not the request's spelling of it.
+    const stagedExt = /^\.[a-z0-9]{1,16}$/.test(preparedFile.fileExtension) ? preparedFile.fileExtension : '';
     const uploadPath = isUpdate
-      ? `${getAttachmentFolderPath(AttachmentType.File, workspaceId)}/${attachmentId}/tmp-${uuid7()}${
-          /^\.[a-z0-9]{1,16}$/.test(preparedFile.fileExtension) ? preparedFile.fileExtension : ''
-        }`
+      ? `${getAttachmentFolderPath(AttachmentType.File, workspaceId)}/${existingAttachment.id}/tmp-${uuid7()}${stagedExt}`
       : filePath;
 
     const { stream, getBytesRead } = createByteCountingStream(
@@ -120,6 +120,8 @@ export class AttachmentService {
     }
 
     if (isUpdate) {
+      // Relies on copy replacing the destination in one step and failing when it cannot copy; the
+      // source is the temp key this call just wrote.
       try {
         await this.storageService.copy(uploadPath, existingAttachment.filePath);
       } finally {
@@ -287,9 +289,9 @@ export class AttachmentService {
   }
 
   // CCC #308, CCC #1462: best-effort cleanup of an object this call created (a partial write from an
-  // abort, a truncated object, or an overwrite's temp key). A failed delete is non-fatal — the caller
-  // still rethrows the upload error / 413 — but is logged rather than swallowed so an orphaned object
-  // (storage cost / leak) leaves an operator signal instead of being silently invisible.
+  // abort, a truncated object, or an overwrite's temp key after a failed or successful copy). A failed
+  // delete is non-fatal — the caller still rethrows its error / 413 or completes the overwrite — but is
+  // logged rather than swallowed so an orphaned object leaves an operator signal.
   private async deletePartialObject(filePath: string, reason: string): Promise<void> {
     try {
       await this.storageService.delete(filePath);

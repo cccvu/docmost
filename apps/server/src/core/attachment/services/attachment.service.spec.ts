@@ -147,14 +147,14 @@ describe('AttachmentService — #308 oversize upload fails closed (413), never t
     };
   }
 
-  function overwrite(service: AttachmentService, file: ReturnType<typeof multipartFile>) {
+  function overwrite(service: AttachmentService, file: ReturnType<typeof multipartFile>, attachmentId = 'att-1') {
     return service.uploadFile({
       filePromise: Promise.resolve(file as any),
       pageId: 'page-1',
       userId: 'user-1',
       spaceId: 'space-1',
       workspaceId: 'ws-1',
-      attachmentId: 'att-1',
+      attachmentId,
     });
   }
 
@@ -252,6 +252,48 @@ describe('AttachmentService — #308 oversize upload fails closed (413), never t
     expect(storage.copy).toHaveBeenNthCalledWith(2, k2, EXISTING_PATH);
     expect(tmpKeys(storage.objects)).toEqual([]);
     expect(queue.add).toHaveBeenCalledTimes(2);
+  });
+
+  it('on OVERWRITE under a different file name, the bytes land at the row filePath, not a path built from the new name', async () => {
+    const storage = memoryStorage();
+    const repo = overwriteRepo();
+    const service = makeService(storage, repo, { add: jest.fn() });
+    const bytes = Buffer.from('renamed-save');
+
+    await overwrite(service, multipartFile(bytes, { filename: 'renamed.pdf' }));
+
+    expect(storage.objects.get(EXISTING_PATH)).toEqual(bytes);
+    expect(storage.objects.has('ws-1/files/att-1/renamed.pdf')).toBe(false);
+    expect(storage.copy).toHaveBeenCalledWith(storage.uploadedKeys[0], EXISTING_PATH);
+    expect(tmpKeys(storage.objects)).toEqual([]);
+  });
+
+  it('on OVERWRITE, a failed temp delete after a successful copy still completes the overwrite', async () => {
+    const storage = memoryStorage();
+    storage.ctl.failDelete = true;
+    const repo = overwriteRepo();
+    const service = makeService(storage, repo, { add: jest.fn() });
+    const bytes = Buffer.from('new-bytes');
+
+    await expect(overwrite(service, multipartFile(bytes))).resolves.toEqual(
+      expect.objectContaining({ fileSize: bytes.length }),
+    );
+
+    expect(storage.objects.get(EXISTING_PATH)).toEqual(bytes);
+    expect(storage.delete).toHaveBeenCalledWith(storage.uploadedKeys[0]);
+    expect(repo.updateAttachment).toHaveBeenCalledTimes(1);
+  });
+
+  it('on OVERWRITE, the temp key sits under the row id and drops an extension that is not URL-safe', async () => {
+    const storage = memoryStorage();
+    const repo = overwriteRepo();
+    repo.findById.mockResolvedValue({ ...existingPdfAttachment(), fileExt: '.we_ird' });
+    const service = makeService(storage, repo, { add: jest.fn() });
+
+    await overwrite(service, multipartFile(Buffer.from('odd'), { filename: 'diagram.we_ird' }), 'ATT-1');
+
+    expect(storage.uploadedKeys[0]).toMatch(/^ws-1\/files\/att-1\/tmp-[0-9a-f-]+$/);
+    expect(tmpKeys(storage.objects)).toEqual([]);
   });
 
   it('a FRESH upload writes straight to its filePath, never copies, and inserts the row', async () => {
