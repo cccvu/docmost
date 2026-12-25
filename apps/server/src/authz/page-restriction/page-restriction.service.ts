@@ -71,7 +71,7 @@ import {
   roleCovers,
   roleRank,
 } from './grant-ceiling';
-import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
+import { purgeSettleWaitMs, settle } from '../live-access/settle';
 import { CYCLE_LOCK_CLASS } from '../../service-bridge/page-cycle-guard.installer';
 import { UserRole } from '../../common/helpers/types/permission';
 import { afterNarrowingSettle } from '../live-access/after-narrowing-settle';

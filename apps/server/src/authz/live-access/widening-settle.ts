@@ -1,7 +1,7 @@
 import type { Logger } from '@nestjs/common';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { HttpAuthzClient, SETTLE_MARGIN_MS, SettlePurpose } from '../http-authz.client';
-import { settle, SettleResult } from '../page-delete/page-delete-decision';
+import { settle, SettleResult } from './settle';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code.

@@ -20,7 +20,7 @@ import { TransformHttpResponseInterceptor } from '../../common/interceptors/http
 import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.service';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { HttpAuthzClient } from '../http-authz.client';
-import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
+import { purgeSettleWaitMs, settle } from '../live-access/settle';
 import { aclAuditPayload } from '../page-restriction/acl-audit';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { settleBestEffort } from '../live-access/widening-settle';
