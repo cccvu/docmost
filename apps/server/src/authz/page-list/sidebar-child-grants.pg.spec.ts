@@ -317,6 +317,24 @@ d('getSidebarPages in a space with no restriction rows of its own (real Postgres
     expect(await nativeSidebar(NC, X)).toEqual([]);
     expect(await nativeArrows(NP, V)).toEqual({ [NC]: false }); // V holds nothing: NG is ungranted
     expect(await nativeSidebar(NC, V)).toEqual([]);
+
+    // Upstream fills page_access.space_id, so a real native space with a restriction takes the filtered branch.
+    await pg`update page_access set space_id = ${OTHER_SPACE} where page_id in (${NC}, ${NG})`;
+    const [{ id: ncAccess }] = await pg`select id from page_access where page_id = ${NC}`;
+    await grant(ncAccess as string, { userId: V }); // V now holds NC but still not NG
+    try {
+      expect(await nativeArrows(NP, U)).toEqual({ [NC]: true });
+      expect(await nativeArrows(NP, V)).toEqual({ [NC]: false });
+      for (const userId of [U, X, V]) {
+        for (const [id, arrow] of Object.entries(await nativeArrows(NP, userId))) {
+          expect(arrow).toBe((await nativeSidebar(id, userId)).length > 0);
+        }
+      }
+      expect(await nativeSidebar(NC, X)).toEqual([]);
+    } finally {
+      await pg`delete from page_permissions where page_access_id = ${ncAccess as string} and user_id = ${V}`;
+      await pg`update page_access set space_id = null where page_id in (${NC}, ${NG})`;
+    }
   });
 
   // The equivalence: in every filtered listing, a child's arrow shows exactly when its own listing is non-empty.
