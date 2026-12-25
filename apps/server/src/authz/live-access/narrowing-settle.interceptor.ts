@@ -49,11 +49,15 @@ export function narrowingSettleTimeoutMs(
  *      assigned after the first read, so they sort after everything committed before it;
  *   1. the fence `P` = that max committed outbox position (`maxCommittedPosition`, never the xmin-gated head);
  *   2. ask the platform to settle to `P` (`POST /sync/settle`, bounded) — `confirmed` means the relay projected
- *      every access change committed up to now, this request's included, and refreshed the watermark;
+ *      every access change committed up to now, this request's included, and refreshed the watermark. When the
+ *      request budget leaves no time to wait, nothing is asked: the answer is `pending` (`settle-budget`), since
+ *      the call's own deadline would carry the request past the budget;
  *   3. on `confirmed`, give this node's live connections a re-check (bounded; other nodes' sweeps are the bound);
  *   4. set `Authz-Propagation: confirmed | pending`. A `pending` the platform did not itself answer (it was
- *      unreachable, had no route, or timed out) is logged here with the alarmed `AUTHZ_PROPAGATION_PENDING`; one it
- *      answered was already logged and alarmed there;
+ *      unreachable, had no route, timed out, or was never asked) is logged here with the alarmed
+ *      `AUTHZ_PROPAGATION_PENDING`; one it answered (`from: 'platform'`) was already logged and alarmed there. Every
+ *      line carries `user=` (the acting user) and `position=` (the platform's line has it too), so a pending can be
+ *      attributed;
  *   5. run the work the handler deferred until the settle (`after-narrowing-settle.ts`, #1172), whatever the verdict.
  * The fence is GLOBAL on purpose: the outbox rows come from triggers inside upstream transactions that name no
  * request, and a per-request fence could under-wait (a move-to-space writes rows about the whole subtree), which
@@ -88,6 +92,8 @@ export class NarrowingSettleInterceptor implements NestInterceptor {
     // wall-clock step would otherwise stretch the settle wait past the budget, or cut it into a false `pending`.
     const startedAt = performance.now();
     const reply = context.switchToHttp().getResponse<FastifyReply>();
+    // The acting Docmost user, for the pending lines; `-` when the route has none (a service-bridge call).
+    const user = context.switchToHttp().getRequest<{ user?: { user?: { id?: string } } }>()?.user?.user?.id ?? '-';
     // null = unknown (the read failed): then settle anyway, never skip on a guess.
     const before = maxCommittedPosition(this.db).catch(() => null);
     // #1172: opened before the handler; drained after the settle, else by `finalize` (a handler error, a teardown).
@@ -96,7 +102,7 @@ export class NarrowingSettleInterceptor implements NestInterceptor {
       mergeMap((fenceBefore) =>
         next.handle().pipe(
           mergeMap(async (body) => {
-            const verdict = await this.settle(route, startedAt, fenceBefore);
+            const verdict = await this.settle(route, user, startedAt, fenceBefore);
             drainSettleDeferral(deferral);
             if (verdict && !reply.sent) {
               reply.header(AUTHZ_PROPAGATION_HEADER, verdict);
@@ -112,6 +118,7 @@ export class NarrowingSettleInterceptor implements NestInterceptor {
   /** The verdict for the header, or null when this request committed no access change (no header). */
   private async settle(
     route: string,
+    user: string,
     startedAt: number,
     fenceBefore: string | null,
   ): Promise<'confirmed' | 'pending' | null> {
@@ -121,22 +128,28 @@ export class NarrowingSettleInterceptor implements NestInterceptor {
     try {
       position = await maxCommittedPosition(this.db);
       if (fenceBefore !== null && position === fenceBefore) return null;
-      const waitMs = Math.max(
-        0,
-        Math.min(this.settleMs, left() - REVALIDATE_WAIT_MS),
-      );
-      const settled = await this.authz.settleProjection(position, waitMs);
+      // Whole milliseconds: the platform accepts only an integer `timeoutMs` (a fraction is a 400).
+      const room = Math.floor(left() - REVALIDATE_WAIT_MS);
+      if (room < 1) {
+        // The call adds its own margin to any wait, so asking now would carry the request past the budget.
+        this.logger.warn(
+          `AUTHZ_PROPAGATION_PENDING reason=settle-budget route=${route} position=${position} user=${user} ` +
+            `the request budget left no time to settle; the narrowing change is saved but not shown enforced`,
+        );
+        return 'pending';
+      }
+      const settled = await this.authz.settleProjection(position, Math.min(this.settleMs, room));
       if (settled.status !== 'confirmed') {
-        if (settled.reason.startsWith('settle-')) {
+        if (settled.from !== 'platform') {
           // No verdict from the platform, so nothing was logged there: this line is the alarm.
           this.logger.warn(
-            `AUTHZ_PROPAGATION_PENDING reason=${settled.reason} route=${route} position=${position} ` +
+            `AUTHZ_PROPAGATION_PENDING reason=${settled.reason} route=${route} position=${position} user=${user} ` +
               `the fork got no settle verdict from the platform; the narrowing change is saved but not shown enforced`,
           );
         } else {
           this.logger.warn(
             `narrowing change answered before the PDP enforced it (Authz-Propagation: pending): route=${route} ` +
-              `position=${position} reason=${settled.reason}`,
+              `position=${position} user=${user} reason=${settled.reason}`,
           );
         }
         return 'pending';
@@ -147,7 +160,7 @@ export class NarrowingSettleInterceptor implements NestInterceptor {
       return 'confirmed';
     } catch (e) {
       this.logger.warn(
-        `AUTHZ_PROPAGATION_PENDING reason=settle-fence-unreadable route=${route} position=${position} ` +
+        `AUTHZ_PROPAGATION_PENDING reason=settle-fence-unreadable route=${route} position=${position} user=${user} ` +
           `the narrowing change is saved but its settle failed: ${(e as Error).message}`,
       );
       return 'pending';

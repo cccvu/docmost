@@ -122,7 +122,9 @@ export async function settleBestEffort(
   const bounded: Pick<HttpAuthzClient, 'settleProjection'> = {
     settleProjection: (position, waitMs, ...purpose) => {
       const left = Math.floor(deadline - performance.now() - SETTLE_MARGIN_MS);
-      if (settled || left < 1) return Promise.resolve({ status: 'pending' as const, reason: 'budget' });
+      if (settled || left < 1) {
+        return Promise.resolve({ status: 'pending' as const, reason: 'budget', from: 'none' as const });
+      }
       return authz.settleProjection(position, Math.min(waitMs, left), ...purpose);
     },
   };
