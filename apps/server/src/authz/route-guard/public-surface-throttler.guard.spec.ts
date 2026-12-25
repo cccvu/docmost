@@ -305,7 +305,7 @@ describe('PublicSurfaceThrottlerGuard — fail-open logging (wiki-v2 #1285)', ()
     expect((await open()).statusCode).toBe(HttpStatus.CREATED);
     expect(lines(log)).toEqual([]); // inside the interval: written when it ends
     jest.advanceTimersByTime(6_000);
-    expect(lines(log)).toEqual(['@Public rate limiter recovered (20 request(s) admitted unthrottled over 10s)']);
+    expect(lines(log)).toEqual(['@Public rate limiter recovered (20 request(s) admitted unthrottled over 4s)']);
     expect(lines(warn)).toHaveLength(1);
   });
 

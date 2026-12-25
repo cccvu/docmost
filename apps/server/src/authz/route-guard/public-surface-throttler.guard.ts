@@ -9,7 +9,7 @@ import {
 } from '@nestjs/throttler';
 import { isPublicRoute } from './route-classification';
 import { CollabClientTrust } from '../collab-ingress/client-trust';
-import { FailureEpisodeLog } from '../redis/throttle-storage';
+import { FailureEpisodeLog } from '../redis/failure-episode-log';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (GitHub #29).

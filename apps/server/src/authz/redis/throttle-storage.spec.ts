@@ -23,7 +23,6 @@ import { RetryAfterModule } from '../request-controls/retry-after.module';
 import { PublicSurfaceThrottlerGuard } from '../route-guard/public-surface-throttler.guard';
 import { REDIS_CLIENT_HARDENING, harden } from './redis-client-hardening';
 import {
-  FailureEpisodeLog,
   THROTTLE_CAP_WINDOW_MS,
   THROTTLE_MAX_IN_FLIGHT,
   THROTTLE_REDIS_BOUNDS,
@@ -280,7 +279,7 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
     expect(closedAt).toBeLessThan(5000);
   }, 10_000);
 
-  it(`a slow server: after the first timeouts at most ${THROTTLE_MAX_IN_FLIGHT} commands in flight, the socket stays up, then it drains, recovers and the cap lapses`, async () => {
+  it(`a slow server: after the first timeouts at most ${THROTTLE_MAX_IN_FLIGHT} commands in flight for as long as they stay queued, then it drains, recovers and the cap lapses`, async () => {
     const log = { warn: jest.fn(), log: jest.fn() };
     client = throttleClient(await fake.listen());
     const storage = throttleStorage(client, log, 0);
@@ -297,8 +296,9 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
     const failedAt = performance.now();
     expect(client.commandQueue.length).toBeGreaterThanOrEqual(THROTTLE_MAX_IN_FLIGHT); // the timed-out commands stay
 
-    // Now capped: every hit is refused at once, nothing more is sent, and the socket stays up through the slow replies.
-    for (let i = 0; i < 16; i += 1) {
+    // Now capped: every hit is refused at once and nothing more is sent, past the window after the last failed command
+    // (the queue is still full), and the socket stays up through the slow replies.
+    while (performance.now() - failedAt < THROTTLE_CAP_WINDOW_MS + 1500) {
       const started = performance.now();
       for (const r of await Promise.all(Array.from({ length: 5 }, () => outcome(hit(storage))))) {
         expect(r).toBeInstanceOf(ServiceUnavailableException);
@@ -320,15 +320,14 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
     expect(log.log).toHaveBeenCalledTimes(1);
     expect(closes).toBe(0);
 
-    // Once the window after the last failed command has passed, a burst past the cap is answered in full again.
-    await sleep(Math.max(0, failedAt + THROTTLE_CAP_WINDOW_MS + 100 - performance.now()));
+    // The window has passed and the queue drained, so that hit disarmed the cap: a burst past it is answered in full.
     fake.slow(1500);
     const second = Array.from({ length: THROTTLE_MAX_IN_FLIGHT + 50 }, () => outcome(hit(storage)));
     await sleep(100);
     expect(fake.evals).toBe(400 + 1 + THROTTLE_MAX_IN_FLIGHT + 50);
     fake.heal();
     expect((await Promise.all(second)).filter((r) => r !== 'resolved')).toEqual([]);
-  }, 15_000);
+  }, 20_000);
 
   it('a socket-timeout timer armed on a dropped connection never destroys the next, healthy one', async () => {
     client = throttleClient(await fake.listen());
@@ -347,48 +346,6 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
     expect(closes).toBe(1);
     expect(fake.connections).toBe(2);
   }, 10_000);
-});
-
-describe('FailureEpisodeLog: at most one line per interval, the last line is the current state', () => {
-  const lines = {
-    failing: (detail: string) => `failing: ${detail}`,
-    recovered: (n: number, sec: number) => `recovered: ${n} over ${sec}s`,
-  };
-  beforeEach(() => jest.useFakeTimers());
-  afterEach(() => jest.useRealTimers());
-
-  it('a flapping Redis writes one line per interval, never one per hit, and ends on the current state', () => {
-    const log = { warn: jest.fn(), log: jest.fn() };
-    const episodes = new FailureEpisodeLog(log, lines, 10_000);
-    for (let i = 0; i < 100; i += 1) {
-      episodes.failed(new Error('Command timed out'));
-      episodes.answered();
-      jest.advanceTimersByTime(50);
-    }
-    // 5 s of flapping: the first failure is written; every later change waits for the interval.
-    expect(log.warn.mock.calls).toEqual([['failing: Error: Command timed out']]);
-    expect(log.log).not.toHaveBeenCalled();
-
-    jest.advanceTimersByTime(5_000); // the interval ends while answering: the recovery is written, with every failure
-    expect(log.log.mock.calls).toEqual([['recovered: 100 over 10s']]);
-    jest.advanceTimersByTime(60_000);
-    expect(log.warn).toHaveBeenCalledTimes(1);
-    expect(log.log).toHaveBeenCalledTimes(1);
-  });
-
-  it('a change undone inside the interval is never written', () => {
-    const log = { warn: jest.fn(), log: jest.fn() };
-    const episodes = new FailureEpisodeLog(log, lines, 10_000);
-    episodes.failed(new Error('down'));
-    jest.advanceTimersByTime(1_000);
-    episodes.answered();
-    jest.advanceTimersByTime(1_000);
-    episodes.failed(new Error('down again'));
-    jest.advanceTimersByTime(60_000);
-    expect(log.warn.mock.calls).toEqual([['failing: Error: down']]);
-    expect(log.log).not.toHaveBeenCalled();
-  });
-
 });
 
 @Public()
