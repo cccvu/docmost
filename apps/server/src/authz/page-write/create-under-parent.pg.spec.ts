@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { HttpException } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
@@ -18,11 +18,11 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  *   - the create first: the writer's row lock WAITS until the create commits, so a re-walk under its lock sees the
  *     child;
  *   - a caller transaction (the keyed create) takes the same lock inside that transaction;
- *   - a parent held past the create's own lock bound → 503 `engine_busy`, nothing inserted;
+ *   - a parent held past the create's own lock bound → 503 `engine_busy`, nothing inserted, one `PAGE_CREATE_BUSY` line;
  *   - the creator-watcher job is queued only after the page is committed (visible from another connection);
  *   - the same rule for `PageService.duplicatePage` in the same space: the copy goes under the original's parent, so
  *     that parent is read `FOR SHARE` in the copy's transaction too (writer first → wait, then 404, nothing copied;
- *     held past the bound → 503 `engine_busy`).
+ *     held past the bound → 503 `engine_busy`, one `PAGE_COPY_BUSY` line).
  *
  * Deterministic: every ordering is a promise handoff, and a wait is observed through a bounded `pg_locks` poll; the
  * pass path never sleeps for a fixed time. Self-skips without AUTHZ_TEST_PG_URL.
@@ -35,6 +35,10 @@ const S1 = uuid(50);
 const S2 = uuid(51);
 const PARENT = uuid(700);
 const ALICE = uuid(900);
+
+/** The busy lines a warn spy saw (any `*_BUSY` token): each busy answer must log exactly one counted token. */
+const busyLines = (warn: jest.SpyInstance) =>
+  warn.mock.calls.map((c) => String(c[0])).filter((m) => /^[A-Z_]+_BUSY /.test(m));
 
 /** A handoff: `wait` resolves once `open()` is called. */
 const gate = () => {
@@ -243,7 +247,9 @@ d('PageService.create under a parent that another transaction holds', () => {
     expect(await children()).toEqual([]);
   });
 
-  it('a parent held past the lock bound: 503 engine_busy, nothing inserted', async () => {
+  it('a parent held past the lock bound: 503 engine_busy, nothing inserted, one PAGE_CREATE_BUSY line', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    let busy: string[] = [];
     const locked = gate();
     const commit = gate();
     const writer = pg.begin(async (t) => {
@@ -258,7 +264,10 @@ d('PageService.create under a parent that another transaction holds', () => {
     } finally {
       commit.open();
       await writer;
+      busy = busyLines(warn);
+      warn.mockRestore();
     }
+    expect(busy).toEqual(['PAGE_CREATE_BUSY code=55P03: answered 503 engine_busy']);
     expect(await children()).toEqual([]);
     await settleQueue();
     expect(queued).toEqual([]);
@@ -315,7 +324,9 @@ d('PageService.create under a parent that another transaction holds', () => {
       expect(await copies()).toEqual([]);
     });
 
-    it('a parent held past the lock bound: 503 engine_busy, nothing copied', async () => {
+    it('a parent held past the lock bound: 503 engine_busy, nothing copied, one PAGE_COPY_BUSY line', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      let busy: string[] = [];
       const locked = gate();
       const commit = gate();
       const writer = pg.begin(async (t) => {
@@ -330,7 +341,10 @@ d('PageService.create under a parent that another transaction holds', () => {
       } finally {
         commit.open();
         await writer;
+        busy = busyLines(warn);
+        warn.mockRestore();
       }
+      expect(busy).toEqual(['PAGE_COPY_BUSY code=55P03 stage=transaction: answered 503 engine_busy']);
       expect(await copies()).toEqual([]);
     }, 15_000); // bounded by the 2 s lock wait; without the bound the copy would wait for the writer forever
 

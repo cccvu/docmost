@@ -149,7 +149,7 @@ describe('#573 fitness — duplicatePage inserts only inside the transaction tha
     expect(tx).toBeGreaterThan(-1);
     expect(lock).toBe(tx + 'awaitexecuteTx(this.db,async(trx)=>{'.length); // the callback's first statement
     expect(guard).toBeGreaterThan(lock);
-    expect(body).toContain('}).catch((err)=>{throwbusyAsEngineBusy(err);});');
+    expect(body).toContain('}).catch((err)=>{throwcopyBusyAsEngineBusy(err);});');
   });
 
   describe('anti-vacuity: each regression goes red', () => {
