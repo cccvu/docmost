@@ -7,9 +7,9 @@
 // unmounting the app. resetKeys=[pathname], so navigating away (Back) clears it. The error screen is a
 // top-level page frame, so it carries the source offer unless a shell above it already does.
 import { Suspense, type ReactNode } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ErrorBoundary } from "react-error-boundary";
-import { Button, Center, Loader } from "@mantine/core";
+import { Button, Center, Group, Loader } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { EmptyState } from "@/components/ui/empty-state.tsx";
@@ -46,15 +46,21 @@ function RouteLoadFailed() {
           icon={IconAlertTriangle}
           title={t("Failed to load page. An error occurred.")}
           action={
-            <Button
-              variant="default"
-              size="sm"
-              mt="xs"
-              // A full document reload: a failed lazy chunk stays rejected until the document reloads.
-              onClick={() => window.location.reload()}
-            >
-              {t("Reload")}
-            </Button>
+            <Group gap="sm" mt="xs" justify="center">
+              <Button
+                variant="default"
+                size="sm"
+                // A full document reload: a failed lazy chunk stays rejected until the document reloads.
+                onClick={() => window.location.reload()}
+              >
+                {t("Reload")}
+              </Button>
+              {/* "/", not "/home": the root sends a signed-in user home and shows an anonymous share
+                  visitor the public landing instead of the login wall. */}
+              <Button component={Link} to="/" variant="subtle" size="sm">
+                {t("Go to homepage")}
+              </Button>
+            </Group>
           }
         />
       </div>

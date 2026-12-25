@@ -133,6 +133,25 @@ describe("RouteBoundary", () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it("the error screen links to the root, which leaves the failed route", async () => {
+    function Throws(): ReactElement {
+      throw new Error("render failed");
+    }
+    renderAt(
+      "/throws",
+      <Routes>
+        <Route path="/" element={<div>root</div>} />
+        <Route path="/throws" element={<Throws />} />
+      </Routes>,
+    );
+
+    const home = await screen.findByRole("link", { name: "Go to homepage" });
+    expect(home.getAttribute("href")).toBe("/");
+    fireEvent.click(home);
+    expect(await screen.findByText("root")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("the error screen is an alert, so a screen reader announces it (the source offer stays outside)", async () => {
     online = false;
     const Broken = lazyWithReload(staleChunk);
