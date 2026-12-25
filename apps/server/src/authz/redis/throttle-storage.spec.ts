@@ -329,6 +329,32 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
     expect((await Promise.all(second)).filter((r) => r !== 'resolved')).toEqual([]);
   }, 20_000);
 
+  it(`a drained queue inside the window after a failed command keeps the cap: at most ${THROTTLE_MAX_IN_FLIGHT} more are sent`, async () => {
+    client = throttleClient(await fake.listen());
+    const storage = throttleStorage(client, quietLog);
+    await once(client, 'ready');
+    fake.slow(1500);
+    for (const r of await Promise.all(Array.from({ length: 400 }, () => outcome(hit(storage))))) {
+      expect(r).toBeInstanceOf(ServiceUnavailableException); // timed out at 1 s: the cap is armed
+    }
+    const failedAt = performance.now();
+    fake.heal();
+    const drainBy = performance.now() + 2000;
+    while (client.commandQueue.length > 0 && performance.now() < drainBy) await sleep(20);
+    expect(client.commandQueue.length).toBe(0);
+
+    fake.slow(1500);
+    const sentBefore = fake.evals;
+    const burst = Array.from({ length: THROTTLE_MAX_IN_FLIGHT + 50 }, () => outcome(hit(storage)));
+    const refused = (await Promise.race([Promise.all(burst.slice(THROTTLE_MAX_IN_FLIGHT)), deadline(300)])) as unknown[];
+    expect(performance.now() - failedAt).toBeLessThan(THROTTLE_CAP_WINDOW_MS); // still inside the window
+    for (const r of refused) expect(r).toBeInstanceOf(ServiceUnavailableException);
+    await sleep(100);
+    expect(fake.evals - sentBefore).toBe(THROTTLE_MAX_IN_FLIGHT);
+    fake.heal();
+    for (const r of await Promise.all(burst.slice(0, THROTTLE_MAX_IN_FLIGHT))) expect(r).toBe('resolved');
+  }, 10_000);
+
   it('a socket-timeout timer armed on a dropped connection never destroys the next, healthy one', async () => {
     client = throttleClient(await fake.listen());
     const storage = throttleStorage(client);
