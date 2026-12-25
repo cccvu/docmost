@@ -221,16 +221,34 @@ describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
   });
 
   it('fails OPEN when the throttle storage HANGS (fast-fail via the 1s storage timeout), and warns', async () => {
-    const app = await boot({ storage: { increment: () => new Promise(() => undefined) as never } });
+    let called!: () => void;
+    const incremented = new Promise<void>((resolve) => (called = resolve));
+    const app = await boot({
+      storage: {
+        increment: () => {
+          called();
+          return new Promise(() => undefined) as never;
+        },
+      },
+    });
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     const warn = spyWarn();
     try {
-      expect((await post(app, '/probe/authed', { 'x-user-id': 'user-F' })).statusCode).toBe(HttpStatus.CREATED);
+      let status: number | undefined;
+      const done = post(app, '/probe/authed', { 'x-user-id': 'user-F' }).then((r) => (status = r.statusCode));
+      await incremented; // the request is waiting on storage, and the timeout timer is armed right after this call
+      await jest.advanceTimersByTimeAsync(999);
+      expect(status).toBeUndefined();
+      await jest.advanceTimersByTimeAsync(1);
+      await done;
+      expect(status).toBe(HttpStatus.CREATED);
       expect(warn.lines()).toEqual([expect.stringMatching(/failing OPEN .*throttle storage timeout/)]);
     } finally {
+      jest.useRealTimers();
       warn.restore();
       await app.close();
     }
-  }, 10_000);
+  });
 
   it('logs one line per fail-open episode and one on recovery, never one per request (wiki-v2 #1285)', async () => {
     let down = true;

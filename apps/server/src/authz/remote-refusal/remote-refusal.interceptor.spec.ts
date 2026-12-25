@@ -93,10 +93,11 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
         'userEmail',
         'userName',
         'directoryRead',
+        'engineVersion',
       ]),
     );
-    expect(CASES).toHaveLength(27); // 1 + 1 + 9 + 5 + 3 + 1 + 1 + 6 (#797 directoryRead)
-    expect(REMOTE_REFUSED_ROUTES.size).toBe(26); // userEmail and userName share UserController.updateUser
+    expect(CASES).toHaveLength(28); // 1 + 1 + 9 + 5 + 3 + 1 + 1 + 6 (#797 directoryRead) + 1
+    expect(REMOTE_REFUSED_ROUTES.size).toBe(27); // userEmail and userName share UserController.updateUser
   });
 
   describe.each(CASES)('%s', (_label, family, key, entry) => {
@@ -187,7 +188,7 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
     });
   });
 
-  describe('#667 a privileged actor on a write family logs one REMOTE_NATIVE_REFUSED_PRIVILEGED line', () => {
+  describe('#667 a privileged actor on a privilegedSignal family logs one REMOTE_NATIVE_REFUSED_PRIVILEGED line', () => {
     let warn: jest.SpyInstance;
     beforeEach(() => {
       warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -445,6 +446,7 @@ describe('RemoteNativeRefusalInterceptor — every table key (#636)', () => {
         ['userEmail', 'user.native_email_change_refused', 'user', 'identity_platform_owned'],
         ['userName', 'user.native_name_change_refused', 'user', 'identity_platform_owned'],
         ['directoryRead', 'directory.native_read_refused', 'workspace', 'directory_platform_owned'], // #797
+        ['engineVersion', 'workspace.native_version_refused', 'workspace', 'operator_only'],
       ]);
     });
 

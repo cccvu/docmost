@@ -13,6 +13,7 @@ import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { EnvironmentService } from '../integrations/environment/environment.service';
 import { normalizePostgresUrl } from '../common/helpers';
 import { AUTHZ_MODE, AuthzMode } from '../authz/mode/authz-mode';
+import { envInt } from '../authz/env/env-int';
 import { AuthzChangeEvent, mapOutboxRow, OutboxRow, isExpectedSkip } from './authz-change-event';
 
 const NOTIFY_CHANNEL = 'authz_outbox';
@@ -24,10 +25,7 @@ const WITHHELD_POLL_MS = 250;
 const MAX_LIMIT = 1000;
 const GC_INTERVAL_MS = 60 * 60 * 1000; // hourly retention sweep
 
-const RETENTION_DAYS = (() => {
-  const n = Number.parseInt(process.env.AUTHZ_OUTBOX_RETENTION_DAYS ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 7;
-})();
+const RETENTION_DAYS = envInt('AUTHZ_OUTBOX_RETENTION_DAYS', 7);
 
 /** The opaque change cursor: the inserting transaction id (xid8) and the outbox row id, the SOLE ordering +
  *  checkpoint primitive. `seq` (the bigserial) rides on events for diagnostics only. Serialized as

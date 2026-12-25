@@ -92,11 +92,11 @@ describe("RouteBoundary", () => {
         <Route path="/slow" element={<Slow />} />
       </Routes>,
     );
-    expect(screen.getByLabelText("Loading")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeTruthy();
 
     await act(async () => resolve({ default: () => <p>slow page</p> }));
     expect(screen.getByText("slow page")).toBeTruthy();
-    expect(screen.queryByLabelText("Loading")).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading…" })).toBeNull();
   });
 
   it("a chunk that fails again inside the reload window shows the Reload screen, not a blank page", async () => {
@@ -131,6 +131,40 @@ describe("RouteBoundary", () => {
     await screen.findByRole("button", { name: "Reload" });
     expect(screen.getByText("Failed to load page. An error occurred.")).toBeTruthy();
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("the error screen links to the root, which leaves the failed route", async () => {
+    function Throws(): ReactElement {
+      throw new Error("render failed");
+    }
+    renderAt(
+      "/throws",
+      <Routes>
+        <Route path="/" element={<div>root</div>} />
+        <Route path="/throws" element={<Throws />} />
+      </Routes>,
+    );
+
+    const home = await screen.findByRole("link", { name: "Go to homepage" });
+    expect(home.getAttribute("href")).toBe("/");
+    fireEvent.click(home);
+    expect(await screen.findByText("root")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("on the root itself the error screen offers no homepage link (it would do nothing)", async () => {
+    function Throws(): ReactElement {
+      throw new Error("render failed");
+    }
+    renderAt(
+      "/",
+      <Routes>
+        <Route path="/" element={<Throws />} />
+      </Routes>,
+    );
+
+    await screen.findByRole("button", { name: "Reload" });
+    expect(screen.queryByRole("link", { name: "Go to homepage" })).toBeNull();
   });
 
   it("the error screen is an alert, so a screen reader announces it (the source offer stays outside)", async () => {
@@ -177,7 +211,7 @@ describe("RouteBoundary", () => {
     await tick();
 
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText("Loading")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 

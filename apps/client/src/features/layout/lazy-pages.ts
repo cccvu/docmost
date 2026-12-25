@@ -23,6 +23,7 @@ import {
   type ReactNode,
 } from "react";
 import { Loader } from "@mantine/core";
+import { useTranslation } from "react-i18next";
 import { lazyWithReload } from "./lazy-with-reload";
 // Type-only: erased at build time, so these do NOT put their modules on the eager graph.
 import type { BaseView as BaseViewImpl } from "@/ee/base/components/base-view";
@@ -107,15 +108,19 @@ export const BaseView = withOwnSuspense<BaseViewProps>(LazyBaseView, () => null)
 
 // The page-verification modal is mounted closed on every page, and its forms pull in @mantine/dates and
 // dayjs (expiration-fields.tsx). Each form loads on first open.
-const verificationFormFallback = () =>
-  createElement(
+function VerificationFormLoading() {
+  const { t } = useTranslation();
+  return createElement(
     "div",
     {
       "data-testid": "verification-form-loading",
       style: { display: "flex", justifyContent: "center", padding: "var(--mantine-spacing-md) 0" },
     },
-    createElement(Loader, { size: "sm" }),
+    // role: a bare span takes no accessible name.
+    createElement(Loader, { size: "sm", role: "status", "aria-label": t("Loading…") }),
   );
+}
+const verificationFormFallback = () => createElement(VerificationFormLoading);
 
 type SetupVerificationFormProps = ComponentProps<typeof SetupVerificationFormImpl>;
 const LazySetupVerificationForm = lazyWithReload(() =>

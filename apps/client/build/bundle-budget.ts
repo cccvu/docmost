@@ -104,10 +104,7 @@ export function findInlinedFonts(bundle: BundleLike): string[] {
   for (const [fileName, out] of Object.entries(bundle)) {
     if (out.type !== "asset" || extname(fileName).toLowerCase() !== ".css")
       continue;
-    const css =
-      typeof out.source === "string"
-        ? out.source
-        : Buffer.from(out.source).toString("utf8");
+    const css = toBuffer(out.source).toString("utf8");
     const match = INLINED_FONT.exec(css);
     if (match) {
       found.push(
@@ -173,6 +170,13 @@ export function budgetHeadroomWarnings(
 
 export const fmt = (n: number): string => n.toLocaleString("en-US");
 
+export const toBuffer = (input: Buffer | Uint8Array | string): Buffer =>
+  typeof input === "string"
+    ? Buffer.from(input, "utf8")
+    : Buffer.isBuffer(input)
+      ? input
+      : Buffer.from(input);
+
 export interface SizeRow {
   file: string;
   kind: "js" | "css";
@@ -194,6 +198,8 @@ export interface BundleReport {
   lazyViolations: string[];
   budgetViolations: string[];
   inlinedFonts: string[];
+  /** `budgetHeadroomWarnings` over the totals; CI turns each entry into an annotation. */
+  headroomWarnings: string[];
   budget?: BundleBudget;
   strict: boolean;
 }

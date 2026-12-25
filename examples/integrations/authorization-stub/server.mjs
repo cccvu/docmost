@@ -65,9 +65,12 @@ const GRANTS = Array.isArray(policy.grants) ? policy.grants : [];
 // purpose: every allowed decision is explicit and auditable in stub-policy.json. Replace decide() with
 // a call into your real engine to build a production service.
 function decide(subject, permission, resourceType, resourceId) {
+  // The stub models no page restriction, so every page answers `locked: true`. `locked` works the opposite way to
+  // the other permissions: `false` means unrestricted and lets the fork fall back to the space role.
+  if (permission === 'locked' && resourceType === 'page') return true;
   const externalId = subject && subject.externalId;
   // Every user decision arrives as { provider:'docmost', externalId }. The fork also sends
-  // { principalId, subjectType:'service' } for the service leg of an on-behalf-of search (#615); the stub has
+  // { principalId, subjectType:'service' } for the service leg of an on-behalf-of search; the stub has
   // no grants for service principals, so it DENIES that subject (fail-closed: such a search returns nothing).
   if (!externalId) return false;
   return GRANTS.some(

@@ -101,53 +101,66 @@ function countingStorage(): ThrottlerStorage {
   } as unknown as ThrottlerStorage;
 }
 
+/** The remote-mode composition: access audit (outer) around the per-principal limiter, over `forwarded`. */
+async function bootComposition(forwarded: AuditIngestEvent[]): Promise<NestFastifyApplication> {
+  const fakeClient: Pick<PlatformAuditClient, 'forward'> = {
+    forward: async (events) => {
+      forwarded.push(...events);
+    },
+  };
+  const moduleRef = await Test.createTestingModule({
+    imports: [ThrottlerModule.forRoot({ throttlers: [{ name: 'ignored', ttl: 60_000, limit: 1000 }] })],
+    controllers: [ProbeController, VersionProbeController],
+    providers: [
+      Reflector,
+      FakeAuthGuard,
+      { provide: AUTHZ_MODE, useValue: 'remote' },
+      { provide: PlatformAuditClient, useValue: fakeClient },
+      ApiAccessAuditService,
+      // Order = outer→inner: access-audit wraps the rate limiter (so it records the 429).
+      { provide: APP_INTERCEPTOR, useClass: ApiAccessAuditInterceptor },
+      { provide: APP_INTERCEPTOR, useClass: PrincipalRateLimitInterceptor },
+    ],
+  })
+    .overrideProvider(ThrottlerStorage)
+    .useValue(countingStorage())
+    .compile();
+
+  const app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
+  await app.init();
+  await app.getHttpAdapter().getInstance().ready();
+  return app;
+}
+
+/** A one-request-per-window limit and no audit switches, restored by `clearLimits`. */
+function setLimits(): void {
+  process.env.PRINCIPAL_RATE_LIMIT_MAX = '1';
+  process.env.PRINCIPAL_RATE_LIMIT_TTL_MS = '60000';
+  process.env.PRINCIPAL_RATE_LIMIT_BLOCK_MS = '60000';
+  process.env.PRINCIPAL_RATE_LIMIT_MODE = 'enforce';
+  delete process.env.API_AUDIT_ENABLED;
+  delete process.env.API_AUDIT_MUTATIONS_ONLY;
+  delete process.env.API_AUDIT_EXCLUDE_ROUTES;
+}
+
+function clearLimits(): void {
+  for (const k of ['PRINCIPAL_RATE_LIMIT_MAX', 'PRINCIPAL_RATE_LIMIT_TTL_MS', 'PRINCIPAL_RATE_LIMIT_BLOCK_MS', 'PRINCIPAL_RATE_LIMIT_MODE']) {
+    delete process.env[k];
+  }
+}
+
 describe('request-controls composition — an over-limit /api request is BOTH limited AND audited (#467)', () => {
   let app: NestFastifyApplication;
   const forwarded: AuditIngestEvent[] = [];
 
   beforeAll(async () => {
-    process.env.PRINCIPAL_RATE_LIMIT_MAX = '1';
-    process.env.PRINCIPAL_RATE_LIMIT_TTL_MS = '60000';
-    process.env.PRINCIPAL_RATE_LIMIT_BLOCK_MS = '60000';
-    process.env.PRINCIPAL_RATE_LIMIT_MODE = 'enforce';
-    delete process.env.API_AUDIT_ENABLED;
-    delete process.env.API_AUDIT_MUTATIONS_ONLY;
-    delete process.env.API_AUDIT_EXCLUDE_ROUTES;
-
-    const fakeClient: Pick<PlatformAuditClient, 'forward'> = {
-      forward: async (events) => {
-        forwarded.push(...events);
-      },
-    };
-
-    const moduleRef = await Test.createTestingModule({
-      imports: [ThrottlerModule.forRoot({ throttlers: [{ name: 'ignored', ttl: 60_000, limit: 1000 }] })],
-      controllers: [ProbeController, VersionProbeController],
-      providers: [
-        Reflector,
-        FakeAuthGuard,
-        { provide: AUTHZ_MODE, useValue: 'remote' },
-        { provide: PlatformAuditClient, useValue: fakeClient },
-        ApiAccessAuditService,
-        // Order = outer→inner: access-audit wraps the rate limiter (so it records the 429).
-        { provide: APP_INTERCEPTOR, useClass: ApiAccessAuditInterceptor },
-        { provide: APP_INTERCEPTOR, useClass: PrincipalRateLimitInterceptor },
-      ],
-    })
-      .overrideProvider(ThrottlerStorage)
-      .useValue(countingStorage())
-      .compile();
-
-    app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-    await app.init();
-    await app.getHttpAdapter().getInstance().ready();
+    setLimits();
+    app = await bootComposition(forwarded);
   });
 
   afterAll(async () => {
     await app?.close();
-    for (const k of ['PRINCIPAL_RATE_LIMIT_MAX', 'PRINCIPAL_RATE_LIMIT_TTL_MS', 'PRINCIPAL_RATE_LIMIT_BLOCK_MS', 'PRINCIPAL_RATE_LIMIT_MODE']) {
-      delete process.env[k];
-    }
+    clearLimits();
   });
 
   const post = () => app.inject({ method: 'POST', url: '/probe/authed', payload: {} });
@@ -181,5 +194,30 @@ describe('request-controls composition — an over-limit /api request is BOTH li
       status: 429,
       outcome: 'error',
     });
+  });
+});
+
+describe('request-controls composition — a muted route is still limited, and its 429 is not audited', () => {
+  it('API_AUDIT_EXCLUDE_ROUTES mutes the 429 of that route only', async () => {
+    const forwarded: AuditIngestEvent[] = [];
+    setLimits();
+    process.env.API_AUDIT_EXCLUDE_ROUTES = '/api/version';
+    const app = await bootComposition(forwarded);
+    try {
+      const post = (url: string, user: string) =>
+        app.inject({ method: 'POST', url, payload: {}, headers: { 'x-user-id': user } });
+      expect((await post('/api/version', 'user-m')).statusCode).toBe(HttpStatus.OK);
+      expect((await post('/api/version', 'user-m')).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      expect(forwarded).toEqual([]);
+
+      // An unmuted route on the same app still audits its 429.
+      await post('/probe/authed', 'user-n');
+      expect((await post('/probe/authed', 'user-n')).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      expect(forwarded.map((e) => e.metadata?.status)).toEqual([HttpStatus.CREATED, HttpStatus.TOO_MANY_REQUESTS]);
+    } finally {
+      await app.close();
+      clearLimits();
+      delete process.env.API_AUDIT_EXCLUDE_ROUTES;
+    }
   });
 });

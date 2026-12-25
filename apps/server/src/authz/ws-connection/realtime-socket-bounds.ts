@@ -66,8 +66,9 @@ const REALTIME_WS_OPTIONS = {
  * The ws server engine.io builds for /socket.io (its documented `wsEngine` option: "the WebSocket server implementation
  * to use"). engine.io constructs it with `{ noServer, clientTracking, perMessageDeflate, maxPayload, maxBufferedChunks }`;
  * this merges in REALTIME_WS_OPTIONS and, through ws's public `handleUpgrade`, installs the one-in-flight pong
- * (socket-pong.ts, RFC 6455 §5.5.3) on each new socket before ws reads a frame from it. Stateless, so one module-level
- * class serves every server.
+ * (socket-pong.ts, RFC 6455 §5.5.3) and the part-bound refusal log on each new socket before ws reads a frame from it.
+ * It holds no per-server state (the refusal log reads the module-level `admittedUsers` the gate fills), so one
+ * module-level class serves every server.
  */
 export class RealtimeWsServer extends WebSocketServer {
   constructor(options: ServerOptions = {}, callback?: () => void) {
@@ -82,9 +83,29 @@ export class RealtimeWsServer extends WebSocketServer {
   ): void {
     super.handleUpgrade(request, socket, upgradeHead, (ws, req) => {
       answerCollabPings(ws);
+      logPartsRefusal(ws, req);
       callback(ws, req);
     });
   }
+}
+
+/** ws's error code for a frame over either of its part bounds, `maxBufferedChunks` and `maxFragments` (receiver.js). */
+const WS_PARTS_ERROR_CODE = 'WS_ERR_TOO_MANY_BUFFERED_PARTS';
+/** The user each upgrade was admitted for, recorded by `hardenRealtimeServer`'s gate. */
+const admittedUsers = new WeakMap<IncomingMessage, string>();
+
+/**
+ * One warn line when ws refuses a frame over a part bound and closes the connection (1008), which ws does without a
+ * log of its own. ws emits 'error' at most once per socket, so this is one line per connection.
+ */
+function logPartsRefusal(ws: WebSocket, req: IncomingMessage): void {
+  ws.once('error', (err: Error & { code?: string }) => {
+    if (err.code !== WS_PARTS_ERROR_CODE) return;
+    const bound = err.message === 'Too many message fragments' ? 'fragments' : 'buffered_chunks';
+    logger.warn(
+      `WS_SOCKET_BOUND bound=${bound} user=${admittedUsers.get(req) ?? 'unknown'}: ws refused a frame (${err.message}); the /socket.io connection was closed`,
+    );
+  });
 }
 
 /**
@@ -327,7 +348,12 @@ export function hardenRealtimeServer(io: Server, deps: RealtimeHardeningDeps): v
     void Promise.resolve()
       .then(() => deps.verifyAccessToken(req.headers?.cookie))
       .then(
-        (claims) => (upgrade ? sessions.admit(req, claims) : undefined),
+        (claims) => {
+          if (!upgrade) return undefined;
+          const refused = sessions.admit(req, claims);
+          if (!refused) admittedUsers.set(req, claims.sub);
+          return refused;
+        },
         () => new Error('unauthorized'),
       )
       .catch(() => new Error('unauthorized'))

@@ -84,12 +84,12 @@ const scan = () =>
 describe("only the account name form sends name or email to /users/update", () => {
   it("pins every updateUser caller and the keys its payload can carry", () => {
     expect(scan()).toEqual([
-      "features/user/components/account-language.tsx: {locale}",
       "features/user/components/account-name-form.tsx: <data>",
       "features/user/components/fixed-toolbar-pref.tsx: {editorToolbar}",
       "features/user/components/notification-pref.tsx: {[dtoField]}",
       "features/user/components/page-state-pref.tsx: {pageEditMode}",
       "features/user/components/page-width-pref.tsx: {fullPageWidth}",
+      "features/user/hooks/use-save-account-language.ts: {locale}",
       'features/user/services/user-service.ts: "/users/update"',
     ]);
   });
