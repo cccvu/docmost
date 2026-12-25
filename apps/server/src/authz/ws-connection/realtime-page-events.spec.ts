@@ -7,12 +7,12 @@ import { spyKysely, SpyQuery } from '../../service-bridge/kysely-spy.testkit';
 import { authzUnavailable } from '../authz-unavailable';
 import {
   COMMENT_EVENT_MAX_CHARS,
-  DROP_LOG_INTERVAL_MS,
   RealtimePageEvents,
   ROOT_REFETCH_WINDOW_MS,
   TREE_RELAY_MAX_CHARS,
   UPDATE_ONE_FIELDS,
 } from './realtime-page-events';
+import { REALTIME_DROP_LOG_INTERVAL_MS } from './realtime-socket-bounds';
 
 /**
  * `RealtimePageEvents` (ws.service.ts seam #197): a client tree event is relayed only when its sender may edit the page
@@ -128,7 +128,7 @@ describe('RealtimePageEvents.admitTreeEvent: relays only events the sender may e
       // another session of the same user logs on its own
       await h.events.admitTreeEvent(socketOf(READER, 'other-session'), addNode());
       expect(warn).toHaveBeenCalledTimes(2);
-      jest.advanceTimersByTime(DROP_LOG_INTERVAL_MS);
+      jest.advanceTimersByTime(REALTIME_DROP_LOG_INTERVAL_MS);
       await h.events.admitTreeEvent(socketOf(READER), { operation: 'refetchRootTreeNodeEvent', spaceId: SPACE });
       expect(warn).toHaveBeenCalledTimes(3);
       expect(warnLines(warn)[2]).toMatch(new RegExp(`^WS_EVENT_DROPPED reason=denied op=refetchRootTreeNodeEvent user=${READER}:`));
@@ -432,6 +432,23 @@ describe('RealtimePageEvents.coalesceRootRefetch: at most one per space per wind
     expect(sent).toEqual(['space', 'other', 'again']);
   });
 
+  it('a send that throws is logged reason=unavailable once and still opens the window', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { events } = harness();
+    const sent: string[] = [];
+    expect(() =>
+      events.coalesceRootRefetch(SPACE, () => {
+        throw new Error('socket gone');
+      }),
+    ).not.toThrow();
+    expect(warnLines(warn)).toEqual([expect.stringMatching(/^WS_EVENT_DROPPED reason=unavailable op=refetchRootTreeNodeEvent:/)]);
+    events.coalesceRootRefetch(SPACE, () => sent.push('next'));
+    expect(sent).toEqual([]);
+    jest.advanceTimersByTime(ROOT_REFETCH_WINDOW_MS);
+    expect(sent).toEqual(['next']);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('a 5/s stream for 10 s sends about one per window, not fifty', () => {
     const { events } = harness();
     let sent = 0;
@@ -560,9 +577,22 @@ describe('RealtimePageEvents.recipients: the page’s own lineage decides', () =
     // another page logs on its own
     await h.events.recipients(OTHER_PAGE, async () => []);
     expect(dropLines()).toHaveLength(2);
-    jest.advanceTimersByTime(DROP_LOG_INTERVAL_MS);
+    jest.advanceTimersByTime(REALTIME_DROP_LOG_INTERVAL_MS);
     await h.events.recipients(PAGE, async () => []);
     expect(dropLines()).toHaveLength(3);
+  });
+
+  it('the throttle sweeps keys older than the interval, so it holds only recent ones', async () => {
+    jest.useFakeTimers();
+    const THIRD_PAGE = '0198c2a1-0000-7000-8000-0000000000ad';
+    const h = harness({ respond: lineageRows([row(PAGE, 'gone', 0)]) });
+    await h.events.recipients(PAGE, async () => []);
+    await h.events.recipients(OTHER_PAGE, async () => []);
+    const held = () => [...(h.events as any).pageLog.last.keys()];
+    expect(held()).toEqual([`lineage_unknown:${PAGE}`, `lineage_unknown:${OTHER_PAGE}`]);
+    jest.advanceTimersByTime(REALTIME_DROP_LOG_INTERVAL_MS);
+    await h.events.recipients(THIRD_PAGE, async () => []);
+    expect(held()).toEqual([`lineage_unknown:${THIRD_PAGE}`]);
   });
 
   it('restricted, no user in the room → none, and the PDP is not asked', async () => {
