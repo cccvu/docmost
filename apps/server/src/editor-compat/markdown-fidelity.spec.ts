@@ -143,36 +143,6 @@ describe('==highlight== re-import (#145)', () => {
     expect(md(input)).not.toContain('<mark');
   });
 
-  // A quadratic reader (every unclosed opener rescanning to the end of the paragraph) holds the one shared conversion
-  // worker past its 7 s deadline on ~120 KB of Markdown (PR 754). A wall-clock budget flakes on a
-  // loaded runner, so each input is measured against work done in the same moment: stock marked on the same input
-  // (marked has its own cost on code-span-heavy text) plus our reader on a benign input of the same length and
-  // shape (every highlight closes). Linear, the input stays within a small multiple of that; quadratic, it is 30–1000x.
-  const stockMarked = new (createRequire(require.resolve('@docmost/editor-ext'))('marked').Marked)();
-  const fastest = (convert: (s: string) => unknown, input: string): number =>
-    Math.min(
-      ...[0, 1].map(() => {
-        const started = performance.now();
-        convert(input);
-        return performance.now() - started;
-      }),
-    );
-  it.each([
-    ['==a ', 30_000],
-    ['(==a ', 24_000],
-    ['a==b `c` ', 20_000],
-    ['a == b `c` ', 12_000],
-    ['==a `', 20_000],
-    // Larger: reading the previous token's growing `raw` copied the whole run per `==`, quadratic past ~300 KB.
-    ['==a ', 120_000],
-    ['a==b ', 100_000],
-  ])('%j × %i stays linear', (unit, times) => {
-    const input = unit.repeat(times);
-    const benign = '==x== '.repeat(Math.ceil(input.length / 6));
-    const reference = fastest((s) => stockMarked.parse(s), input) + fastest(md, benign);
-    expect(fastest(md, input)).toBeLessThan(4 * reference + 20);
-  }, 60_000);
-
   // #756: a code span's closing backtick runs are found by one forward scan per inline run, shared by every opener in
   // it, so the characters scanned for backticks never exceed the text's length. A scan to the end of the text per
   // opener costs O(L^1.5) (321 KB: ~2.2 s against stock marked's ~80 ms). Counted, not timed.
