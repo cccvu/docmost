@@ -67,7 +67,8 @@ const REALTIME_WS_OPTIONS = {
  * to use"). engine.io constructs it with `{ noServer, clientTracking, perMessageDeflate, maxPayload, maxBufferedChunks }`;
  * this merges in REALTIME_WS_OPTIONS and, through ws's public `handleUpgrade`, installs the one-in-flight pong
  * (socket-pong.ts, RFC 6455 §5.5.3) and the part-bound refusal log on each new socket before ws reads a frame from it.
- * Stateless, so one module-level class serves every server.
+ * It holds no per-server state (the refusal log reads the module-level `admittedUsers` the gate fills), so one
+ * module-level class serves every server.
  */
 export class RealtimeWsServer extends WebSocketServer {
   constructor(options: ServerOptions = {}, callback?: () => void) {

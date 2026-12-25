@@ -65,6 +65,8 @@ describe('published docs and examples cite no bare issue number', () => {
     '"description": "#12: x"',
     'x/docmost#12',
     'notcccvu/docmost#12',
+    'acme/tracker#12',
+    'tracker #12',
   ])('flags %j', (text) => {
     expect(bareRefs('f', text)).toEqual(['f:1 #12']);
   });

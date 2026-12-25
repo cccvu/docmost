@@ -454,6 +454,23 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     }
   });
 
+  it('a frame ws refuses for another reason (invalid UTF-8, closed 1007) logs no WS_SOCKET_BOUND line', async () => {
+    const log = warnings();
+    try {
+      const r = await rig({ hardened: true });
+      const c = await openedWs(r);
+      c.ws.send('40');
+      await until(() => c.messages.some((m) => m.startsWith('40{')), 1000, 'the CONNECT ack');
+      c.ws.send(Buffer.from([0x34, 0x32, 0xff, 0xfe]), { binary: false }); // a text frame that is not UTF-8
+      await until(() => c.closeCode() !== null, 2000, 'the server to close');
+      expect(c.closeCode()).toBe(1007); // ws's code for WS_ERR_INVALID_UTF8
+      await until(() => r.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
+      expect(log.lines('WS_SOCKET_BOUND')).toEqual([]);
+    } finally {
+      log.restore();
+    }
+  });
+
   it('control: the stock engine accepts a message in 1025 fragments', async () => {
     const over = await sendFragments(false, MAX + 1);
     expect(over.closeCode).toBeNull();

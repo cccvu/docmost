@@ -25,7 +25,7 @@ const WITHHELD_POLL_MS = 250;
 const MAX_LIMIT = 1000;
 const GC_INTERVAL_MS = 60 * 60 * 1000; // hourly retention sweep
 
-const RETENTION_DAYS = envInt(process.env.AUTHZ_OUTBOX_RETENTION_DAYS, 7);
+const RETENTION_DAYS = envInt('AUTHZ_OUTBOX_RETENTION_DAYS', 7);
 
 /** The opaque change cursor: the inserting transaction id (xid8) and the outbox row id, the SOLE ordering +
  *  checkpoint primitive. `seq` (the bigserial) rides on events for diagnostics only. Serialized as

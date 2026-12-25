@@ -332,7 +332,7 @@ describe('AuthzChangeFeedService shutdown (#810)', () => {
 });
 
 /** The same env reading as the service (module-load constant, default 7). */
-const RETENTION_DAYS = envInt(process.env.AUTHZ_OUTBOX_RETENTION_DAYS, 7);
+const RETENTION_DAYS = envInt('AUTHZ_OUTBOX_RETENTION_DAYS', 7);
 
 /** Route the sweep's queries: the retention DELETE (returning the reclaimed tuples), the mark UPDATE, and the
  *  post-sweep mark read. `mark: null` models a missing gc singleton row. */
@@ -393,9 +393,15 @@ describe('AuthzChangeFeedService gc() sweep observability (AUTHZ_OUTBOX_GC_SWEEP
     const saved = process.env.AUTHZ_OUTBOX_RETENTION_DAYS;
     process.env.AUTHZ_OUTBOX_RETENTION_DAYS = raw;
     let Feed!: typeof AuthzChangeFeedService;
+    const warns: string[] = [];
     jest.isolateModules(() => {
+      // The loaded copy has its own `@nestjs/common`: capture env-int's warn there.
+      jest
+        .spyOn(jest.requireActual('@nestjs/common').Logger.prototype, 'warn')
+        .mockImplementation((m: unknown) => void warns.push(String(m)));
       Feed = jest.requireActual('./authz-change-feed.service').AuthzChangeFeedService;
     });
+    expect(warns).toEqual(days === 7 && raw !== '' ? ['ENV_INT_REJECTED name=AUTHZ_OUTBOX_RETENTION_DAYS fallback=7'] : []);
     if (saved === undefined) delete process.env.AUTHZ_OUTBOX_RETENTION_DAYS;
     else process.env.AUTHZ_OUTBOX_RETENTION_DAYS = saved;
     const spy = spyKysely(gcResponder({ deleted: [] }));

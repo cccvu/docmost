@@ -53,10 +53,10 @@ export const WRITE_IDEM_MAP = '__ccc_write_idem';
 
 /** Retention window (ms) for a recorded key — the LOWER bound on how long a retry is deduplicated.
  *  Env-tunable; default ~1h. Read once at load. */
-export const WRITE_IDEM_RETENTION_MS = envInt(process.env.PAGE_WRITE_IDEMPOTENCY_RETENTION_MS, 3_600_000);
+export const WRITE_IDEM_RETENTION_MS = envInt('PAGE_WRITE_IDEMPOTENCY_RETENTION_MS', 3_600_000);
 
 /** Hard cap on ledger entries per page (bloat guard, evict-oldest-first). Env-tunable; default 512. */
-export const WRITE_IDEM_MAX_ENTRIES = envInt(process.env.PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES, 512);
+export const WRITE_IDEM_MAX_ENTRIES = envInt('PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES', 512);
 
 /** Domain separator of the `h1:` ledger entry. Changing it (or the derivation) silently ends dedup of every
  *  in-window retry across the deploy that ships it, so the golden vector in write-idem.spec.ts pins it. */
