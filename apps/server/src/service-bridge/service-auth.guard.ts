@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'crypto';
+import { envInt } from '../authz/env/env-int';
 import { ServiceScope } from './service-scope';
 import { BucketDebit, RATE_WINDOW_MS, TokenBucketRateLimiter } from './service-rate-limit';
 import { PRINCIPAL_ID_PATTERN } from './dto/content-search.dto';
@@ -47,10 +48,7 @@ interface ServiceCredential {
   scopes: ReadonlySet<ServiceScope>;
 }
 
-const envLimit = (name: string, def: number): number => {
-  const n = Number(process.env[name]);
-  return Number.isInteger(n) && n > 0 ? n : def;
-};
+const envLimit = (name: string, def: number): number => envInt(process.env[name], def);
 
 /**
  * #780: the platform names the principal each call is made for, so one principal's load is throttled on its own
