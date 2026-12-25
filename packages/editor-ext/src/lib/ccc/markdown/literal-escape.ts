@@ -140,8 +140,9 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
   /** The links whose label is being converted; a link leaves only on a successful delete. */
   const open = new Set<Element>();
   /**
-   * The stock rule writes the link bare: its href equals its text, the label is text nodes only (the stock rule
-   * compares the converted content, so any element child makes it `[…](…)`), and that text gives back the bare href.
+   * The stock rule writes the link bare: its href equals its text, the label is text nodes only, and that text gives
+   * back the bare href. An element child that changes the converted content (`<em>`, `<strong>`) makes the stock rule
+   * write `[…](…)`; one that does not (a `<span>`) is treated alike, so the link is bracketed with its label escaped.
    */
   const writtenBare = (node: Element): boolean => {
     const text = node.textContent ?? "";
