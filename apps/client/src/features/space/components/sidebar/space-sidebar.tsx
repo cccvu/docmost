@@ -93,6 +93,13 @@ export function SpaceSidebar({
     handleCreate(null);
   }
 
+  // CCC: busy without `disabled`, so a focused control keeps focus if the create is refused; the hook ignores a click
+  // while a root create is in flight.
+  const rootCreateBusy = {
+    "aria-busy": creatingRootPage,
+    "aria-disabled": creatingRootPage || undefined,
+  };
+
   // CCC: in rail mode each action's label is visually hidden, so surface it as a
   // hover tooltip (disabled when expanded). Keeps the space rail consistent with
   // the global/settings rails.
@@ -188,9 +195,18 @@ export function SpaceSidebar({
                 t("New page"),
                 <UnstyledButton
                   className={classes.menu}
-                  disabled={creatingRootPage}
-                  aria-busy={creatingRootPage}
+                  {...rootCreateBusy}
+                  style={
+                    creatingRootPage
+                      ? {
+                          cursor: "not-allowed",
+                          opacity: 0.6,
+                          backgroundColor: "transparent",
+                        }
+                      : undefined
+                  }
                   onClick={() => {
+                    if (creatingRootPage) return;
                     handleCreatePage();
                     if (mobileSidebarOpened) {
                       toggleMobileSidebar();
@@ -245,10 +261,10 @@ export function SpaceSidebar({
                     variant="default"
                     size={18}
                     onClick={handleCreatePage}
-                    loading={creatingRootPage}
+                    {...rootCreateBusy}
                     aria-label={t("Create page")}
                   >
-                    <IconPlus />
+                    {creatingRootPage ? <Loader size={12} /> : <IconPlus />}
                   </ActionIcon>
                 </Tooltip>
               )}

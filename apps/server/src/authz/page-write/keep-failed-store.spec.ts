@@ -185,6 +185,23 @@ describe('#919 keepFailedDocumentResident', () => {
     }
   });
 
+  it('superseded by a lineage move before the timer fires: nothing runs and the timer ends, busy or not', () => {
+    jest.useFakeTimers();
+    try {
+      const d = doc();
+      recordStoreFailure(d, { documentName: 'page.x' });
+      const i = instance(new Set(['onStoreDocument-page.x'])); // the editor is still typing
+      thrownBy(() => keepFailedDocumentResident({ document: d, instance: i }));
+      markSuperseded(d, 3, 'lineage'); // still failed for good, but it can never store again
+      expect(storeFailedForGood(d)).toBe(true);
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(jest.getTimerCount()).toBe(0); // not re-armed
+      expect(i.storeDocumentHooks).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("a kept document's awareness interval stops holding the process (unref'd); an unloading one is left alone", () => {
     const unref = jest.fn();
     const kept = { name: 'page.x', awareness: { _checkInterval: { unref } } } as never;

@@ -13,7 +13,6 @@ import {
 import { Helmet } from "react-helmet-async";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { isAxiosError } from "axios";
 import { notifications } from "@mantine/notifications";
 import { PublicShell } from "@/features/public/components/public-shell.tsx";
 import { usePasswordless } from "@/features/public/hooks/use-passwordless.ts";
@@ -28,7 +27,7 @@ import {
   normalizeOtp,
   tooManyRequestsMessage,
 } from "@/features/public/otp-code.ts";
-import { errorStatus } from "@/features/request-errors/request-error.ts";
+import { isUnavailable } from "@/features/request-errors/request-error.ts";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { getAppName } from "@/lib/config.ts";
 import { PasskeyNudge } from "@/features/passkeys/components/passkey-nudge.tsx";
@@ -390,13 +389,11 @@ export default function PasswordlessLogin() {
         showBridgeFailure();
         return;
       }
-      // A 5xx or no answer at all says nothing about the code.
-      const unavailable =
-        (errorStatus(err) ?? 0) >= 500 || (isAxiosError(err) && !err.response);
       if (isRateLimited(err)) {
         // A throttle says so and keeps the code: it may still be good once the wait is over.
         setOtpError(tooManyRequestsMessage(err, t));
-      } else if (unavailable) {
+      } else if (isUnavailable(err)) {
+        // A 5xx or no answer at all says nothing about the code.
         setOtpError(t("Temporarily unavailable, try again."));
       } else {
         setOtpError(

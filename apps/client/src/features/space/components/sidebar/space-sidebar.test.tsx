@@ -52,9 +52,10 @@ vi.mock("@/features/favorite/queries/favorite-query", () => ({
 }));
 // The parent ids (null: the root) with a create in flight.
 const creating = vi.hoisted(() => new Set<string | null>());
+const handleCreate = vi.hoisted(() => vi.fn());
 vi.mock("@/features/page/tree/hooks/use-tree-mutation.ts", () => ({
   useTreeMutation: () => ({
-    handleCreate: vi.fn(),
+    handleCreate,
     isCreating: (parentId: string | null) => creating.has(parentId),
   }),
 }));
@@ -116,6 +117,7 @@ beforeAll(() => {
 beforeEach(() => {
   spaceState.rules = [];
   creating.clear();
+  handleCreate.mockClear();
 });
 
 afterEach(cleanup);
@@ -180,19 +182,37 @@ describe("SpaceSidebar — root create buttons while a create is in flight", () 
   });
   const state = (button: HTMLButtonElement) => ({
     busy: button.getAttribute("aria-busy") === "true",
+    ariaDisabled: button.getAttribute("aria-disabled") === "true",
+    // Never `disabled`: that would drop a keyboard user's focus to the body if the create is refused.
     disabled: button.disabled,
     spinner: button.querySelector(".mantine-Loader-root") !== null,
     plus: button.querySelector(".tabler-icon-plus") !== null,
   });
 
-  it("a root create in flight: both are busy and disabled", () => {
+  it("a root create in flight: both are busy (aria) but stay focusable, with a spinner", () => {
     spaceState.rules = WRITER_RULES;
     creating.add(null);
     renderSidebar();
     const { newPage, header } = rootButtons();
 
-    expect(state(newPage)).toEqual({ busy: true, disabled: true, spinner: true, plus: false });
-    expect(state(header)).toMatchObject({ busy: true, disabled: true, spinner: true });
+    const BUSY = { busy: true, ariaDisabled: true, disabled: false, spinner: true, plus: false };
+    expect(state(newPage)).toEqual(BUSY);
+    expect(state(header)).toEqual(BUSY);
+    // The "New page" button looks disabled: not-allowed cursor, dimmed, no hover background.
+    expect(newPage.style.cursor).toBe("not-allowed");
+    expect(newPage.style.opacity).toBe("0.6");
+    expect(newPage.style.backgroundColor).toBe("transparent");
+  });
+
+  it("a click on a busy root create starts nothing", () => {
+    spaceState.rules = WRITER_RULES;
+    creating.add(null);
+    renderSidebar();
+    const { newPage } = rootButtons();
+    newPage.focus();
+    fireEvent.click(newPage);
+    expect(handleCreate).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(newPage);
   });
 
   it.each([
@@ -204,7 +224,9 @@ describe("SpaceSidebar — root create buttons while a create is in flight", () 
     renderSidebar();
     const { newPage, header } = rootButtons();
 
-    expect(state(newPage)).toEqual({ busy: false, disabled: false, spinner: false, plus: true });
-    expect(state(header)).toMatchObject({ busy: false, disabled: false, spinner: false });
+    const FREE = { busy: false, ariaDisabled: false, disabled: false, spinner: false, plus: true };
+    expect(state(newPage)).toEqual(FREE);
+    expect(state(header)).toEqual(FREE);
+    expect(newPage.style.cursor).toBe("");
   });
 });

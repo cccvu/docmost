@@ -423,10 +423,37 @@ describe("PasswordlessVerify — what a failed redeem says", () => {
     );
   });
 
+  it("a rate limit (429) says to wait and keeps the live link: fragment restored, button still there", async () => {
+    const text = await redeem(http(429));
+    expect(text).toContain("Too many requests.");
+    expect(text).not.toContain("invalid");
+    await waitFor(() =>
+      expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe(
+        "#token=raw-link-token",
+      ),
+    );
+    expect(screen.getByRole("button", { name: /complete sign-in/i })).toBeTruthy();
+  });
+
   it("a session failure after the redeem (the token is spent) says to request a new sign-in link", async () => {
     const failure = Object.assign(new Error("session-bridge-failed"), { stage: "bridge" });
     expect(await redeem(failure)).toContain(
       "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.",
     );
+  });
+
+  it("a session failure withdraws the spent token: no fragment restored, no redeem button, sign-in link is the way on", async () => {
+    const failure = Object.assign(new Error("session-bridge-failed"), { stage: "bridge" });
+    const alertText = await redeem(failure);
+    expect(alertText).toContain("Back to sign in");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe("");
+    expect(screen.queryByRole("button", { name: /complete sign-in/i })).toBeNull();
+    expect(
+      within(screen.getByRole("alert"))
+        .getByRole("link", { name: /back to sign in/i })
+        .getAttribute("href"),
+    ).toBe("/login");
+    expect(completeSignIn).toHaveBeenCalledTimes(1);
   });
 });

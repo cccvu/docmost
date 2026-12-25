@@ -1,8 +1,8 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useAtom } from "jotai";
 import { useTranslation } from "react-i18next";
-import { ActionIcon, rem, Tooltip } from "@mantine/core";
+import { ActionIcon, Loader, rem, Tooltip } from "@mantine/core";
 import {
   IconChevronDown,
   IconChevronRight,
@@ -238,17 +238,31 @@ function CreateNode({
 }: CreateNodeProps) {
   const { t } = useTranslation();
   const { handleCreate, isCreating } = useTreeMutation(node.spaceId);
+  // CCC: busy from the click, including the lazy-load before a create under an unexpanded parent. The ref guards a
+  // re-click within one render; the hook guards the create itself.
+  const expandingRef = useRef(false);
+  const [expanding, setExpanding] = useState(false);
+  const busy = expanding || isCreating(node.id);
 
   async function handleClickCreate() {
+    if (expandingRef.current || isCreating(node.id)) return;
     if (node.hasChildren && !hasChildren) {
       // Expand and lazy-load before creating a child. handleCreate reads the
       // latest tree imperatively (via useStore) so we no longer need a
       // setTimeout to wait for React to rerun the closure with fresh data.
-      if (!isOpen) onToggle();
-      await onExpandTree();
-    } else if (!isOpen) {
-      onToggle();
+      expandingRef.current = true;
+      setExpanding(true);
+      try {
+        if (!isOpen) onToggle();
+        await onExpandTree();
+        handleCreate(node.id);
+      } finally {
+        expandingRef.current = false;
+        setExpanding(false);
+      }
+      return;
     }
+    if (!isOpen) onToggle();
     handleCreate(node.id);
   }
 
@@ -259,14 +273,21 @@ function CreateNode({
       className={classes.actionIcon}
       aria-label={t("Create subpage of {{name}}", { name: node.name || t("untitled") })}
       tabIndex={-1}
-      loading={isCreating(node.id)}
+      // CCC: busy without `disabled`, so a focused "+" keeps focus if the create is refused.
+      aria-busy={busy}
+      aria-disabled={busy || undefined}
       onClick={(e) => {
+        // Before any early return: the "+" sits inside the row's link, so a busy click must not navigate.
         e.preventDefault();
         e.stopPropagation();
         handleClickCreate();
       }}
     >
-      <IconPlus style={{ width: rem(20), height: rem(20) }} stroke={2} />
+      {busy ? (
+        <Loader size={16} />
+      ) : (
+        <IconPlus style={{ width: rem(20), height: rem(20) }} stroke={2} />
+      )}
     </ActionIcon>
   );
 }
