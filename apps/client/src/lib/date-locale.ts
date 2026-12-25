@@ -6,7 +6,7 @@ import i18n from "@/i18n.ts";
 // #408: only the active locale enters the bundle. en-US is the static default + fallback (it is the app's
 // fallbackLng and needed synchronously everywhere); every other locale is a lazy chunk loaded on demand.
 // preloadDateFnsLocale() is awaited immediately before i18n.changeLanguage() at the two language-set points
-// (features/user/user-provider.tsx and features/user/components/account-language.tsx), so by the time any
+// (features/user/user-provider.tsx and features/user/hooks/use-save-account-language.ts), so by the time any
 // component renders for a new language its Locale is already cached and getDateFnsLocale() stays a pure
 // synchronous getter with zero flash. Loaders use LITERAL import() specifiers so Rolldown emits one chunk per
 // locale — a computed `import(`date-fns/locale/${code}`)` would glob-bundle every date-fns locale. i18n codes

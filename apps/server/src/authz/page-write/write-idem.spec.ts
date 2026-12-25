@@ -296,3 +296,60 @@ describe('carryLedgerOver (#846): compaction carries only `h1:` entries into the
     expect(built.share.has(WRITE_IDEM_MAP)).toBe(false);
   });
 });
+
+describe('write-idem env knobs (read once at load)', () => {
+  const VARS = ['PAGE_WRITE_IDEMPOTENCY_RETENTION_MS', 'PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES'] as const;
+
+  /** A fresh copy of the module loaded under `env`; the env is restored before returning. */
+  function load(env: Partial<Record<(typeof VARS)[number], string>>) {
+    const saved = VARS.map((name) => [name, process.env[name]] as const);
+    for (const name of VARS) {
+      if (env[name] === undefined) delete process.env[name];
+      else process.env[name] = env[name];
+    }
+    let mod!: typeof import('./write-idem');
+    const warns: string[] = [];
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('yjs', () => Y); // the loaded yjs, so the fresh copy is not a second yjs instance
+        // The loaded copy has its own `@nestjs/common`: capture env-int's warn there.
+        jest
+          .spyOn(require('@nestjs/common').Logger.prototype, 'warn')
+          .mockImplementation((m: unknown) => void warns.push(String(m)));
+        mod = require('./write-idem');
+      });
+    } finally {
+      jest.dontMock('yjs');
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    return { retention: mod.WRITE_IDEM_RETENTION_MS, max: mod.WRITE_IDEM_MAX_ENTRIES, warns };
+  }
+
+  it.each([
+    [undefined, 3_600_000, 0],
+    ['120000', 120_000, 0],
+    ['6e4', 3_600_000, 1], // parseInt would read 6
+    ['0', 3_600_000, 1],
+  ])('PAGE_WRITE_IDEMPOTENCY_RETENTION_MS=%j is a %i ms window', (raw, ms, warned) => {
+    const { retention, max, warns } = load({ PAGE_WRITE_IDEMPOTENCY_RETENTION_MS: raw });
+    expect(retention).toBe(ms);
+    expect(max).toBe(512);
+    expect(warns).toEqual(
+      warned ? ['ENV_INT_REJECTED name=PAGE_WRITE_IDEMPOTENCY_RETENTION_MS fallback=3600000'] : [],
+    );
+  });
+
+  it.each([
+    ['64', 64, 0],
+    ['1e3', 512, 1],
+    ['0', 512, 1],
+  ])('PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES=%j caps the ledger at %i', (raw, cap, warned) => {
+    const { retention, max, warns } = load({ PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES: raw });
+    expect(max).toBe(cap);
+    expect(retention).toBe(3_600_000);
+    expect(warns).toEqual(warned ? ['ENV_INT_REJECTED name=PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES fallback=512'] : []);
+  });
+});

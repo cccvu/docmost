@@ -70,6 +70,11 @@ curl -s -H "content-type: application/json" -H "x-authz-service-secret: $S" \
 
 Add a grant by appending a tuple to `stub-policy.json` and restarting.
 
+The one exception to deny-by-default is `locked` on a `page`: a PDP that does not model restriction, like this
+stub, answers `locked: true`. `false` means unrestricted, which would let the fork fall back to the space role.
+`check`, `check-bulk`, `filter-resources` and `filter-subjects` answer it that way; `lookup-resources` answers from the
+grants alone, because the fork asks it only for `view` on `space`, never for `locked`.
+
 ## What it implements
 
 All six required contract endpoints, with the secret guard (`x-authz-service-secret`, constant-time), the array caps

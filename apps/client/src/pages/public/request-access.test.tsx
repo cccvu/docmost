@@ -3,14 +3,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
 
-/**
- * Regression suite for the request-access page hardening (GitHub #29) — NOT upstream Docmost code.
- *
- * Pins: (1) the success feedback is a single inline `role="status"` Alert with NO toast; (2) a submit
- * failure surfaces as an inline, form-associated `role="alert"` Alert (reaches screen readers) with NO
- * toast; (3) there is NO timed redirect after success: the visitor leaves through a sign-in link, and focus
- * moves to the confirmation (WCAG 2.2.1 / 3.2.5).
- */
+// Fork-owned regression suite for the request-access page (feedback, errors and focus; WCAG 2.2.1 / 3.2.5).
 
 const requestAccess = vi.fn();
 const navigate = vi.fn();

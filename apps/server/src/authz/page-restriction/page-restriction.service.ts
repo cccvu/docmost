@@ -183,7 +183,7 @@ interface AclRun {
  * admin grants writer to a DIFFERENT admin (A1 refuses a self-grant), who lifts or edits it under A3; the binding is
  * removed afterwards, and every step is audited (ADR 0025, #673/#504 amendment).
  * The PDP is only ever asked space administer/view/edit, workspace admin_cascade and page view/edit here — never
- * `locked` (issue 499).
+ * `locked`.
  *
  * Versioned writes (#616): each of the five writes is ONE transaction under a per-page ACL lock (`aclTx`), with every
  * repo write passed that transaction, so a write lands whole or not at all — outbox rows included, since the capture

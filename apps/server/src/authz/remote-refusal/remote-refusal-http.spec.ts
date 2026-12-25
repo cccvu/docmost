@@ -37,6 +37,10 @@ jest.mock('../../core/group/services/group-user.service', () => ({
   GroupUserService: class GroupUserService {},
 }));
 jest.mock('../../core/user/user.service', () => ({ __esModule: true, UserService: class UserService {} }));
+jest.mock('../../integrations/security/version.service', () => ({
+  __esModule: true,
+  VersionService: class VersionService {},
+}));
 
 import { SpaceController } from '../../core/space/space.controller';
 import { SpaceService } from '../../core/space/services/space.service';
@@ -53,6 +57,8 @@ import { GroupService } from '../../core/group/services/group.service';
 import { GroupUserService } from '../../core/group/services/group-user.service';
 import { UserController } from '../../core/user/user.controller';
 import { UserService } from '../../core/user/user.service';
+import { VersionController } from '../../integrations/security/version.controller';
+import { VersionService } from '../../integrations/security/version.service';
 import SpaceAbilityFactory from '../../core/casl/abilities/space-ability.factory';
 import WorkspaceAbilityFactory from '../../core/casl/abilities/workspace-ability.factory';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -64,7 +70,7 @@ import { REMOTE_REFUSAL_ENTRIES } from './remote-refusal.table';
 /**
  * HTTP-boundary proof of the whole remote refusal table (#636) — NOT upstream Docmost code.
  *
- * Boots the REAL upstream Workspace, Group, Space and User controllers on Fastify with the REAL
+ * Boots the REAL upstream Workspace, Group, Space, User and Version controllers on Fastify with the REAL
  * RemoteNativeRefusalInterceptor registered as app.module.ts registers it (a global APP_INTERCEPTOR) and main.ts's
  * ValidationPipe, and sends EVERY table key a request the upstream handler would accept. The caller is an engine
  * OWNER whom workspace and space CASL both ALLOW — a native-phase session that survives the switch to remote.
@@ -91,7 +97,8 @@ type Svc =
   | 'invitation'
   | 'group'
   | 'groupUser'
-  | 'user';
+  | 'user'
+  | 'version';
 
 /**
  * Per table entry, keyed `<familyId> <Controller.handler>`: a body the upstream handler accepts and only that family
@@ -202,6 +209,7 @@ const REQUESTS: Record<string, { body: Record<string, unknown>; svc: Svc; method
     svc: 'spaceMember',
     method: 'getSpaceMembers',
   },
+  'engineVersion VersionController.getVersion': { body: {}, svc: 'version', method: 'getVersion' },
 };
 
 const stubService = (methods: string[]) =>
@@ -217,6 +225,7 @@ async function bootApp(mode: AuthzMode, { withRefusal = true } = {}) {
     group: stubService(methodsOf('group')),
     groupUser: stubService(methodsOf('groupUser')),
     user: stubService(methodsOf('user')),
+    version: stubService(methodsOf('version')),
   };
   // An engine OWNER: both CASL factories ALLOW everything (upstream's workspace createForUser is sync, space's async).
   const allow = { cannot: () => false, can: () => true };
@@ -225,7 +234,7 @@ async function bootApp(mode: AuthzMode, { withRefusal = true } = {}) {
   const forward = jest.fn().mockResolvedValue(undefined);
 
   const moduleRef = await Test.createTestingModule({
-    controllers: [WorkspaceController, GroupController, SpaceController, UserController],
+    controllers: [WorkspaceController, GroupController, SpaceController, UserController, VersionController],
     providers: [
       { provide: AUTHZ_MODE, useValue: mode },
       { provide: PlatformAuditClient, useValue: { forward } },
@@ -241,6 +250,7 @@ async function bootApp(mode: AuthzMode, { withRefusal = true } = {}) {
       { provide: GroupService, useValue: services.group },
       { provide: GroupUserService, useValue: services.groupUser },
       { provide: UserService, useValue: services.user },
+      { provide: VersionService, useValue: services.version },
       { provide: SpaceAbilityFactory, useValue: { createForUser: spaceCreateForUser } },
       { provide: WorkspaceAbilityFactory, useValue: { createForUser: workspaceCreateForUser } },
     ],

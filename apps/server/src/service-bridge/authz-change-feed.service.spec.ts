@@ -1,6 +1,7 @@
 import { AuthzChangeFeedService, FeedClosingError, StaleCursorError } from './authz-change-feed.service';
 import { BadRequestException } from '@nestjs/common';
 import { spyKysely, SpyQuery } from './kysely-spy.testkit';
+import { envInt } from '../authz/env/env-int';
 
 /**
  * The change-feed read/stale/cursor logic (Group D R2, #171). The durable outbox is the source of truth and
@@ -349,10 +350,7 @@ describe('AuthzChangeFeedService shutdown (#810)', () => {
 });
 
 /** The same env reading as the service (module-load constant, default 7). */
-const RETENTION_DAYS = (() => {
-  const n = Number.parseInt(process.env.AUTHZ_OUTBOX_RETENTION_DAYS ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 7;
-})();
+const RETENTION_DAYS = envInt('AUTHZ_OUTBOX_RETENTION_DAYS', 7);
 
 /** Route the sweep's queries: the retention DELETE (returning the reclaimed tuples), the mark UPDATE, and the
  *  post-sweep mark read. `mark: null` models a missing gc singleton row. */
@@ -402,5 +400,34 @@ describe('AuthzChangeFeedService gc() sweep observability (AUTHZ_OUTBOX_GC_SWEEP
     expect(lines).toEqual([`AUTHZ_OUTBOX_GC_SWEEP removed=2 mark=51.2 retentionDays=${RETENTION_DAYS}`]);
     const detail = log.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('retention sweep removed 2 rows'));
     expect(detail).toHaveLength(1);
+  });
+  it.each([
+    ['30', 30],
+    ['', 7],
+    ['6e4', 7], // parseInt would read 6
+    ['14d', 7],
+    ['0', 7],
+  ])('AUTHZ_OUTBOX_RETENTION_DAYS=%j sweeps rows older than %i days', async (raw, days) => {
+    const saved = process.env.AUTHZ_OUTBOX_RETENTION_DAYS;
+    process.env.AUTHZ_OUTBOX_RETENTION_DAYS = raw;
+    let Feed!: typeof AuthzChangeFeedService;
+    const warns: string[] = [];
+    jest.isolateModules(() => {
+      // The loaded copy has its own `@nestjs/common`: capture env-int's warn there.
+      jest
+        .spyOn(jest.requireActual('@nestjs/common').Logger.prototype, 'warn')
+        .mockImplementation((m: unknown) => void warns.push(String(m)));
+      Feed = jest.requireActual('./authz-change-feed.service').AuthzChangeFeedService;
+    });
+    expect(warns).toEqual(days === 7 && raw !== '' ? ['ENV_INT_REJECTED name=AUTHZ_OUTBOX_RETENTION_DAYS fallback=7'] : []);
+    if (saved === undefined) delete process.env.AUTHZ_OUTBOX_RETENTION_DAYS;
+    else process.env.AUTHZ_OUTBOX_RETENTION_DAYS = saved;
+    const spy = spyKysely(gcResponder({ deleted: [] }));
+    const svc = new Feed(spy.db, {} as any, 'remote' as any);
+    jest.spyOn((svc as any).logger, 'log').mockImplementation(() => undefined);
+    await (svc as unknown as { gc(): Promise<void> }).gc();
+    expect(spy.calls.find((q) => q.sql.trim().startsWith('delete from authz_outbox'))?.sql).toContain(
+      `interval '${days} days'`,
+    );
   });
 });

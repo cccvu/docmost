@@ -5,7 +5,8 @@
 //     `bundle-budget.ts` over it: the initial-set size table, no `mustStayLazy` package in an initial chunk,
 //     the initial JS / CSS brotli totals under `budget`, and no base64-inlined woff/woff2 in emitted CSS. In
 //     strict mode (`strict: true` or `BUNDLE_BUDGET_STRICT=1`) a violation FAILS the build; otherwise it
-//     warns. An initial total within 2% of its budget only warns, in either mode.
+//     warns. An initial total within 2% of its budget only warns, in either mode, and is recorded as
+//     `headroomWarnings` in the JSON report written to BUNDLE_REPORT_PATH.
 //
 //  2. `closeBundle` — the sibling MECHANISM: after Vite has written `dist`, write `<file>.br` + `<file>.gz`
 //     siblings for every compressible text asset >= 1 KiB, reusing the brotli/gzip bytes step 1 computed.
@@ -13,7 +14,8 @@
 //     back to identity. HTML is NEVER precompressed: the server rewrites `dist/index.html` on disk at boot
 //     (it injects `window.CONFIG`), so an `index.html.br` sibling would be stale and serve a config-less page.
 //
-// The pure helpers are exported so the unit tests (precompress.test.ts) hit real logic without Vite.
+// The pure helpers are exported so the unit tests (precompress.test.ts, bundle-budget.test.ts) hit real logic
+// without Vite.
 import {
   existsSync,
   readdirSync,
@@ -38,6 +40,7 @@ import {
   fmt,
   initialSet,
   renderTable,
+  toBuffer,
   type BundleBudget,
   type BundleLike,
   type BundleReport,
@@ -71,13 +74,6 @@ export function shouldPrecompress(
   if (sizeBytes < PRECOMPRESS_MIN_BYTES) return false;
   return PRECOMPRESS_EXTENSIONS.has(extname(fileName).toLowerCase());
 }
-
-const toBuffer = (input: Buffer | Uint8Array | string): Buffer =>
-  typeof input === "string"
-    ? Buffer.from(input, "utf8")
-    : Buffer.isBuffer(input)
-      ? input
-      : Buffer.from(input);
 
 /** Brotli at max quality, text mode, with the size hint — the same settings the siblings are written with. */
 export function brotliBytes(input: Buffer | Uint8Array | string): Buffer {
@@ -290,6 +286,15 @@ export function precompressAndBudget(opts: PrecompressOptions = {}): Plugin {
             )
           : [],
         inlinedFonts: findInlinedFonts(like),
+        headroomWarnings: opts.budget
+          ? budgetHeadroomWarnings(
+              {
+                initialJsBrotli: totals.initialJsBrotli,
+                initialCssBrotli: totals.initialCssBrotli,
+              },
+              opts.budget,
+            )
+          : [],
         budget: opts.budget,
         strict,
       };
@@ -326,21 +331,10 @@ export function precompressAndBudget(opts: PrecompressOptions = {}): Plugin {
         }
       }
 
-      // Near-cap advisory: warns in strict and non-strict mode alike, never fails the build.
-      const headroom = opts.budget
-        ? budgetHeadroomWarnings(
-            {
-              initialJsBrotli: totals.initialJsBrotli,
-              initialCssBrotli: totals.initialCssBrotli,
-            },
-            opts.budget,
-          )
-        : [];
-      for (const msg of headroom) {
+      // Near-cap advisory: warns in strict and non-strict mode alike, never fails the build. The plugin stays
+      // CI-neutral: a pipeline reads `headroomWarnings` from the report and annotates it.
+      for (const msg of report.headroomWarnings) {
         this.warn(`[ccc:precompress] ${msg}`);
-        if (process.env.GITHUB_ACTIONS === "true") {
-          process.stdout.write(`::warning title=Bundle budget::${msg}\n`);
-        }
       }
 
       const problems = [

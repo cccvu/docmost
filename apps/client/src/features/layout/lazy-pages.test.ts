@@ -39,16 +39,7 @@ vi.mock(
   () => deferredManageForm.promise,
 );
 
-// The share chunks record the order their imports start in, and the layout renders its route's outlet.
-const shareImports = vi.hoisted(() => [] as string[]);
-vi.mock("@/pages/share/shared-page.tsx", () => {
-  shareImports.push("shared-page");
-  return { default: () => "shared page" };
-});
-vi.mock("@/features/share/components/share-layout.tsx", () => {
-  shareImports.push("share-layout");
-  return { default: () => "share layout" };
-});
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (k: string) => k }) }));
 
 // Pinned, ASCII-sorted: the exact export surface of lazy-pages.ts. This catches a route being added to
 // or dropped from the lazy set. It cannot see App.tsx: a static re-import of a lazied module there
@@ -205,6 +196,7 @@ describe("lazy-pages (issue #309)", () => {
       ),
     );
     expect(screen.getByTestId("verification-form-loading")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeTruthy();
 
     deferredSetupForm.resolve({
       SetupVerificationForm: (props: { pageId: string; onClose: () => void }) =>
@@ -246,17 +238,46 @@ describe("lazy-pages (issue #309)", () => {
     expect(screen.queryByTestId("verification-form-loading")).toBeNull();
   });
 
-  it("ShareLayout starts the shared-page chunk first, so the two load in parallel; both stay lazy", async () => {
-    expect(shareImports).toEqual([]);
-    // Render the layout alone: the page chunk must be requested without SharedPage ever rendering.
-    render(createElement(Suspense, { fallback: null }, createElement(lazyPages.ShareLayout)));
-    expect(await screen.findByText("share layout")).toBeTruthy();
-    expect(shareImports).toEqual(["shared-page", "share-layout"]);
+  it("ShareLayout requests the shared-page chunk before its own chunk resolves; both stay lazy", async () => {
+    // A fresh module graph with deferred share chunks: the page chunk must be requested while the layout
+    // chunk is still pending, whatever order the two mock factories run in and whatever ran before.
+    vi.resetModules();
+    const deferred = () => {
+      let resolve!: (mod: unknown) => void;
+      const promise = new Promise<unknown>((r) => (resolve = r));
+      return { promise, resolve };
+    };
+    const page = deferred();
+    const layout = deferred();
+    const requested = { page: 0, layout: 0 };
+    vi.doMock("@/pages/share/shared-page.tsx", () => {
+      requested.page++;
+      return page.promise;
+    });
+    vi.doMock("@/features/share/components/share-layout.tsx", () => {
+      requested.layout++;
+      return layout.promise;
+    });
+    try {
+      const fresh = await import("./lazy-pages");
+      expect(requested).toEqual({ page: 0, layout: 0 });
 
-    render(createElement(Suspense, { fallback: null }, createElement(lazyPages.SharedPage)));
-    expect(await screen.findByText("shared page")).toBeTruthy();
-    await act(async () => {});
-    expect(shareImports).toEqual(["shared-page", "share-layout"]); // one module, imported once
+      // Render the layout alone: the page chunk must be requested without SharedPage ever rendering.
+      render(createElement(Suspense, { fallback: null }, createElement(fresh.ShareLayout)));
+      await vi.waitFor(() => expect(requested).toEqual({ page: 1, layout: 1 }));
+
+      layout.resolve({ default: () => "share layout" });
+      expect(await screen.findByText("share layout")).toBeTruthy();
+
+      render(createElement(Suspense, { fallback: null }, createElement(fresh.SharedPage)));
+      page.resolve({ default: () => "shared page" });
+      expect(await screen.findByText("shared page")).toBeTruthy();
+      await act(async () => {});
+      expect(requested).toEqual({ page: 1, layout: 1 }); // one module, imported once
+    } finally {
+      vi.doUnmock("@/pages/share/shared-page.tsx");
+      vi.doUnmock("@/features/share/components/share-layout.tsx");
+    }
   });
 
   // ---- source-level pins ----------------------------------------------------------------------
@@ -362,13 +383,20 @@ describe("lazy-pages (issue #309)", () => {
     expect(collisions).toEqual([]);
   });
 
-  // Matches both JSX forms: path="..." and path={"..."}.
-  const MFA_ROUTE = /path=(?:\{\s*)?["']\/login\/mfa[^"']*["'](?:\s*\})?/g;
+  // Matches path="...", path={"..."} and path={`...`}. A path held in a constant is caught by MFA_ELEMENT.
+  const MFA_ROUTE = /path=(?:\{\s*)?(["'`])\/login\/mfa[^"'`]*\1(?:\s*\})?/g;
+  // Any element of an MFA page component, whatever its path prop looks like.
+  const MFA_ELEMENT = /<Mfa[A-Za-z]*\b/g;
 
-  it("the MFA route matcher sees braced and unbraced path props, and not /login", () => {
+  it("the MFA matchers see every path literal form and MFA elements, and not /login", () => {
     expect('<Route path={"/login/mfa"} />'.match(MFA_ROUTE)).toEqual(['path={"/login/mfa"}']);
     expect('<Route path="/login/mfa/setup" />'.match(MFA_ROUTE)).toEqual(['path="/login/mfa/setup"']);
+    expect("<Route path={`/login/mfa`} />".match(MFA_ROUTE)).toEqual(["path={`/login/mfa`}"]);
     expect('<Route path="/login" />'.match(MFA_ROUTE)).toBeNull();
+    expect("<Route path={MFA_PATH} element={<MfaChallengePage />} />".match(MFA_ELEMENT)).toEqual([
+      "<MfaChallengePage",
+    ]);
+    expect("import { MfaChallengePage } from './x';".match(MFA_ELEMENT)).toBeNull();
   });
 
   // CCC #133 (ADR 0035): EE MFA login is unsupported, so the /login/mfa routes are registered only
@@ -399,6 +427,8 @@ describe("lazy-pages (issue #309)", () => {
     const outside = app.slice(0, gateStart) + app.slice(close);
     expect(gated.match(MFA_ROUTE)?.length ?? 0).toBe(2);
     expect(outside.match(MFA_ROUTE) ?? []).toEqual([]);
+    expect(gated.match(MFA_ELEMENT) ?? []).toEqual(["<MfaChallengePage", "<MfaSetupRequiredPage"]);
+    expect(outside.match(MFA_ELEMENT) ?? []).toEqual([]);
     // …and the gate is closed.
     expect(isEnterpriseLoginEnabled()).toBe(false);
   });

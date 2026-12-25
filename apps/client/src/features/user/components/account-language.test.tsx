@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vite
 import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { Provider, createStore } from "jotai";
+import { AxiosError, AxiosHeaders } from "axios";
 
 const updateUser = vi.fn();
 const preloadDateFnsLocale = vi.fn();
@@ -145,11 +146,13 @@ describe("AccountLanguage", () => {
     expect(input.disabled).toBe(false);
     expect(document.activeElement).toBe(input);
     expect(document.activeElement).not.toBe(document.body);
-    expect(document.querySelector(".mantine-Loader-root")).not.toBeNull();
+    expect(screen.getByRole("status", { name: "Saving…" })).toBeTruthy();
+    expect(input.getAttribute("aria-busy")).toBe("true");
 
     await act(async () => save.resolve({ id: "u1", locale: "de-DE" }));
     expect(document.activeElement).toBe(input);
-    expect(document.querySelector(".mantine-Loader-root")).toBeNull();
+    expect(screen.queryByRole("status", { name: "Saving…" })).toBeNull();
+    expect(input.getAttribute("aria-busy")).toBe("false");
   });
 
   it("on a failed save keeps the old value, notifies, and leaves no unhandled rejection", async () => {
@@ -183,6 +186,56 @@ describe("AccountLanguage", () => {
     } finally {
       process.off("unhandledRejection", unhandled);
       vi.restoreAllMocks();
+    }
+  });
+  it("a 504 on the save says it may have been saved, and keeps the old value", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const response = { status: 504, statusText: "", headers: {}, config: { headers: new AxiosHeaders() }, data: "" };
+      updateUser.mockRejectedValue(
+        new AxiosError("Gateway Timeout", "ERR_BAD_RESPONSE", undefined, undefined, response as never),
+      );
+      const input = renderSwitcher();
+
+      await choose(input, "Deutsch (German)");
+
+      expect(input.value).toBe("English (US)");
+      expect(changeAppLanguage).not.toHaveBeenCalled();
+      expect(notificationsShow).toHaveBeenCalledTimes(1);
+      expect(notificationsShow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: "Couldn't confirm the language was saved. Reload the page to check.",
+        }),
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("a switch that rejects after a good save keeps the saved value and says to reload", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      updateUser.mockResolvedValue({ id: "u1", locale: "de-DE" });
+      changeAppLanguage.mockRejectedValue(new Error("switch failed"));
+      const input = renderSwitcher();
+
+      await choose(input, "Deutsch (German)");
+
+      expect(changeAppLanguage).toHaveBeenCalledWith("de-DE");
+      expect(input.value).toBe("Deutsch (German)");
+      expect(notificationsShow).toHaveBeenCalledTimes(1);
+      expect(notificationsShow).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Language saved. Reload the page to apply it." }),
+      );
+      expect(screen.queryByRole("status", { name: "Saving…" })).toBeNull();
+
+      // The busy flag was released.
+      changeAppLanguage.mockResolvedValue(undefined);
+      updateUser.mockResolvedValue({ id: "u1", locale: "fr-FR" });
+      await choose(input, "Français (French)");
+      expect(updateUser).toHaveBeenCalledTimes(2);
+    } finally {
+      log.mockRestore();
     }
   });
 });

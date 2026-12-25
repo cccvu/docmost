@@ -595,10 +595,6 @@ describe('ServiceAuthGuard rate-limit environment overrides', () => {
   const setAll = (value: string) => {
     for (const name of VARS) process.env[name] = value;
   };
-  const allOf = (n: number) => {
-    const sizes = { principal: n, global: n, unattributed: n };
-    return { pagesAuthz: sizes, pagesRead: sizes, pagesImport: sizes, other: sizes, anon: n };
-  };
 
   it('uses the defaults when nothing is set', () => {
     expect(loadLimits()).toEqual(DEFAULTS);
@@ -617,13 +613,11 @@ describe('ServiceAuthGuard rate-limit environment overrides', () => {
     });
   });
 
-  it.each(['', '0', '-5', 'abc', '12abc', '1.5'])('%j is not a positive integer: the defaults stand', (value) => {
-    setAll(value);
-    expect(loadLimits()).toEqual(DEFAULTS);
-  });
-
-  it("'6e4' is 60000, not 6", () => {
-    setAll('6e4');
-    expect(loadLimits()).toEqual(allOf(60000));
-  });
+  it.each(['', '0', '-5', 'abc', '12abc', '1.5', '6e4', '0x10', ' 120 ', '1e20'])(
+    '%j is not a canonical positive integer: the defaults stand',
+    (value) => {
+      setAll(value);
+      expect(loadLimits()).toEqual(DEFAULTS);
+    },
+  );
 });

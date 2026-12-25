@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'crypto';
+import { envInt } from '../authz/env/env-int';
 import { ServiceScope } from './service-scope';
 import { BucketDebit, RATE_WINDOW_MS, TokenBucketRateLimiter } from './service-rate-limit';
 import { PRINCIPAL_ID_PATTERN } from './dto/content-search.dto';
@@ -46,11 +47,6 @@ interface ServiceCredential {
   secret: string;
   scopes: ReadonlySet<ServiceScope>;
 }
-
-const envLimit = (name: string, def: number): number => {
-  const n = Number(process.env[name]);
-  return Number.isInteger(n) && n > 0 ? n : def;
-};
 
 /**
  * #780: the platform names the principal each call is made for, so one principal's load is throttled on its own
@@ -97,9 +93,9 @@ interface ScopeRateLimits {
 
 /** `<prefix>_RATE_LIMIT` (per principal), `<prefix>_GLOBAL_RATE_LIMIT`, `<prefix>_UNATTRIBUTED_RATE_LIMIT`. */
 const scopeLimits = (prefix: string, principal: number, global: number, unattributed: number): ScopeRateLimits => ({
-  principal: envLimit(`${prefix}_RATE_LIMIT`, principal),
-  global: envLimit(`${prefix}_GLOBAL_RATE_LIMIT`, global),
-  unattributed: envLimit(`${prefix}_UNATTRIBUTED_RATE_LIMIT`, unattributed),
+  principal: envInt(`${prefix}_RATE_LIMIT`, principal),
+  global: envInt(`${prefix}_GLOBAL_RATE_LIMIT`, global),
+  unattributed: envInt(`${prefix}_UNATTRIBUTED_RATE_LIMIT`, unattributed),
 });
 
 /**
@@ -121,7 +117,7 @@ const SCOPE_RATE_LIMITS: Partial<Record<ServiceScope, ScopeRateLimits>> = {
 };
 const DEFAULT_RATE_LIMITS = scopeLimits('SERVICE_BRIDGE', 1200, 6000, 600);
 /** The single bucket every missing/wrong-secret request shares (#272). */
-const ANON_RATE_LIMIT = envLimit('SERVICE_BRIDGE_ANON_RATE_LIMIT', 600);
+const ANON_RATE_LIMIT = envInt('SERVICE_BRIDGE_ANON_RATE_LIMIT', 600);
 
 export function rateLimitsFor(scope: ServiceScope): ScopeRateLimits {
   return SCOPE_RATE_LIMITS[scope] ?? DEFAULT_RATE_LIMITS;

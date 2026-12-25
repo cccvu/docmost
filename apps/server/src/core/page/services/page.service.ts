@@ -69,10 +69,11 @@ import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
 // CCC seam #121: in a space with no restriction rows, a parent whose own lineage is not open lists only the children
-// the user may view AND holds a grant on, and keeps a child's expand arrow only when one of its children is granted.
+// the user may view AND holds a grant on; a listing's expand arrows show only for a non-empty child listing.
 import {
   sidebarChildGrants,
-  sidebarParentsWithChildren,
+  sidebarOpenListingHiddenArrows,
+  sidebarParentsWithListableChildren,
 } from '../../../authz/page-list/sidebar-child-grants';
 
 @Injectable()
@@ -403,11 +404,26 @@ export class PageService {
             userId,
             result.items.map((p: any) => p.id),
           );
+      // CCC seam #121: the expand arrows' PDP probe asks view only.
+      const viewable = (ids: string[]) =>
+        this.pagePermissionRepo.filterAccessiblePageIds({
+          pageIds: ids,
+          userId,
+        });
 
       if (!hasRestrictions && !grantedChildren) {
+        // CCC seam #121: a listed page with a restriction of its own lists grant-filtered; its arrow follows that.
+        const hiddenArrows = await sidebarOpenListingHiddenArrows(
+          this.db,
+          spaceId,
+          userId,
+          result.items,
+          viewable,
+        );
         result.items = result.items.map((p: any) => ({
           ...p,
           canEdit: spaceCanEdit ?? true,
+          hasChildren: p.hasChildren && !hiddenArrows.has(p.id),
         }));
       } else {
         const pageIds = result.items.map((p: any) => p.id);
@@ -438,18 +454,16 @@ export class PageService {
         );
         if (pagesWithChildren.length > 0) {
           const parentIds = pagesWithChildren.map((p: any) => p.id);
-          const parentsWithAccessibleChildren =
-            await this.pagePermissionRepo.getParentIdsWithAccessibleChildren(
-              parentIds,
+          // CCC seam #121: each child's own listing filters (grant, PDP view) decide its arrow.
+          const hasAccessibleChildrenSet =
+            await sidebarParentsWithListableChildren(
+              this.db,
+              spaceId,
               userId,
+              parentIds,
+              grantedChildren !== null,
+              viewable,
             );
-          // CCC seam #121: on the grant-filtered path, only parents with a granted child too.
-          const hasAccessibleChildrenSet = await sidebarParentsWithChildren(
-            this.db,
-            grantedChildren,
-            userId,
-            parentsWithAccessibleChildren,
-          );
 
           result.items = result.items.map((p: any) => ({
             ...p,

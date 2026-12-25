@@ -45,23 +45,18 @@
  */
 import { createHash } from 'node:crypto';
 import * as Y from 'yjs';
+import { envInt } from '../env/env-int';
 import { readRootMapEntries } from './reconcile-store';
 
 /** Top-level Y.Map name for the idempotency-key ledger. Deliberately not the `'default'` fragment. */
 export const WRITE_IDEM_MAP = '__ccc_write_idem';
 
 /** Retention window (ms) for a recorded key — the LOWER bound on how long a retry is deduplicated.
- *  Env-tunable; default ~1h. Read once at load (mirrors service-bridge/authz-change-feed.service.ts). */
-export const WRITE_IDEM_RETENTION_MS = ((): number => {
-  const n = Number.parseInt(process.env.PAGE_WRITE_IDEMPOTENCY_RETENTION_MS ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 3_600_000;
-})();
+ *  Env-tunable; default ~1h. Read once at load. */
+export const WRITE_IDEM_RETENTION_MS = envInt('PAGE_WRITE_IDEMPOTENCY_RETENTION_MS', 3_600_000);
 
 /** Hard cap on ledger entries per page (bloat guard, evict-oldest-first). Env-tunable; default 512. */
-export const WRITE_IDEM_MAX_ENTRIES = ((): number => {
-  const n = Number.parseInt(process.env.PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 512;
-})();
+export const WRITE_IDEM_MAX_ENTRIES = envInt('PAGE_WRITE_IDEMPOTENCY_MAX_ENTRIES', 512);
 
 /** Domain separator of the `h1:` ledger entry. Changing it (or the derivation) silently ends dedup of every
  *  in-window retry across the deploy that ships it, so the golden vector in write-idem.spec.ts pins it. */

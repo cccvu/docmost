@@ -18,6 +18,8 @@
  *    console, through the platform, is the governed view. The SPA's Settings > Members / Groups pages and the space
  *    settings Members tab stop loading; nothing else in the SPA reads these routes (@mentions use `search/suggest`,
  *    whose group results `PdpSearchService` gives only to a caller who administers the workspace or a space).
+ *  - `operator_only`: the engine build version and its upstream release check (`POST /api/version`) are operator
+ *    information; the SPA does not call the route, and the handler makes an outbound request with no timeout.
  * `invites/info` (public, the invitation-acceptance page) stays reachable.
  *
  * Every key is pinned to a real route whose path equals `route`. A key shared by families is conditional in each; the
@@ -36,7 +38,8 @@ export type RefusalFamilyId =
   | 'spaceMember'
   | 'userEmail'
   | 'userName'
-  | 'directoryRead';
+  | 'directoryRead'
+  | 'engineVersion';
 
 export interface RefusedRoute {
   /** The audit row's `metadata.route`: `POST <path>`, equal to the scanned route's path (the fitness spec pins it). */
@@ -60,12 +63,18 @@ export interface RefusalFamily {
   readonly id: RefusalFamilyId;
   readonly event: string;
   readonly resourceType: 'space' | 'workspace' | 'group' | 'user';
-  readonly reason: 'archive_only' | 'platform_only' | 'identity_platform_owned' | 'directory_platform_owned';
+  readonly reason:
+    | 'archive_only'
+    | 'platform_only'
+    | 'identity_platform_owned'
+    | 'directory_platform_owned'
+    | 'operator_only';
   /**
    * #667: whether an owner or admin `users.role` refused here also logs `REMOTE_NATIVE_REFUSED_PRIVILEGED` (a TICKET
-   * alarm in the super-repo). Required, so every new family decides it: `true` for a write (the native-phase-owner
-   * signal), `false` for a route the SPA still calls on its own (a privileged account browsing is no signal, and would
-   * page). Either way the refusal is audited.
+   * alarm in the super-repo). Required, so every new family decides it: `true` for a route the SPA never calls (a
+   * write, the native-phase-owner signal, or a read only a script, a stale client or a probe sends), `false` for a
+   * route the SPA still calls on its own (a privileged account browsing is no signal, and would page). Either way the
+   * refusal is audited.
    */
   readonly privilegedSignal: boolean;
   /** Keyed `<ControllerClass>.<handler>`. */
@@ -193,6 +202,14 @@ export const REMOTE_REFUSAL_FAMILIES: readonly RefusalFamily[] = [
       ['GroupController.getGroupMembers', { route: 'POST /api/groups/members' }],
       ['SpaceController.getSpaceMembers', { route: 'POST /api/spaces/members' }],
     ]),
+  },
+  {
+    id: 'engineVersion',
+    privilegedSignal: true, // the SPA never calls it
+    event: 'workspace.native_version_refused',
+    resourceType: 'workspace',
+    reason: 'operator_only',
+    routes: new Map([['VersionController.getVersion', { route: 'POST /api/version' }]]),
   },
 ];
 

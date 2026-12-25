@@ -8,11 +8,10 @@ import {
   mkReadModelDb,
   createReadModelTables,
 } from './read-model-pg.testkit';
-import { grantHoldersForPage, pagesGrantedToUser, parentsWithGrantedChildren } from './page-lineage';
+import { grantHoldersForPage, pagesGrantedToUser } from './page-lineage';
 
 /**
- * Real-Postgres proof of the page-local grant reads (`grantHoldersForPage`, `pagesGrantedToUser`,
- * `parentsWithGrantedChildren`) that realtime page events and the sidebar (`authz/page-list/`, its own pg spec)
+ * Real-Postgres proof of the page-local grant reads (`grantHoldersForPage`, `pagesGrantedToUser`) that realtime page events and the sidebar (`authz/page-list/`, its own pg spec)
  * intersect with the PDP's view answer under a restricted lineage. Lives in the `docmost-authz-pg` CI lane;
  * self-skips without AUTHZ_TEST_PG_URL.
  */
@@ -126,23 +125,12 @@ d('page grant reads on real Postgres', () => {
     });
   });
 
-  describe('parentsWithGrantedChildren', () => {
-    it('a parent counts only for a live child whose own restriction grants the user', async () => {
-      expect(await parentsWithGrantedChildren(db as never, X, [C1, C2])).toEqual([C1]);
-      expect(await parentsWithGrantedChildren(db as never, U, [C1, C2])).toEqual([]); // G2 is trashed
-      expect(await parentsWithGrantedChildren(db as never, V, [R])).toEqual([R]);
-      expect(await parentsWithGrantedChildren(db as never, F, [R])).toEqual([]);
-      expect(await parentsWithGrantedChildren(db as never, U, [])).toEqual([]);
-    });
-  });
-
   it('every grant read gives the same answer for the same rows', async () => {
     const pages = [C1, C2, C3, C4, C5, OPEN_CHILD];
     const users = [U, V, X, F];
     const expected: Record<string, string[]> = { [U]: [C1], [V]: [C2], [X]: [C3], [F]: [] };
     for (const u of users) {
       expect((await pagesGrantedToUser(db as never, u, pages)).sort()).toEqual(expected[u].sort());
-      expect(await parentsWithGrantedChildren(db as never, u, [R])).toEqual(expected[u].length > 0 ? [R] : []);
       for (const p of pages) {
         expect(await grantHoldersForPage(db as never, p, users)).toEqual(
           Object.keys(expected).filter((k) => expected[k].includes(p)),

@@ -79,14 +79,14 @@ export const handlerCalls = (r: StaticRoute, re: RegExp): boolean => re.test(r.h
 export const NATIVE_SESSION_MINT_RE =
   /setCookie\(\s*['"](?:__Host-)?authToken['"]|setAuthCookie\s*\(|setDocmostAuthCookie\s*\(|docmostAuthCookieSetOptions\s*\(|createSessionAndToken\s*\(/;
 
-// The session-mint primitives whose direct callers session-scoped-allowlist.spec.ts pins. A new primitive goes here,
-// and in NATIVE_SESSION_MINT_RE too when a handler can call it; `generateAccessToken` is reached only through
+// The session-mint primitives a handler can call directly; each is also a NATIVE_SESSION_MINT_RE tell, which
+// session-scoped-allowlist.spec.ts checks.
+export const HANDLER_MINT_PRIMITIVES: ReadonlySet<string> = new Set(['createSessionAndToken', 'setDocmostAuthCookie']);
+
+// The session-mint primitives whose callers session-scoped-allowlist.spec.ts pins. A new primitive goes here, and in
+// HANDLER_MINT_PRIMITIVES too when a handler can call it; `generateAccessToken` is reached only through
 // `createSessionAndToken`, which that spec pins.
-export const SESSION_MINT_PRIMITIVES: ReadonlySet<string> = new Set([
-  'createSessionAndToken',
-  'generateAccessToken',
-  'setDocmostAuthCookie',
-]);
+export const SESSION_MINT_PRIMITIVES: ReadonlySet<string> = new Set([...HANDLER_MINT_PRIMITIVES, 'generateAccessToken']);
 
 const CONTROLLER_DECORATORS = new Set(['Controller']);
 const ROUTE_DECORATORS = new Set(['Get', 'Post', 'Put', 'Patch', 'Delete', 'Options', 'Head', 'All', 'Search']);

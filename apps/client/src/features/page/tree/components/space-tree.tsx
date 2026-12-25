@@ -21,6 +21,10 @@ import { SpaceTreeNode } from "@/features/page/tree/types.ts";
 import { getPageTitle } from "@/features/page/page.utils";
 import { treeModel } from "@/features/page/tree/model/tree-model";
 import { getPageBreadcrumbs } from "@/features/page/services/page-service.ts";
+import {
+  ancestorsReadOnlyUntilListed,
+  mergeListedChildren,
+} from "@/features/page-restriction/ancestor-edit-flags";
 import { IPage } from "@/features/page/types/page.types.ts";
 import { extractPageSlugId } from "@/lib";
 import { DocTree } from "./doc-tree";
@@ -100,7 +104,7 @@ export default function SpaceTree({ spaceId, readOnly }: SpaceTreeProps) {
         if (spaceIdRef.current !== effectSpaceId) return;
 
         if (ancestors && ancestors.length > 1) {
-          let flatTreeItems = [...buildTree(ancestors)];
+          let flatTreeItems = ancestorsReadOnlyUntilListed(buildTree(ancestors));
 
           const fetchAndUpdateChildren = async (ancestor: IPage) => {
             // we don't want to fetch the children of the opened page
@@ -110,12 +114,7 @@ export default function SpaceTree({ spaceId, readOnly }: SpaceTreeProps) {
               spaceId: ancestor.spaceId,
             });
 
-            flatTreeItems = [
-              ...flatTreeItems,
-              ...children.filter(
-                (child) => !flatTreeItems.some((item) => item.id === child.id),
-              ),
-            ];
+            flatTreeItems = mergeListedChildren(flatTreeItems, children);
           };
 
           const fetchPromises = ancestors.map((ancestor) =>
