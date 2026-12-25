@@ -16,11 +16,13 @@
  *    can see it, and it does not unescape, so a `\~` there would land in the link text and the href
  *    (`/~smith` → `/%5C~smith`). The span is marked's own `url` match, up to the next space or `<`, so a trailing `~`
  *    its trim gives back to the text stays unescaped too: it is followed by a space, `<` or the end, so it cannot open a
- *    strike, and every `~` outside a URL is escaped, so nothing can open one for it to close. Residual: link LABEL text
- *    shaped like a URL is also left alone (the escape sees no parent), as before #756.
+ *    strike, and every `~` outside a URL is escaped, so nothing can open one for it to close.
  *    When such a URL comes back as a link whose text is its href, Turndown writes it bare; if the text after it starts
  *    with a non-space character (a `~` its trim gave back is one), the next export would glue that text, escapes
- *    included, onto the URL. `bareLinkBoundary` writes that link as a `<…>` autolink instead, which ends at the `>`.
+ *    included, onto the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`.
+ * Link LABEL text is not a bare URL: marked never autolinks inside a label, so label text is escaped in full, URL-shaped
+ * or not (`linkRule` tracks the labels being converted). A link Turndown writes bare (an `http(s)` or `file` URL as its
+ * own text) is written as its href, not its label, so its text stays unescaped, as the stock rule does.
  * A toggle title is not Markdown at all: `summaryHtml` (details.ts) writes it as inline HTML.
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
@@ -28,7 +30,7 @@ import { escapeHighlightOpeners } from "./highlight.marked";
 interface LinkRule {
   filter(node: Element, options: unknown): boolean;
   escapeContent?(node: Element): unknown;
-  replacement(content: string, node: Element, options: unknown): string;
+  replacement(content: string, node: Element, options: unknown, previousNode?: unknown): string;
 }
 
 interface EscapingTurndown {
@@ -115,32 +117,66 @@ function gluesToNext(node: Element): boolean {
 const HTTP_URL = /^https?:\/\//;
 
 /**
- * Turndown's own link rule, except that a link it would write as a bare URL is written `<url>` when text follows it
- * directly. Without this, the URL would take in that text on the next read (`https://x.com/` + `\~` reads back as the
- * href `https://x.com/%5C`). Only an `http(s)` output equal to the trimmed href is wrapped: any other bare output is
- * link text Turndown kept after dropping the href (a `javascript:` one), which must stay text, never become a `<…>`
- * autolink. The rule's filter, content escaping and output are the stock rule's otherwise.
+ * Whether Turndown's link rule keeps the href, so the link is written as a Markdown link (`[label](href)` or the bare
+ * href). Mirrors `filterLinkHref` in @joplin/turndown 4.0.82, which drops an empty or `javascript:` href and writes
+ * the label as plain text.
  */
-export function bareLinkBoundary(inlineLink: LinkRule): LinkRule {
-  return {
-    filter: (node, options) => inlineLink.filter(node, options) && !!node.getAttribute("href") && gluesToNext(node),
-    escapeContent: inlineLink.escapeContent && ((node) => inlineLink.escapeContent!(node)),
-    replacement: (content, node, options) => {
-      const out = inlineLink.replacement(content, node, options);
-      const bare = HTTP_URL.test(out) && out === node.getAttribute("href")?.trim() && ANGLE_AUTOLINK.test(out);
-      return bare ? `<${out}>` : out;
-    },
-  };
+function keepsHref(node: Element): boolean {
+  const href = node.getAttribute("href")?.trim() ?? "";
+  return href !== "" && !href.toLowerCase().startsWith("javascript:");
 }
 
 /**
- * Installs the literal-text rules: wraps the service's text escape with the two literal escapes above, outside bare
- * URLs, and installs `bareLinkBoundary` ahead of the stock link rule (Turndown tries rules added later first).
+ * Turndown's own link rule with two changes, one rule so neither hides the other (Turndown tries the newest rule
+ * first and uses only one):
+ *  - Label text is escaped in full: `inLabel()` is true while the label of a link written as a Markdown link is being
+ *    converted. Turndown calls a rule's `escapeContent(node)` before it converts the node's children and its
+ *    `replacement` right after; a link enters in `escapeContent` and leaves in `replacement` only if it entered, so a
+ *    link written as text (its href dropped) neither enters nor leaves. The stock rule leaves a label equal to its href
+ *    unescaped; here that holds only for a link it writes bare (the output is then the href, not the label), so a
+ *    `mailto:` or `www.` label equal to its href is escaped too.
+ *  - A link written as a bare URL is written `<url>` when text follows it directly. Without this, the URL would take
+ *    in that text on the next read (`https://x.com/` + `\~` reads back as the href `https://x.com/%5C`). Only an
+ *    `http(s)` output equal to the trimmed href is wrapped: any other bare output is link text Turndown kept after
+ *    dropping the href (a `javascript:` one), which must stay text, never become a `<…>` autolink.
+ * The state is per call, so per Turndown service (`htmlToMarkdown` builds one per conversion).
+ */
+export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRule; inLabel(): boolean } {
+  const open = new Set<Element>();
+  let depth = 0;
+  /** The stock rule writes the link bare: its unescaped text gives exactly that text back (the bare href). */
+  const writtenBare = (node: Element): boolean => {
+    const text = node.textContent ?? "";
+    return node.getAttribute("href") === text && inlineLink.replacement(text, node, options) === text.trim();
+  };
+  const rule: LinkRule = {
+    filter: (node, opts) => inlineLink.filter(node, opts),
+    escapeContent: (node) => {
+      if (!keepsHref(node)) return inlineLink.escapeContent ? inlineLink.escapeContent(node) : true;
+      open.add(node);
+      depth++;
+      return !writtenBare(node);
+    },
+    replacement: (content, node, opts, previousNode) => {
+      if (open.delete(node)) depth--;
+      const out = inlineLink.replacement(content, node, opts, previousNode);
+      const bare =
+        HTTP_URL.test(out) && out === node.getAttribute("href")?.trim() && ANGLE_AUTOLINK.test(out) && gluesToNext(node);
+      return bare ? `<${out}>` : out;
+    },
+  };
+  return { rule, inLabel: () => depth > 0 };
+}
+
+/**
+ * Installs the literal-text rules: wraps the service's text escape with the two literal escapes above (outside bare
+ * URLs, or everywhere inside a link label), and installs `linkRule` ahead of the stock link rule.
  */
 export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
-  service.escape = (text: string) =>
-    escapeOutsideUrls(base(text), (piece) => escapeTildes(escapeHighlightOpeners(piece)));
   const inlineLink = service.options?.rules?.inlineLink;
-  if (inlineLink && service.addRule) service.addRule("cccBareLinkBoundary", bareLinkBoundary(inlineLink));
+  const links = inlineLink && service.addRule ? linkRule(inlineLink, service.options) : undefined;
+  const literal = (piece: string) => escapeTildes(escapeHighlightOpeners(piece));
+  service.escape = (text: string) => (links?.inLabel() ? literal(base(text)) : escapeOutsideUrls(base(text), literal));
+  if (links) service.addRule!("cccInlineLink", links.rule);
 }
