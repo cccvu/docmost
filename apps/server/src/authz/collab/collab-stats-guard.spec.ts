@@ -1,4 +1,5 @@
 import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { Reflector } from '@nestjs/core';
 import {
   FastifyAdapter,
   NestFastifyApplication,
@@ -22,6 +23,7 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({
 import { CollaborationController } from '../../collaboration/server/collaboration.controller';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
 import { CollabServiceSecretGuard } from './service-secret.guard';
+import { TransformHttpResponseInterceptor } from '../../common/interceptors/http-response.interceptor';
 
 /**
  * CCC authorization regression test (part of the fork's compatibility suite) — issue #80.
@@ -34,7 +36,8 @@ import { CollabServiceSecretGuard } from './service-secret.guard';
  *   - ALLOWS the correct `x-authz-service-secret` and returns the gateway counts (200),
  *   - fails CLOSED (503) when the shared secret is unconfigured (CLAUDE.md deny-by-default).
  *
- * Critically, the booted module MIRRORS production wiring: `CollabAppModule` registers no guard provider,
+ * The booted app mirrors production's guard wiring, global prefix and response interceptor (`collab-main.ts`), so
+ * the 200 body is the enveloped wire shape. `CollabAppModule` registers no guard provider,
  * so this spec deliberately does NOT list CollabServiceSecretGuard in `providers`. It therefore proves the
  * class-level @UseGuards is auto-registered and enforced by Nest — not masked by an explicit provider.
  * (The guard's internal timing-safe / non-string-header matrix is exhaustively covered in
@@ -53,7 +56,7 @@ const gatewayMock = {
 };
 
 // Boot the REAL controller (with its class-level @UseGuards) under a FastifyAdapter with the same global
-// prefix collab-main.ts sets. The guard reads the secret at construction, so callers set the env BEFORE this.
+// prefix and response interceptor collab-main.ts sets. The guard reads the secret at construction, so callers set the env BEFORE this.
 async function bootApp(): Promise<NestFastifyApplication> {
   const moduleRef = await Test.createTestingModule({
     controllers: [CollaborationController],
@@ -63,29 +66,27 @@ async function bootApp(): Promise<NestFastifyApplication> {
     new FastifyAdapter(),
   );
   app.setGlobalPrefix('api'); // parity with collab-main.ts → live path /api/collab/stats
+  app.useGlobalInterceptors(new TransformHttpResponseInterceptor(app.get(Reflector))); // collab-main.ts
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
   return app;
 }
 
 describe('GET /collab/stats authentication (issue #80)', () => {
-  let savedSecret: string | undefined;
-
-  beforeAll(() => {
-    savedSecret = process.env.PLATFORM_AUTHZ_SERVICE_SECRET;
-  });
-  afterAll(() => {
+  const savedSecret = process.env.PLATFORM_AUTHZ_SERVICE_SECRET;
+  const restoreSecret = () => {
     if (savedSecret === undefined)
       delete process.env.PLATFORM_AUTHZ_SERVICE_SECRET;
     else process.env.PLATFORM_AUTHZ_SERVICE_SECRET = savedSecret;
-  });
+  };
 
   // Static proof of wiring — survives even if the boot harness below regresses. The route classifier and
   // the route-inventory fitness test recognize an auth decision by exactly this metadata.
-  it('the controller carries @UseGuards(CollabServiceSecretGuard)', () => {
-    const guards =
-      Reflect.getMetadata(GUARDS_METADATA, CollaborationController) || [];
-    expect(guards).toContain(CollabServiceSecretGuard);
+  it('the controller carries exactly @UseGuards(CollabServiceSecretGuard)', () => {
+    // No RemoteOnlyGuard: aggregate counts carry no remote-only semantics, unlike collab-disconnect.
+    expect(
+      Reflect.getMetadata(GUARDS_METADATA, CollaborationController),
+    ).toEqual([CollabServiceSecretGuard]);
   });
 
   describe('with the service secret configured', () => {
@@ -97,6 +98,7 @@ describe('GET /collab/stats authentication (issue #80)', () => {
     });
     afterAll(async () => {
       await app?.close();
+      restoreSecret();
     });
 
     const get = (headers: Record<string, string> = {}) =>
@@ -124,8 +126,9 @@ describe('GET /collab/stats authentication (issue #80)', () => {
       const res = await get({ [HEADER]: SECRET });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({
-        connections: CONNECTIONS,
-        documents: DOCUMENTS,
+        data: { connections: CONNECTIONS, documents: DOCUMENTS },
+        success: true,
+        status: 200,
       });
     });
   });
@@ -139,6 +142,7 @@ describe('GET /collab/stats authentication (issue #80)', () => {
     });
     afterAll(async () => {
       await app?.close();
+      restoreSecret();
     });
 
     // A blank env must never authorize the endpoint — even a presented header fails CLOSED (503),

@@ -1465,6 +1465,32 @@ describe('#790 frame bounds: Auth on an established session and unknown message 
   });
 });
 
+describe('refuseWhileDraining: the process drain closes with the existing try-later reason', () => {
+  it('every frame but a CLOSE closes the socket 1013 try-later (never the compacting reason) and throws the same', () => {
+    const s = setup({ seed: SEED });
+    for (const frame of [syncFrame(new Uint8Array([0, 0])), step1Frame(s.live), awarenessFrame([{ clientID: 9, state: {} }])]) {
+      const c = s.conn('writer');
+      let thrown: unknown;
+      try {
+        s.guard.refuseWhileDraining({ connection: c, document: s.live, update: frame, context: c.context } as never);
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toEqual({ code: COLLAB_TRY_LATER_CODE, reason: TRY_LATER_REASON });
+      expect(c.webSocket.close).toHaveBeenCalledWith(COLLAB_TRY_LATER_CODE, TRY_LATER_REASON);
+    }
+    expect(s.limitLogs.join('\n')).toContain('collab_draining');
+  });
+
+  it('a CLOSE passes (a detach changes no document)', () => {
+    const s = setup({ seed: SEED });
+    const c = s.conn('writer');
+    const frame = typedFrame(MSG.Close);
+    expect(s.guard.refuseWhileDraining({ connection: c, document: s.live, update: frame, context: c.context } as never)).toBeUndefined();
+    expect(c.webSocket.close).not.toHaveBeenCalled();
+  });
+});
+
 describe('#790 awareness: no rate refusal in the guard (the rate is a drop at the gateway, frame-admission.ts)', () => {
   it.each([['writer', false], ['reader', true]] as const)(
     'a %s sending 1000 cursor frames in one millisecond is never refused: a refusal would end an honest session',

@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   Group,
+  Loader,
   Menu,
   Text,
   Tooltip,
@@ -81,7 +82,8 @@ export function SpaceSidebar({
 
   const spaceRules = space?.membership?.permissions;
   const spaceAbility = useSpaceAbility(spaceRules);
-  const { handleCreate } = useTreeMutation(space?.id ?? "");
+  const { handleCreate, isCreating } = useTreeMutation(space?.id ?? "");
+  const creatingRootPage = isCreating(null);
 
   if (!space) {
     return <></>;
@@ -90,6 +92,13 @@ export function SpaceSidebar({
   function handleCreatePage() {
     handleCreate(null);
   }
+
+  // CCC: busy without `disabled`, so a focused control keeps focus if the create is refused; the hook ignores a click
+  // while a root create is in flight.
+  const rootCreateBusy = {
+    "aria-busy": creatingRootPage,
+    "aria-disabled": creatingRootPage || undefined,
+  };
 
   // CCC: in rail mode each action's label is visually hidden, so surface it as a
   // hover tooltip (disabled when expanded). Keeps the space rail consistent with
@@ -186,7 +195,9 @@ export function SpaceSidebar({
                 t("New page"),
                 <UnstyledButton
                   className={classes.menu}
+                  {...rootCreateBusy}
                   onClick={() => {
+                    if (creatingRootPage) return;
                     handleCreatePage();
                     if (mobileSidebarOpened) {
                       toggleMobileSidebar();
@@ -194,7 +205,11 @@ export function SpaceSidebar({
                   }}
                 >
                   <div className={classes.menuItemInner}>
-                    <IconPlus className={classes.menuItemIcon} stroke={2} />
+                    {creatingRootPage ? (
+                      <Loader size={16} className={classes.menuItemIcon} />
+                    ) : (
+                      <IconPlus className={classes.menuItemIcon} stroke={2} />
+                    )}
                     <span>{t("New page")}</span>
                   </div>
                 </UnstyledButton>,
@@ -237,9 +252,10 @@ export function SpaceSidebar({
                     variant="default"
                     size={18}
                     onClick={handleCreatePage}
+                    {...rootCreateBusy}
                     aria-label={t("Create page")}
                   >
-                    <IconPlus />
+                    {creatingRootPage ? <Loader size={12} /> : <IconPlus />}
                   </ActionIcon>
                 </Tooltip>
               )}

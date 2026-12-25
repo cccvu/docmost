@@ -4,6 +4,7 @@ import { Kysely } from 'kysely';
 import { SpaceRepo } from '@docmost/db/repos/space/space.repo';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
 import { SpaceController } from '../core/space/space.controller';
+import { SpaceMemberService } from '../core/space/services/space-member.service';
 import { PdpSpaceMemberRepo } from './pdp-space-member.repo';
 import {
   bootstrapSchema,
@@ -49,19 +50,13 @@ d('PdpSpaceMemberRepo native space list on real Postgres (#1307)', () => {
   let db: Kysely<any>;
   let repo: PdpSpaceMemberRepo;
   let stock: SpaceMemberRepo;
+  let service: SpaceMemberService;
   /** The PDP's answer per space for USER; `outage` names a call that reports failure (`null`). */
   let grants: Record<string, Bits>;
   let outage: 'lookup' | 'view' | 'edit' | 'administer' | null;
   let filterCalls: Array<{ permission: string; ids: string[] }>;
 
-  const controller = () =>
-    new SpaceController(
-      {} as any,
-      { getUserSpaces: (userId: string, p: any) => repo.getUserSpaces(userId, p) } as any,
-      repo,
-      {} as any,
-      {} as any,
-    );
+  const controller = () => new SpaceController({} as any, service, repo, {} as any, {} as any);
   const list = (pagination: Record<string, unknown> = {}) => repo.getUserSpaces(USER, { limit: 20, ...pagination } as any);
   const names = (r: { items: Array<{ name: string }> }) => r.items.map((s) => s.name);
 
@@ -93,6 +88,8 @@ d('PdpSpaceMemberRepo native space list on real Postgres (#1307)', () => {
     const spaceRepo = new SpaceRepo(db as any, {} as any);
     repo = new PdpSpaceMemberRepo(db as any, {} as any, spaceRepo, {} as any, authz);
     stock = new SpaceMemberRepo(db as any, {} as any, spaceRepo, {} as any);
+    // The real service the route calls; listing spaces touches only the repo.
+    service = new SpaceMemberService(repo, {} as any, spaceRepo, {} as any, {} as any, db as any, {} as any);
   });
 
   beforeEach(async () => {

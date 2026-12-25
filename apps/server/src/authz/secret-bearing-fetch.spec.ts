@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Logger } from '@nestjs/common';
+import * as ts from 'typescript';
 import { HttpAuthzClient } from './http-authz.client';
 import { PlatformAuditClient } from './audit/platform-audit.client';
 import { platformEdgeTrustFetch } from './collab-ingress/client-trust';
@@ -109,7 +110,7 @@ describe('secret-bearing outbound fetches refuse redirects (#1307)', () => {
     expect(reached).toEqual([]);
   });
 
-  it('source pin: every fetch in a non-spec file that sends the secret header sets redirect: error', () => {
+  it('source pin: the four fetches in files that name the secret (header or env variable) set redirect: error', () => {
     const root = join(__dirname, '..');
     const files: string[] = [];
     const walk = (dir: string) => {
@@ -120,19 +121,35 @@ describe('secret-bearing outbound fetches refuse redirects (#1307)', () => {
       }
     };
     walk(root);
+    const sites: string[] = [];
     const offenders: string[] = [];
-    let calls = 0;
     for (const f of files) {
       const src = readFileSync(f, 'utf8');
-      if (!src.includes(`'${HEADER}'`)) continue;
-      // Each fetch call's argument list, up to its closing `});`.
-      for (const m of src.matchAll(/\bfetch\(([\s\S]*?)\}\);/g)) {
-        calls++;
-        if (!/redirect:\s*'error'/.test(m[1])) offenders.push(relative(root, f));
-      }
+      if (!src.includes(HEADER) && !src.includes('PLATFORM_AUTHZ_SERVICE_SECRET')) continue;
+      const file = ts.createSourceFile(f, src, ts.ScriptTarget.Latest, true);
+      const visit = (n: ts.Node) => {
+        if (ts.isCallExpression(n) && /^(globalThis\.)?fetch$/.test(n.expression.getText(file))) {
+          const site = `${relative(root, f)}:${file.getLineAndCharacterOfPosition(n.getStart(file)).line + 1}`;
+          sites.push(site);
+          const init = n.arguments[1];
+          const refuses =
+            init !== undefined &&
+            ts.isObjectLiteralExpression(init) &&
+            init.properties.some(
+              (p) =>
+                ts.isPropertyAssignment(p) &&
+                p.name.getText(file) === 'redirect' &&
+                ts.isStringLiteral(p.initializer) &&
+                p.initializer.text === 'error',
+            );
+          if (!refuses) offenders.push(site);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(file);
     }
     expect(offenders).toEqual([]);
-    // Not vacuous: the four known call sites are found.
-    expect(calls).toBeGreaterThanOrEqual(4);
+    // Exactly the four known call sites: a new one is looked at here (and gets a behaviour case above).
+    expect(sites).toHaveLength(4);
   });
 });

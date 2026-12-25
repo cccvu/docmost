@@ -27,6 +27,15 @@ export function isRateLimited(error: unknown): boolean {
   return errorStatus(error) === 429;
 }
 
+// A 5xx or no answer at all (offline, DNS, a dropped connection): says nothing about the request's own input, so
+// a screen reports it as temporary. A cancelled request is not an outage, as in requestErrorMessage.
+export function isUnavailable(error: unknown): boolean {
+  if (isAxiosError(error) && !error.response) {
+    return error.code !== "ERR_CANCELED";
+  }
+  return (errorStatus(error) ?? 0) >= 500;
+}
+
 // Retry-After as milliseconds, or null. Only positive delta-seconds count: every emitter in front of the wiki
 // sends seconds, so an HTTP-date (or anything else) is treated as absent rather than guessed at.
 export function retryAfterMs(error: unknown): number | null {

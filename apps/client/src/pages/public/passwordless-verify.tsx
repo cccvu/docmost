@@ -13,6 +13,11 @@ import { Helmet } from "react-helmet-async";
 import { Trans, useTranslation } from "react-i18next";
 import { PublicShell } from "@/features/public/components/public-shell.tsx";
 import { usePasswordless } from "@/features/public/hooks/use-passwordless.ts";
+import {
+  isRateLimited,
+  tooManyRequestsMessage,
+} from "@/features/public/otp-code.ts";
+import { isUnavailable } from "@/features/request-errors/request-error.ts";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { getAppName } from "@/lib/config.ts";
 
@@ -66,11 +71,20 @@ export default function PasswordlessVerify() {
   }, [hash, token]);
   const { completeSignIn, isVerifying } = usePasswordless();
   const [error, setError] = useState<string | null>(null);
+  // The token a session-bridge failure spent: redeeming it again can only fail, so its button is withdrawn. Keyed
+  // by token, so a fresh link opened in this tab gets its button back.
+  const [spentToken, setSpentToken] = useState<string | null>(null);
+  const spent = spentToken !== null && spentToken === token;
   const incompleteRef = useRef<HTMLDivElement>(null);
   const incomplete = !token;
   useEffect(() => {
     if (incomplete) incompleteRef.current?.focus();
   }, [incomplete]);
+  // The withdrawn button had focus: hand it to the way forward, not to the page body.
+  const backToSignInRef = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (spent) backToSignInRef.current?.focus();
+  }, [spent]);
 
   /**
    * Drop the live token from the address bar and from this history entry at the moment the user commits
@@ -106,24 +120,35 @@ export default function PasswordlessVerify() {
     try {
       await completeSignIn({ token });
     } catch (err) {
-      // The redeem did not succeed, so the token may well still be LIVE (a 5xx or a dropped connection
-      // consumes nothing). We just deleted the user's only copy of it, so put it back: before this PR a
-      // reload after a failed attempt still worked, and silently breaking that would turn a transient
-      // network blip into "this sign-in link is invalid". Restoring a token that IS dead is harmless.
+      // The link was valid but the session bridge failed → say so, don't cry "invalid link". The token is spent by
+      // then, so only a new link helps: the fragment stays gone and the button is withdrawn.
+      if ((err as { stage?: string })?.stage === "bridge") {
+        setSpentToken(token);
+        setError(
+          t(
+            "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.",
+          ),
+        );
+        return;
+      }
+      // Otherwise the redeem did not succeed, so the token may well still be LIVE (a 429, a 5xx or a dropped
+      // connection consumes nothing). We just deleted the user's only copy of it, so put it back: a reload after a
+      // failed attempt must still work, or a transient network blip turns into "this sign-in link is invalid".
+      // Restoring a token that IS dead is harmless.
       if (removed) {
         // Cosmetic only — `token` is still in React state, so the retry button works regardless.
         replaceFragment(removed);
       }
-      // The link was valid but the session bridge failed → say so, don't cry "invalid link".
-      const bridge = (err as { stage?: string })?.stage === "bridge";
       setError(
-        bridge
-          ? t(
-              "You're verified, but we couldn't open your workspace session. Please try again.",
-            )
-          : t(
-              "This sign-in link is invalid, expired, or already used. Please request a new one.",
-            ),
+        isRateLimited(err)
+          ? // A throttle says so: the link may still be good once the wait is over.
+            tooManyRequestsMessage(err, t)
+          : isUnavailable(err)
+            ? // A 5xx or no answer at all says nothing about the link.
+              t("Temporarily unavailable, try again.")
+            : t(
+                "This sign-in link is invalid, expired, or already used. Please request a new one.",
+              ),
       );
     }
   }
@@ -171,25 +196,43 @@ export default function PasswordlessVerify() {
             </Alert>
           ) : (
             <>
-              <Text c="dimmed" ta="center" mb="lg">
-                {t("For your security, click below to finish signing in.")}
-              </Text>
+              {!spent && (
+                <Text c="dimmed" ta="center" mb="lg">
+                  {t("For your security, click below to finish signing in.")}
+                </Text>
+              )}
               {error && (
                 <Alert color="red" mb="md" role="alert">
-                  {error}{" "}
-                  <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN}>
-                    {t("Back to sign in")}
-                  </Anchor>
+                  {error}
+                  {!spent && (
+                    <>
+                      {" "}
+                      <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN}>
+                        {t("Back to sign in")}
+                      </Anchor>
+                    </>
+                  )}
                 </Alert>
               )}
-              <Button
-                fullWidth
-                loading={isVerifying}
-                aria-busy={isVerifying}
-                onClick={onComplete}
-              >
-                {t("Complete sign-in")}
-              </Button>
+              {spent ? (
+                <Button
+                  ref={backToSignInRef}
+                  component={Link}
+                  to={APP_ROUTE.AUTH.LOGIN}
+                  fullWidth
+                >
+                  {t("Back to sign in")}
+                </Button>
+              ) : (
+                <Button
+                  fullWidth
+                  loading={isVerifying}
+                  aria-busy={isVerifying}
+                  onClick={onComplete}
+                >
+                  {t("Complete sign-in")}
+                </Button>
+              )}
             </>
           )}
         </Container>

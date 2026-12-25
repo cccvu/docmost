@@ -864,19 +864,20 @@ export class CollabUpdateGuard {
   /**
    * #919: the process drains (a quiesce, or the shutdown: collab-quiesce.ts). Every frame but a CLOSE is refused, in
    * every mode, before anything decodes it, frames a socket queued before it authenticated included (Hocuspocus 4.7.1
-   * passes them through this hook too): the socket closes 1013 with the compacting reason (the editor waits read-only
-   * and retries, and its reconnect's load is refused while the drain lasts), and nothing is applied or acknowledged.
-   * A CLOSE returns (the caller then checks it as usual): a detach changes no document.
+   * passes them through this hook too): the socket closes 1013 with TRY_LATER_REASON (the editor's try-later backoff
+   * paces its reconnect, whose load is refused while the drain lasts), and nothing is applied or acknowledged. Not the
+   * compacting reason: the page is not being compacted. A reason every deployed editor already classifies, so no
+   * new close reason is needed. A CLOSE returns (the caller then checks it as usual): a detach changes no document.
    */
   refuseWhileDraining(frame: GuardFrame): void {
     if (readHeader(frame.update)?.type === MessageType.CLOSE) return;
     this.limitLog.log('collab_draining', { userId: String(frame.context?.user?.id ?? '') });
     try {
-      frame.connection.webSocket?.close(COLLAB_TRY_LATER_CODE, COLLAB_PAGE_COMPACTING_REASON);
+      frame.connection.webSocket?.close(COLLAB_TRY_LATER_CODE, TRY_LATER_REASON);
     } catch {
       // already closing
     }
-    throw { code: COLLAB_TRY_LATER_CODE, reason: COLLAB_PAGE_COMPACTING_REASON };
+    throw { code: COLLAB_TRY_LATER_CODE, reason: TRY_LATER_REASON };
   }
 
   /** #919: a load refused while the process drains (logged rate-limited; the extension throws the refusal). */

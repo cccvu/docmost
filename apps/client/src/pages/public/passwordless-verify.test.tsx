@@ -383,3 +383,99 @@ describe("PasswordlessVerify — assistive technology", () => {
     expect(translated.filter((k) => /sign-in page|^ and request|Open the $/.test(k))).toEqual([]);
   });
 });
+
+describe("PasswordlessVerify — what a failed redeem says", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    verifying = false;
+  });
+
+  const http = (status?: number) =>
+    Object.assign(new Error("failed"), {
+      isAxiosError: true,
+      response: status === undefined ? undefined : { status, headers: {}, data: {} },
+    });
+
+  async function redeem(failure: Error) {
+    completeSignIn.mockRejectedValueOnce(failure);
+    renderAt("/login/verify#token=raw-link-token");
+    fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
+    return (await screen.findByRole("alert")).textContent;
+  }
+
+  it.each([
+    ["a 500", http(500)],
+    ["a 503", http(503)],
+    ["no response", http()],
+  ])("%s says try again, never that the link is bad", async (_name, failure) => {
+    const text = await redeem(failure);
+    expect(text).toContain("Temporarily unavailable, try again.");
+    expect(text).not.toContain("invalid");
+    expect(screen.getByRole("button", { name: /complete sign-in/i })).toBeTruthy();
+  });
+
+  it.each([
+    ["an invalid or expired link (401)", http(401)],
+    ["a used link (409)", http(409)],
+  ])("%s says to request a new one", async (_name, failure) => {
+    expect(await redeem(failure)).toContain(
+      "This sign-in link is invalid, expired, or already used. Please request a new one.",
+    );
+  });
+
+  it("a rate limit (429) says to wait and keeps the live link: fragment restored, button still there", async () => {
+    const text = await redeem(http(429));
+    expect(text).toContain("Too many requests.");
+    expect(text).not.toContain("invalid");
+    await waitFor(() =>
+      expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe(
+        "#token=raw-link-token",
+      ),
+    );
+    expect(screen.getByRole("button", { name: /complete sign-in/i })).toBeTruthy();
+  });
+
+  it("a session failure after the redeem (the token is spent) says to request a new sign-in link", async () => {
+    const failure = Object.assign(new Error("session-bridge-failed"), { stage: "bridge" });
+    expect(await redeem(failure)).toContain(
+      "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.",
+    );
+  });
+
+  it("a session failure withdraws the spent token: no fragment restored, no redeem button, sign-in link is the way on", async () => {
+    const failure = Object.assign(new Error("session-bridge-failed"), { stage: "bridge" });
+    await redeem(failure);
+    // The link-button appears only once the catch has run, so the fragment check below sees its final state.
+    const way = await screen.findByRole("link", { name: /back to sign in/i });
+    expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe("");
+    expect(screen.queryByRole("button", { name: /complete sign-in/i })).toBeNull();
+    expect(way.getAttribute("href")).toBe("/login");
+    // One way forward, and it has focus (the withdrawn button had it).
+    expect(screen.getAllByRole("link", { name: /back to sign in/i })).toHaveLength(1);
+    expect(within(screen.getByRole("alert")).queryByRole("link")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(way));
+    // The "click below" prompt no longer describes the page.
+    expect(screen.queryByText("For your security, click below to finish signing in.")).toBeNull();
+    expect(completeSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fresh link opened after a session failure brings the redeem button back, and it redeems the NEW token", async () => {
+    completeSignIn.mockRejectedValueOnce(
+      Object.assign(new Error("session-bridge-failed"), { stage: "bridge" }),
+    );
+    renderWithFragmentNav(
+      "/login/verify#token=first-token",
+      "/login/verify#token=second-token",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
+    await screen.findByRole("link", { name: /back to sign in/i });
+    expect(screen.queryByRole("button", { name: /complete sign-in/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /open another link/i }));
+    const button = await screen.findByRole("button", { name: /complete sign-in/i });
+    expect(screen.getByText("For your security, click below to finish signing in.")).toBeTruthy();
+    fireEvent.click(button);
+    await waitFor(() => expect(completeSignIn).toHaveBeenCalledTimes(2));
+    expect(completeSignIn).toHaveBeenLastCalledWith({ token: "second-token" });
+  });
+});

@@ -31,7 +31,7 @@ import {
 import { CollabServiceSecretGuard } from './service-secret.guard';
 import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { SKIP_TRANSFORM_KEY } from '../../common/decorators/skip-transform.decorator';
-import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 
 /**
  * CCC authorization integration test (part of the fork's compatibility suite).
@@ -214,15 +214,6 @@ describe('CollabDisconnectController.forceDisconnectUser (#455 — account-disab
     // No PDP re-check — the deactivate already happened; this is not a revalidation.
     expect(signal).not.toHaveBeenCalled();
   });
-
-  it('carries @SkipTransform() so the body is bare per the spec', () => {
-    expect(
-      Reflect.getMetadata(
-        SKIP_TRANSFORM_KEY,
-        CollabDisconnectController.prototype.forceDisconnectUser,
-      ),
-    ).toBe(true);
-  });
 });
 
 describe('ForceDisconnectUserDto validation (userId is a UUID)', () => {
@@ -246,10 +237,13 @@ describe('ForceDisconnectUserDto validation (userId is a UUID)', () => {
 });
 
 describe('CollabDisconnectController wire shape (incident #181)', () => {
-  it('revalidate carries @SkipTransform() so the body is bare per service-bridge.openapi.json', () => {
-    expect(
-      Reflect.getMetadata(SKIP_TRANSFORM_KEY, CollabDisconnectController.prototype.revalidate),
-    ).toBe(true);
+  it('every route handler carries @SkipTransform() so the body is bare per service-bridge.openapi.json', () => {
+    const proto = CollabDisconnectController.prototype as any;
+    const routes = Object.getOwnPropertyNames(proto).filter(
+      (name) => name !== 'constructor' && Reflect.getMetadata(PATH_METADATA, proto[name]) !== undefined,
+    );
+    expect(routes).toEqual(expect.arrayContaining(['revalidate', 'forceDisconnectUser'])); // not vacuous
+    expect(routes.filter((name) => Reflect.getMetadata(SKIP_TRANSFORM_KEY, proto[name]) !== true)).toEqual([]);
   });
 });
 

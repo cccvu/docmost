@@ -42,7 +42,7 @@ import type { SnapshotOutcome } from '../authz/page-write/conditional-page.contr
  * (the test cannot pass vacuously). Guards are overridden: authorization is covered elsewhere; the subject
  * here is response shape only.
  */
-const WS = '01a05517-809b-752b-a0d3-aecc8e7369b4';
+const WS = '44444444-4444-4444-8444-444444444444';
 const PAGE = '11111111-1111-1111-1111-111111111111';
 
 @Controller('fixture')

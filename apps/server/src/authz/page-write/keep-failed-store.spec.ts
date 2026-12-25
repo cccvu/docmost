@@ -17,8 +17,13 @@ import {
  * store gives back. The end-to-end proof through the real Hocuspocus and persistence extension is
  * collab-ingress/collab-quiesce.spec.ts.
  */
-const doc = () => ({ name: 'page.x' }) as never;
-const instance = () => ({ storeDocumentHooks: jest.fn(async () => undefined) });
+const idleMutex = () => ({ isLocked: () => false });
+const doc = () => ({ name: 'page.x', saveMutex: idleMutex() }) as never;
+/** `busy`: the debouncer keys with a store pending (Hocuspocus's `onStoreDocument-<name>`). */
+const instance = (busy = new Set<string>()) => ({
+  storeDocumentHooks: jest.fn(async () => undefined),
+  debouncer: { isDebounced: (id: string) => busy.has(id), isCurrentlyExecuting: (_id: string) => false },
+});
 const thrownBy = (fn: () => void): unknown => {
   try {
     fn();
@@ -59,7 +64,7 @@ describe('#919 keepFailedDocumentResident', () => {
   it('the retry timer never keeps the process alive (unref), and skips a document destroyed meanwhile', () => {
     jest.useFakeTimers();
     try {
-      const d = { name: 'page.x', isDestroyed: false } as never as { isDestroyed: boolean };
+      const d = { name: 'page.x', saveMutex: idleMutex(), isDestroyed: false } as never as { isDestroyed: boolean };
       recordStoreFailure(d, { documentName: 'page.x' });
       const i = instance();
       const unref = jest.fn();
@@ -91,9 +96,9 @@ describe('#919 keepFailedDocumentResident', () => {
   it('rearmFailedStoreRetries (the quiesce abort): schedules each kept, retriable document once; never a healthy or superseded one', () => {
     jest.useFakeTimers();
     try {
-      const kept = { name: 'page.k' } as never;
-      const healthy = { name: 'page.h' } as never;
-      const moved = { name: 'page.m' } as never;
+      const kept = { name: 'page.k', saveMutex: idleMutex() } as never;
+      const healthy = { name: 'page.h', saveMutex: idleMutex() } as never;
+      const moved = { name: 'page.m', saveMutex: idleMutex() } as never;
       const keptPayload = { documentName: 'page.k', lastContext: { user: { id: 'alice' } } };
       recordStoreFailure(kept, keptPayload);
       recordStoreFailure(moved, { documentName: 'page.m' });
@@ -106,6 +111,92 @@ describe('#919 keepFailedDocumentResident', () => {
       jest.advanceTimersByTime(KEPT_RETRY_MS);
       expect(i.storeDocumentHooks).toHaveBeenCalledTimes(1);
       expect(i.storeDocumentHooks).toHaveBeenCalledWith(kept, keptPayload, true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a store pending for the same document: the timer waits another round instead of replacing it; idle again, it retries', () => {
+    jest.useFakeTimers();
+    try {
+      const d = doc();
+      const payload = { documentName: 'page.x', lastContext: { user: { id: 'alice' } } };
+      recordStoreFailure(d, payload);
+      const busy = new Set(['onStoreDocument-page.x']);
+      const i = instance(busy);
+      thrownBy(() => keepFailedDocumentResident({ document: d, instance: i }));
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(i.storeDocumentHooks).not.toHaveBeenCalled(); // the newer store keeps its own payload
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(i.storeDocumentHooks).not.toHaveBeenCalled(); // still pending: re-armed again, never dropped
+      busy.clear();
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(i.storeDocumentHooks).toHaveBeenCalledTimes(1);
+      expect(i.storeDocumentHooks).toHaveBeenCalledWith(d, payload, true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a held save mutex or a running store counts as busy too; a throwing check waits rather than retries', () => {
+    jest.useFakeTimers();
+    try {
+      const locked = { name: 'page.l', saveMutex: { isLocked: () => true } } as never;
+      const running = doc();
+      const broken = { name: 'page.b' } as never; // no saveMutex: the check throws
+      for (const d of [locked, running, broken]) recordStoreFailure(d, { documentName: 'x' });
+      const i = instance();
+      i.debouncer.isCurrentlyExecuting = (id: string) => id === 'onStoreDocument-page.x';
+      for (const d of [locked, running, broken]) thrownBy(() => keepFailedDocumentResident({ document: d, instance: i }));
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(i.storeDocumentHooks).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a store pending for ANOTHER document does not hold this one back', () => {
+    jest.useFakeTimers();
+    try {
+      const d = doc();
+      recordStoreFailure(d, { documentName: 'page.x' });
+      const i = instance(new Set(['onStoreDocument-page.other']));
+      thrownBy(() => keepFailedDocumentResident({ document: d, instance: i }));
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(i.storeDocumentHooks).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a failure cleared before the timer fires (a newer store succeeded): nothing runs and the timer ends, busy or not', () => {
+    jest.useFakeTimers();
+    try {
+      const d = doc();
+      recordStoreFailure(d, { documentName: 'page.x' });
+      const i = instance(new Set(['onStoreDocument-page.x'])); // the editor is still typing
+      thrownBy(() => keepFailedDocumentResident({ document: d, instance: i }));
+      clearStoreFailure(d);
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(jest.getTimerCount()).toBe(0); // not re-armed
+      expect(i.storeDocumentHooks).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('superseded by a lineage move before the timer fires: nothing runs and the timer ends, busy or not', () => {
+    jest.useFakeTimers();
+    try {
+      const d = doc();
+      recordStoreFailure(d, { documentName: 'page.x' });
+      const i = instance(new Set(['onStoreDocument-page.x'])); // the editor is still typing
+      thrownBy(() => keepFailedDocumentResident({ document: d, instance: i }));
+      markSuperseded(d, 3, 'lineage'); // still failed for good, but it can never store again
+      expect(storeFailedForGood(d)).toBe(true);
+      jest.advanceTimersByTime(KEPT_RETRY_MS);
+      expect(jest.getTimerCount()).toBe(0); // not re-armed
+      expect(i.storeDocumentHooks).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }

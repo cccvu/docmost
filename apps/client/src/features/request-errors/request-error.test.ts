@@ -3,6 +3,7 @@ import { AxiosError, AxiosHeaders } from "axios";
 import {
   errorStatus,
   isRateLimited,
+  isUnavailable,
   refusalMessage,
   requestErrorMessage,
   retryAfterMs,
@@ -56,6 +57,20 @@ describe("errorStatus / isRateLimited (#384)", () => {
   ])("%#", (error, status, limited) => {
     expect(errorStatus(error)).toBe(status);
     expect(isRateLimited(error)).toBe(limited);
+  });
+});
+
+describe("isUnavailable", () => {
+  it.each([
+    ["5xx", httpError(500), true],
+    ["503", httpError(503), true],
+    ["network error", networkError(), true],
+    ["cancelled request", new AxiosError("canceled", "ERR_CANCELED"), false],
+    ["4xx", httpError(400), false],
+    ["429", httpError(429), false],
+    ["not an AxiosError", new Error("boom"), false],
+  ])("%s", (_name, error, unavailable) => {
+    expect(isUnavailable(error)).toBe(unavailable);
   });
 });
 

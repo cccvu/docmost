@@ -23,6 +23,8 @@ const MAX_WAIT_MS = 25_000;
  *  the long-poll re-reads on this short interval instead of sleeping the whole wait (#501). */
 const WITHHELD_POLL_MS = 250;
 const MAX_LIMIT = 1000;
+/** Rows listed in one AUTHZ_CHANGE_EVENT_DROPPED line; `count=` stays the full total. */
+const DROPPED_LOG_SAMPLE = 20;
 const GC_INTERVAL_MS = 60 * 60 * 1000; // hourly retention sweep
 
 const RETENTION_DAYS = envInt('AUTHZ_OUTBOX_RETENTION_DAYS', 7);
@@ -295,7 +297,7 @@ export class AuthzChangeFeedService implements OnModuleInit, OnModuleDestroy {
       // a row from a table the mapper knows that still maps to nothing is a defect, never a routine skip. The cursor
       // still advances (below) so the feed cannot wedge; the reconciler is the backstop. Greppable marker.
       this.logger.warn(
-        `AUTHZ_CHANGE_EVENT_DROPPED count=${dropped.length} rows=[${dropped.join(',')}] a known authz table row did not map to an event (payload shape or mapper defect); the cursor advances past it and the reconciler is the backstop`,
+        `AUTHZ_CHANGE_EVENT_DROPPED count=${dropped.length} rows=[${dropped.slice(0, DROPPED_LOG_SAMPLE).join(',')}] a known authz table row did not map to an event (payload shape or mapper defect); the cursor advances past it and the reconciler is the backstop`,
       );
     }
     // Advance past every RAW safe row read (including null-mapping/skipped rows), so a skipped row never

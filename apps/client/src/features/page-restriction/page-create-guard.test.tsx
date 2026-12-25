@@ -149,3 +149,63 @@ describe("one create per parent in flight", () => {
     expect(mocks.createPage).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("isCreating mirrors the creates in flight", () => {
+  const start = async (
+    result: { current: ReturnType<typeof useTreeMutation> },
+    ...parents: (string | null)[]
+  ) => {
+    let creates!: Promise<void>[];
+    act(() => {
+      creates = parents.map((p) => result.current.handleCreate(p));
+    });
+    await flush();
+    return creates;
+  };
+
+  it.each([
+    ["a page", "parent-1"],
+    ["the root", null],
+  ])("under %s: true while in flight, false once it resolves", async (_name, parent) => {
+    const { result } = renderHook(() => useTreeMutation("s"), { wrapper });
+    expect(result.current.isCreating(parent)).toBe(false);
+    const [create] = await start(result, parent);
+    expect(result.current.isCreating(parent)).toBe(true);
+    await act(async () => {
+      deferredCreates[0].resolve(page(1, parent));
+      await create;
+    });
+    expect(result.current.isCreating(parent)).toBe(false);
+  });
+
+  it("false again once the create rejects", async () => {
+    const { result } = renderHook(() => useTreeMutation("s"), { wrapper });
+    const [create] = await start(result, "parent-1");
+    expect(result.current.isCreating("parent-1")).toBe(true);
+    await act(async () => {
+      deferredCreates[0].reject(new Error("server down"));
+      await expect(create).rejects.toThrow("Failed to create page");
+    });
+    expect(result.current.isCreating("parent-1")).toBe(false);
+  });
+
+  it("another parent and the root stay false", async () => {
+    const { result } = renderHook(() => useTreeMutation("s"), { wrapper });
+    await start(result, "parent-1");
+    expect(result.current.isCreating("parent-2")).toBe(false);
+    expect(result.current.isCreating(null)).toBe(false);
+  });
+
+  it("two in flight: each is busy, and one settling leaves the other busy", async () => {
+    const { result } = renderHook(() => useTreeMutation("s"), { wrapper });
+    const [first] = await start(result, "parent-1", "parent-2");
+    expect(result.current.isCreating("parent-1")).toBe(true);
+    expect(result.current.isCreating("parent-2")).toBe(true);
+    await act(async () => {
+      deferredCreates[0].resolve(page(1, "parent-1"));
+      await first;
+    });
+    expect(result.current.isCreating("parent-1")).toBe(false);
+    expect(result.current.isCreating("parent-2")).toBe(true);
+  });
+});

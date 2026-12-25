@@ -49,6 +49,12 @@
         opacity: 1;
         pointer-events: auto;
     }
+
+    /* A row whose create is in flight keeps its actions (and the busy "+") visible. */
+    .actions:has([aria-busy="true"]) {
+        opacity: 1;
+        pointer-events: auto;
+    }
 }
 
 

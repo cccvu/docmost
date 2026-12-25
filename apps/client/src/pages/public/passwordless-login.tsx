@@ -27,6 +27,7 @@ import {
   normalizeOtp,
   tooManyRequestsMessage,
 } from "@/features/public/otp-code.ts";
+import { isUnavailable } from "@/features/request-errors/request-error.ts";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { getAppName } from "@/lib/config.ts";
 import { PasskeyNudge } from "@/features/passkeys/components/passkey-nudge.tsx";
@@ -391,6 +392,9 @@ export default function PasswordlessLogin() {
       if (isRateLimited(err)) {
         // A throttle says so and keeps the code: it may still be good once the wait is over.
         setOtpError(tooManyRequestsMessage(err, t));
+      } else if (isUnavailable(err)) {
+        // A 5xx or no answer at all says nothing about the code.
+        setOtpError(t("Temporarily unavailable, try again."));
       } else {
         setOtpError(
           t(
@@ -399,7 +403,7 @@ export default function PasswordlessLogin() {
         );
         setOtp("");
       }
-      // Select what is left (the kept code after a 429): a paste of a fresh code then replaces it rather than
+      // Select what is left (a kept code): a paste of a fresh code then replaces it rather than
       // appending to it, which would make a 12-digit value that auto-submits and can never be right.
       otpRef.current?.focus();
       otpRef.current?.select();

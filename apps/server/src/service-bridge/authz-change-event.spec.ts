@@ -1,4 +1,6 @@
-import { mapOutboxRow, OutboxRow } from './authz-change-event';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isExpectedSkip, mapOutboxRow, OutboxRow } from './authz-change-event';
 import { CAPTURED_TABLES } from './authz-outbox.installer';
 
 /**
@@ -133,5 +135,34 @@ describe('mapOutboxRow', () => {
     for (const op of ['INSERT', 'UPDATE', 'DELETE'] as const) {
       expect(mapOutboxRow(row({ op, tableName, payload: { ...complete[tableName], [key]: null } }))).toBeNull();
     }
+  });
+});
+
+// The captured-table list is hand-maintained in four places; CAPTURED_TABLES (the triggers) is the reference. The
+// other three are not exported, so they are read from source.
+describe('the captured-table lists agree', () => {
+  const quoted = (file: string, block: RegExp, item: RegExp): string[] => {
+    const src = readFileSync(join(__dirname, file), 'utf8');
+    const body = block.exec(src)?.[0] ?? '';
+    return [...body.matchAll(item)].map((m) => m[1]).sort();
+  };
+  const captured = [...CAPTURED_TABLES].sort();
+
+  it.each([
+    ['the AUTHZ_TABLES set', 'authz-change-event.ts', /const AUTHZ_TABLES = new Set\(\[[^\]]*\]\)/, /'(\w+)'/g],
+    ['the mapOutboxRow switch', 'authz-change-event.ts', /switch \(row\.tableName\) \{[\s\S]*?default:/, /case '(\w+)':/g],
+    ['the capture function branches', 'authz-outbox.installer.ts', /const CAPTURE_FN = `[\s\S]*?`;/, /tg_table_name = '(\w+)'/g],
+  ])('%s names exactly the captured tables', (_name, file, block, item) => {
+    expect(quoted(file, block, item)).toEqual(captured);
+  });
+
+  it('only a page_permissions DELETE is an expected skip among captured tables', () => {
+    const skipped = captured.flatMap((tableName) =>
+      (['INSERT', 'UPDATE', 'DELETE'] as const)
+        .filter((op) => isExpectedSkip(row({ op, tableName, payload: {} })))
+        .map((op) => `${tableName} ${op}`),
+    );
+    expect(skipped).toEqual(['page_permissions DELETE']);
+    expect(isExpectedSkip(row({ op: 'INSERT', tableName: 'users', payload: {} }))).toBe(true);
   });
 });

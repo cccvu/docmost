@@ -55,6 +55,16 @@
         background-color: light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-6));
         color: light-dark(var(--mantine-color-gray-7), var(--mantine-color-dark-0));
     }
+
+    /* A busy item (e.g. "New page" while its create is in flight) looks disabled but keeps focus. */
+    &[aria-disabled="true"] {
+        cursor: not-allowed;
+        opacity: 0.5;
+
+        &:hover {
+            background-color: transparent;
+        }
+    }
 }
 
 .menuItemInner {
