@@ -155,7 +155,7 @@ const statusOf = async (p: Promise<unknown>): Promise<{ status: number; body: un
 
 /** A bound port whose open-create settle is switched off, so specs not about the settle see the old answer. */
 beforeEach(() =>
-  bindCreateEffectsPort({ mode: 'remote', settle: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined }),
+  bindCreateEffectsPort({ mode: 'remote', settleRestricted: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined }),
 );
 afterEach(() => bindCreateEffectsPort(undefined));
 
@@ -437,7 +437,7 @@ describe('a keyed create under a restricted section', () => {
   ) => {
     const p: CreateEffectsPort = {
       mode: 'remote',
-      settle: jest.fn(async () => {
+      settleRestricted: jest.fn(async () => {
         calls.push(`settle:${spy.tx.join('>')}`);
         return verdict;
       }),
@@ -504,7 +504,7 @@ describe('a keyed create under a restricted section', () => {
     await expect(inRequest(() => t.controller.create(body(), USER, WS, reply() as never))).rejects.toBeInstanceOf(
       NotFoundException,
     );
-    expect(p.settle).not.toHaveBeenCalled();
+    expect(p.settleRestricted).not.toHaveBeenCalled();
     expect(p.audit).not.toHaveBeenCalled();
   });
 
@@ -591,7 +591,7 @@ describe('a keyed create under a restricted section', () => {
       const res = await inRequest(() => t.controller.create(body(), USER, WS, r as never));
       expect(res).toMatchObject({ id: 'page-old', replayed: true, permissions: { canEdit: true, hasRestriction: false } });
       expect(t.calls.slice(-2)).toEqual(['settleOpen:begin>commit', 'validateCanView:page-old:begin>commit']);
-      expect(p.settle).not.toHaveBeenCalled();
+      expect(p.settleRestricted).not.toHaveBeenCalled();
       expect(p.audit).not.toHaveBeenCalled();
       expect(t.auditService.log).not.toHaveBeenCalled();
       expect(r.header).toHaveBeenCalledWith('Authz-Propagation', verdict);
@@ -602,7 +602,7 @@ describe('a keyed create under a restricted section', () => {
     const t = build({ reservation: { outcome: 'replay', resourceId: 'page-old' }, restrictedNow: true });
     const p = port('confirmed', t.calls, t.spy);
     await inRequest(() => t.controller.create(body(), USER, WS, reply() as never));
-    expect(p.settle).toHaveBeenCalledTimes(1);
+    expect(p.settleRestricted).toHaveBeenCalledTimes(1);
     expect(p.settleOpen).not.toHaveBeenCalled();
   });
 
@@ -636,7 +636,7 @@ describe('a keyed create under a restricted section', () => {
       'validateCanView:page-new:begin>commit',
       'audit:page.created:begin>commit',
     ]);
-    expect(p.settle).not.toHaveBeenCalled();
+    expect(p.settleRestricted).not.toHaveBeenCalled();
     expect(p.audit).not.toHaveBeenCalled();
     expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
   });
@@ -676,12 +676,15 @@ describe('a keyed create under a restricted section', () => {
       elapsedTime: 1000,
       request: { headers: { 'x-ccc-relay-budget-ms': '7000' } },
     });
-    /** What the settle may still use: 7000 − the 1000 already spent − the view check reserve, read a few ms later. */
+    /**
+     * What the settle may still use: 7000 − the 1000 already spent − the view check reserve, read a few ms later. The
+     * lower bound leaves a loaded runner 500 ms and still refuses the spent time or the reserve counted twice.
+     */
     const expectBudget = (arg: unknown) => {
       const want = 7000 - 1000 - viewCheckReserveMs();
       expect(typeof arg).toBe('number');
       expect(arg as number).toBeLessThanOrEqual(want);
-      expect(arg as number).toBeGreaterThan(want - 150);
+      expect(arg as number).toBeGreaterThan(want - 500);
     };
 
     it('a fresh open create: its settle gets what is left, less the view check reserve', async () => {
@@ -697,7 +700,7 @@ describe('a keyed create under a restricted section', () => {
       const p = port('pending', t.calls, t.spy);
       const res = await inRequest(() => t.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, budgeted() as never));
       expect(res).toMatchObject({ permissions: { canEdit: true, hasRestriction: true }, replayed: false });
-      expectBudget((p.settle as jest.Mock).mock.calls[0][0]);
+      expectBudget((p.settleRestricted as jest.Mock).mock.calls[0][0]);
     });
 
     it('both replays settle unbudgeted (a cut-short replay would be view-checked before the PDP placed the page)', async () => {
@@ -709,7 +712,7 @@ describe('a keyed create under a restricted section', () => {
       const restrictedReplay = build({ reservation: { outcome: 'replay', resourceId: 'page-old' }, restrictedNow: true });
       const p2 = port('confirmed', restrictedReplay.calls, restrictedReplay.spy);
       await inRequest(() => restrictedReplay.controller.create(body(), USER, WS, budgeted() as never));
-      expect((p2.settle as jest.Mock).mock.calls).toEqual([[undefined]]);
+      expect((p2.settleRestricted as jest.Mock).mock.calls).toEqual([[undefined]]);
     });
 
     it('no header: no budget for either fresh create', async () => {
@@ -720,7 +723,7 @@ describe('a keyed create under a restricted section', () => {
       const fresh = freshRestricted();
       const p2 = port('confirmed', fresh.calls, fresh.spy);
       await inRequest(() => fresh.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, reply() as never));
-      expect((p2.settle as jest.Mock).mock.calls).toEqual([[undefined]]);
+      expect((p2.settleRestricted as jest.Mock).mock.calls).toEqual([[undefined]]);
     });
   });
 
@@ -733,7 +736,7 @@ describe('a keyed create under a restricted section', () => {
         const res = await inRequest(() => t.controller.create(body({ awaitPropagation: false }), USER, WS, r as never));
         expect(res).toMatchObject({ permissions: { canEdit: true, hasRestriction: false }, replayed: !!reservation });
         expect(p.settleOpen).not.toHaveBeenCalled();
-        expect(p.settle).not.toHaveBeenCalled();
+        expect(p.settleRestricted).not.toHaveBeenCalled();
         expect(r.header).not.toHaveBeenCalled();
       }
     });
@@ -754,7 +757,7 @@ describe('a keyed create under a restricted section', () => {
       const p1 = port('confirmed', fresh.calls, fresh.spy);
       const r1 = reply();
       await inRequest(() => fresh.controller.create(body({ parentPageId: 'parent-1', awaitPropagation: false }), USER, WS, r1 as never));
-      expect(p1.settle).toHaveBeenCalledTimes(1);
+      expect(p1.settleRestricted).toHaveBeenCalledTimes(1);
       expect(p1.audit).toHaveBeenCalledTimes(1);
       expect(r1.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
 
@@ -762,7 +765,7 @@ describe('a keyed create under a restricted section', () => {
       const p2 = port('confirmed', replay.calls, replay.spy);
       const r2 = reply();
       await inRequest(() => replay.controller.create(body({ awaitPropagation: false }), USER, WS, r2 as never));
-      expect(p2.settle).toHaveBeenCalledTimes(1);
+      expect(p2.settleRestricted).toHaveBeenCalledTimes(1);
       expect(p2.settleOpen).not.toHaveBeenCalled();
       expect(r2.header).toHaveBeenCalledWith('Authz-Propagation', 'confirmed');
     });

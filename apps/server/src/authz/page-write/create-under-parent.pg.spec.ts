@@ -86,7 +86,7 @@ d('PageService.create under a parent that another transaction holds', () => {
     // The parent-row lock in either mode; the restricted-section half (remote) is create-under-parent.restricted.pg.spec.
     bindCreateEffectsPort({
       mode: 'native',
-      settle: async () => 'pending',
+      settleRestricted: async () => 'pending',
       audit: () => undefined,
       settleOpen: async () => undefined,
     });

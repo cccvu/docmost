@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { HttpAuthzClient } from '../http-authz.client';
-import { CreateEffects, RestrictedCreateInterceptor } from './restricted-create.interceptor';
+import { CreateEffects } from './create-effects';
+import { RestrictedCreateInterceptor } from './restricted-create.interceptor';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (ADR 0059 §1b: a page created under a restricted

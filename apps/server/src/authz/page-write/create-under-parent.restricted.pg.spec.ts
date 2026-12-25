@@ -171,7 +171,7 @@ d('a create under a restricted section, and a move into one (#625)', () => {
   const bindRemote = () =>
     bindCreateEffectsPort({
       mode: 'remote',
-      settle: async () => {
+      settleRestricted: async () => {
         // After the commit: another connection already sees every page created.
         const [{ c }] = await pg<{ c: number }[]>`select count(*)::int as c from pages where parent_page_id is not null
                                                   and title = 'Child'`;
@@ -397,7 +397,7 @@ d('a create under a restricted section, and a move into one (#625)', () => {
     it('native mode: upstream behaviour — no restriction written and no ACL lock taken', async () => {
       bindCreateEffectsPort({
         mode: 'native',
-        settle: async () => 'confirmed',
+        settleRestricted: async () => 'confirmed',
         audit: () => undefined,
         settleOpen: async () => undefined,
       });

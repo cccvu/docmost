@@ -3,12 +3,8 @@ import { defer, lastValueFrom, of, throwError } from 'rxjs';
 import { ClsServiceManager } from 'nestjs-cls';
 import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.service';
 import { AUTHZ_PROPAGATION_HEADER } from './authz-propagation-header';
-import {
-  NarrowingSettleInterceptor,
-  narrowingSettleTimeoutMs,
-  REQUEST_BUDGET_MS,
-  REVALIDATE_WAIT_MS,
-} from './narrowing-settle.interceptor';
+import { NarrowingSettleInterceptor, REQUEST_BUDGET_MS, REVALIDATE_WAIT_MS } from './narrowing-settle.interceptor';
+import { narrowingSettleTimeoutMs } from './settle';
 import { afterNarrowingSettle } from './after-narrowing-settle';
 
 // The revalidator is injected as a stub; don't load the collab gateway's ESM (Hocuspocus/lib0) graph.

@@ -17,25 +17,14 @@ import { LiveAccessRevalidator } from './live-access.revalidator';
 import { NARROWING_ROUTES } from './narrowing-routes';
 import { drainSettleDeferral, openSettleDeferral } from './after-narrowing-settle';
 import { AUTHZ_PROPAGATION_HEADER } from './authz-propagation-header';
+import { narrowingSettleTimeoutMs } from './settle';
 
-const DEFAULT_SETTLE_MS = 3000;
-const MAX_SETTLE_MS = 5000;
 /** The whole narrowing request (handler + settle + live-session re-check) is kept under this, so a relayed call
- *  (the platform's relay and service clients time out at 8 s) never turns a change that SUCCEEDED into a 504. */
+ *  (the platform's relay and service clients time out at 8 s by default, clamped to 7–12 s) never turns a change that
+ *  SUCCEEDED into a 504. */
 export const REQUEST_BUDGET_MS = 6000;
 /** How long the response waits for this node's live-session re-check after a confirmed settle. */
 export const REVALIDATE_WAIT_MS = 1500;
-
-/** `AUTHZ_NARROWING_SETTLE_TIMEOUT_MS`: default 3000, clamped to 5000; `0` turns the interceptor into a
- *  pass-through (no wait, no header) — the tuning knob and the rollback switch. */
-export function narrowingSettleTimeoutMs(
-  raw = process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS,
-): number {
-  if (raw === undefined || raw.trim() === '') return DEFAULT_SETTLE_MS;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return DEFAULT_SETTLE_MS;
-  return Math.min(Math.trunc(n), MAX_SETTLE_MS);
-}
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (#501 Part B, ADR 0026 §4).

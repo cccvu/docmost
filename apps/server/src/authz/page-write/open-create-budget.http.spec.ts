@@ -43,7 +43,8 @@ import { RestrictedCreateModule } from './restricted-create.module';
  * stand-in `PageController.create` that takes 1 s (open, or restricted: it settles as `insertUnderLockedParent` does,
  * then runs a slow view check), and the REAL keyed `IdempotentPageCreateController` over fake services, with an outbox
  * read and a platform that can hang. A fresh create's view check runs after its settle, so the settle keeps back
- * `viewCheckReserveMs()`; the restricted settle is cut short to `pending` (200, never 403). The budget is
+ * `viewCheckReserveMs()`; the restricted settle is cut short to `pending` (200, never 403), sending `widen` for the
+ * cut wait. The budget is
  * measured from Fastify's `reply.elapsedTime`, which is live only while a logger or an `onResponse` hook is installed:
  * the engine has no Fastify logger (main.ts gives its logger to Nest, not to the adapter), and its `onResponse` hook is
  * the in-flight tracking AuthzModule mounts in both modes, so that module is mounted here too.
@@ -331,7 +332,7 @@ describe('fresh creates keep the view check reserve; restricted ones answer pend
     expect(r.ms).toBeLessThan(BUDGET);
   }, 15_000);
 
-  it('native restricted, a hanging platform → 200 pending (the view check\'s 403 converted), no purpose, inside the budget', async () => {
+  it('native restricted, a hanging platform → 200 pending (the view check\'s 403 converted), its cut wait widen, inside the budget', async () => {
     state.restricted = true;
     const r = await create(budget());
     expect(r.status).toBe(200);
@@ -339,13 +340,14 @@ describe('fresh creates keep the view check reserve; restricted ones answer pend
     expect(r.body).toEqual({ data: restrictedBody, success: true, status: 200 });
     expect(state.viewChecks).toBe(1);
     expect(state.settleProjection).toHaveBeenCalledTimes(1);
-    expect(state.settleProjection.mock.calls[0]).toHaveLength(2); // no purpose: a restricted settle's pending alarms
-    expect(state.settleProjection.mock.calls[0][1]).toBeGreaterThanOrEqual(1000); // never under the floor
+    // The budget cut the 3 s fence wait: a cut-short pending refuses nothing, so it never alarms.
+    expect(state.settleProjection.mock.calls[0]).toEqual([expect.any(String), expect.any(Number), 'widen']);
+    expect(state.settleProjection.mock.calls[0][1]).toBeGreaterThan(0);
     expect(state.settleProjection.mock.calls[0][1]).toBeLessThanOrEqual(maxWait());
     expect(r.ms).toBeLessThan(BUDGET);
   }, 15_000);
 
-  it('keyed restricted, a hanging platform → 200 pending, no view check, inside the budget', async () => {
+  it('keyed restricted, a hanging platform → 200 pending, no view check, its cut wait widen, inside the budget', async () => {
     state.restricted = true;
     const r = await create(budget(), true);
     expect(r.status).toBe(200);
@@ -353,7 +355,7 @@ describe('fresh creates keep the view check reserve; restricted ones answer pend
     expect(r.body.data).toEqual({ ...restrictedBody, replayed: false });
     expect(state.viewChecks).toBe(0);
     expect(state.settleProjection).toHaveBeenCalledTimes(1);
-    expect(state.settleProjection.mock.calls[0]).toHaveLength(2);
+    expect(state.settleProjection.mock.calls[0]).toEqual([expect.any(String), expect.any(Number), 'widen']);
     expect(state.settleProjection.mock.calls[0][1]).toBeLessThanOrEqual(maxWait());
     expect(r.ms).toBeLessThan(BUDGET);
   }, 15_000);
@@ -374,14 +376,14 @@ describe('fresh creates keep the view check reserve; restricted ones answer pend
     expect(r.ms).toBeLessThan(HANDLER_MS + (restricted && keyed ? 0 : VIEW_MS) + 900);
   }, 15_000);
 
-  it('native restricted, a budget that leaves under the 1 s floor (6000: 250 ms past the margin) → pending, the platform never asked', async () => {
+  it('native restricted, a budget that leaves 250 ms past the margin (6000) → the platform asked for at most that, widen; 200 pending', async () => {
     state.restricted = true;
-    state.dbHangs = true;
     const r = await create(budget(6000));
     expect(r.status).toBe(200);
     expect(r.propagation).toBe('pending');
-    expect(state.reads).toBe(0);
-    expect(state.settleProjection).not.toHaveBeenCalled();
+    expect(state.settleProjection).toHaveBeenCalledTimes(1);
+    expect(state.settleProjection.mock.calls[0]).toEqual([expect.any(String), expect.any(Number), 'widen']);
+    expect(state.settleProjection.mock.calls[0][1]).toBeLessThanOrEqual(250);
   }, 15_000);
 
   it('no header: the restricted settle asks for the fence cap with no purpose; the keyed open for the 2 s cap, widen', async () => {

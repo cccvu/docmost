@@ -67,17 +67,17 @@ export interface RestrictedCreate {
 }
 
 /**
- * The after-commit half, bound at boot by `RestrictedCreateModule` (it holds the PDP client and the audit sink, which
- * this DI-free function cannot). No method throws. It carries the after-commit effects of every remote page
- * create, restricted or open.
+ * The after-commit half, bound at boot by `RestrictedCreateModule` (`CreateEffects`: it holds the PDP client and the
+ * audit sink, which this DI-free function cannot). No method throws. It carries the after-commit effects of every
+ * remote page create, restricted or open.
  */
 export interface CreateEffectsPort {
   readonly mode: AuthzMode;
   /**
-   * Settle the PDP to everything committed now (bounded; within `remainingMs` when given): `confirmed` only when the
-   * platform confirmed it, else `pending`, never `undefined`.
+   * After a restricted create: settle the PDP to everything committed now (bounded; within `remainingMs` when
+   * given): `confirmed` only when the platform confirmed it, else `pending`, never `undefined`.
    */
-  settle(remainingMs?: number): Promise<Propagation>;
+  settleRestricted(remainingMs?: number): Promise<Propagation>;
   /** The one `page.restricted` row (`metadata.reason: 'created_in_restricted_section'`), fire-and-forget. */
   audit(created: RestrictedCreate): void;
   /** The best-effort settle after an OPEN create's commit; `undefined` when the settle is switched off. */
@@ -114,7 +114,7 @@ export async function settleRestrictedCreate(remainingMs?: number): Promise<Prop
     logger.error('RESTRICTED_CREATE_UNWIRED: no settle is bound; the restricted page is answered as pending');
     return 'pending';
   }
-  return port.settle(remainingMs);
+  return port.settleRestricted(remainingMs);
 }
 
 /**

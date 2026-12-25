@@ -322,7 +322,7 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
       await pg`insert into page_permissions (page_access_id, user_id, role) values (${aid}, ${ALICE}, 'writer')`;
       bindCreateEffectsPort({
         mode: 'remote',
-        settle: async () => (settles.push('settle'), 'pending'),
+        settleRestricted: async () => (settles.push('settle'), 'pending'),
         audit: () => void audits.push('page.restricted'),
         settleOpen: async () => undefined,
       });

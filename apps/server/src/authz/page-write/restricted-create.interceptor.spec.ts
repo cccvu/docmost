@@ -5,7 +5,6 @@ import {
   ForbiddenException,
   HttpCode,
   HttpStatus,
-  Logger,
   Module,
   NotFoundException,
   Post,
@@ -20,17 +19,11 @@ import { TransformHttpResponseInterceptor } from '../../common/interceptors/http
 import { ClsServiceManager } from 'nestjs-cls';
 import { lastValueFrom, of, throwError } from 'rxjs';
 import { AuthzModule } from '../authz.module';
-import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
 import { HttpAuthzClient } from '../http-authz.client';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, viewCheckReserveMs } from '../live-access/relay-budget';
-import {
-  pendingCreateBody,
-  RESTRICTED_CREATE_ROUTE,
-  CreateEffects,
-  RESTRICTED_SETTLE_MIN_WAIT_MS,
-  RestrictedCreateInterceptor,
-} from './restricted-create.interceptor';
+import { CreateEffects } from './create-effects';
+import { pendingCreateBody, RESTRICTED_CREATE_ROUTE, RestrictedCreateInterceptor } from './restricted-create.interceptor';
 import { RestrictedCreateModule } from './restricted-create.module';
 import {
   bindCreateEffectsPort,
@@ -38,14 +31,12 @@ import {
   PENDING_CREATE_PERMISSIONS,
   RESTRICTED_CREATE_CLS_KEY,
   RestrictedCreate,
-  settleOpenCreate,
-  settleRestrictedCreate,
   takeRestrictedCreate,
 } from './create-under-parent';
 
 /**
- * #625/#1172 — the native create's answer for a page it created restricted (`create-under-parent.ts`), and the
- * after-commit effects bound as that function's port. NOT upstream Docmost code. Real Postgres:
+ * #625/#1172 — the native create's answer for a page it created restricted (`create-under-parent.ts`). NOT upstream
+ * Docmost code. The after-commit effects bound as that function's port: `create-effects.spec.ts`. Real Postgres:
  * `create-under-parent.restricted.pg.spec.ts`.
  */
 
@@ -133,7 +124,7 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
 
   describe('a create that restricted nothing (an open create)', () => {
     const bindOpen = (settleOpen: () => Promise<'confirmed' | 'pending' | undefined>) => {
-      const p = { mode: 'remote' as const, settle: jest.fn(), audit: jest.fn(), settleOpen: jest.fn(settleOpen) };
+      const p = { mode: 'remote' as const, settleRestricted: jest.fn(), audit: jest.fn(), settleOpen: jest.fn(settleOpen) };
       bindCreateEffectsPort(p);
       return p;
     };
@@ -157,7 +148,7 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
       resolve('confirmed');
       await expect(done).resolves.toEqual({ id: 'p' });
       expect(reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, 'confirmed');
-      expect(p.settle).not.toHaveBeenCalled();
+      expect(p.settleRestricted).not.toHaveBeenCalled();
       expect(p.audit).not.toHaveBeenCalled();
     });
 
@@ -192,7 +183,7 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
 
     it('the relay budget header: the settle gets what is left of it when it starts; none or an invalid one → no budget', async () => {
       const settleOpen = jest.fn(async (_remainingMs?: number) => 'confirmed' as const);
-      const p = { mode: 'remote' as const, settle: jest.fn(), audit: jest.fn(), settleOpen };
+      const p = { mode: 'remote' as const, settleRestricted: jest.fn(), audit: jest.fn(), settleOpen };
       bindCreateEffectsPort(p);
       const interceptor = new RestrictedCreateInterceptor('remote', new Reflector());
       const once = (headers: Record<string, unknown>, elapsedTime?: number) =>
@@ -204,13 +195,14 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
           ),
         );
       await once({ 'x-ccc-relay-budget-ms': '7000' }, 1250);
-      // Armed before the handler (7000 − 1250 from route entry), read when the settle starts: a few ms later here.
+      // Armed before the handler (7000 − 1250 from route entry), read when the settle starts: a few ms later here (the
+      // lower bound leaves a loaded runner 500 ms and still refuses an elapsed time counted twice).
       const left = Number(p.settleOpen.mock.calls[p.settleOpen.mock.calls.length - 1][0]);
-      expect(left).toBeGreaterThan(5650);
+      expect(left).toBeGreaterThan(5750 - 500);
       expect(left).toBeLessThanOrEqual(5750);
       await once({ 'x-ccc-relay-budget-ms': '7000' }); // no Fastify clock: the budget starts at this interceptor
       const own = Number(p.settleOpen.mock.calls[p.settleOpen.mock.calls.length - 1][0]);
-      expect(own).toBeGreaterThan(6900);
+      expect(own).toBeGreaterThan(7000 - 500);
       expect(own).toBeLessThanOrEqual(7000);
       for (const headers of [{}, { 'x-ccc-relay-budget-ms': 'abc' }, { 'x-ccc-relay-budget-ms': '0' }, { 'x-ccc-relay-budget-ms': ['7000', '1'] }]) {
         p.settleOpen.mockClear();
@@ -324,158 +316,6 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
   });
 });
 
-describe('CreateEffects (#625/#1172) — the port bound for create-under-parent', () => {
-  const ENV = process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
-  afterEach(() => {
-    bindCreateEffectsPort(undefined);
-    if (ENV === undefined) delete process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
-    else process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = ENV;
-  });
-
-  const effects = (settle: () => Promise<unknown>, audit?: { log: jest.Mock }) => {
-    // `maxCommittedPosition` reads the outbox: an empty one (the zero cursor) is enough here.
-    const db = spyKysely(() => []).db;
-    const e = new CreateEffects(db as never, { settleProjection: jest.fn(settle) } as never, 'remote', audit as never);
-    (e as unknown as { logger: { warn: jest.Mock } }).logger = { warn: jest.fn() };
-    return e;
-  };
-
-  it('binds itself at init: settleRestrictedCreate and settleOpenCreate go through it', async () => {
-    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
-    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
-    const e = new CreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
-    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
-    try {
-      expect(await settleRestrictedCreate()).toBe('pending'); // unbound: nothing can confirm
-      expect(await settleOpenCreate()).toBeUndefined(); // unbound: no header, and an error line
-      expect(error.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringMatching(/^OPEN_CREATE_UNWIRED: /));
-      expect(settleProjection).not.toHaveBeenCalled();
-    } finally {
-      error.mockRestore();
-    }
-    e.onModuleInit();
-    expect(await settleRestrictedCreate()).toBe('confirmed');
-    expect(settleProjection.mock.calls[0]).toHaveLength(2); // the restricted settle: a plain fence, no purpose
-    expect(await settleOpenCreate()).toBe('confirmed');
-    expect(settleProjection.mock.calls[1]).toEqual([expect.any(String), 2000, 'widen']);
-    expect(await settleOpenCreate(2500)).toBe('confirmed'); // a budget reaches the instance too
-    // 2500 − the 1500 margin, less the (real-clock) time the outbox read took; the slack is for a loaded runner.
-    expect(settleProjection.mock.calls[2]).toEqual([expect.any(String), expect.any(Number), 'widen']);
-    expect(settleProjection.mock.calls[2][1]).toBeGreaterThanOrEqual(700);
-    expect(settleProjection.mock.calls[2][1]).toBeLessThanOrEqual(1000);
-  });
-
-  it('settle: confirmed only on a platform confirmation; pending on a pending verdict or a failure (never throws)', async () => {
-    expect(await effects(async () => ({ status: 'confirmed' })).settle()).toBe('confirmed');
-    expect(await effects(async () => ({ status: 'pending', reason: 'settle-timeout' })).settle()).toBe('pending');
-    expect(
-      await effects(async () => {
-        throw new Error('network');
-      }).settle(),
-    ).toBe('pending');
-  });
-
-  it('settle: no purpose, capped at the fence\'s 3 s, within a budget (less the margin)', async () => {
-    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
-    for (const [remaining, sent] of [
-      [undefined, 3000],
-      [10_000, 3000],
-      [4000, 2500],
-    ] as const) {
-      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
-      const e = new CreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
-      expect(await e.settle(remaining)).toBe('confirmed');
-      expect(settleProjection.mock.calls[0]).toHaveLength(2);
-      expect(settleProjection.mock.calls[0][1]).toBeLessThanOrEqual(sent);
-      expect(settleProjection.mock.calls[0][1]).toBeGreaterThan(sent - 100);
-    }
-  });
-
-  it.each([2499, 1500, 0, -50])(
-    'settle: a budget of %p leaves under the 1 s floor past the margin → pending at once, nothing read or asked, its own reason=budget line',
-    async (remaining) => {
-      process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
-      expect(RESTRICTED_SETTLE_MIN_WAIT_MS).toBe(1000);
-      const settleProjection = jest.fn();
-      const spy = spyKysely(() => []);
-      const e = new CreateEffects(spy.db as never, { settleProjection } as never, 'remote');
-      const warn = jest.fn();
-      (e as unknown as { logger: { warn: jest.Mock } }).logger = { warn };
-      await expect(e.settle(remaining)).resolves.toBe('pending');
-      expect(settleProjection).not.toHaveBeenCalled();
-      expect(spy.calls).toEqual([]);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(String(warn.mock.calls[0][0])).toMatch(/^RESTRICTED_CREATE_PENDING reason=budget remainingMs=\d+: the restricted page is created; /);
-    },
-  );
-
-  it('settle switched off → pending (never undefined), one settle-disabled line, budget or not', async () => {
-    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '0';
-    for (const remaining of [undefined, 10_000]) {
-      const settleProjection = jest.fn();
-      const e = new CreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
-      const warn = jest.fn();
-      (e as unknown as { logger: { warn: jest.Mock } }).logger = { warn };
-      await expect(e.settle(remaining)).resolves.toBe('pending');
-      expect(settleProjection).not.toHaveBeenCalled();
-      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^RESTRICTED_CREATE_PENDING reason=settle-disabled\b/)]);
-    }
-  });
-
-  it('settleOpen: best effort, capped at 2 s, purpose widen; disabled → undefined; never throws', async () => {
-    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
-    const settleProjection = jest.fn(async () => ({ status: 'confirmed' }));
-    const db = spyKysely(() => []).db;
-    const e = new CreateEffects(db as never, { settleProjection } as never, 'remote');
-    expect(await e.settleOpen()).toBe('confirmed');
-    expect(settleProjection.mock.calls[0]).toEqual([expect.any(String), 2000, 'widen']);
-
-    expect(await effects(async () => ({ status: 'pending', reason: 'timeout' })).settleOpen()).toBe('pending');
-    const failing = effects(async () => {
-      throw new Error('network');
-    });
-    expect(await failing.settleOpen()).toBe('pending');
-    const warn = (failing as unknown as { logger: { warn: jest.Mock } }).logger.warn;
-    expect(String(warn.mock.calls[0][0])).toMatch(/^PAGE_CREATE_SETTLE_PENDING reason=error\b/);
-
-    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '0';
-    const off = jest.fn();
-    expect(await new CreateEffects(db as never, { settleProjection: off } as never, 'remote').settleOpen()).toBeUndefined();
-    expect(off).not.toHaveBeenCalled();
-  });
-
-  it('audit: ONE page.restricted row, creator as writer, metadata.reason created_in_restricted_section', () => {
-    const audit = { log: jest.fn() };
-    effects(async () => ({ status: 'confirmed' }), audit).audit(created('confirmed'));
-    expect(audit.log).toHaveBeenCalledTimes(1);
-    expect(audit.log.mock.calls[0][0]).toEqual({
-      event: 'page.restricted',
-      resourceType: 'page',
-      resourceId: ROW.id,
-      spaceId: ROW.spaceId,
-      changes: { before: { restricted: false }, after: { restricted: true } },
-      metadata: {
-        surface: 'engine',
-        operation: 'restricted',
-        added: [{ userId: ROW.creatorId, role: 'writer' }],
-        changed: [],
-        removed: [],
-        retainedRole: 'writer',
-        reason: 'created_in_restricted_section',
-      },
-    });
-  });
-
-  it('audit: no sink (the collaboration app) or a broken one never throws', async () => {
-    expect(() => effects(async () => ({ status: 'confirmed' })).audit(created())).not.toThrow();
-    const throwing = { log: jest.fn(() => { throw new Error('sync'); }) };
-    expect(() => effects(async () => ({ status: 'confirmed' }), throwing).audit(created())).not.toThrow();
-    const rejecting = { log: jest.fn(async () => { throw new Error('async'); }) };
-    expect(() => effects(async () => ({ status: 'confirmed' }), rejecting).audit(created())).not.toThrow();
-    await new Promise((r) => setImmediate(r));
-  });
-});
-
 describe('finishRestrictedCreate — the one after-commit settle + audit both creates run', () => {
   afterEach(() => bindCreateEffectsPort(undefined));
 
@@ -483,7 +323,7 @@ describe('finishRestrictedCreate — the one after-commit settle + audit both cr
     const order: string[] = [];
     bindCreateEffectsPort({
       mode: 'remote',
-      settle: async () => {
+      settleRestricted: async () => {
         order.push('settle');
         return verdict;
       },
@@ -498,7 +338,7 @@ describe('finishRestrictedCreate — the one after-commit settle + audit both cr
 
   it('settles within the request\'s relay budget less the view check reserve; no budget armed → none', async () => {
     const settle = jest.fn(async (_remainingMs?: number) => 'pending' as const);
-    bindCreateEffectsPort({ mode: 'remote', settle, audit: () => undefined, settleOpen: async () => undefined });
+    bindCreateEffectsPort({ mode: 'remote', settleRestricted: settle, audit: () => undefined, settleOpen: async () => undefined });
     const cls = ClsServiceManager.getClsService();
     await cls.run(async () => {
       armRelayDeadline({ request: { headers: { 'x-ccc-relay-budget-ms': '7000' } }, elapsedTime: 1000 } as never);
@@ -594,7 +434,7 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
     let resolve!: (v: 'confirmed') => void;
     bindCreateEffectsPort({
       mode: 'remote',
-      settle: async () => 'pending',
+      settleRestricted: async () => 'pending',
       audit: () => undefined,
       settleOpen: () => new Promise((r) => (resolve = r)),
     });

@@ -3,28 +3,34 @@ import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.ser
 import { HttpAuthzClient, SettlePurpose } from '../http-authz.client';
 
 /**
- * CCC authorization integration — NOT upstream Docmost code (#636 W6, #661, #618, #670).
+ * CCC authorization integration — NOT upstream Docmost code.
  *
  * The settle fence (ADR 0026 §4): wait until the platform's relay has projected every committed outbox row into the
- * PDP. Shared by the page-removal routines, the ACL and space grant ceilings, and the post-create settle.
+ * PDP. Shared by the narrowing routes, the page-removal routines, the ACL and space grant ceilings, and the
+ * post-create settles.
  */
 
 /** The longest a removal waits for the platform to confirm the settle fence. */
 export const SETTLE_MAX_MS = 3000;
+
+const DEFAULT_SETTLE_MS = 3000;
+const MAX_SETTLE_MS = 5000;
+
+/** `AUTHZ_NARROWING_SETTLE_TIMEOUT_MS`: default 3000, clamped to 5000; `0` turns the narrowing settle into a
+ *  pass-through (no wait, no header) — the tuning knob and the rollback switch. */
+export function narrowingSettleTimeoutMs(raw = process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS): number {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_SETTLE_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_SETTLE_MS;
+  return Math.min(Math.trunc(n), MAX_SETTLE_MS);
+}
+
 /**
- * The settle wait: the SAME knob as the narrowing routes (`AUTHZ_NARROWING_SETTLE_TIMEOUT_MS`, parsed exactly as
- * `narrowingSettleTimeoutMs` in `live-access/narrowing-settle.interceptor.ts` — the purge spec cross-checks the two),
- * capped at {@link SETTLE_MAX_MS}. `0` (the narrowing rollback switch) means no fence can be proven. Not imported:
- * that module pulls the live-session revalidator's gateway graph into every importer.
+ * The settle wait of every other fence: the narrowing knob ({@link narrowingSettleTimeoutMs}) capped at
+ * {@link SETTLE_MAX_MS}. `0` (the narrowing rollback switch) means no fence can be proven.
  */
 export function purgeSettleWaitMs(raw = process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS): number {
-  const fallback = 3000;
-  let ms = fallback;
-  if (raw !== undefined && raw.trim() !== '') {
-    const n = Number(raw);
-    ms = Number.isFinite(n) && n >= 0 ? Math.min(Math.trunc(n), 5000) : fallback;
-  }
-  return Math.min(ms, SETTLE_MAX_MS);
+  return Math.min(narrowingSettleTimeoutMs(raw), SETTLE_MAX_MS);
 }
 
 /** `ok` only when the platform confirmed the fence; otherwise `reason` says why (a short kebab-case word). */
