@@ -138,6 +138,9 @@ export class SpaceGrantCeiling {
   /**
    * Refuse unless the actor covers `input.role`. `local`: decided by the local rows, else {@link GrantNeedsPdp} (the
    * caller rolls back, calls {@link fence} and runs again in `pdp`). `pdp`: the local rows, else the PDP.
+   * The `pdp` call runs inside the write transaction, which already holds an xid (the space row lock), so it holds
+   * the relay back for at most one bounded decision call (`authzCallTimeoutMs`, 1.5 s by default); the fence wait
+   * itself stays outside any transaction.
    */
   async assertCovers(trx: KyselyTransaction, mode: CeilingMode, input: CeilingInput): Promise<void> {
     if ((await this.localRank(trx, input.spaceId, input.actorUserId)) >= ROLE_RANK[input.role]) return;

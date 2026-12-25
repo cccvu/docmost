@@ -144,19 +144,62 @@ describe('==highlight== re-import (#145)', () => {
   });
 
   // A quadratic reader (every unclosed opener rescanning to the end of the paragraph) holds the one shared conversion
-  // worker past its 7 s deadline on ~120 KB of Markdown (PR 754). A wall-clock budget flakes on a
-  // loaded runner, so each input is measured against work done in the same moment: stock marked on the same input
-  // (marked has its own cost on code-span-heavy text) plus our reader on a benign input of the same length and
-  // shape (every highlight closes). Linear, the input stays within a small multiple of that; quadratic, it is 30–1000x.
+  // worker past its 7 s deadline on ~120 KB of Markdown. Each input is timed against a reference: stock marked on the
+  // same input (marked has its own cost on code-span-heavy text) plus our reader on a benign input of the same length
+  // and shape (every highlight closes). Linear, the input stays within a small multiple of it; quadratic, it is 30–1000x.
   const stockMarked = new (createRequire(require.resolve('@docmost/editor-ext'))('marked').Marked)();
-  const fastest = (convert: (s: string) => unknown, input: string): number =>
-    Math.min(
-      ...[0, 1].map(() => {
-        const started = performance.now();
-        convert(input);
-        return performance.now() - started;
-      }),
-    );
+  const MIN_ROUNDS = 1;
+  const MAX_ROUNDS = 25;
+  const BUDGET_MS = 1_000;
+  let sink: unknown;
+  const time = (fn: () => unknown): number => {
+    const started = performance.now();
+    sink = fn(); // kept live, so V8 cannot drop the measured call
+    return performance.now() - started;
+  };
+  /**
+   * Best-of times of `convert(input)` and of its reference, sampled in turn (input, stock, benign) for up to `MAX_ROUNDS`
+   * rounds, stopping after `BUDGET_MS` once `minRounds` are done, then one closing input sample. The minimum is kept:
+   * preemption only adds time. Input samples come first and last, so a slowdown on a loaded runner that inflates every
+   * input sample also covers every reference sample between them.
+   */
+  const measure = (convert: (s: string) => unknown, input: string, benign: string, { minRounds = MIN_ROUNDS } = {}) => {
+    let inputMs = Infinity;
+    let stockMs = Infinity;
+    let benignMs = Infinity;
+    let rounds = 0;
+    const t0 = performance.now();
+    while (rounds < MAX_ROUNDS && (rounds < minRounds || performance.now() - t0 < BUDGET_MS)) {
+      inputMs = Math.min(inputMs, time(() => convert(input)));
+      stockMs = Math.min(stockMs, time(() => stockMarked.parse(input)));
+      benignMs = Math.min(benignMs, time(() => md(benign)));
+      rounds++;
+    }
+    inputMs = Math.min(inputMs, time(() => convert(input)));
+    const bound = 4 * (stockMs + benignMs) + 20;
+    return { linear: inputMs < bound, inputMs, bound, stockMs, benignMs, rounds };
+  };
+  /** A failure message carries every measurement, so load can be told apart from a regression. */
+  const expectLinear = (m: ReturnType<typeof measure>) => {
+    if (!m.linear) throw new Error(`want inputMs < bound, got ${JSON.stringify(m)}`);
+  };
+  const benignFor = (input: string): string => '==x== '.repeat(Math.ceil(input.length / 6));
+
+  it('the measurement itself: a reader with quadratic extra work is not linear', () => {
+    // Every `==` scans to the end of the text, as the quadratic reader did. Three rounds put three reference samples
+    // between input samples, so one stall on the reference side cannot make this pass.
+    const quadratic = (s: string) => {
+      let h = 0;
+      for (let i = s.indexOf('=='); i !== -1; i = s.indexOf('==', i + 2)) {
+        for (let j = i; j < s.length; j++) h = (h + s.charCodeAt(j)) | 0;
+      }
+      return [md(s), h];
+    };
+    const input = '(==a '.repeat(12_000);
+    const m = measure(quadratic, input, benignFor(input), { minRounds: 3 });
+    expect(m).toMatchObject({ linear: false });
+  }, 60_000);
+
   it.each([
     ['==a ', 30_000],
     ['(==a ', 24_000],
@@ -168,9 +211,7 @@ describe('==highlight== re-import (#145)', () => {
     ['a==b ', 100_000],
   ])('%j × %i stays linear', (unit, times) => {
     const input = unit.repeat(times);
-    const benign = '==x== '.repeat(Math.ceil(input.length / 6));
-    const reference = fastest((s) => stockMarked.parse(s), input) + fastest(md, benign);
-    expect(fastest(md, input)).toBeLessThan(4 * reference + 20);
+    expectLinear(measure(md, input, benignFor(input)));
   }, 60_000);
 
   // #756: a code span's closing backtick runs are found by one forward scan per inline run, shared by every opener in

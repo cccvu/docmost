@@ -341,10 +341,14 @@ export class PageRestrictionService {
    *      max COMMITTED outbox position read on this transaction now — after the ACL (so this page's restriction) was
    *      read under the lock: the remote-purge precedent. The transaction holds NO xid here (an advisory lock and reads
    *      only; every write, and update's row lock, comes after this call), so it does not hold the relay back
-   *      (AGENTS.md; the pg spec asserts no backend holds an xid while the fence is awaited).
+   *      (AGENTS.md; the pg spec asserts the write's own backend holds no xid while the fence is awaited).
    *      Confirmed → a strict PDP page check: allowed → `page_access`; denied → admin ? `admin_override` : 403.
    *      Not confirmed, or the PDP failed → admin ? `admin_override` marked unconfirmed (audited as an override, never
-   *      less) : 503 (`grant_ceiling_unconfirmed`, or the PDP's own 503). A disabled fence (`0`) proves nothing → 403.
+   *      less) : 503 (`grant_ceiling_unconfirmed`, or the PDP's own 503). A disabled fence (`0`) proves nothing, so it
+   *      is the same retryable 503, never a deny: the PDP was never asked (as the space ceiling's `grant_unconfirmed`).
+   *      Cost, at the default timeouts: worst case ≈6 s inside `aclTx` (the settle wait, at most 3 s, plus its 1.5 s
+   *      margin, then one 1.5 s decision call), holding the page's ACL lock and one pool connection but no xid. The
+   *      other refusals inside `aclTx` (the lineage checks) are local SQL and never wait on the platform.
    * Native: step 1, else the owner/admin disjunct, else 403 — no PDP, no fence.
    */
   private async decideCeiling(
@@ -366,7 +370,6 @@ export class PageRestrictionService {
     const settled = await settle(this.authz, trx, this.settleMs);
     if (!settled.ok) {
       if (pre.admin) return { basis: 'admin_override', role: need, pageAccessUnconfirmed: true };
-      if (settled.reason === 'settle-disabled') throw grantExceedsActor(need);
       this.logger.warn(
         `PAGE_ACL_CEILING_UNCONFIRMED reason=${settled.reason}${settled.position ? ` position=${settled.position}` : ''}: answered 503`,
       );
