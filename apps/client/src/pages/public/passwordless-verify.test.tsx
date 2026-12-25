@@ -383,3 +383,50 @@ describe("PasswordlessVerify — assistive technology", () => {
     expect(translated.filter((k) => /sign-in page|^ and request|Open the $/.test(k))).toEqual([]);
   });
 });
+
+describe("PasswordlessVerify — what a failed redeem says", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    verifying = false;
+  });
+
+  const http = (status?: number) =>
+    Object.assign(new Error("failed"), {
+      isAxiosError: true,
+      response: status === undefined ? undefined : { status, headers: {}, data: {} },
+    });
+
+  async function redeem(failure: Error) {
+    completeSignIn.mockRejectedValueOnce(failure);
+    renderAt("/login/verify#token=raw-link-token");
+    fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
+    return (await screen.findByRole("alert")).textContent;
+  }
+
+  it.each([
+    ["a 500", http(500)],
+    ["a 503", http(503)],
+    ["no response", http()],
+  ])("%s says try again, never that the link is bad", async (_name, failure) => {
+    const text = await redeem(failure);
+    expect(text).toContain("Temporarily unavailable, try again.");
+    expect(text).not.toContain("invalid");
+    expect(screen.getByRole("button", { name: /complete sign-in/i })).toBeTruthy();
+  });
+
+  it.each([
+    ["an invalid or expired link (401)", http(401)],
+    ["a used link (409)", http(409)],
+  ])("%s says to request a new one", async (_name, failure) => {
+    expect(await redeem(failure)).toContain(
+      "This sign-in link is invalid, expired, or already used. Please request a new one.",
+    );
+  });
+
+  it("a session failure after the redeem (the token is spent) says to request a new sign-in link", async () => {
+    const failure = Object.assign(new Error("session-bridge-failed"), { stage: "bridge" });
+    expect(await redeem(failure)).toContain(
+      "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.",
+    );
+  });
+});

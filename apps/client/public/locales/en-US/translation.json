@@ -1507,5 +1507,6 @@
   "Change": "Change",
   "Link expiry updated": "Link expiry updated",
   "Failed to update link expiry": "Failed to update link expiry",
-  "Couldn't load the link expiry.": "Couldn't load the link expiry."
+  "Couldn't load the link expiry.": "Couldn't load the link expiry.",
+  "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.": "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again."
 }

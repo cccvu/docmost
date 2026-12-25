@@ -778,6 +778,20 @@ describe("PasswordlessLogin — verify failures (#815)", () => {
     expect(otpField().value).toBe("1234 5678");
   });
 
+  it.each([
+    ["a 500", () => http(500)],
+    ["a 503", () => http(503)],
+    ["a 504", () => http(504)],
+    ["no response", () => Object.assign(new Error("Network Error"), { isAxiosError: true })],
+  ])("%s is an outage, not a bad code: it says to try again and KEEPS the code", async (_name, failure) => {
+    completeSignIn.mockRejectedValueOnce(failure());
+    await openCodeStep();
+    pasteOtp("1234 5678");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Temporarily unavailable, try again.");
+    expect(otpField().value).toBe("1234 5678");
+  });
+
   it("after a 429 the kept code is SELECTED, so a pasted fresh code replaces it instead of appending", async () => {
     completeSignIn.mockRejectedValueOnce(http(429));
     await openCodeStep();

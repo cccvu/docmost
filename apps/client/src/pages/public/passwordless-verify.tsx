@@ -11,8 +11,10 @@ import {
 } from "@mantine/core";
 import { Helmet } from "react-helmet-async";
 import { Trans, useTranslation } from "react-i18next";
+import { isAxiosError } from "axios";
 import { PublicShell } from "@/features/public/components/public-shell.tsx";
 import { usePasswordless } from "@/features/public/hooks/use-passwordless.ts";
+import { errorStatus } from "@/features/request-errors/request-error.ts";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { getAppName } from "@/lib/config.ts";
 
@@ -114,16 +116,22 @@ export default function PasswordlessVerify() {
         // Cosmetic only — `token` is still in React state, so the retry button works regardless.
         replaceFragment(removed);
       }
-      // The link was valid but the session bridge failed → say so, don't cry "invalid link".
+      // The link was valid but the session bridge failed → say so, don't cry "invalid link". The token is spent by
+      // then, so only a new link helps.
       const bridge = (err as { stage?: string })?.stage === "bridge";
+      // A 5xx or no answer at all says nothing about the link.
+      const unavailable =
+        (errorStatus(err) ?? 0) >= 500 || (isAxiosError(err) && !err.response);
       setError(
         bridge
           ? t(
-              "You're verified, but we couldn't open your workspace session. Please try again.",
+              "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.",
             )
-          : t(
-              "This sign-in link is invalid, expired, or already used. Please request a new one.",
-            ),
+          : unavailable
+            ? t("Temporarily unavailable, try again.")
+            : t(
+                "This sign-in link is invalid, expired, or already used. Please request a new one.",
+              ),
       );
     }
   }
