@@ -1,21 +1,40 @@
-import { Controller, HttpStatus, Post, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  HttpStatus,
+  Injectable,
+  Post,
+  ServiceUnavailableException,
+  UseGuards,
+  type BeforeApplicationShutdown,
+} from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
-import { SkipThrottle, ThrottlerGuard, ThrottlerStorage } from '@nestjs/throttler';
+import { InjectThrottlerStorage, SkipThrottle, ThrottlerGuard, ThrottlerStorage } from '@nestjs/throttler';
 import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
 import Redis from 'ioredis';
 import * as net from 'node:net';
 import { AI_CHAT_THROTTLER } from '../../integrations/throttle/throttler-names';
 import { ThrottleModule } from '../../integrations/throttle/throttle.module';
+import { Public } from '../../common/decorators/public.decorator';
+import { CollabClientTrust } from '../collab-ingress/client-trust';
+import { SocketLimitLog } from '../collab-ingress/socket-limit-log';
 import { RetryAfterModule } from '../request-controls/retry-after.module';
+import { PublicSurfaceThrottlerGuard } from '../route-guard/public-surface-throttler.guard';
 import { REDIS_CLIENT_HARDENING, harden } from './redis-client-hardening';
-import { THROTTLE_MAX_IN_FLIGHT, THROTTLE_REDIS_BOUNDS, throttleStorage } from './throttle-storage';
+import {
+  FailureEpisodeLog,
+  THROTTLE_CAP_WINDOW_MS,
+  THROTTLE_MAX_IN_FLIGHT,
+  THROTTLE_REDIS_BOUNDS,
+  throttleStorage,
+} from './throttle-storage';
 
 /**
  * wiki-v2 #1285: the throttler storage under real Redis faults — NOT upstream Docmost code. Every fault is injected on
  * a real TCP socket (a minimal RESP stand-in): a reset (RST), silence, slow replies, a closed port. The HTTP blocks
  * boot the real ThrottleModule (its EnvironmentModule is replaced to point it at the stand-in) behind the stock
- * ThrottlerGuard, as AuthController uses it.
+ * ThrottlerGuard, as AuthController uses it, and the @Public surface's APP_GUARD, as AppModule registers it.
  */
 
 let mockRedisUrl = '';
@@ -204,29 +223,31 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
     expect((client as unknown as { offlineQueue: { length: number } }).offlineQueue.length).toBe(0);
   });
 
-  it('logs one line on entering failure (the cap counts) and one on recovery, never one per hit', async () => {
+  it('logs one line on entering failure and one on recovery, counting the failed hits, never one per hit', async () => {
     const log = { warn: jest.fn(), log: jest.fn() };
     fake.mode = 'reset-at-accept';
     client = throttleClient(await fake.listen());
-    const storage = throttleStorage(client, log);
+    const storage = throttleStorage(client, log, 0);
     for (let i = 0; i < 20; i += 1) expect(await outcome(hit(storage))).toBeInstanceOf(ServiceUnavailableException);
-    expect(log.warn).toHaveBeenCalledTimes(1);
-    expect(log.warn.mock.calls[0][0]).toMatch(/^throttle storage unavailable, answering 503: Error: Stream isn't writeable/);
+    expect(log.warn.mock.calls).toEqual([[expect.stringMatching(/^throttle storage unavailable: Error: Stream isn't writeable/)]]);
     expect(log.log).not.toHaveBeenCalled();
 
     fake.mode = 'ok';
     await once(client, 'ready');
     await expect(hit(storage)).resolves.toMatchObject({ totalHits: 1 });
     await expect(hit(storage)).resolves.toMatchObject({ totalHits: 1 });
-    expect(log.log.mock.calls).toEqual([['throttle storage recovered']]);
+    expect(log.log.mock.calls).toEqual([[expect.stringMatching(/^throttle storage recovered \(20 failed hit\(s\) over \d+(\.\d)?s\)$/)]]);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
 
-    // The in-flight cap is a failure too: a slow server fills it, and the refusal logs once.
-    fake.slow(1500);
-    const burst = await Promise.all(Array.from({ length: THROTTLE_MAX_IN_FLIGHT + 20 }, () => outcome(hit(storage))));
-    expect(burst.filter((r) => r instanceof ServiceUnavailableException)).toHaveLength(THROTTLE_MAX_IN_FLIGHT + 20);
-    expect(log.warn).toHaveBeenCalledTimes(2);
-    expect(log.warn.mock.calls[1][0]).toContain(`${THROTTLE_MAX_IN_FLIGHT} commands already in flight`);
-  }, 10_000);
+  it('a healthy Redis answers a burst far past the in-flight cap: no hit is refused', async () => {
+    client = throttleClient(await fake.listen());
+    const storage = throttleStorage(client, quietLog);
+    await once(client, 'ready');
+    const results = await Promise.all(Array.from({ length: THROTTLE_MAX_IN_FLIGHT * 4 }, () => outcome(hit(storage))));
+    expect(results.filter((r) => r !== 'resolved')).toEqual([]);
+    expect(fake.evals).toBe(THROTTLE_MAX_IN_FLIGHT * 4);
+  });
 
   it('a reset mid-EVAL: the command is never resent on the next connection', async () => {
     client = throttleClient(await fake.listen());
@@ -259,50 +280,55 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
     expect(closedAt).toBeLessThan(5000);
   }, 10_000);
 
-  it(`a slow server: at most ${THROTTLE_MAX_IN_FLIGHT} commands in flight, the socket stays up, then it drains and recovers`, async () => {
+  it(`a slow server: after the first timeouts at most ${THROTTLE_MAX_IN_FLIGHT} commands in flight, the socket stays up, then it drains, recovers and the cap lapses`, async () => {
+    const log = { warn: jest.fn(), log: jest.fn() };
     client = throttleClient(await fake.listen());
-    const storage = throttleStorage(client);
+    const storage = throttleStorage(client, log, 0);
     await once(client, 'ready');
     let closes = 0;
     client.on('close', () => (closes += 1));
     fake.slow(1500);
 
-    let maxInFlight = 0;
-    const burst = (n: number) =>
-      Array.from({ length: n }, () => {
-        const p = outcome(hit(storage));
-        maxInFlight = Math.max(maxInFlight, client!.commandQueue.length);
-        return p;
-      });
-    const first = burst(400);
-    const startedRefusing = performance.now();
-    const refusedAtOnce = (await Promise.race([Promise.all(first.slice(THROTTLE_MAX_IN_FLIGHT)), deadline(500)])) as unknown[];
-    expect(performance.now() - startedRefusing).toBeLessThan(200);
-    for (const r of refusedAtOnce) expect(r).toBeInstanceOf(ServiceUnavailableException);
+    // Before any command has failed there is no cap: the whole first burst is sent, and each hit times out at 1 s.
+    const first = Array.from({ length: 400 }, () => outcome(hit(storage)));
     await sleep(100);
-    expect(fake.evals).toBe(THROTTLE_MAX_IN_FLIGHT); // all sent before the first slow reply
+    expect(fake.evals).toBe(400);
+    for (const r of await Promise.all(first)) expect(r).toBeInstanceOf(ServiceUnavailableException);
+    const failedAt = performance.now();
+    expect(client.commandQueue.length).toBeGreaterThanOrEqual(THROTTLE_MAX_IN_FLIGHT); // the timed-out commands stay
 
-    // Keep pressing through the first slow reply: still capped, still the same socket.
+    // Now capped: every hit is refused at once, nothing more is sent, and the socket stays up through the slow replies.
     for (let i = 0; i < 16; i += 1) {
-      for (const r of await Promise.all(burst(5))) expect(r).toBeInstanceOf(ServiceUnavailableException);
+      const started = performance.now();
+      for (const r of await Promise.all(Array.from({ length: 5 }, () => outcome(hit(storage))))) {
+        expect(r).toBeInstanceOf(ServiceUnavailableException);
+      }
+      expect(performance.now() - started).toBeLessThan(200);
       await sleep(100);
     }
-    expect(maxInFlight).toBeLessThanOrEqual(THROTTLE_MAX_IN_FLIGHT);
+    expect(fake.evals).toBe(400);
     expect(fake.evalReplies).toBeGreaterThan(0); // the first slow reply arrived on the same socket
-    expect(fake.evals - fake.evalReplies).toBeLessThanOrEqual(THROTTLE_MAX_IN_FLIGHT);
     expect(closes).toBe(0);
     expect(client.status).toBe('ready');
+    expect(log.warn).toHaveBeenCalledTimes(1); // one line for the whole episode
 
     fake.heal();
-    for (const r of await Promise.all(first.slice(0, THROTTLE_MAX_IN_FLIGHT))) {
-      expect(r).toBeInstanceOf(ServiceUnavailableException); // each timed out after 1 s
-    }
     const drainBy = performance.now() + 2000;
     while (client.commandQueue.length > 0 && performance.now() < drainBy) await sleep(20);
     expect(client.commandQueue.length).toBe(0);
     await expect(hit(storage)).resolves.toMatchObject({ totalHits: 1, isBlocked: false });
+    expect(log.log).toHaveBeenCalledTimes(1);
     expect(closes).toBe(0);
-  }, 10_000);
+
+    // Once the window after the last failed command has passed, a burst past the cap is answered in full again.
+    await sleep(Math.max(0, failedAt + THROTTLE_CAP_WINDOW_MS + 100 - performance.now()));
+    fake.slow(1500);
+    const second = Array.from({ length: THROTTLE_MAX_IN_FLIGHT + 50 }, () => outcome(hit(storage)));
+    await sleep(100);
+    expect(fake.evals).toBe(400 + 1 + THROTTLE_MAX_IN_FLIGHT + 50);
+    fake.heal();
+    expect((await Promise.all(second)).filter((r) => r !== 'resolved')).toEqual([]);
+  }, 15_000);
 
   it('a socket-timeout timer armed on a dropped connection never destroys the next, healthy one', async () => {
     client = throttleClient(await fake.listen());
@@ -323,6 +349,67 @@ describe('throttle storage under real Redis faults (wiki-v2 #1285)', () => {
   }, 10_000);
 });
 
+describe('FailureEpisodeLog: at most one line per interval, the last line is the current state', () => {
+  const lines = {
+    failing: (detail: string) => `failing: ${detail}`,
+    recovered: (n: number, sec: number) => `recovered: ${n} over ${sec}s`,
+  };
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('a flapping Redis writes one line per interval, never one per hit, and ends on the current state', () => {
+    const log = { warn: jest.fn(), log: jest.fn() };
+    const episodes = new FailureEpisodeLog(log, lines, 10_000);
+    for (let i = 0; i < 100; i += 1) {
+      episodes.failed(new Error('Command timed out'));
+      episodes.answered();
+      jest.advanceTimersByTime(50);
+    }
+    // 5 s of flapping: the first failure is written; every later change waits for the interval.
+    expect(log.warn.mock.calls).toEqual([['failing: Error: Command timed out']]);
+    expect(log.log).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(5_000); // the interval ends while answering: the recovery is written, with every failure
+    expect(log.log.mock.calls).toEqual([['recovered: 100 over 10s']]);
+    jest.advanceTimersByTime(60_000);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.log).toHaveBeenCalledTimes(1);
+  });
+
+  it('a change undone inside the interval is never written', () => {
+    const log = { warn: jest.fn(), log: jest.fn() };
+    const episodes = new FailureEpisodeLog(log, lines, 10_000);
+    episodes.failed(new Error('down'));
+    jest.advanceTimersByTime(1_000);
+    episodes.answered();
+    jest.advanceTimersByTime(1_000);
+    episodes.failed(new Error('down again'));
+    jest.advanceTimersByTime(60_000);
+    expect(log.warn.mock.calls).toEqual([['failing: Error: down']]);
+    expect(log.log).not.toHaveBeenCalled();
+  });
+
+});
+
+@Public()
+@Controller('public-probe')
+class PublicProbeController {
+  @Post('open')
+  open() {
+    return { ok: true };
+  }
+}
+
+/** A hit after every module is destroyed, before the HTTP listener closes: what a request still in flight gets. */
+@Injectable()
+class ShutdownProbe implements BeforeApplicationShutdown {
+  hitBeforeListenerCloses?: unknown;
+  constructor(@InjectThrottlerStorage() private readonly storage: ThrottlerStorage) {}
+  async beforeApplicationShutdown(): Promise<void> {
+    this.hitBeforeListenerCloses = await outcome(hit(this.storage));
+  }
+}
+
 @SkipThrottle({ [AI_CHAT_THROTTLER]: true })
 @UseGuards(ThrottlerGuard)
 @Controller('auth-probe')
@@ -333,7 +420,7 @@ class AuthProbeController {
   }
 }
 
-describe('the real ThrottleModule behind the stock auth ThrottlerGuard (wiki-v2 #1285)', () => {
+describe('the real ThrottleModule behind the stock auth ThrottlerGuard and the @Public APP_GUARD (wiki-v2 #1285)', () => {
   let fake: FakeRedis | undefined;
   let app: NestFastifyApplication | undefined;
   afterEach(async () => {
@@ -347,7 +434,13 @@ describe('the real ThrottleModule behind the stock auth ThrottlerGuard (wiki-v2 
     mockRedisUrl = `redis://127.0.0.1:${port}/0`;
     const moduleRef = await Test.createTestingModule({
       imports: [ThrottleModule, RetryAfterModule],
-      controllers: [AuthProbeController],
+      controllers: [AuthProbeController, PublicProbeController],
+      providers: [
+        { provide: APP_GUARD, useClass: PublicSurfaceThrottlerGuard },
+        // trust unknown, as in native mode or before the platform answers
+        { provide: CollabClientTrust, useValue: new CollabClientTrust({ fetchTrust: null, limitLog: new SocketLimitLog({ warn: () => undefined }) }) },
+        ShutdownProbe,
+      ],
     }).compile();
     const booted = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
     await booted.init();
@@ -360,6 +453,8 @@ describe('the real ThrottleModule behind the stock auth ThrottlerGuard (wiki-v2 
     return (storage as ThrottlerStorageRedisService).redis as Redis;
   };
   const login = (a: NestFastifyApplication) => a.inject({ method: 'POST', url: '/auth-probe/login', payload: {} });
+  const publicOpen = (a: NestFastifyApplication) =>
+    a.inject({ method: 'POST', url: '/public-probe/open', payload: {}, headers: { 'x-real-ip': '203.0.113.9' } });
   const expectUnavailable = (res: Awaited<ReturnType<typeof login>>, port: number) => {
     expect(res.statusCode).toBe(HttpStatus.SERVICE_UNAVAILABLE);
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
@@ -367,44 +462,61 @@ describe('the real ThrottleModule behind the stock auth ThrottlerGuard (wiki-v2 
     expect(res.body).not.toContain(String(port));
   };
 
-  it('control: a healthy Redis admits the login', async () => {
+  /** Both routes at once: the login and the @Public route, each raced against a deadline. */
+  async function bothRoutes(a: NestFastifyApplication) {
+    const started = performance.now();
+    const timed = <T>(p: Promise<T>) =>
+      Promise.race([p.then((res) => ({ res, ms: performance.now() - started })), deadline(3000).then(() => null)]);
+    const [auth, open] = await Promise.all([timed(login(a)), timed(publicOpen(a))]);
+    expect(auth).not.toBeNull();
+    expect(open).not.toBeNull();
+    return { auth: auth!, open: open! };
+  }
+
+  it('control: a healthy Redis admits the login and the @Public request', async () => {
     fake = new FakeRedis();
     app = await boot(await fake.listen());
     await once(storageClient(app), 'ready');
-    expect((await login(app)).statusCode).toBe(HttpStatus.CREATED);
+    const { auth, open } = await bothRoutes(app);
+    expect(auth.res.statusCode).toBe(HttpStatus.CREATED);
+    expect(open.res.statusCode).toBe(HttpStatus.CREATED);
+    expect(fake.evals).toBe(2);
   });
 
-  it('a silent Redis: 503 with Retry-After in about a second, never a hang or a 500', async () => {
+  it('a silent Redis: the login gets 503 with Retry-After and the @Public request is admitted, each in about a second', async () => {
     fake = new FakeRedis();
     const port = await fake.listen();
     app = await boot(port);
     await once(storageClient(app), 'ready');
     fake.mode = 'silent';
-    const started = performance.now();
-    const res = await Promise.race([login(app), deadline(3000).then(() => null)]);
-    expect(res).not.toBeNull();
-    expect(performance.now() - started).toBeLessThan(1500);
-    expectUnavailable(res!, port);
+    const { auth, open } = await bothRoutes(app);
+    expect(auth.ms).toBeLessThan(1500);
+    expectUnavailable(auth.res, port);
+    expect(open.ms).toBeLessThan(1500);
+    expect(open.res.statusCode).toBe(HttpStatus.CREATED);
+    expect(fake.evals).toBe(2); // the @Public request did reach the storage
   });
 
-  it('Redis down at boot: 503 with Retry-After at once', async () => {
+  it('Redis down at boot: the login gets 503 with Retry-After and the @Public request is admitted, both at once', async () => {
     const port = await freePort();
     app = await boot(port);
-    const started = performance.now();
-    const res = await Promise.race([login(app), deadline(3000).then(() => null)]);
-    expect(res).not.toBeNull();
-    expect(performance.now() - started).toBeLessThan(300);
-    expectUnavailable(res!, port);
+    const { auth, open } = await bothRoutes(app);
+    expect(auth.ms).toBeLessThan(300);
+    expectUnavailable(auth.res, port);
+    expect(open.ms).toBeLessThan(300);
+    expect(open.res.statusCode).toBe(HttpStatus.CREATED);
   });
 
-  it('module destroy disconnects the injected client', async () => {
+  it('the injected client is disconnected at application shutdown, not while modules are destroyed', async () => {
     fake = new FakeRedis();
     app = await boot(await fake.listen());
     const client = storageClient(app);
     await once(client, 'ready');
     const ended = once(client, 'end');
+    const probe = app.get(ShutdownProbe);
     await app.close();
     app = undefined;
+    expect(probe.hitBeforeListenerCloses).toBe('resolved');
     expect(await Promise.race([ended.then(() => 'end'), deadline(1000).then(() => client.status)])).toBe('end');
   });
 });

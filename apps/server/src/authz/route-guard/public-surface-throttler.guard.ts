@@ -9,7 +9,7 @@ import {
 } from '@nestjs/throttler';
 import { isPublicRoute } from './route-classification';
 import { CollabClientTrust } from '../collab-ingress/client-trust';
-import { describeRedisError } from '../redis/redis-client-hardening';
+import { FailureEpisodeLog } from '../redis/throttle-storage';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (GitHub #29).
@@ -39,9 +39,9 @@ import { describeRedisError } from '../redis/redis-client-hardening';
  *     `authz/trusted-ip/`).
  *   - Availability (`handleRequest`): the limiter reuses the shared Redis storage, which makes the whole
  *     public surface depend on Redis. So it FAILS OPEN — a throttle-storage error or timeout admits the request
- *     (one warning on entering that state, one line on recovery), rather than 500-ing (or hanging) the anonymous
- *     read surface, which does not otherwise depend on Redis. A genuine over-limit `ThrottlerException` (429)
- *     still propagates.
+ *     (a warning on entering that state and a recovery line counting the requests it admitted, at most one line per
+ *     10 s), rather than 500-ing (or hanging) the anonymous read surface, which does not otherwise depend on Redis.
+ *     A genuine over-limit `ThrottlerException` (429) still propagates.
  *
  * Defense-in-depth: the WAF `X-Real-IP` rate rule (unspoofable, coarse) is the hard edge backstop; this
  * app-layer limit is the per-endpoint, Redis-distributed layer #29 asked for.
@@ -79,7 +79,10 @@ export function isPublicHttpRoute(
 @Injectable()
 export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
   private readonly log = new Logger(PublicSurfaceThrottlerGuard.name);
-  private failingOpen = false;
+  private readonly failOpen = new FailureEpisodeLog(this.log, {
+    failing: (detail) => `@Public rate limiter failing OPEN (throttle storage unavailable): ${detail}`,
+    recovered: (n, s) => `@Public rate limiter recovered (${n} request(s) admitted unthrottled over ${s}s)`,
+  });
 
   constructor(
     // Both params are explicitly self-declared: subclassing ThrottlerGuard (whose base ctor carries
@@ -89,7 +92,7 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
     @InjectThrottlerStorage() storage: ThrottlerStorage,
     @Inject(Reflector) reflector: Reflector,
     // #1279: the process's one client trust (EdgeTrustModule). Required: a graph without it fails to boot instead
-    // of silently keying on the forgeable X-Real-IP (edge-trust.module.spec.ts).
+    // of silently keying on the forgeable X-Real-IP (collab-ingress/socket-bounds.module.spec.ts).
     @Inject(CollabClientTrust) private readonly clientTrust: CollabClientTrust,
   ) {
     // Read at construction (once, at boot for the APP_GUARD singleton) so ops can tune without a code
@@ -118,11 +121,8 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
   }
 
   /**
-   * Key on the platform's trusted-proxy walk once its list is known (#810); one shared bucket for a request it cannot
-   * key. Until then: X-Real-IP, else `req.ip`. That `req.ip` is the trusted-proxy walk's result or, while the trust is
-   * unknown, the socket peer (the proxy): a shared key, never a per-client one (per-client keys come only from
-   * `CollabClientTrust.keyFor`), so before the first trust fetch ALB callers without X-Real-IP share one bucket per
-   * route (#1277).
+   * While the trust is unknown, `req.ip` is the socket peer (the proxy), so before the first trust fetch ALB callers
+   * without X-Real-IP share one bucket per route (#1277); per-client keys come only from `CollabClientTrust.keyFor`.
    */
   protected async getTracker(req: Record<string, any>): Promise<string> {
     const client = this.clientTrust.keyFor(req?.raw ?? req);
@@ -143,30 +143,16 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
   ): Promise<boolean> {
     try {
       const allowed = await this.withStorageTimeout(super.handleRequest(requestProps));
-      this.storageAnswered();
+      this.failOpen.answered();
       return allowed;
     } catch (err) {
       if (err instanceof ThrottlerException) {
-        this.storageAnswered();
+        this.failOpen.answered();
         throw err; // real over-limit 429 — propagate
       }
-      if (!this.failingOpen) {
-        // One line on entering fail-open and one on recovery, never one per request.
-        this.failingOpen = true;
-        this.log.warn(
-          `@Public rate limiter failing OPEN (throttle storage unavailable): ${describeRedisError(
-            (err as { cause?: unknown })?.cause ?? err,
-          )}`,
-        );
-      }
+      this.failOpen.failed((err as { cause?: unknown })?.cause ?? err);
       return true;
     }
-  }
-
-  private storageAnswered(): void {
-    if (!this.failingOpen) return;
-    this.failingOpen = false;
-    this.log.log('@Public rate limiter recovered (throttle storage answering again)');
   }
 
   private async withStorageTimeout<T>(p: Promise<T>): Promise<T> {

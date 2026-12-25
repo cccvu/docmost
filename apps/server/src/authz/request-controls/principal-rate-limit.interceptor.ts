@@ -130,8 +130,8 @@ export class PrincipalRateLimitInterceptor implements NestInterceptor {
     res.header('X-RateLimit-Reset', String(Math.max(0, Math.ceil(resetS))));
   }
 
-  // Bound the wait on the throttle-storage round-trip: the shared ioredis client sets no command timeout,
-  // so a Redis outage could otherwise HANG the increment. Racing it keeps the fail-open path fast.
+  // Bound the wait on the throttle-storage round-trip: the storage's client rejects a command after 1 s
+  // (authz/redis/throttle-storage.ts); this race keeps the fail-open path at 1 s even if a call never settles.
   private async withTimeout<T>(p: Promise<T>): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {

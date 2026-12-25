@@ -4,6 +4,7 @@
  * The failure policy for the fork's own ioredis clients. Its reconnect part (`retryStrategy`, `reconnectOnError`) is a
  * copy of the platform's (wiki-v2 #267, #311), as fork code never imports platform code; the platform's command
  * timeout, socket timeout and offline-queue switch are not copied, so a fork command on a dead socket waits for TCP.
+ * The throttler's client is the exception: it adds all three (throttle-storage.ts).
  */
 import { Logger } from '@nestjs/common';
 import type { Redis, RedisOptions } from 'ioredis';
@@ -22,7 +23,8 @@ export function redisReconnectDelayMs(times: number): number {
 /**
  * Spread last into every fork ioredis client's options at construction, so no per-site key overrides it
  * (`duplicate()` copies them). `reconnectOnError` reconnects, and resends the refused command, only on a READONLY
- * reply (a write that reached a demoted primary); any other error reply goes to the caller.
+ * reply (a write that reached a demoted primary); any other error reply goes to the caller. The throttler's client
+ * never resends (throttle-storage.ts): its caller gets the 503.
  */
 export const REDIS_CLIENT_HARDENING: Pick<RedisOptions, 'connectTimeout' | 'retryStrategy' | 'reconnectOnError'> = {
   connectTimeout: REDIS_CONNECT_TIMEOUT_MS,

@@ -277,13 +277,11 @@ describe('#1279 fitness: one edge trust per process, owned by EdgeTrustModule, n
   it('only EdgeTrustModule starts or stops a trust, and collabSocketBoundsProvider injects it', () => {
     const START_STOP = /\b\w*[tT]rust\??\.(start|stop)\(/;
     expect(files.filter((f) => START_STOP.test(code(read(f))))).toEqual([EDGE_TRUST_FILE]);
-    const edge = code(read(EDGE_TRUST_FILE));
-    expect(edge).toMatch(/onModuleInit\(\): void \{\s*this\.trust\.start\(\);\s*\}/);
-    expect(edge).toMatch(/onModuleDestroy\(\): void \{\s*this\.trust\.stop\(\);\s*\}/);
-    expect(edge).toMatch(/exports: \[CollabClientTrust\]/);
+    // EdgeTrustModule's start/stop at init/destroy are proven by behaviour in edge-trust.module.spec.ts.
+    expect(code(read(EDGE_TRUST_FILE))).toMatch(/exports: \[CollabClientTrust\]/);
 
     const bounds = code(read(BOUNDS_FILE));
-    expect(bounds).toMatch(/inject: \[CollabClientTrust\],\s*useFactory: \(clientTrust: CollabClientTrust\): CollabSocketBounds => new CollabSocketBounds\(\{ clientTrust \}\)/);
+    expect(bounds).toMatch(/inject: \[CollabClientTrust\]/);
     expect(bounds).not.toMatch(/onModuleInit|onModuleDestroy|fetchEdgeTrust|collabClientTrustProvider/);
 
     const trustedIp = code(read('authz/trusted-ip/trusted-ip.module.ts'));

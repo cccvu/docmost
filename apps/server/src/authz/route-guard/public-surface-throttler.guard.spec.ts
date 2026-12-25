@@ -256,41 +256,72 @@ describe('PublicSurfaceThrottlerGuard — fails OPEN when throttle storage is un
 });
 
 describe('PublicSurfaceThrottlerGuard — fail-open logging (wiki-v2 #1285)', () => {
-  it('logs one line on entering fail-open and one on recovery, never one per request; every request is admitted', async () => {
-    let down = true;
-    const app = await boot({
+  type Answer = 'down' | 'ok' | 'blocked';
+  let answer: Answer = 'down';
+  let app: NestFastifyApplication;
+  let warn: jest.SpyInstance;
+  let log: jest.SpyInstance;
+  const lines = (spy: jest.SpyInstance) =>
+    spy.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('@Public rate limiter'));
+  let n = 0;
+  const open = () =>
+    app.inject({ method: 'POST', url: '/probe/open', payload: {}, headers: { 'x-real-ip': `203.0.113.${100 + (n++ % 100)}` } });
+  const FAILING =
+    '@Public rate limiter failing OPEN (throttle storage unavailable): Error: connect ECONNREFUSED 127.0.0.1:6379 [ECONNREFUSED]';
+
+  beforeEach(async () => {
+    answer = 'down';
+    app = await boot({
       increment: async () => {
-        if (down) {
+        if (answer === 'down') {
           throw new ServiceUnavailableException('Rate limiting is temporarily unavailable; retry later.', {
             cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6379'), { code: 'ECONNREFUSED' }),
           });
         }
-        return { totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 };
+        const isBlocked = answer === 'blocked';
+        return { totalHits: isBlocked ? 3 : 1, timeToExpire: 60, isBlocked, timeToBlockExpire: isBlocked ? 60 : 0 };
       },
     });
-    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
-    const lines = (spy: jest.SpyInstance) =>
-      spy.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('@Public rate limiter'));
-    try {
-      const open = (i: number) =>
-        app.inject({ method: 'POST', url: '/probe/open', payload: {}, headers: { 'x-real-ip': `203.0.113.${100 + i}` } });
-      for (let i = 0; i < 20; i++) expect((await open(i)).statusCode).toBe(HttpStatus.CREATED);
-      expect(lines(warn)).toEqual([
-        '@Public rate limiter failing OPEN (throttle storage unavailable): Error: connect ECONNREFUSED 127.0.0.1:6379 [ECONNREFUSED]',
-      ]);
-      expect(lines(log)).toEqual([]);
+    // Only the clock and timers are faked: Fastify's inject runs on setImmediate / nextTick.
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(async () => {
+    jest.useRealTimers();
+    warn.mockRestore();
+    log.mockRestore();
+    await app.close();
+  });
 
-      down = false;
-      expect((await open(30)).statusCode).toBe(HttpStatus.CREATED);
-      expect((await open(31)).statusCode).toBe(HttpStatus.CREATED);
-      expect(lines(warn)).toHaveLength(1);
-      expect(lines(log)).toEqual(['@Public rate limiter recovered (throttle storage answering again)']);
-    } finally {
-      warn.mockRestore();
-      log.mockRestore();
-      await app.close();
-    }
+  it('one line on entering fail-open and one on recovery counting the admitted requests; every request is admitted', async () => {
+    for (let i = 0; i < 20; i++) expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(warn)).toEqual([FAILING]);
+    expect(lines(log)).toEqual([]);
+
+    jest.advanceTimersByTime(4_000);
+    answer = 'ok';
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(log)).toEqual([]); // inside the interval: written when it ends
+    jest.advanceTimersByTime(6_000);
+    expect(lines(log)).toEqual(['@Public rate limiter recovered (20 request(s) admitted unthrottled over 10s)']);
+    expect(lines(warn)).toHaveLength(1);
+  });
+
+  it('a real 429 while failing open ends the episode: it propagates, recovery is logged, and the next outage warns again', async () => {
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(warn)).toEqual([FAILING]);
+
+    answer = 'blocked';
+    jest.advanceTimersByTime(10_000);
+    expect((await open()).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
+    expect(lines(log)).toEqual(['@Public rate limiter recovered (1 request(s) admitted unthrottled over 10s)']);
+
+    answer = 'down';
+    jest.advanceTimersByTime(10_000);
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(warn)).toEqual([FAILING, FAILING]);
   });
 });
 
