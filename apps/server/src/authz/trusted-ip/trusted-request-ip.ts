@@ -4,21 +4,12 @@ import { requestClientAddress, type ClientAddressRequest, type EdgeTrust } from 
 import { CollabClientTrust } from '../collab-ingress/client-trust';
 
 /**
- * Fork integration — NOT upstream Docmost code.
+ * Fork integration — NOT upstream Docmost code (mechanism: UPSTREAM_MODIFICATIONS.md §376).
  *
- * The handler-time `request.ip` (guards, interceptors, handlers, the stock ThrottlerGuard's tracker) is the trusted-proxy
- * walk's address (`requestClientAddress`), never a header a client chooses. main.ts registers `fastify-ip`, whose
- * `onRequest` hook defines `request.ip` as a non-configurable getter that returns its cache `_fastifyip` when non-empty
- * and otherwise scans `X-Client-IP`, `X-Forwarded-For`, `CF-Connecting-IP`, … The hook below fills that cache, so the
- * trusted value wins whether it runs after `fastify-ip`'s hook, before it (the own `ip` it defines is configurable, so
- * `fastify-ip` can still replace it with its getter, which then reads the cache), or with no `fastify-ip` at all. It also
- * sets `raw.ip`, which main.ts copies from `request.ip` in its own hook.
- *
- * CAVEAT: while the edge trust is unknown, or for a request the walk refuses (two X-Forwarded-For lines, a non-IP hop),
- * `request.ip` is the socket peer: the proxy's address. Never read it as proof of an internal caller.
- *
- * Middleware runs before every `onRequest` hook registered here, so middleware-time `raw.ip` is still Fastify's own
- * `trustProxy` value; this changes handler time only.
+ * Handler-time `request.ip` (and `raw.ip`) is the trusted-proxy walk's address, never a header a client chooses. Unknown
+ * trust or a refused walk gives the socket peer: normally the proxy (with `xffTrusted: false`, possibly the client), so a
+ * shared value and no proof of an internal caller; per-client keys use `CollabClientTrust.keyFor`.
+ * Middleware-time `raw.ip` stays Fastify's `trustProxy` value.
  */
 
 /** The value when the request has no socket peer: never empty (an empty cache makes `fastify-ip` re-read headers), never a real client. */
@@ -39,7 +30,10 @@ export function trustedRequestIp(raw: ClientAddressRequest, trust: EdgeTrust | n
   return requestClientAddress(raw, trust) ?? UNKNOWN_CLIENT_IP;
 }
 
-/** Adds the `onRequest` hook; `trustOf` is read per request (the trust turns active after boot). Throws what `addHook` throws. */
+/**
+ * Adds the `onRequest` hook; `trustOf` is read per request (the trust turns active after boot). Throws what `addHook`
+ * throws. The own `ip` stays configurable, so a later `fastify-ip` hook can replace it with its cache-reading getter.
+ */
 export function installTrustedRequestIp(instance: HookInstance, trustOf: () => EdgeTrust | null): void {
   instance.addHook('onRequest', function trustedRequestIpHook(request: HookRequest, _reply: unknown, done: () => void) {
     const ip = trustedRequestIp(request.raw, trustOf());
@@ -53,7 +47,7 @@ export function installTrustedRequestIp(instance: HookInstance, trustOf: () => E
 }
 
 /**
- * Installs the hook during `app.init()`, the window Fastify allows hooks in. The trust is the collab bounds'
+ * Installs the hook during `app.init()`, the window Fastify allows hooks in. The trust is EdgeTrustModule's
  * `CollabClientTrust`, so a graph without it fails to build. No Fastify instance (a test harness) installs nothing; an
  * `addHook` refusal fails the boot.
  */

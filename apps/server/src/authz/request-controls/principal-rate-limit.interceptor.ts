@@ -15,6 +15,7 @@ import {
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { Observable, from, mergeMap, throwError } from 'rxjs';
 import { isPublicRoute } from '../route-guard/route-classification';
+import { FailureEpisodeLog } from '../redis/failure-episode-log';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (wiki-v2 #467).
@@ -33,7 +34,7 @@ import { isPublicRoute } from '../route-guard/route-classification';
  * burst (~150 `/api` req/10s) with headroom and a short, self-healing window.
  *
  * Availability: it puts every authenticated `/api` request behind Redis, so it FAILS OPEN — a storage
- * error/timeout admits (with a warning) rather than 500-ing the app. A genuine over-limit is a resolved
+ * error/timeout admits (one warning per episode) rather than 500-ing the app. A genuine over-limit is a resolved
  * `false`, never an error, so it is never swallowed by the fail-open path. `count` mode logs a
  * `PRINCIPAL_RATE_LIMIT_WOULD_BLOCK` line instead of throwing (tune the limit against real traffic before
  * enforcing); `off` disables it.
@@ -54,6 +55,11 @@ function parseMode(raw: string | undefined): Mode {
 @Injectable()
 export class PrincipalRateLimitInterceptor implements NestInterceptor {
   private readonly log = new Logger(PrincipalRateLimitInterceptor.name);
+  // One line per fail-open episode (and its recovery), never one per request (wiki-v2 #1285).
+  private readonly failOpen = new FailureEpisodeLog(this.log, {
+    failing: (detail) => `Per-principal rate limiter failing OPEN (throttle storage unavailable): ${detail}`,
+    recovered: (n, s) => `Per-principal rate limiter recovered (${n} request(s) admitted unthrottled over ${s}s)`,
+  });
   // Read at construction (once) so ops can tune without a code change and a test can pin a small limit.
   private readonly limit = parsePositiveInt(process.env.PRINCIPAL_RATE_LIMIT_MAX, 200);
   private readonly ttl = parsePositiveInt(process.env.PRINCIPAL_RATE_LIMIT_TTL_MS, 10_000);
@@ -101,6 +107,7 @@ export class PrincipalRateLimitInterceptor implements NestInterceptor {
       const record = await this.withTimeout(
         this.storage.increment(key, this.ttl, this.limit, this.blockMs, this.throttlerName),
       );
+      this.failOpen.answered();
       const over = record.isBlocked || record.totalHits > this.limit;
       if (!over) return true;
       if (this.mode === 'count') {
@@ -113,11 +120,7 @@ export class PrincipalRateLimitInterceptor implements NestInterceptor {
       this.setHeaders(res, record.timeToBlockExpire, record.timeToExpire);
       return false;
     } catch (err) {
-      this.log.warn(
-        `Per-principal rate limiter failing OPEN (throttle storage unavailable): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      this.failOpen.failed(err);
       return true;
     }
   }
@@ -130,8 +133,8 @@ export class PrincipalRateLimitInterceptor implements NestInterceptor {
     res.header('X-RateLimit-Reset', String(Math.max(0, Math.ceil(resetS))));
   }
 
-  // Bound the wait on the throttle-storage round-trip: the shared ioredis client sets no command timeout,
-  // so a Redis outage could otherwise HANG the increment. Racing it keeps the fail-open path fast.
+  // Bound the wait on the throttle-storage round-trip: the storage's client rejects a command after 1 s
+  // (authz/redis/throttle-storage.ts); this race keeps the fail-open path at 1 s even if a call never settles.
   private async withTimeout<T>(p: Promise<T>): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {

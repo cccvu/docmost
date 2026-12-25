@@ -40,6 +40,9 @@ Open http://localhost:3000 and complete first-run setup (this creates the worksp
 Then sign in with that email and password. Create a space, create a page, edit it: all of this runs on
 Docmost's own authorization.
 
+Native mode expects clients to connect directly, as the standalone compose publishes the app port; behind a reverse
+proxy the client address is the proxy's, so the sign-in throttle (keyed on that address) is shared by all users.
+
 `deploy/standalone/smoke.sh` runs that whole flow non-interactively, including a negative authorization
 check (a second user is denied a page they were not granted), to prove native mode enforces real ACLs.
 
