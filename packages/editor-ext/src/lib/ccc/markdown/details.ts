@@ -54,7 +54,7 @@ const HTML_SPACE = /[ \t\n\r\f]+/;
 const HTML_SPACES = /[ \t\n\r\f]+/g;
 
 /** Text as an HTML parser reads it back: `&`, `<` and `>` as character references. */
-const escapeHtmlText = (text: string): string =>
+export const escapeHtmlText = (text: string): string =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 const ATTRIBUTE_REFS: Record<string, string> = {

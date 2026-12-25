@@ -12,7 +12,10 @@ export const mathBlockExtension = {
   name: 'mathBlock',
   level: 'block',
   start(src: string) {
-    return src.match(/\$\$/)?.index ?? -1;
+    // CCC #1445: a `$$` whose first `$` is backslash-escaped opens nothing (an inline formula ending in `\$` is written
+    // `\\\$$`), so it must not cut the paragraph. Linear: a backslash run is matched once, from its first backslash.
+    const match = /(?:^|[^\\])(?:\\\\)*\$\$/.exec(src);
+    return match ? match.index + match[0].length - 2 : -1;
   },
   tokenizer(src: string): MathBlockToken | undefined {
     const rule = /^\$\$(?!(\$))([\s\S]+?)\$\$/;

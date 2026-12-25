@@ -8,7 +8,8 @@ interface MathInlineToken {
   raw: string;
 }
 
-const inlineMathRegex = /^\$(?!\s)(.+?)(?<!\s)\$(?!\d)/;
+// CCC #1445: a backslash and the character after it are one unit, so an escaped `\$` never closes the formula.
+const inlineMathRegex = /^\$(?!\s)((?:\\.|[^\\\n\r\u2028\u2029])+?)(?<!\s)\$(?!\d)/;
 
 export const mathInlineExtension = {
   name: 'mathInline',

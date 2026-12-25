@@ -1,12 +1,13 @@
 /**
  * Inline and block math keep their source over a Markdown round trip. Fork-owned; the reader is `mathSourceHtml`
  * (editor-ext `ccc/markdown/math-source.ts`), the inverse of the export's escaping, and the math nodes' `text` attribute
- * reads the element text.
+ * reads the element text. A block formula keeps its line breaks (`keepMathBlockSource`, `ccc/markdown/math-block-source.ts`).
  *
  * Its own file, not markdown-fidelity.spec.ts: that file's heap-measuring #699 row needs the worker's headroom.
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
-import { markdownToHtml } from '@docmost/editor-ext';
+import { createRequire } from 'node:module';
+import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 
 type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string };
@@ -42,7 +43,29 @@ const readInline = (markdown: string): string => source(htmlToJson(markdownToHtm
 const SOURCES = [
   'a&b', 'a<b', 'a>b', 'a\u00A0b', 'x^2', 'a_1 b_2', 'a*b*c', String.raw`\alpha + \beta`, String.raw`\frac{a}{b}`,
   String.raw`\{x\}`, String.raw`a \\ b`, 'a &= b', String.raw`1 & x<0 \\ 0 & x>0`, 'a<b, c>d', 'a~b', 'a==b', 'a`b',
-  '[x](y)', '# h', '1. x',
+  '[x](y)', '# h', '1. x', String.raw`\$x`, String.raw`a \$ b`, String.raw`x = \$`, String.raw`\$5 + x`, String.raw`\$`,
+];
+
+/** Block formulas over several lines: an aligned environment, a `%` comment line, a blank line, a run of spaces. */
+const BLOCK_SOURCES = [
+  String.raw`\begin{aligned}
+a &= b \\
+c &= d
+\end{aligned}`,
+  'a + b % comment\n+ c',
+  'a\n\nb',
+  'a  b',
+  String.raw`f(x) = \begin{cases}
+1 & x<0 \\ % negative
+0 & x>0
+\end{cases}`,
+];
+const li = (...content: Json[]): Json => ({ type: 'listItem', content });
+const BLOCK_PAGES: [string, (b: Json) => Json][] = [
+  ['top level', (b) => doc(para(text('p')), b, para(text('q')))],
+  ['a bullet list item', (b) => doc({ type: 'bulletList', content: [li(para(text('i')), b), li(para(text('j')))] })],
+  ['a blockquote', (b) => doc({ type: 'blockquote', content: [para(text('i')), b] })],
+  ['a callout', (b) => doc({ type: 'callout', attrs: { type: 'info' }, content: [para(text('i')), b] })],
 ];
 
 describe('math keeps its source over a Markdown round trip (#1445)', () => {
@@ -57,6 +80,17 @@ describe('math keeps its source over a Markdown round trip (#1445)', () => {
       for (let pass = 0; pass < 3; pass++) {
         current = roundTrip(current);
         expect(source(current, type)).toBe(src);
+      }
+    },
+  );
+
+  it.each(BLOCK_PAGES.flatMap(([where, page]) => BLOCK_SOURCES.map((src) => [src, where, page] as const)))(
+    'block math %j in %s is byte-identical over three round trips',
+    (src, _where, page) => {
+      let current = page(block(src));
+      for (let pass = 0; pass < 3; pass++) {
+        current = roundTrip(current);
+        expect(source(current, 'mathBlock')).toBe(src);
       }
     },
   );
@@ -105,6 +139,11 @@ describe('Markdown math reads as its source (#1445)', () => {
     ['$a&lt;b$', 'a<b'],
     ['$a&lt;b&gt;c$', 'a<b>c'],
     ['$a&amp;b$', 'a&amp;b'],
+    ['$a&quot;b$', 'a&quot;b'],
+    ['$a&#36;b$', 'a&#36;b'],
+    // An escaped `$` is part of the formula, also as its last character.
+    [String.raw`$a\$b$`, 'a$b'],
+    [String.raw`x $x = \\\$$ y`, String.raw`x = \$`],
     // A backslash before anything but ASCII punctuation is LaTeX and stays.
     [String.raw`$a\qb$`, String.raw`a\qb`],
     [String.raw`$a\ b$`, String.raw`a\ b`],
@@ -113,14 +152,17 @@ describe('Markdown math reads as its source (#1445)', () => {
     expect(readInline(markdown)).toBe(src);
   });
 
-  // `$` is left out: an inline formula ends at the first `$` after its opener, escaped or not.
-  const PUNCTUATION = [...'!"#%&\'()*+,-./:;<=>?@[\\]^_`{|}~'];
+  const PUNCTUATION = [...'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'];
   it.each(PUNCTUATION)('an escaped %j reads as itself', (p) => {
     expect(readInline(`$a\\${p}b$`)).toBe(`a${p}b`);
   });
 
   it('a formula is written as escaped element text', () => {
     expect(markdownToHtml('$a&b<c>d$')).toContain('<span data-type="mathInline" data-katex="true">a&amp;b&lt;c&gt;d</span>');
+  });
+
+  it('a `$$` whose first `$` is escaped does not end the paragraph', () => {
+    expect(markdownToHtml(String.raw`p \$$ q`)).toBe('<p>p $$ q</p>\n');
   });
 
   it('a block formula reads with no trailing line break', () => {
@@ -139,5 +181,25 @@ describe('a math element reads its text, not its HTML (#1445)', () => {
   it('a math element with child markup reads as its text', () => {
     const html = '<p><span data-type="mathInline" data-katex="true"><b>a</b>&lt;b</span></p>';
     expect(source(htmlToJson(html) as Json, 'mathInline')).toBe('a<b');
+  });
+});
+
+describe('the SPA serializer keeps a block formula\'s line breaks too (#1445)', () => {
+  // The SPA passes `htmlToMarkdown` a string and has a `DOMParser`; the engine passes a node (`htmlToMarkdownReleasingDom`).
+  const g = globalThis as { DOMParser?: unknown };
+  beforeAll(() => {
+    const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
+    const fromTurndown = createRequire(fromEditorExt.resolve('@joplin/turndown/package.json'));
+    g.DOMParser = new (fromTurndown('jsdom').JSDOM)('').window.DOMParser;
+  });
+  afterAll(() => {
+    delete g.DOMParser;
+  });
+
+  it.each(BLOCK_SOURCES)('%j: the string form writes what the engine writes', (src) => {
+    const page = doc(para(text('p')), block(src), para(text('q')));
+    const markdown = htmlToMarkdown(jsonToHtml(page));
+    expect(markdown).toBe(jsonToMarkdown(page));
+    expect(source(htmlToJson(markdownToHtml(markdown) as string) as Json, 'mathBlock')).toBe(src);
   });
 });

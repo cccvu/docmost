@@ -7,6 +7,7 @@ import { taskItemMarkdown } from '../../ccc/markdown/task-item'; // CCC #145
 import { summaryOf } from '../../ccc/markdown/turndown-node'; // CCC #145
 import { detailsContentMarkdown, detailsSummaryRule, summaryHtml } from '../../ccc/markdown/details'; // CCC #756, #1415
 import { installLiteralTextRules } from '../../ccc/markdown/literal-escape'; // CCC #756
+import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -43,7 +44,8 @@ export function htmlToMarkdown(html: string): string {
     video,
   ]);
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
-  return collapseTableCellBreaks(turndownService.turndown(stripTableColgroups(html)));
+  // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs)
+  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(stripTableColgroups(html))));
 }
 
 function listParagraph(turndownService: _TurndownService) {
@@ -172,8 +174,8 @@ function mathBlock(turndownService: _TurndownService) {
         node.getAttribute('data-type') === 'mathBlock'
       );
     },
-    replacement: function (content: string) {
-      return `\n$$\n${content}\n$$\n`;
+    replacement: function (content: string, node: HTMLElement) {
+      return `\n$$\n${mathBlockMarkdown(content, node, turndownService)}\n$$\n`; // CCC #1445
     },
   });
 }
