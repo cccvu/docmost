@@ -436,13 +436,22 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
 
   const MAX = COLLAB_WS_SERVER_OPTIONS.maxFragments;
 
-  it('a message in 1025 fragments is refused (ws closes 1008, nothing delivered); 1024 is received', async () => {
-    const over = await sendFragments(true, MAX + 1);
-    expect(over.closeCode).toBe(1008); // ws's code for WS_ERR_TOO_MANY_BUFFERED_PARTS
-    expect(over.received).toEqual([]);
-    const at = await sendFragments(true, MAX);
-    expect(at.closeCode).toBeNull();
-    expect(at.received).toEqual(['x'.repeat(MAX - 2)]);
+  it('a message in 1025 fragments is refused (ws closes 1008, nothing delivered, one warn line); 1024 is received', async () => {
+    const log = warnings();
+    try {
+      const over = await sendFragments(true, MAX + 1);
+      expect(over.closeCode).toBe(1008); // ws's code for WS_ERR_TOO_MANY_BUFFERED_PARTS
+      expect(over.received).toEqual([]);
+      expect(log.lines('WS_SOCKET_BOUND')).toEqual([
+        expect.stringMatching(/^WS_SOCKET_BOUND bound=fragments user=u1: ws refused a frame \(Too many message fragments\)/),
+      ]);
+      const at = await sendFragments(true, MAX);
+      expect(at.closeCode).toBeNull();
+      expect(at.received).toEqual(['x'.repeat(MAX - 2)]);
+      expect(log.lines('WS_SOCKET_BOUND')).toHaveLength(1);
+    } finally {
+      log.restore();
+    }
   });
 
   it('control: the stock engine accepts a message in 1025 fragments', async () => {
@@ -508,7 +517,13 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
   }
 
   it('the largest message engine.io takes (1e6 B) in 128-byte reads (7,813 held chunks) is received, and the socket stays open', async () => {
-    const { r, serverWs, errors, received, writes, reads, body } = await sendFrameInWrites(128);
+    const log = warnings();
+    let bounds: string[] = [];
+    const { r, serverWs, errors, received, writes, reads, body } = await sendFrameInWrites(128).finally(() => {
+      bounds = log.lines('WS_SOCKET_BOUND');
+      log.restore();
+    });
+    expect(bounds).toEqual([]);
     expect(errors).toEqual([]);
     expect(received).toEqual([body]);
     expect(serverWs.readyState).toBe(WebSocket.OPEN);
@@ -518,8 +533,16 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     expect(writes).toBeLessThan(REALTIME_MAX_BUFFERED_CHUNKS);
   }, 30_000);
 
-  it('the same frame in 10,001 reads is refused at read 10,001: ws closes 1008 (Too many buffered chunks), nothing delivered', async () => {
-    const { r, c, errors, received, writes, reads, readsAtError } = await sendFrameInWrites(100);
+  it('the same frame in 10,001 reads is refused at read 10,001: ws closes 1008 (Too many buffered chunks), nothing delivered, one warn line', async () => {
+    const log = warnings();
+    let bounds: string[] = [];
+    const { r, c, errors, received, writes, reads, readsAtError } = await sendFrameInWrites(100).finally(() => {
+      bounds = log.lines('WS_SOCKET_BOUND');
+      log.restore();
+    });
+    expect(bounds).toEqual([
+      expect.stringMatching(/^WS_SOCKET_BOUND bound=buffered_chunks user=u1: ws refused a frame \(Too many buffered chunks\)/),
+    ]);
     expect(writes).toBe(10_001);
     expect(reads).toBe(writes);
     expect(received).toEqual([]);
