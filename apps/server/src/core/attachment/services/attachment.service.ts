@@ -57,11 +57,12 @@ export class AttachmentService {
 
     let isUpdate = false;
     let attachmentId = null;
+    let existingAttachment: Attachment = null;
 
     // passing attachmentId to allow for updating diagrams
     // instead of creating new files for each save
     if (opts?.attachmentId) {
-      const existingAttachment = await this.attachmentRepo.findById(
+      existingAttachment = await this.attachmentRepo.findById(
         opts.attachmentId,
       );
       if (!existingAttachment) {
@@ -85,38 +86,45 @@ export class AttachmentService {
 
     const filePath = `${getAttachmentFolderPath(AttachmentType.File, workspaceId)}/${attachmentId}/${preparedFile.fileName}`;
 
+    // CCC #1462: an overwrite is staged at a unique temp key and copied over the served object only
+    // after a complete in-limit upload, so a truncated or failed re-save leaves the stored bytes
+    // untouched. The key stays URL-safe (a storage copy may send it unencoded).
+    const uploadPath = isUpdate
+      ? `${getAttachmentFolderPath(AttachmentType.File, workspaceId)}/${attachmentId}/tmp-${uuid7()}${
+          /^\.[a-z0-9]{1,16}$/.test(preparedFile.fileExtension) ? preparedFile.fileExtension : ''
+        }`
+      : filePath;
+
     const { stream, getBytesRead } = createByteCountingStream(
       preparedFile.multiPartFile.file,
     );
 
     try {
-      await this.uploadToDrive(filePath, stream);
+      await this.uploadToDrive(uploadPath, stream);
     } catch (err) {
-      // CCC #308: a mid-stream abort (the platform relay tearing down on its own 413, or a client
-      // disconnect) can leave a partial object in storage — remove it, then rethrow. ONLY for a FRESH
-      // upload: on the overwrite path (`isUpdate`) `filePath` is the EXISTING attachment's object, whose
-      // row still points at it, and an aborted/failed write leaves that object intact (S3 PutObject is
-      // atomic), so deleting it would destroy a good attachment — a data-loss regression. Delete only what
-      // this call created.
-      if (!isUpdate) {
-        await this.deletePartialObject(filePath, 'aborted upload');
-      }
+      // CCC #308, CCC #1462: a mid-stream abort or client disconnect can leave a partial object at
+      // `uploadPath`, always an object this call created (a fresh upload's path or an overwrite's
+      // temp key, never the served object): remove it, then rethrow.
+      await this.deletePartialObject(uploadPath, 'aborted upload');
       throw err;
     }
 
     // CCC #308: fail CLOSED on truncation. @fastify/multipart caps the inbound at `fileSize` and
-    // sets `.truncated` WITHOUT erroring the stream (throwFileSizeLimit only surfaces via
-    // `.toBuffer()`, which the streaming path bypasses via `skipBuffer`). Upstream never checks it,
-    // so a >limit upload was silently stored at exactly the cap and returned 200 with the truncated
-    // size. Reject with 413, and delete the truncated object only on the FRESH path (no DB row exists
-    // yet). On the overwrite path we must NOT delete — the existing row would be left pointing at a
-    // deleted object; the platform `/v1` edge prevents truncated bytes from ever reaching an overwrite
-    // (it aborts the relay before the closing boundary → the branch above, original intact).
+    // sets `.truncated` WITHOUT erroring the stream (the streaming path bypasses `.toBuffer()`, the
+    // only place it throws), so a >limit upload would be stored at exactly the cap and succeed.
+    // CCC #1462: reject with 413 and delete the truncated object at `uploadPath`; on an overwrite that
+    // is the temp key, so the served object and its row stay untouched.
     if ((preparedFile.multiPartFile.file as { truncated?: boolean }).truncated) {
-      if (!isUpdate) {
-        await this.deletePartialObject(filePath, 'truncated upload');
-      }
+      await this.deletePartialObject(uploadPath, 'truncated upload');
       throw new PayloadTooLargeException('File too large');
+    }
+
+    if (isUpdate) {
+      try {
+        await this.storageService.copy(uploadPath, existingAttachment.filePath);
+      } finally {
+        await this.deletePartialObject(uploadPath, 'staged overwrite');
+      }
     }
 
     // Update fileSize from the consumed stream
@@ -278,10 +286,10 @@ export class AttachmentService {
     }
   }
 
-  // CCC #308: best-effort cleanup of an object this call created (a partial write from an abort, or a
-  // truncated object on the fresh path). A failed delete is non-fatal — the caller still rethrows the
-  // upload error / 413 — but is logged rather than swallowed so an orphaned object (storage cost / leak)
-  // leaves an operator signal instead of being silently invisible.
+  // CCC #308, CCC #1462: best-effort cleanup of an object this call created (a partial write from an
+  // abort, a truncated object, or an overwrite's temp key). A failed delete is non-fatal — the caller
+  // still rethrows the upload error / 413 — but is logged rather than swallowed so an orphaned object
+  // (storage cost / leak) leaves an operator signal instead of being silently invisible.
   private async deletePartialObject(filePath: string, reason: string): Promise<void> {
     try {
       await this.storageService.delete(filePath);
