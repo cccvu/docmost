@@ -13,7 +13,7 @@ const i18nMock = vi.hoisted(() => ({
 vi.mock("@/i18n.ts", () => i18nMock);
 
 // Force one locale's dynamic import to fail, to exercise the fallback-to-en-US path (below). `de-DE` is used
-// ONLY by the failed-load test.
+// only by the two failed-load tests.
 vi.mock("date-fns/locale/de", () => {
   throw new Error("simulated chunk load failure");
 });
@@ -52,8 +52,14 @@ describe("date-locale (issue #408)", () => {
   });
 
   it("keeps en-US as the fallback when a locale chunk fails to load, and never rejects", async () => {
-    await expect(preloadDateFnsLocale("de-DE")).resolves.toBeUndefined();
-    expect(getDateFnsLocale("de-DE").code).toBe("en-US");
+    // The failure warning is asserted by the next test; keep it out of the test output here.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(preloadDateFnsLocale("de-DE")).resolves.toBeUndefined();
+      expect(getDateFnsLocale("de-DE").code).toBe("en-US");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("warns with a prefixed message when a locale chunk fails to load, and keeps en-US", async () => {
@@ -134,7 +140,7 @@ describe("date-locale (issue #408)", () => {
     const usesHelper = (rel: string) =>
       readFileSync(join(srcRoot, rel), "utf8").includes("changeAppLanguage(");
     expect(usesHelper("features/user/user-provider.tsx")).toBe(true);
-    expect(usesHelper("features/user/components/account-language.tsx")).toBe(true);
+    expect(usesHelper("features/user/hooks/use-save-account-language.ts")).toBe(true);
     // The whole src tree is read synchronously: an explicit budget, because the default 5 s fails under heavy CPU load.
   }, 30_000);
 });
