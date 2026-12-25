@@ -280,6 +280,9 @@ export class AuthzChangeFeedService implements OnModuleInit, OnModuleDestroy {
     if (raw.length === 0 && cappedWait > 0) {
       raw = await this.awaitRows(cursor, cappedLimit, cappedWait, seq0);
     }
+    // Checked again AFTER the read: a sweep that committed since the first check may have removed rows the read
+    // then skipped, and it raised the mark in that same transaction. At worst this costs an extra rebaseline.
+    await this.assertNotStale(cursor, head);
 
     const events: AuthzFeedEvent[] = [];
     const dropped: string[] = [];

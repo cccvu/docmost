@@ -72,7 +72,7 @@ create index if not exists authz_outbox_xact_idx on authz_outbox (xact_id, id);`
 
 // GC high-water mark: the max (xact_id, id) ever removed by the retention sweep. The feed's stale-cursor
 // check compares a consumer's cursor against this so age-based retention can NEVER silently skip an
-// un-consumed event (a consumer at/below this mark gets a 409 -> rebaseline). A singleton row.
+// un-consumed event (a consumer below this mark gets a 409 -> rebaseline). A singleton row.
 const OUTBOX_GC_DDL = `
 create table if not exists authz_outbox_gc (
   singleton boolean primary key default true,

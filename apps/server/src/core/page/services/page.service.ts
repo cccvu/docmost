@@ -68,6 +68,12 @@ import {
 import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
+// CCC seam #121: in a space with no restriction rows, a parent whose own lineage is not open lists only the children
+// the user may view AND holds a grant on, and keeps a child's expand arrow only when one of its children is granted.
+import {
+  sidebarChildGrants,
+  sidebarParentsWithChildren,
+} from '../../../authz/page-list/sidebar-child-grants';
 
 @Injectable()
 export class PageService {
@@ -388,8 +394,17 @@ export class PageService {
     if (userId && result.items.length > 0) {
       const hasRestrictions =
         await this.pagePermissionRepo.hasRestrictedPagesInSpace(spaceId);
+      // CCC seam #121: decided by the parent's own lineage, not only by the space's restriction rows.
+      const grantedChildren = hasRestrictions
+        ? null
+        : await sidebarChildGrants(
+            this.db,
+            pageId,
+            userId,
+            result.items.map((p: any) => p.id),
+          );
 
-      if (!hasRestrictions) {
+      if (!hasRestrictions && !grantedChildren) {
         result.items = result.items.map((p: any) => ({
           ...p,
           canEdit: spaceCanEdit ?? true,
@@ -408,7 +423,11 @@ export class PageService {
         );
 
         result.items = result.items
-          .filter((p: any) => permissionMap.has(p.id))
+          .filter(
+            (p: any) =>
+              permissionMap.has(p.id) &&
+              (!grantedChildren || grantedChildren.has(p.id)),
+          )
           .map((p: any) => ({
             ...p,
             canEdit: permissionMap.get(p.id) && (spaceCanEdit ?? true),
@@ -424,7 +443,11 @@ export class PageService {
               parentIds,
               userId,
             );
-          const hasAccessibleChildrenSet = new Set(
+          // CCC seam #121: on the grant-filtered path, only parents with a granted child too.
+          const hasAccessibleChildrenSet = await sidebarParentsWithChildren(
+            this.db,
+            grantedChildren,
+            userId,
             parentsWithAccessibleChildren,
           );
 

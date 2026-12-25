@@ -1,17 +1,9 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { CACHE_MANAGER } from '@nestjs/cache-manager';
-import { Cache } from 'cache-manager';
+import { Injectable } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
-import {
-  TREE_EVENTS,
-  WS_SPACE_RESTRICTION_CACHE_PREFIX,
-  WS_CACHE_TTL_MS,
-  getSpaceRoomName,
-  getUserRoomName,
-} from './ws.utils';
+import { TREE_EVENTS, getSpaceRoomName, getUserRoomName } from './ws.utils';
 // CCC integration seam (UPSTREAM_MODIFICATIONS.md #197, authz/route-guard/import-boundary.spec.ts).
-import { pageEventRecipients } from '../authz/ws-connection/ws-event-recipients';
+import { RealtimePageEvents } from '../authz/ws-connection/realtime-page-events';
 
 @Injectable()
 export class WsService {
@@ -19,7 +11,8 @@ export class WsService {
 
   constructor(
     private readonly pagePermissionRepo: PagePermissionRepo,
-    @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
+    // CCC seam #197: who may relay and who receives a page event (authz/ws-connection/realtime-page-events.ts).
+    private readonly realtimePageEvents: RealtimePageEvents,
   ) {}
 
   setServer(server: Server): void {
@@ -33,36 +26,21 @@ export class WsService {
       return;
     }
 
-    if (data.operation === 'refetchRootTreeNodeEvent') {
-      client.broadcast.to(room).emit('message', data);
+    // CCC seam #197: relay only an event the sender may edit, normalized and size-bounded; anything else is dropped.
+    const admitted = await this.realtimePageEvents.admitTreeEvent(client, data);
+    if (!admitted) {
       return;
     }
 
-    const hasRestrictions = await this.spaceHasRestrictions(data.spaceId);
-    if (!hasRestrictions) {
-      client.broadcast.to(room).emit('message', data);
+    if (admitted.operation === 'refetchRootTreeNodeEvent') {
+      // CCC seam #197: at most one per space per window; the last request in a window is sent at its end.
+      this.realtimePageEvents.coalesceRootRefetch(admitted.event.spaceId, () =>
+        client.broadcast.to(room).emit('message', admitted.event),
+      );
       return;
     }
 
-    const pageId = this.extractPageId(data);
-    if (!pageId) {
-      return;
-    }
-
-    const isRestricted =
-      await this.pagePermissionRepo.hasRestrictedAncestor(pageId);
-    if (!isRestricted) {
-      client.broadcast.to(room).emit('message', data);
-      return;
-    }
-
-    await this.broadcastToAuthorizedUsers(room, client.id, pageId, data);
-  }
-
-  async invalidateSpaceRestrictionCache(spaceId: string): Promise<void> {
-    await this.cacheManager.del(
-      `${WS_SPACE_RESTRICTION_CACHE_PREFIX}${spaceId}`,
-    );
+    await this.broadcastToAuthorizedUsers(room, client.id, admitted.pageId, admitted.event);
   }
 
   async emitCommentEvent(
@@ -70,20 +48,10 @@ export class WsService {
     pageId: string,
     data: any,
   ): Promise<void> {
+    // CCC seam #197: an event over the send bound goes to no one.
+    if (!this.realtimePageEvents.admitCommentEvent(pageId, data)) return;
+
     const room = getSpaceRoomName(spaceId);
-
-    const hasRestrictions = await this.spaceHasRestrictions(spaceId);
-    if (!hasRestrictions) {
-      this.server.to(room).emit('message', data);
-      return;
-    }
-
-    const isRestricted =
-      await this.pagePermissionRepo.hasRestrictedAncestor(pageId);
-    if (!isRestricted) {
-      this.server.to(room).emit('message', data);
-      return;
-    }
 
     await this.broadcastToAuthorizedUsers(room, null, pageId, data);
   }
@@ -121,80 +89,25 @@ export class WsService {
     pageId: string,
     data: any,
   ): Promise<void> {
-    const sockets = await this.server.in(room).fetchSockets();
-
-    // Exclude only the originating socket, not every socket of the originating
-    // user. Excluding by userId silently dropped the originator's other tabs
-    // from receiving restricted-space tree events.
-    const otherSockets = excludeSocketId
-      ? sockets.filter((s) => s.id !== excludeSocketId)
-      : sockets;
-    if (otherSockets.length === 0) return;
-
-    const userSocketMap = new Map<string, typeof otherSockets>();
-    for (const socket of otherSockets) {
-      const userId = socket.data.userId as string;
-      if (!userId) continue;
-      const existing = userSocketMap.get(userId);
-      if (existing) {
-        existing.push(socket);
-      } else {
-        userSocketMap.set(userId, [socket]);
-      }
+    // CCC seam #197: the page's own lineage decides (authz/ws-connection/realtime-page-events.ts `recipients`):
+    // the whole room, or the room's sockets whose users may see the page; the sockets are fetched only for the latter.
+    const recipients = await this.realtimePageEvents.recipients(pageId, async () => {
+      const sockets = await this.server.in(room).fetchSockets();
+      // Exclude only the originating socket, not every socket of the originating
+      // user. Excluding by userId silently dropped the originator's other tabs
+      // from receiving restricted-space tree events.
+      return excludeSocketId
+        ? sockets.filter((s) => s.id !== excludeSocketId)
+        : sockets;
+    });
+    if (recipients === 'room') {
+      const target = this.server.to(room);
+      (excludeSocketId ? target.except(excludeSocketId) : target).emit('message', data);
+      return;
     }
 
-    const candidateUserIds = Array.from(userSocketMap.keys());
-    if (candidateUserIds.length === 0) return;
-
-    // CCC seam #197 (#716): a PDP outage sends the event to no one (logged), instead of an unhandled rejection.
-    const authorizedUserIds = await pageEventRecipients(
-      this.pagePermissionRepo,
-      pageId,
-      candidateUserIds,
-    );
-
-    const authorizedSet = new Set(authorizedUserIds);
-    for (const [userId, userSockets] of userSocketMap) {
-      if (authorizedSet.has(userId)) {
-        for (const socket of userSockets) {
-          socket.emit('message', data);
-        }
-      }
-    }
-  }
-
-  private async spaceHasRestrictions(spaceId: string): Promise<boolean> {
-    const cacheKey = `${WS_SPACE_RESTRICTION_CACHE_PREFIX}${spaceId}`;
-
-    // CCC seam #356: the cache is positive-only. A cached `false` could be written by a
-    // reader that read before a restrict committed, so "no restrictions" is always a live read.
-    const cached = await this.cacheManager.get<boolean>(cacheKey);
-    if (cached === true) {
-      return true;
-    }
-
-    const hasRestrictions =
-      await this.pagePermissionRepo.hasRestrictedPagesInSpace(spaceId);
-
-    if (hasRestrictions) {
-      await this.cacheManager.set(cacheKey, true, WS_CACHE_TTL_MS);
-    }
-
-    return hasRestrictions;
-  }
-
-  private extractPageId(data: any): string | null {
-    switch (data.operation) {
-      case 'addTreeNode':
-        return data.payload?.data?.id ?? null;
-      case 'moveTreeNode':
-        return data.payload?.id ?? null;
-      case 'deleteTreeNode':
-        return data.payload?.node?.id ?? null;
-      case 'updateOne':
-        return data.id ?? null;
-      default:
-        return null;
+    for (const socket of recipients) {
+      socket.emit('message', data);
     }
   }
 }
