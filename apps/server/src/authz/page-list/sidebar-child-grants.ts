@@ -7,11 +7,11 @@ import { pagesGrantedToUser, readLineageState } from '../../service-bridge/page-
 /**
  * CCC authorization integration — NOT upstream Docmost code.
  *
- * The sidebar's child listing (`PageService.getSidebarPages`, seam #121) in a space with no restriction rows: the PDP
- * answer carries no consistency token and may predate a restriction, so under a parent whose own lineage is not open
- * a child is listed only when the user may view it AND holds a grant on its own restriction. Every read the decision
- * needs that fails is a retryable 503, never an empty or partial list (#716).
- * A listed page's expand arrow shows only when its own listing would be non-empty.
+ * The sidebar's child listing (`PageService.getSidebarPages`, seam #121) in a space with no restriction rows: under a
+ * parent whose own lineage is not open a child is listed only when the user may view it AND holds a grant on its own
+ * restriction. Grant rows are read from the fork's own tables, independent of projection, so the intersection holds
+ * while the PDP's copy of a restriction catches up. A listed page's expand arrow shows only when its own listing would
+ * be non-empty. Every read the decision needs that fails is a retryable 503, never an empty or partial list (#716).
  */
 
 const logger = new Logger('SidebarChildGrants');

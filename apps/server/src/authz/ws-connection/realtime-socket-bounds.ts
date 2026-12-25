@@ -139,8 +139,8 @@ export const REALTIME_RELAY_REFILL_PER_SEC = 5;
  * connection and reconnecting never starts a fresh burst early.
  */
 export const REALTIME_SESSION_LINGER_MS = (REALTIME_RELAY_BURST / REALTIME_RELAY_REFILL_PER_SEC) * 1000;
-/** A session logs a dropped event or a refused connection at most once per this interval. */
-const BOUND_LOG_INTERVAL_MS = 60_000;
+/** A dropped-event or refused-connection line is logged at most once per this interval per key (here a session). */
+export const REALTIME_DROP_LOG_INTERVAL_MS = 60_000;
 
 const logger = new Logger('RealtimeSocketBounds');
 
@@ -219,7 +219,7 @@ export class RealtimeSessionBounds {
     }
     if (rec.connections >= REALTIME_SOCKETS_PER_SESSION) {
       const now = this.now();
-      if (now - rec.capLoggedAt >= BOUND_LOG_INTERVAL_MS) {
+      if (now - rec.capLoggedAt >= REALTIME_DROP_LOG_INTERVAL_MS) {
         rec.capLoggedAt = now;
         logger.warn(
           `WS_SOCKET_BOUND bound=per_session user=${rec.userId} connections=${rec.connections}: the session holds the most concurrent /socket.io connections; the upgrade was refused`,
@@ -256,7 +256,7 @@ export class RealtimeSessionBounds {
       return true;
     }
     rec.dropped++;
-    if (now - rec.rateLoggedAt >= BOUND_LOG_INTERVAL_MS) {
+    if (now - rec.rateLoggedAt >= REALTIME_DROP_LOG_INTERVAL_MS) {
       logger.warn(
         `WS_EVENT_DROPPED reason=rate user=${rec.userId} dropped=${rec.dropped}: the session sent client events past its rate; the events were dropped`,
       );

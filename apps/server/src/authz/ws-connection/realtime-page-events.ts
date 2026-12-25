@@ -10,6 +10,7 @@ import SpaceAbilityFactory from '../../core/casl/abilities/space-ability.factory
 import { SpaceCaslAction, SpaceCaslSubject } from '../../core/casl/interfaces/space-ability.type';
 import { grantHoldersForPage, readLineageState } from '../../service-bridge/page-lineage';
 import { pageEventRecipients } from './ws-event-recipients';
+import { REALTIME_DROP_LOG_INTERVAL_MS } from './realtime-socket-bounds';
 
 /** The largest client tree event relayed, in JSON characters after normalization; honest events are about 1 KB. */
 export const TREE_RELAY_MAX_CHARS = 16 * 1024;
@@ -22,9 +23,6 @@ export const COMMENT_EVENT_MAX_CHARS = 1.5 * 1024 * 1024;
 
 /** A space's root refetch is sent at most once per this window; the last request in a window is sent at its end. */
 export const ROOT_REFETCH_WINDOW_MS = 2_000;
-
-/** One `WS_EVENT_DROPPED` line per key (a session, or a page and reason) per this interval, as the socket bounds log. */
-export const DROP_LOG_INTERVAL_MS = 60_000;
 
 /**
  * The `updateOne` payload fields relayed: every field the SPA's `updateOne` handlers read (`use-tree-socket.ts`,
@@ -160,7 +158,7 @@ function relayedEvent(operation: string, spaceId: string, f: ClientFields, page:
   }
 }
 
-/** At most one log line per key per `DROP_LOG_INTERVAL_MS`; keys older than that are swept, so memory stays bounded. */
+/** At most one log line per key per `REALTIME_DROP_LOG_INTERVAL_MS`; older keys are swept, so memory stays bounded. */
 class LogThrottle {
   private readonly last = new Map<string, number>();
   private sweptAt = -Infinity;
@@ -168,12 +166,12 @@ class LogThrottle {
   /** True when a line for `key` may be logged now. Reads `performance.now()`. */
   allow(key: string): boolean {
     const now = performance.now();
-    if (now - this.sweptAt >= DROP_LOG_INTERVAL_MS) {
-      for (const [k, at] of this.last) if (now - at >= DROP_LOG_INTERVAL_MS) this.last.delete(k);
+    if (now - this.sweptAt >= REALTIME_DROP_LOG_INTERVAL_MS) {
+      for (const [k, at] of this.last) if (now - at >= REALTIME_DROP_LOG_INTERVAL_MS) this.last.delete(k);
       this.sweptAt = now;
     }
     const at = this.last.get(key);
-    if (at !== undefined && now - at < DROP_LOG_INTERVAL_MS) return false;
+    if (at !== undefined && now - at < REALTIME_DROP_LOG_INTERVAL_MS) return false;
     this.last.set(key, now);
     return true;
   }
@@ -218,7 +216,7 @@ export class RealtimePageEvents {
     const spaceId = data?.spaceId;
     if (typeof userId !== 'string' || typeof workspaceId !== 'string') return null;
     if (typeof spaceId !== 'string' || !UUID.test(spaceId)) return null;
-    // The upstream edit and space-ability checks read only the user's id.
+    // The upstream edit and space-ability checks read at most the user's id and workspace.
     const user = { id: userId, workspaceId } as User;
 
     if (data.operation === 'refetchRootTreeNodeEvent') {
