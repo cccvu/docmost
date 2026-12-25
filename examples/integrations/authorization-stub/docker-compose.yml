@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
 
   # The fork, built from THIS repo. AUTHZ_MODE is parameterized: the smoke boots it in `native` to bootstrap
-  # a workspace/users/space/page (native credential routes are 404 in remote — #184), then recreates it in
+  # a workspace/users/space/page (native credential routes are 404 in remote), then recreates it in
   # `remote` pointed at the stub. NOT dependent on the stub, so the native bootstrap phase needs no stub.
   docmost:
     build:

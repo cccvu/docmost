@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contract-replacement smoke for the Docmost fork (issue #172, epic #157, ADR 0014).
+# Contract-replacement smoke for the Docmost fork.
 #
 # Proves, using ONLY this fork + the ZERO-DEPENDENCY reference authorization stub in this directory (no CCC
 # platform, no SpiceDB), that a third party can implement the authorization service from the published
@@ -11,15 +11,15 @@
 #   4. the fork's decisions track the STUB, not native ACLs — a non-member the stub GRANTS reads page1 (200,
 #      native would DENY), while the same user, ungranted on page2, is DENIED (403/404). That divergence from
 #      native can only come from a real delegation to the stub, closing the OUTBOUND contract-parse gap that is
-#      the reciprocal of #181's INBOUND envelope break (a fork ignoring the stub or fail-opening would flip it),
+#      the reciprocal of the INBOUND response-envelope check (a fork ignoring the stub or fail-opening would flip it),
 #   5. the engine's native space create is refused in remote mode (404, no row) even for a native-phase OWNER
-#      session (#598): creation belongs to the integrating platform (POST /api/service/spaces),
-#   6. so are its native group, workspace-member, workspace, space-member, email-change and name-change routes (#636): the
+#      session: creation belongs to the integrating platform (POST /api/service/spaces),
+#   6. so are its native group, workspace-member, workspace, space-member, email-change and name-change routes: the
 #      same OWNER session that creates a group in native mode gets 404 on each in remote mode, and the DB is unchanged.
 #
 # Because the stub matches EXACT { externalId, permission, resourceType, resourceId } tuples and the fork
 # generates its own UUIDs, we first bootstrap real data in a NATIVE-mode boot (native credential routes are
-# 404 in remote — #184), capture the real ids, seed the stub policy with them, then recreate the fork in
+# 404 in remote), capture the real ids, seed the stub policy with them, then recreate the fork in
 # remote mode pointed at the stub. The Postgres volume persists across the mode swap and APP_SECRET is stable,
 # so native-phase session cookies stay valid in remote mode (existing sessions work; only the login ROUTE 404s).
 #
@@ -207,7 +207,7 @@ code="$(native_post /api/users/update "$(jq -nc --arg n "$ALICE_NAME" '{name: $n
 # reason he can read page1 in REMOTE mode is that the stub grants it — a decision native could never make. So
 # page1(Bob)=allow and page2(Bob)=deny is a DIVERGENCE from native that ONLY a real delegation to the stub can
 # produce; a fork that silently fell back to native authz (or fail-open on a stub DENY) would flip both and RED
-# the smoke. This closes the OUTBOUND contract-parse gap symmetric to #181 (which was an INBOUND envelope break).
+# the smoke. This closes the OUTBOUND contract-parse gap, the counterpart of the INBOUND response-envelope check.
 log "seed the stub policy — grant Alice + Bob view on space1/page1; grant NOTHING on space2/page2"
 cat > "$POLICY_GEN" <<JSON
 { "grants": [
@@ -262,10 +262,10 @@ else
   bad "Bob was NOT denied page2 (HTTP $bob_read2) — the stub's deny-by-default did not gate the fork: $(cat "$TMP/read.json" 2>/dev/null)"
 fi
 
-# (d) #598: remote mode refuses the engine's native space create for EVERY caller — including this native-phase
+# (d) Remote mode refuses the engine's native space create for EVERY caller — including this native-phase
 # OWNER session, which upstream CASL (users.role) would let through and which (a) just proved is still valid here.
 # Creation in remote mode belongs to the integrating platform (POST /api/service/spaces).
-log "remote mode refuses the native space create, even for the native-phase OWNER (#598)"
+log "remote mode refuses the native space create, even for the native-phase OWNER"
 create_remote="$(curl -s -o /dev/null -w '%{http_code}' -b "$A_JAR" -H 'content-type: application/json' \
   -d '{"name":"Owner Remote Space","slug":"owner-remote-598"}' "${BASE}/api/spaces/create")"
 [ "$create_remote" = "404" ] \
@@ -275,13 +275,13 @@ owner_spaces="$(psql "select count(*) from spaces where slug='owner-remote-598'"
 [ "$owner_spaces" = "0" ] && pass "… and no space row was written" \
   || bad "the refused native create still wrote $owner_spaces space row(s)"
 
-# (e) #636: the rest of the native admin surface is refused the same way, for the same OWNER session. Upstream gates
+# (e) The rest of the native admin surface is refused the same way, for the same OWNER session. Upstream gates
 # these on users.role (owner) or space CASL with no self-dealing check; group and space membership feed the PDP.
 # Each route answered 200 natively above (the native-phase controls); each refusal is proven against the DB.
 owner_post() { # $1 = path, $2 = JSON body -> echoes HTTP status
   curl -s -o /dev/null -w '%{http_code}' -b "$A_JAR" -H 'content-type: application/json' -d "$2" "${BASE}$1"
 }
-log "remote mode refuses the native admin routes, even for the native-phase OWNER (#636)"
+log "remote mode refuses the native admin routes, even for the native-phase OWNER"
 code="$(owner_post /api/groups/create '{"name":"Remote Group 636"}')"
 [ "$code" = "404" ] && pass "native /api/groups/create by the OWNER → 404 in remote mode" \
   || bad "native /api/groups/create by the OWNER expected 404 in remote mode, got HTTP $code"

@@ -34,7 +34,7 @@ And two OPTIONAL endpoints. A `404` from either is safe and is the reference stu
   header. Answer `confirmed` only when that is true. Positions (like change-feed cursors) order as a pair of
   64-bit integers `(xact_id, id)`, never as strings: `"9.9"` is before `"10.1"`. Without this route (404), every
   such response says `pending`: safe, never a failure. `AUTHZ_NARROWING_SETTLE_TIMEOUT_MS` (default 3000, max 5000, `0` = off) is
-  how long the fork lets you wait. (1.1.0, #501) After an open page create it also asks, best effort, with
+  how long the fork lets you wait. (1.1.0) After an open page create it also asks, best effort, with
   `purpose: "widen"` (1.4.0): the same verdict rule, but a `pending` refuses nothing, so it need not alert. A
   restricted page create whose wait the caller's relay budget cut short sends `widen` too (it answers 200 with pending
   permissions); its uncut settle sends no purpose.
@@ -44,7 +44,7 @@ And two OPTIONAL endpoints. A `404` from either is safe and is the reference stu
   nothing), and shares its pool of unauthenticated collab sockets per resulting client address (128 of 512 each,
   then `429`). It fetches at boot without blocking it, retries from 1 s up to every 30 s, then refreshes every 5
   minutes. Without this route (`404`), or on any other failure or a malformed body, the per-address share stays off:
-  the pool and its deadlines still apply, and no address is ever guessed. (1.3.0, wiki-v2 #810)
+  the pool and its deadlines still apply, and no address is ever guessed. (1.3.0)
 
 Point the fork at your service with two environment variables:
 
@@ -63,11 +63,11 @@ PLATFORM_AUTHZ_SERVICE_SECRET=<a shared secret, >= 16 chars>
   `AbortController`; a slow response is treated as a denial.
 - **The fork fails closed.** If your service is unreachable, times out, returns a non-2xx, or returns a
   malformed body, the fork grants nothing: a point decision or a list it could not get answered is a retryable
-  `503` to the fork's own caller (wiki-v2 #696, #716), never an empty or partial list (one failed chunk fails
+  `503` to the fork's own caller, never an empty or partial list (one failed chunk fails
   the whole list). It NEVER falls back to native decisions. So returning `5xx` on your own errors is safe: it
   degrades to a retryable refusal, never to allow. A well-formed empty answer is a real "none".
 - **Subjects arrive as** `{ "provider": "docmost", "externalId": "<docmost user id>" }` for every user
-  decision. One exception (1.2.0, wiki-v2 #615): when a caller of the service-bridge `content/search` passes a
+  decision. One exception (1.2.0): when a caller of the service-bridge `content/search` passes a
   `serviceSubjectId` (the CCC platform does for an on-behalf-of search), the fork also sends
   `/authz/filter-resources` a `{ "principalId": "<that id>", "subjectType": "service" }` subject for the
   service account's leg of each window. A service that denies that subject is safe (fail-closed), but every
@@ -76,7 +76,7 @@ PLATFORM_AUTHZ_SERVICE_SECRET=<a shared secret, >= 16 chars>
   fork never sends unknown keys or over-cap arrays, so a faithful implementation is strict but never triggers
   those paths in normal operation.
 
-**Publishing needs `share` (1.12.0, wiki-v2 #704). Behaviour-relevant for implementers.** In remote mode, every
+**Publishing needs `share` (1.12.0). Behaviour-relevant for implementers.** In remote mode, every
 change to a page's publish state asks `/authz/check-bulk`, in one batch, for the caller's `edit` and `share` on the
 page (resource type `page`, the page's uuid; a slug is resolved first) and `edit` and `share` on the space the page's
 row is in now (resource type `space`): creating its public share (`POST /api/shares/create`), updating it
@@ -113,8 +113,8 @@ You only implement a *caller* for these; the fork is the server. They fall into 
 - **Session brokerage** (`service-bridge`): `POST /api/service/users` (provision a shadow user),
   `POST /api/service/users/resolve` (Docmost user id -> workspace and, since 1.18.0, `externalId`),
   `POST /api/service/session` (mint a session), `POST /api/service/session/revoke` and `.../session/restore`
-  (account disable and re-enable, #455), and `POST /api/service/session/revoke-others` (sign the other devices
-  out, 1.17.0, wiki-v2 #818). `users/resolve` answers `ResolvedUser`, whose `externalId` (1.18.0, wiki-v2 #871)
+  (account disable and re-enable), and `POST /api/service/session/revoke-others` (sign the other devices
+  out, 1.17.0). `users/resolve` answers `ResolvedUser`, whose `externalId` (1.18.0)
   is the identity a shadow user stands for, named only by the exact canonical reserved-namespace address
   provisioning writes (1.22.0), and null for any other user, so a membership written before that identity's first
   sign-in maps to the identity, not to an inert anchor; a fork before 1.18.0 omits it, which a consumer reads as
@@ -126,7 +126,7 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   `.../spaces/{id}/members`.
 - **Content read model** (`pages`, `content`): `POST /api/service/pages/resolve-space`,
   `GET /api/service/pages/{id}/permissions`, `POST /api/service/content/pages/list`,
-  `POST /api/service/content/spaces/list`, `GET /api/service/content/spaces/{id}`, and (1.8.0, #615)
+  `POST /api/service/content/spaces/list`, `GET /api/service/content/spaces/{id}`, and (1.8.0)
   `POST /api/service/content/pages/ancestors`, `POST /api/service/content/labels/list`,
   `POST /api/service/content/activity/list`, `POST /api/service/content/spaces/comment-policy`.
 - **Change feed** (`changes`): `GET /api/service/authz/changes` (long-poll for membership/page/restriction
@@ -141,7 +141,7 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   otherwise). The durable outbox is the source of truth (LISTEN/NOTIFY is a wakeup-only latency optimization);
   a cursor at/below the retention high-water mark returns `409 {stale, head}` so the platform rebaselines
   (reconcile, then reset its cursor to the snapshot `baseline`) rather than skipping. A batch whose `dropped` is
-  non-zero (1.6.0) advanced past rows that mapped to no event: record it as skipped until a reconcile repairs it. Since 1.20.0 (wiki-v2 #1051) every event also carries `position`, its own cursor in `nextCursor`'s
+  non-zero (1.6.0) advanced past rows that mapped to no event: record it as skipped until a reconcile repairs it. Since 1.20.0 every event also carries `position`, its own cursor in `nextCursor`'s
   format, strictly increasing within a reply, so a consumer can checkpoint after any event of a batch; a fork before
   1.20.0 omits it (checkpoint only at `nextCursor`). This replaces the
   platform reaching directly into Docmost's database, so it needs no Docmost DB credentials.
@@ -150,14 +150,14 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   restricted — by id, by subtree or as a full keyset scan, one SQL statement per response. It lets a platform
   project pages level-triggered (re-read what an event names instead of trusting its payload), so a reordered,
   retried or skipped event cannot leave a stale edge.
-- **Group control plane** (`groups`, 1.16.0, wiki-v2 #797; scopes `groups:read` / `groups:write`):
+- **Group control plane** (`groups`, 1.16.0; scopes `groups:read` / `groups:write`):
   `GET`/`POST /api/service/groups`, `GET`/`PATCH`/`DELETE /api/service/groups/{groupId}`,
   `GET .../groups/{groupId}/usage`, `GET`/`POST .../groups/{groupId}/members`, `DELETE .../groups/{groupId}/members/{externalId}`,
   `POST /api/service/groups/memberships/lookup` and `POST /api/service/groups/default/ensure`.
 - **Collab** (`collab`): `POST /api/collab/revalidate` (re-check every live realtime connection after a
-  narrowing access change and narrow the ones that lost access, #501; it replaced the per-page
-  `force-disconnect` in 1.5.0), `POST /api/collab/force-disconnect-user` (account disable, #455; after
-  `session/revoke-others`, #818; and a sign-in that supersedes another user's session), and (1.19.0, wiki-v2 #919) `POST /api/collab/quiesce` and
+  narrowing access change and narrow the ones that lost access; it replaced the per-page
+  `force-disconnect` in 1.5.0), `POST /api/collab/force-disconnect-user` (account disable; after
+  `session/revoke-others`; and a sign-in that supersedes another user's session), and (1.19.0) `POST /api/collab/quiesce` and
   `POST /api/collab/quiesce/abort`: the maintenance freeze. A quiesce runs the engine's shutdown drain (every live
   document stored, a failed store kept in memory and retried) and answers `{ draining: true, resident, failed }`;
   until the abort or a restart no collab frame, load or direct write is accepted (`503 engine_busy`, nothing changed),
@@ -165,7 +165,7 @@ You only implement a *caller* for these; the fork is the server. They fall into 
   and `failed` is empty; each call is bounded to about 40 s. The abort hands each kept document's failed store back to
   its own retry timer; once the process's shutdown drain has begun it lifts nothing (`503 engine_busy`).
 
-**Bounded engine workloads (1.11.0; wiki-v2 #696, #642).** `POST /api/service/content/search` answers `503` instead of
+**Bounded engine workloads (1.11.0).** `POST /api/service/content/search` answers `503` instead of
 an empty result when the authorization service cannot answer, and `503 { code: engine_busy }` when the search is shed
 (the per-process search bulkhead or the caller's two in-flight searches are full, a statement runs past its bound, or
 the 6 s search deadline passes). Both are retryable; nothing was changed. `POST /api/service/pages/validate-content`
@@ -173,14 +173,14 @@ takes an optional `actorUserId` (the Docmost user the integrator validates for):
 turn at the content converter, the same as the user's own writes. It is an admission key only, never used for
 authorization. An engine before 1.11.0 drops the unknown field and validates on the shared actorless turn.
 
-**1.14.0 (wiki-v2 #716).** `POST /api/service/pages/validate-content` also takes an optional `actorIdentityId` (the
+**1.14.0.** `POST /api/service/pages/validate-content` also takes an optional `actorIdentityId` (the
 platform identity of the acting human, always sent by the platform). It is the converter's admission key when
 `actorUserId` is absent (`identity:<id>`, a per-human bucket, never the shared actorless one), and, like `actorUserId`,
 never used for authorization. Its `429 conversion_budget_exhausted` is now in the document
 (`RateLimitedOrConversionBudget`). In remote mode the native page routes answer `400 { code: use_v1 }` to a non-json
 `format` echo (`/api/pages/info`, `/api/pages/update`, and `/api/pages/create` with content).
 
-**1.15.0 (wiki-v2 #780).** Every `/api/service/*` route takes an optional `x-ccc-rate-principal` header, `user:<id>`
+**1.15.0.** Every `/api/service/*` route takes an optional `x-ccc-rate-principal` header, `user:<id>`
 (the acting human) or `service:<id>` (a service account acting for nobody), the id a uuid. It is a rate-limit key only,
 never identity or authority, and is read only after the secret and scope checks; a malformed value is
 `400 { code: rate_principal_invalid }`, which never echoes it. Each scope has three token buckets that refill
@@ -200,7 +200,7 @@ throttle. The engine logs
 kind, never the principal. An engine before 1.15.0 ignores the header and throttles every caller of a scope in one
 fixed 60 s window, with an uncoded 429 and no `Retry-After`.
 
-**1.16.0 (wiki-v2 #797).** A group control plane under `/api/service/groups` (above): data only, the platform
+**1.16.0.** A group control plane under `/api/service/groups` (above): data only, the platform
 authorizes first. Members are added by `externalId` only (1..200 per call; a group is never a member of a group). The
 workspace's default group changes only through `ensureDefaultGroup`, which is refused
 (`409 { code: basic_group_has_grants }`) while any live space membership or page grant names it; every other write to
@@ -219,7 +219,7 @@ and an `update-permission` that raises) apply the same ceiling on the page: read
 (`400 { code: group_grant_not_allowed_on_restricted_page }`; existing group grants stay). The native directory reads
 are refused (below), and `search/suggest` returns groups only to a caller who administers the workspace or a space.
 
-**1.17.0 (wiki-v2 #818).** `POST /api/service/session/revoke-others` (scope `session:revoke-others`) takes
+**1.17.0.** `POST /api/service/session/revoke-others` (scope `session:revoke-others`) takes
 `{ externalId, keepToken? }` and revokes every live session of the shadow user except the one `keepToken` proves. It
 never deactivates the user. The fork verifies `keepToken` itself and keeps a session only when the token is its own
 access token (`APP_SECRET` signature, unexpired, `type` access) whose `sub` and `workspaceId` are that shadow user's
@@ -230,10 +230,10 @@ and `revoked` 0 when there is no shadow user); the integrator then calls `POST /
 the DTO on purpose: the `ValidationPipe` strips an undeclared field silently, which would revoke the caller's own
 session too. A fork before 1.17.0 answers `404`; an integrator must treat that as "not signed out", never as done.
 
-**Native routes refused in remote mode (1.10.0; wiki-v2 #502, #598, #636).** In `AUTHZ_MODE=remote` the engine
+**Native routes refused in remote mode (1.10.0).** In `AUTHZ_MODE=remote` the engine
 answers `404` to every authenticated caller of the native routes below, before any permission check, and forwards one
 audit row per refusal (its event in brackets) to `/audit/ingest`. A session minted before the switch to remote (an
-owner's included) gets the same `404`. Since 1.16.0 (wiki-v2 #797) the directory reads are refused too; only the
+owner's included) gets the same `404`. Since 1.16.0 the directory reads are refused too; only the
 public `invites/info` stays reachable. Native mode keeps every route.
 - Space hard delete: `POST /api/spaces/delete` (`space.hard_delete_refused`). Remove a space with
   `POST /api/service/spaces/{id}/archive`.
@@ -251,20 +251,22 @@ public `invites/info` stays reachable. Native mode keeps every route.
   unchanged (`user.native_name_change_refused`). The display name is identity too: the platform sets it through
   `POST /api/service/users`. A body with both `email` and `name` records only the email refusal. The preference
   forms still work.
-- Directory reads (1.16.0, wiki-v2 #797): `POST /api/workspace/members`, `/api/workspace/invites`, `/api/groups`,
+- Directory reads (1.16.0): `POST /api/workspace/members`, `/api/workspace/invites`, `/api/groups`,
   `/api/groups/info`, `/api/groups/members` and `/api/spaces/members` (`directory.native_read_refused`). The
   platform console is the governed view.
+- Engine version: `POST /api/version` (`workspace.native_version_refused`). The build version and the upstream release
+  check are operator information, and the SPA does not call the route.
 
 In remote mode `users.role` confers no workspace authority either: a native-phase owner session gets the member
-ability on every route gated on workspace permissions (1.10.0, #636).
+ability on every route gated on workspace permissions (1.10.0).
 
-**Permanent delete needs edit on every page it removes (1.10.0, #636).** In remote mode a permanent delete (`POST
+**Permanent delete needs edit on every page it removes (1.10.0).** In remote mode a permanent delete (`POST
 /api/pages/delete {permanentlyDelete: true}`, `POST /api/pages/conditional-delete`) also requires `page#edit` for the
 caller on every page it removes, trashed descendants included, decided under row locks after the access-change settle
 fence: `403 { code: purge_needs_edit }` otherwise; `503 { code: purge_unconfirmed }` (retryable) when access changes
 cannot be confirmed as enforced; `409 { code: purge_subtree_changed }` (retryable) when the subtree keeps changing.
 
-**Remote page removal decides on every page (1.11.0, wiki-v2 #661, #618, #589, #670).** In remote mode a TRASH
+**Remote page removal decides on every page (1.11.0).** In remote mode a TRASH
 (`POST /api/pages/delete`, `POST /api/pages/conditional-delete`, without `permanentlyDelete`) needs `page#edit` on
 every live page it moves to the trash and moves exactly those: `403 { code: trash_needs_edit }`, retryable
 `503 { code: trash_unconfirmed }` / `409 { code: trash_subtree_changed }`. A permanent delete also needs
@@ -276,14 +278,14 @@ unexpired page or touches an archived space. A platform relaying these for an on
 service account (`{principalId, subjectType: 'service'}`), under the same locks, after the caller's. It only ever
 narrows; a malformed value is `400 { code: acting_service_invalid }`; native mode ignores it.
 
-**Access-narrowing propagation (1.6.0, #501).** A successful response from a route that can take access away
+**Access-narrowing propagation (1.6.0).** A successful response from a route that can take access away
 (`archive`, the member `POST` upsert, `PATCH` and `DELETE` here, and the native restrict/grant/move routes a
 platform relays) carries `Authz-Propagation: confirmed | pending` — whether the change is already enforced by the
 authorization service (via the optional outbound `/sync/settle` above). It never changes the status or the body.
 An absent header means unknown, never confirmed. Since 1.10.0 the native space-member routes are refused in remote
 mode (above): members change through `/api/service/spaces/{id}/members`.
 
-**Page restriction guards (1.7.0, wiki-v2 #493/#545).** In `AUTHZ_MODE=remote` the fork installs database triggers
+**Page restriction guards (1.7.0).** In `AUTHZ_MODE=remote` the fork installs database triggers
 that refuse to take a restriction away by anything but an explicit unrestrict or a purge: a native move-to-space of
 a restricted page or of a page in a restricted section — checked on every page the move sets `space_id` on, even
 one already in the target space (upstream deletes every moved page's restrictions) — and a
@@ -291,12 +293,11 @@ re-parent or restore-detach that takes an unrestricted page out from under its l
 restriction written takes the same lock and its `space_id` from the page, so a restrict and a move serialize. The
 native routes answer a refusal — and a move cycle — with `409 { message, code }`, `code` one of
 `ccc_page_no_cycle`, `ccc_page_restricted_space_move`, `ccc_page_restriction_strip`, `ccc_page_archived_space_move` (a
-move-to-space out of an archived space, wiki-v2 #589), and the refused statement's
+move-to-space out of an archived space), and the refused statement's
 transaction rolls back. A move rolls back whole; upstream's restore is not transactional, so on a refused detach the
-un-trash has already committed and the page stays under its trashed, restricted parent (never declassified;
-wiki-v2 issue 556).
+un-trash has already committed and the page stays under its trashed, restricted parent (never declassified).
 
-**Knowledge reads (1.8.0, wiki-v2 #615).** `content/pages/list` gains page filters (labelName, lastUpdatedById,
+**Knowledge reads (1.8.0).** `content/pages/list` gains page filters (labelName, lastUpdatedById,
 created range, topLevel, descendantOf+maxDepth — walks only through supplied live pages —, linksTo/linkedFrom), a
 `position` sort and a wire-only creator/last-editor projection; four new `content:read` operations serve ancestor
 ids (facts to authorize), labels and activity over an authorized page set (pinned to the supplied ids, live,
@@ -306,7 +307,7 @@ plus an optional `serviceSubjectId` so an on-behalf-of result is service ∩ use
 `{items, hasMore}`, where `hasMore` is true only when an authorized hit past the page was actually collected (a
 scan-budget stop reports false, never a promise of an empty next page).
 
-**Conditional page operations (1.9.0, wiki-v2 #616).** `POST /api/service/pages/lifecycle-state` also reports the
+**Conditional page operations (1.9.0).** `POST /api/service/pages/lifecycle-state` also reports the
 page's own `position`. Beside the native page routes a platform relays as the acting user, the fork serves atomic
 compare-and-write twins: `POST /api/pages/conditional-delete`, `conditional-move`, `conditional-move-to-space` and
 `conditional-update-meta`, each taking the native body plus `expectedEtags` (1–8 opaque page versions, or exactly
@@ -317,9 +318,9 @@ outcome: applied }`. A busy engine answers a retryable `503 { code: engine_busy 
 native moves (`Authz-Propagation`). A fork without these routes answers the framework's plain 404 — an integrator
 must read that as "upgrade pending", never as page-not-found, and must never fall back to the unconditional route.
 
-**Keyed page create (1.9.0, wiki-v2 #616).** `POST /api/pages/idempotent-create` (relayed as the acting user; `404` unless `AUTHZ_MODE=remote`) takes the native `POST /api/pages/create` body plus `idempotencyKey` (1–255), `idempotencyNamespace` (1–128, the integrator's key namespace) and `fingerprint` (64 lowercase hex, sha256 of the integrator's stable request body). The fork binds the key to the workspace, the authenticated user and the namespace, and records it in the page's own transaction for at least 24h. First use → `200` native body + `replayed: false`; same key + fingerprint → `200` with that page's current state, re-authorized, `replayed: true`, nothing re-run; different fingerprint → `409 { code: idempotency_key_reused }`; page since deleted → `404 { code: idempotency_resource_gone }`; busy → `503 { code: engine_busy }`. The native authorization runs on every call. A fork without the route answers the framework's plain 404 — read it as "upgrade pending", never as not-found. `POST /api/service/spaces` takes the same three fields, optionally (all or none; a partial key is a `400`): the key is recorded in the space insert's transaction, bound to the workspace, the service credential that authenticated the call and the creator (`creatorExternalId`, as its shadow user), so a key sent for another human — or through another credential — is a separate entry and can never answer this space. A repeat answers `{ id, slug, name, replayed: true }` and re-runs nothing (no space, member or outbox row; the creator's shadow-user upsert runs as on every call and is idempotent); a keyed create skips the friendly slug pre-check, so a slug held by another space is still the unique index's `409`; mismatch, gone and busy answer as for pages. Unkeyed, the space create is unchanged and its body carries no `replayed`.
+**Keyed page create (1.9.0).** `POST /api/pages/idempotent-create` (relayed as the acting user; `404` unless `AUTHZ_MODE=remote`) takes the native `POST /api/pages/create` body plus `idempotencyKey` (1–255), `idempotencyNamespace` (1–128, the integrator's key namespace) and `fingerprint` (64 lowercase hex, sha256 of the integrator's stable request body). The fork binds the key to the workspace, the authenticated user and the namespace, and records it in the page's own transaction for at least 24h. First use → `200` native body + `replayed: false`; same key + fingerprint → `200` with that page's current state, re-authorized, `replayed: true`, nothing re-run; different fingerprint → `409 { code: idempotency_key_reused }`; page since deleted → `404 { code: idempotency_resource_gone }`; busy → `503 { code: engine_busy }`. The native authorization runs on every call. A fork without the route answers the framework's plain 404 — read it as "upgrade pending", never as not-found. `POST /api/service/spaces` takes the same three fields, optionally (all or none; a partial key is a `400`): the key is recorded in the space insert's transaction, bound to the workspace, the service credential that authenticated the call and the creator (`creatorExternalId`, as its shadow user), so a key sent for another human — or through another credential — is a separate entry and can never answer this space. A repeat answers `{ id, slug, name, replayed: true }` and re-runs nothing (no space, member or outbox row; the creator's shadow-user upsert runs as on every call and is idempotent); a keyed create skips the friendly slug pre-check, so a slug held by another space is still the unique index's `409`; mismatch, gone and busy answer as for pages. Unkeyed, the space create is unchanged and its body carries no `replayed`.
 
-**Import helpers (1.9.0, wiki-v2 #616).** Two read-only routes a platform plans a page import with, under their own
+**Import helpers (1.9.0).** Two read-only routes a platform plans a page import with, under their own
 scope `pages:import:read` (smaller rate buckets, `SERVICE_BRIDGE_PAGES_IMPORT_*`: see 1.15.0). `POST
 /api/service/pages/validate-content` `{ items: [{ format: markdown | html, content }] }` (1–50 items) parses each item
 exactly as a page create would (including the network-inert HTML parse), writes nothing, and answers `{ results: [{ idx,
@@ -333,7 +334,7 @@ children of that parent (null or omitted = the space root) whose title is exactl
 with n ≥ 2 — case-sensitive, ids and indices only, never a title. A parent with more than 5000 live children answers
 `503 { code: list_too_broad }`. The integrator keeps only the matches its caller may view.
 
-**Versions, atomic compares and previews for ACLs, members and spaces (1.9.0, wiki-v2 #616).** The fork issues an
+**Versions, atomic compares and previews for ACLs, members and spaces (1.9.0).** The fork issues an
 opaque `version` (64 hex, a digest of the resource's state — `service-bridge/resource-version.ts`) for a space
 (`GET /api/service/content/spaces/{id}` and `GET /api/service/spaces/{id}`; over every public field plus the archived
 state), a membership (each `GET …/members` item, the member `POST`) and a page's ACL (`GET
@@ -375,7 +376,7 @@ consumer contract test and the reference platform's provider contract test both 
 and caps from `authorization-service.openapi.json`; a drift between the code and this contract fails a test.
 They supersede the retired `contract/pep-pdp.contract.json` fixture.
 
-## Response shape on the east-west surface (incident #181)
+## Response shape on the east-west surface
 
 Every `/api/service/*` operation and every `/api/collab/*` operation returns EXACTLY the body its
 OpenAPI schema declares. Docmost's global `{ data, success, status }` response envelope (the upstream
