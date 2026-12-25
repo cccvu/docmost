@@ -44,7 +44,8 @@ export function htmlToMarkdown(html: string): string {
     video,
   ]);
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
-  // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs)
+  // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs); it may
+  // return a DOM node, so it stays the last step before turndown()
   return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(stripTableColgroups(html))));
 }
 

@@ -9,6 +9,7 @@
  */
 
 import { isAllowedUri } from "@tiptap/extension-link";
+import { escapeHtmlText } from "./html-text";
 
 interface TurndownRule {
   filter(node: Element): boolean;
@@ -52,10 +53,6 @@ const CDATA_SECTION_NODE = 4;
 /** A run of HTML whitespace. A no-break space and other Unicode spaces are text. */
 const HTML_SPACE = /[ \t\n\r\f]+/;
 const HTML_SPACES = /[ \t\n\r\f]+/g;
-
-/** Text as an HTML parser reads it back: `&`, `<` and `>` as character references. */
-export const escapeHtmlText = (text: string): string =>
-  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 const ATTRIBUTE_REFS: Record<string, string> = {
   "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;", "\n": "&#10;", "\r": "&#13;",

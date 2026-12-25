@@ -1,6 +1,7 @@
 import { Token } from 'marked';
 // CCC #1445: the formula is its source text, not Markdown, so it reads back as written.
 import { mathSourceHtml } from '../../ccc/markdown/math-source';
+import { inlineMathStart, matchInlineMath } from '../../ccc/markdown/math-tokens';
 
 interface MathInlineToken {
   type: 'mathInline';
@@ -8,34 +9,14 @@ interface MathInlineToken {
   raw: string;
 }
 
-// CCC #1445: a backslash and the character after it are one unit, so an escaped `\$` never closes the formula.
-const inlineMathRegex = /^\$(?!\s)((?:\\.|[^\\\n\r\u2028\u2029])+?)(?<!\s)\$(?!\d)/;
-
 export const mathInlineExtension = {
   name: 'mathInline',
   level: 'inline',
-  start(src: string) {
-    let index: number;
-    let indexSrc = src;
-
-    while (indexSrc) {
-      index = indexSrc.indexOf('$');
-      if (index === -1) {
-        return;
-      }
-      const f = index === 0 || indexSrc.charAt(index - 1) === ' ';
-      if (f) {
-        const possibleKatex = indexSrc.substring(index);
-        if (possibleKatex.match(inlineMathRegex)) {
-          return index;
-        }
-      }
-
-      indexSrc = indexSrc.substring(index + 1).replace(/^\$+/, '');
-    }
+  start(this: { lexer: object }, src: string) {
+    return inlineMathStart(this.lexer, src); // CCC #1445: linear, see ccc/markdown/math-tokens.ts
   },
-  tokenizer(src: string): MathInlineToken | undefined {
-    const match = inlineMathRegex.exec(src);
+  tokenizer(this: { lexer: object }, src: string, tokens: Token[]): MathInlineToken | undefined {
+    const match = matchInlineMath(this.lexer, src, tokens); // CCC #1445
 
     if (match) {
       return {

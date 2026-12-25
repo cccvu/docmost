@@ -11,6 +11,7 @@
  * Input forms as in strip-colgroup.ts: a DOM node (the engine) is cloned first, which the engine's root makes a no-op;
  * a string that holds a block formula is parsed the way Turndown parses it in a browser (the same wrapper), so the SPA
  * gets the same output. A string with no `DOMParser` (Node) is passed through: the engine always passes a node.
+ * The result may be a DOM node for a string too, so its type admits only `turndown()`: it is the last step before it.
  */
 
 const SOURCE = "data-ccc-math-source";
@@ -21,37 +22,39 @@ interface ElementLike {
   textContent: string | null;
 }
 
-interface NodeLike {
+/** A DOM node as Turndown takes it (`turndown(html: string | Node)`). */
+export interface TurndownRoot {
   cloneNode(deep?: boolean): unknown;
   getElementsByTagName?(name: string): ArrayLike<ElementLike>;
 }
 
 /** `getElementsByTagName`, never a selector query: see strip-colgroup.ts (jsdom keeps the document reachable). */
-const mathBlocks = (root: NodeLike): ElementLike[] =>
+const mathBlocks = (root: TurndownRoot): ElementLike[] =>
   typeof root?.getElementsByTagName === "function"
     ? Array.from(root.getElementsByTagName("div")).filter((el) => el.getAttribute("data-type") === "mathBlock")
     : [];
 
-export function keepMathBlockSource<T>(input: T): T {
-  let root: NodeLike;
+export function keepMathBlockSource(input: string | TurndownRoot): string | TurndownRoot {
+  let root: TurndownRoot;
   if (typeof input === "string") {
     if (!input.includes("mathBlock") || typeof DOMParser === "undefined") return input;
     const doc = new DOMParser().parseFromString(`<x-turndown id="turndown-root">${input}</x-turndown>`, "text/html");
-    root = doc.getElementById("turndown-root") as unknown as NodeLike;
+    root = doc.getElementById("turndown-root") as unknown as TurndownRoot;
   } else {
-    if (mathBlocks(input as unknown as NodeLike).length === 0) return input;
-    root = (input as unknown as NodeLike).cloneNode(true) as NodeLike;
+    if (mathBlocks(input).length === 0) return input;
+    root = input.cloneNode(true) as TurndownRoot;
   }
   for (const el of mathBlocks(root)) el.setAttribute(SOURCE, el.textContent ?? "");
-  return root as unknown as T;
+  return root;
 }
 
 /**
  * The formula's Markdown: its kept text, trimmed, then Turndown's text steps (`process` in @joplin/turndown: the
- * service's `escape`, then `<…>` as `&lt;…&gt;`). `content` (Turndown's own, whitespace collapsed) when nothing was kept.
+ * service's `escape`, then `<…>` as `&lt;…&gt;`, here also across a line break, so no raw tag is written).
+ * `content` (Turndown's own, whitespace collapsed) when nothing was kept.
  */
 export function mathBlockMarkdown(content: string, node: ElementLike, service: { escape(text: string): string }): string {
   const source = node.getAttribute(SOURCE);
   if (source === null) return content;
-  return service.escape(source.trim()).replace(/<(.+?)>/g, "&lt;$1&gt;");
+  return service.escape(source.trim()).replace(/<([\s\S]+?)>/g, "&lt;$1&gt;");
 }

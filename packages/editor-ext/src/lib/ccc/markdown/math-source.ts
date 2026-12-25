@@ -1,4 +1,4 @@
-import { escapeHtmlText } from "./details";
+import { escapeHtmlText } from "./html-text";
 
 /**
  * CCC #1445 — a math formula's Markdown source as element text. The inverse of the export's Turndown escaping (a

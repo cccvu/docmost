@@ -55,6 +55,7 @@ c &= d
   'a + b % comment\n+ c',
   'a\n\nb',
   'a  b',
+  'a<b\nc>d',
   String.raw`f(x) = \begin{cases}
 1 & x<0 \\ % negative
 0 & x>0
@@ -165,6 +166,24 @@ describe('Markdown math reads as its source (#1445)', () => {
     expect(markdownToHtml(String.raw`p \$$ q`)).toBe('<p>p $$ q</p>\n');
   });
 
+  // marked hands the block `start()` the paragraph minus its first character, so a backslash there must still count.
+  it.each([
+    [String.raw`\$$x$ y`, '<p>$<span data-type="mathInline" data-katex="true">x</span> y</p>\n'],
+    [String.raw`\$$x$ y` + '\n$$\nz\n$$', '<p>$<span data-type="mathInline" data-katex="true">x</span> y</p>\n<div data-type="mathBlock" data-katex="true">z</div>'],
+    [String.raw`\\$$x$$`, '<p>\\</p>\n<div data-type="mathBlock" data-katex="true">x</div>'],
+    [String.raw`a \\$$x$$`, '<p>a \\</p>\n<div data-type="mathBlock" data-katex="true">x</div>'],
+    ['a $$x$$ b', '<p>a </p>\n<div data-type="mathBlock" data-katex="true">x</div><p> b</p>\n'],
+    ['a$$x$$ and $$y$$', '<p>a</p>\n<div data-type="mathBlock" data-katex="true">x</div><p> and </p>\n<div data-type="mathBlock" data-katex="true">y</div>'],
+  ])('block math starts only at an unescaped `$$`: %j', (markdown, html) => {
+    expect(markdownToHtml(markdown)).toBe(html);
+  });
+
+  it('a `$` followed by an inline formula at the start of a paragraph is byte-identical over three round trips', () => {
+    let current = doc(para(text('$'), inline('x'), text(' y')), block('z'));
+    for (let pass = 0; pass < 3; pass++) current = roundTrip(current);
+    expect(current).toMatchObject(doc(para(text('$'), inline('x'), text(' y')), block('z')));
+  });
+
   it('a block formula reads with no trailing line break', () => {
     expect(source(htmlToJson(markdownToHtml('$$\nx^2\n$$') as string) as Json, 'mathBlock')).toBe('x^2');
   });
@@ -201,5 +220,54 @@ describe('the SPA serializer keeps a block formula\'s line breaks too (#1445)', 
     const markdown = htmlToMarkdown(jsonToHtml(page));
     expect(markdown).toBe(jsonToMarkdown(page));
     expect(source(htmlToJson(markdownToHtml(markdown) as string) as Json, 'mathBlock')).toBe(src);
+  });
+});
+
+describe('a block formula is written trimmed, with no raw tag (#1445)', () => {
+  // Every `<…>` is written as `&lt;…&gt;`, across a line break too.
+  it.each([
+    ['  \n a<b\nc>d \n  ', '$$\na&lt;b\nc&gt;d\n$$'],
+    ['<img src=x\nonerror=y>', '$$\n&lt;img src=x\nonerror=y&gt;\n$$'],
+  ])('%j is written as %j', (src, markdown) => {
+    expect(jsonToMarkdown(doc(block(src)))).toBe(markdown);
+  });
+});
+
+describe('known limitations of Markdown math (#1445)', () => {
+  it('known limitation: block math in a table cell loses its line breaks and reads back inline, stable after', () => {
+    let current = doc({
+      type: 'table',
+      content: [
+        { type: 'tableRow', content: [cell('tableHeader', text('h'))] },
+        { type: 'tableRow', content: [{ type: 'tableCell', content: [block('a + b % comment\n+ c')] }] },
+      ],
+    });
+    expect(jsonToMarkdown(current)).toBe('| h   |\n| --- |\n| $$ a + b % comment + c $$ |');
+    for (let pass = 0; pass < 3; pass++) {
+      current = roundTrip(current);
+      expect(findAll(current, 'mathBlock')).toHaveLength(0);
+      expect(source(current, 'mathInline')).toBe('$ a + b % comment + c $');
+      expect(jsonToMarkdown(current)).toBe('| h   |\n| --- |\n| $\\$ a + b % comment + c \\$$ |');
+    }
+  });
+
+  // A closing `$` directly before a digit does not close a formula (the pandoc rule).
+  it('known limitation: an inline formula directly followed by a digit reads back as plain text', () => {
+    let current = doc(para(text('a '), inline('x'), text('5 b')));
+    expect(jsonToMarkdown(current)).toBe('a $x$5 b');
+    for (let pass = 0; pass < 3; pass++) {
+      current = roundTrip(current);
+      expect(findAll(current, 'mathInline')).toHaveLength(0);
+      expect(findAll(current, 'text').map((t) => t.text)).toEqual(['a $x$5 b']);
+    }
+  });
+
+  // marked's list tokenizer expands every tab in an item's continuation lines to 4 spaces.
+  it('known limitation: a tab in a block formula in a list item reads back as 4 spaces', () => {
+    let current = doc({ type: 'bulletList', content: [li(para(text('i')), block('a\n\tb'))] });
+    for (let pass = 0; pass < 3; pass++) {
+      current = roundTrip(current);
+      expect(source(current, 'mathBlock')).toBe('a\n    b');
+    }
   });
 });
