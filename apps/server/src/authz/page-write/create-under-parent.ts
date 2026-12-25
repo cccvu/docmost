@@ -5,6 +5,7 @@ import { asEngineBusy, boundWaits } from '../../service-bridge/resource-version'
 import { lineageRestricted, readPageLineage } from '../../service-bridge/page-lineage';
 import { AuthzMode } from '../mode/authz-mode';
 import { lockPageAclShared } from '../page-restriction/acl-lock';
+import { relayRemainingMs, viewCheckReserveMs } from '../live-access/relay-budget';
 
 /**
  * CCC integration — NOT upstream Docmost code. Called from `PageService.create` (seam #121).
@@ -72,8 +73,11 @@ export interface RestrictedCreate {
  */
 export interface CreateEffectsPort {
   readonly mode: AuthzMode;
-  /** Settle the PDP to everything committed now (bounded): `confirmed` only when the platform confirmed it. */
-  settle(): Promise<Propagation>;
+  /**
+   * Settle the PDP to everything committed now (bounded; within `remainingMs` when given): `confirmed` only when the
+   * platform confirmed it, else `pending`, never `undefined`.
+   */
+  settle(remainingMs?: number): Promise<Propagation>;
   /** The one `page.restricted` row (`metadata.reason: 'created_in_restricted_section'`), fire-and-forget. */
   audit(created: RestrictedCreate): void;
   /** The best-effort settle after an OPEN create's commit; `undefined` when the settle is switched off. */
@@ -101,13 +105,16 @@ function createMode(): AuthzMode {
   return process.env.AUTHZ_MODE?.trim().toLowerCase() === 'remote' ? 'remote' : 'native';
 }
 
-/** Settle after a restricted create's commit; `pending` when nothing is bound to settle with. */
-export async function settleRestrictedCreate(): Promise<Propagation> {
+/**
+ * Settle after a restricted create's commit, within `remainingMs` when given (a replay passes none); `pending` when
+ * nothing is bound to settle with.
+ */
+export async function settleRestrictedCreate(remainingMs?: number): Promise<Propagation> {
   if (!port) {
     logger.error('RESTRICTED_CREATE_UNWIRED: no settle is bound; the restricted page is answered as pending');
     return 'pending';
   }
-  return port.settle();
+  return port.settle(remainingMs);
 }
 
 /**
@@ -138,10 +145,11 @@ function auditRestrictedCreate(created: RestrictedCreate): void {
 
 /**
  * After a restricted create's COMMIT, outside any transaction (never on a replay): settle the PDP, then the one audit
- * row. Records the verdict on `created` and returns it.
+ * row. Records the verdict on `created` and returns it. Under the request's relay budget, the settle keeps back the
+ * view check that still runs after it (native and keyed alike); a settle cut short is `pending`, answered 200.
  */
 export async function finishRestrictedCreate(created: RestrictedCreate): Promise<Propagation> {
-  created.propagation = await settleRestrictedCreate();
+  created.propagation = await settleRestrictedCreate(relayRemainingMs(viewCheckReserveMs()));
   auditRestrictedCreate(created);
   return created.propagation;
 }

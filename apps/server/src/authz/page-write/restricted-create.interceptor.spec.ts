@@ -23,10 +23,12 @@ import { AuthzModule } from '../authz.module';
 import { spyKysely } from '../../service-bridge/kysely-spy.testkit';
 import { HttpAuthzClient } from '../http-authz.client';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
+import { armRelayDeadline, viewCheckReserveMs } from '../live-access/relay-budget';
 import {
   pendingCreateBody,
   RESTRICTED_CREATE_ROUTE,
   CreateEffects,
+  RESTRICTED_SETTLE_MIN_WAIT_MS,
   RestrictedCreateInterceptor,
 } from './restricted-create.interceptor';
 import { RestrictedCreateModule } from './restricted-create.module';
@@ -71,7 +73,7 @@ const ctx = (
     getHandler: () => fn,
     switchToHttp: () => ({
       getRequest: () => ({ headers }),
-      getResponse: () => ({ ...reply, statusCode: 200, header: reply.header, sent: reply.sent }),
+      getResponse: () => ({ ...reply, request: { headers }, statusCode: 200, header: reply.header, sent: reply.sent }),
     }),
   } as unknown as ExecutionContext;
 };
@@ -202,8 +204,11 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
           ),
         );
       await once({ 'x-ccc-relay-budget-ms': '7000' }, 1250);
-      expect(p.settleOpen).toHaveBeenLastCalledWith(5750);
-      await once({ 'x-ccc-relay-budget-ms': '7000' }); // no Fastify clock: this interceptor's own (≈ 0 ms here)
+      // Armed before the handler (7000 − 1250 from route entry), read when the settle starts: a few ms later here.
+      const left = Number(p.settleOpen.mock.calls[p.settleOpen.mock.calls.length - 1][0]);
+      expect(left).toBeGreaterThan(5650);
+      expect(left).toBeLessThanOrEqual(5750);
+      await once({ 'x-ccc-relay-budget-ms': '7000' }); // no Fastify clock: the budget starts at this interceptor
       const own = Number(p.settleOpen.mock.calls[p.settleOpen.mock.calls.length - 1][0]);
       expect(own).toBeGreaterThan(6900);
       expect(own).toBeLessThanOrEqual(7000);
@@ -370,6 +375,53 @@ describe('CreateEffects (#625/#1172) — the port bound for create-under-parent'
     ).toBe('pending');
   });
 
+  it('settle: no purpose, capped at the fence\'s 3 s, within a budget (less the margin)', async () => {
+    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
+    for (const [remaining, sent] of [
+      [undefined, 3000],
+      [10_000, 3000],
+      [4000, 2500],
+    ] as const) {
+      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      const e = new CreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
+      expect(await e.settle(remaining)).toBe('confirmed');
+      expect(settleProjection.mock.calls[0]).toHaveLength(2);
+      expect(settleProjection.mock.calls[0][1]).toBeLessThanOrEqual(sent);
+      expect(settleProjection.mock.calls[0][1]).toBeGreaterThan(sent - 100);
+    }
+  });
+
+  it.each([2499, 1500, 0, -50])(
+    'settle: a budget of %p leaves under the 1 s floor past the margin → pending at once, nothing read or asked, its own reason=budget line',
+    async (remaining) => {
+      process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
+      expect(RESTRICTED_SETTLE_MIN_WAIT_MS).toBe(1000);
+      const settleProjection = jest.fn();
+      const spy = spyKysely(() => []);
+      const e = new CreateEffects(spy.db as never, { settleProjection } as never, 'remote');
+      const warn = jest.fn();
+      (e as unknown as { logger: { warn: jest.Mock } }).logger = { warn };
+      await expect(e.settle(remaining)).resolves.toBe('pending');
+      expect(settleProjection).not.toHaveBeenCalled();
+      expect(spy.calls).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toMatch(/^RESTRICTED_CREATE_PENDING reason=budget remainingMs=\d+: the restricted page is created; /);
+    },
+  );
+
+  it('settle switched off → pending (never undefined), one settle-disabled line, budget or not', async () => {
+    process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '0';
+    for (const remaining of [undefined, 10_000]) {
+      const settleProjection = jest.fn();
+      const e = new CreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
+      const warn = jest.fn();
+      (e as unknown as { logger: { warn: jest.Mock } }).logger = { warn };
+      await expect(e.settle(remaining)).resolves.toBe('pending');
+      expect(settleProjection).not.toHaveBeenCalled();
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^RESTRICTED_CREATE_PENDING reason=settle-disabled\b/)]);
+    }
+  });
+
   it('settleOpen: best effort, capped at 2 s, purpose widen; disabled → undefined; never throws', async () => {
     process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
     const settleProjection = jest.fn(async () => ({ status: 'confirmed' }));
@@ -442,6 +494,21 @@ describe('finishRestrictedCreate — the one after-commit settle + audit both cr
     await expect(finishRestrictedCreate(c)).resolves.toBe(verdict);
     expect(c.propagation).toBe(verdict);
     expect(order).toEqual(['settle', `audit:${verdict}`]);
+  });
+
+  it('settles within the request\'s relay budget less the view check reserve; no budget armed → none', async () => {
+    const settle = jest.fn(async (_remainingMs?: number) => 'pending' as const);
+    bindCreateEffectsPort({ mode: 'remote', settle, audit: () => undefined, settleOpen: async () => undefined });
+    const cls = ClsServiceManager.getClsService();
+    await cls.run(async () => {
+      armRelayDeadline({ request: { headers: { 'x-ccc-relay-budget-ms': '7000' } }, elapsedTime: 1000 } as never);
+      await expect(finishRestrictedCreate(created())).resolves.toBe('pending');
+    });
+    const remaining = Number(settle.mock.calls[0][0]);
+    expect(remaining).toBeLessThanOrEqual(7000 - 1000 - viewCheckReserveMs());
+    expect(remaining).toBeGreaterThan(7000 - 1000 - viewCheckReserveMs() - 100);
+    await cls.run(() => finishRestrictedCreate(created()));
+    expect(settle.mock.calls[1]).toEqual([undefined]);
   });
 
   it('unbound: pending, and no audit sink to reach (never throws)', async () => {

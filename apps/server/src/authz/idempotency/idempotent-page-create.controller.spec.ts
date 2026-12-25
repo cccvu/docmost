@@ -13,6 +13,7 @@ import { OpSemaphore } from '../page-write/op-semaphore';
 import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { ClsServiceManager } from 'nestjs-cls';
+import { viewCheckReserveMs } from '../live-access/relay-budget';
 import {
   bindCreateEffectsPort,
   Propagation,
@@ -666,6 +667,61 @@ describe('a keyed create under a restricted section', () => {
     expect(res).toMatchObject({ id: 'page-new', replayed: false });
     expect(r.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
     expect(t.auditService.log).toHaveBeenCalledTimes(1);
+  });
+
+  describe('the relay budget header (armed at entry)', () => {
+    const budgeted = () => ({
+      header: jest.fn(),
+      sent: false,
+      elapsedTime: 1000,
+      request: { headers: { 'x-ccc-relay-budget-ms': '7000' } },
+    });
+    /** What the settle may still use: 7000 − the 1000 already spent − the view check reserve, read a few ms later. */
+    const expectBudget = (arg: unknown) => {
+      const want = 7000 - 1000 - viewCheckReserveMs();
+      expect(typeof arg).toBe('number');
+      expect(arg as number).toBeLessThanOrEqual(want);
+      expect(arg as number).toBeGreaterThan(want - 150);
+    };
+
+    it('a fresh open create: its settle gets what is left, less the view check reserve', async () => {
+      const t = build();
+      const p = port('confirmed', t.calls, t.spy);
+      await inRequest(() => t.controller.create(body(), USER, WS, budgeted() as never));
+      expect(p.settleOpen).toHaveBeenCalledTimes(1);
+      expectBudget((p.settleOpen as jest.Mock).mock.calls[0][0]);
+    });
+
+    it('a fresh restricted create: its settle gets the same (through finishRestrictedCreate)', async () => {
+      const t = freshRestricted();
+      const p = port('pending', t.calls, t.spy);
+      const res = await inRequest(() => t.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, budgeted() as never));
+      expect(res).toMatchObject({ permissions: { canEdit: true, hasRestriction: true }, replayed: false });
+      expectBudget((p.settle as jest.Mock).mock.calls[0][0]);
+    });
+
+    it('both replays settle unbudgeted (a cut-short replay would be view-checked before the PDP placed the page)', async () => {
+      const open = build({ reservation: { outcome: 'replay', resourceId: 'page-old' } });
+      const p1 = port('confirmed', open.calls, open.spy);
+      await inRequest(() => open.controller.create(body(), USER, WS, budgeted() as never));
+      expect((p1.settleOpen as jest.Mock).mock.calls).toEqual([[undefined]]);
+
+      const restrictedReplay = build({ reservation: { outcome: 'replay', resourceId: 'page-old' }, restrictedNow: true });
+      const p2 = port('confirmed', restrictedReplay.calls, restrictedReplay.spy);
+      await inRequest(() => restrictedReplay.controller.create(body(), USER, WS, budgeted() as never));
+      expect((p2.settle as jest.Mock).mock.calls).toEqual([[undefined]]);
+    });
+
+    it('no header: no budget for either fresh create', async () => {
+      const open = build();
+      const p1 = port('confirmed', open.calls, open.spy);
+      await inRequest(() => open.controller.create(body(), USER, WS, reply() as never));
+      expect((p1.settleOpen as jest.Mock).mock.calls).toEqual([[undefined]]);
+      const fresh = freshRestricted();
+      const p2 = port('confirmed', fresh.calls, fresh.spy);
+      await inRequest(() => fresh.controller.create(body({ parentPageId: 'parent-1' }), USER, WS, reply() as never));
+      expect((p2.settle as jest.Mock).mock.calls).toEqual([[undefined]]);
+    });
   });
 
   describe('awaitPropagation: false (a caller that never reads the page right away)', () => {
