@@ -20,7 +20,7 @@ const USER_ROLES: ReadonlySet<string> = new Set(Object.values(UserRole));
 const PRIVILEGED_ROLES: ReadonlySet<string> = new Set([UserRole.OWNER, UserRole.ADMIN]);
 
 /**
- * #667: the warn line for a refusal whose actor's engine role is owner or admin, on a write family. Exported so the
+ * #667: the warn line for a refusal whose actor's engine role is owner or admin, on a `privilegedSignal` family. Exported so the
  * super-repo's log-filter checks (check-infra-config section 14) find the emitter. Format:
  * `REMOTE_NATIVE_REFUSED_PRIVILEGED family=<family id> role=<owner|admin>`.
  */
@@ -41,10 +41,10 @@ type AuthedRequest = FastifyRequest & {
  * In `AUTHZ_MODE=remote` every route in `remote-refusal.table.ts` is refused with a 404 for every authenticated
  * caller, whatever its engine role. The table says why per family. In short: each of these routes is either gated by
  * workspace CASL on `users.role`, which is not PDP-backed, or writes state that SpiceDB projects (space and group
- * membership, spaces) with no self-dealing check, or destroys what the platform's archive keeps. Without this, remote
- * mode would rely on no privileged fork session existing, yet a native-phase session survives the switch to remote. The
- * governed path for each is the platform's (`/v1`, the console, MCP, through `/api/service/*`). Native (standalone)
- * mode keeps every upstream route.
+ * membership, spaces) with no self-dealing check, or destroys what the platform's archive keeps, or serves operator
+ * information (the engine version). Without this, remote mode would rely on no privileged fork session existing, yet a
+ * native-phase session survives the switch to remote. The governed path for each action is the platform's (`/v1`, the
+ * console, MCP, through `/api/service/*`). Native (standalone) mode keeps every upstream route.
  *
  * An interceptor rather than a guard, registered in app.module.ts (seam #4) after the #467 access audit and the
  * per-principal rate limit: the controllers stay untouched, `req.user` is resolved, a flood of attempts is
