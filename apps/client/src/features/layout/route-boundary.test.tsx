@@ -92,11 +92,11 @@ describe("RouteBoundary", () => {
         <Route path="/slow" element={<Slow />} />
       </Routes>,
     );
-    expect(screen.getByLabelText("Loading")).toBeTruthy();
+    expect(screen.getByLabelText("Loading…")).toBeTruthy();
 
     await act(async () => resolve({ default: () => <p>slow page</p> }));
     expect(screen.getByText("slow page")).toBeTruthy();
-    expect(screen.queryByLabelText("Loading")).toBeNull();
+    expect(screen.queryByLabelText("Loading…")).toBeNull();
   });
 
   it("a chunk that fails again inside the reload window shows the Reload screen, not a blank page", async () => {
@@ -152,6 +152,21 @@ describe("RouteBoundary", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("on the root itself the error screen offers no homepage link (it would do nothing)", async () => {
+    function Throws(): ReactElement {
+      throw new Error("render failed");
+    }
+    renderAt(
+      "/",
+      <Routes>
+        <Route path="/" element={<Throws />} />
+      </Routes>,
+    );
+
+    await screen.findByRole("button", { name: "Reload" });
+    expect(screen.queryByRole("link", { name: "Go to homepage" })).toBeNull();
+  });
+
   it("the error screen is an alert, so a screen reader announces it (the source offer stays outside)", async () => {
     online = false;
     const Broken = lazyWithReload(staleChunk);
@@ -196,7 +211,7 @@ describe("RouteBoundary", () => {
     await tick();
 
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText("Loading")).toBeTruthy();
+    expect(screen.getByLabelText("Loading…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 

@@ -54,7 +54,7 @@ function LanguageSwitcher() {
       onChange={saveLanguage}
       allowDeselect={false}
       aria-busy={saving}
-      rightSection={saving ? <Loader size="xs" aria-label={t("Saving…")} /> : undefined}
+      rightSection={saving ? <Loader size="xs" role="status" aria-label={t("Saving…")} /> : undefined}
       checkIconPosition="right"
     />
   );

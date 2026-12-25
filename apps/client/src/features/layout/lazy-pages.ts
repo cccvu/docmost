@@ -116,7 +116,8 @@ function VerificationFormLoading() {
       "data-testid": "verification-form-loading",
       style: { display: "flex", justifyContent: "center", padding: "var(--mantine-spacing-md) 0" },
     },
-    createElement(Loader, { size: "sm", "aria-label": t("Loading") }),
+    // role: a bare span takes no accessible name.
+    createElement(Loader, { size: "sm", role: "status", "aria-label": t("Loading…") }),
   );
 }
 const verificationFormFallback = () => createElement(VerificationFormLoading);

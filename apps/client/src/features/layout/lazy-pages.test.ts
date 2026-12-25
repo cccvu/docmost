@@ -196,7 +196,7 @@ describe("lazy-pages (issue #309)", () => {
       ),
     );
     expect(screen.getByTestId("verification-form-loading")).toBeTruthy();
-    expect(screen.getByLabelText("Loading")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeTruthy();
 
     deferredSetupForm.resolve({
       SetupVerificationForm: (props: { pageId: string; onClose: () => void }) =>

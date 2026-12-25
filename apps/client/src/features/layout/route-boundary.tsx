@@ -30,13 +30,14 @@ function RouteLoading() {
   const { t } = useTranslation();
   return (
     <Center h="100vh">
-      <Loader aria-label={t("Loading")} />
+      <Loader aria-label={t("Loading…")} />
     </Center>
   );
 }
 
 function RouteLoadFailed() {
   const { t } = useTranslation();
+  const { pathname } = useLocation();
   const sourceOfferInScope = useSourceOfferInScope();
   return (
     <>
@@ -56,10 +57,13 @@ function RouteLoadFailed() {
                 {t("Reload")}
               </Button>
               {/* "/", not "/home": the root sends a signed-in user home and shows an anonymous share
-                  visitor the public landing instead of the login wall. */}
-              <Button component={Link} to="/" variant="subtle" size="sm">
-                {t("Go to homepage")}
-              </Button>
+                  visitor the public landing instead of the login wall. Not offered on "/" itself: a
+                  link to the current path does not reset the boundary. */}
+              {pathname !== "/" && (
+                <Button component={Link} to="/" variant="subtle" size="sm">
+                  {t("Go to homepage")}
+                </Button>
+              )}
             </Group>
           }
         />

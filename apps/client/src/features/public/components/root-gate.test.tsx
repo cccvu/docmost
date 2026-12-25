@@ -46,7 +46,7 @@ describe("RootGate", () => {
   it("shows a loader while the auth probe is in flight", () => {
     mockUser.mockReturnValue({ isLoading: true, data: undefined });
     renderGate();
-    expect(screen.getByLabelText("Loading")).toBeTruthy();
+    expect(screen.getByLabelText("Loading…")).toBeTruthy();
   });
 
   it("redirects a signed-in visitor to /home (signed-in experience unchanged)", () => {

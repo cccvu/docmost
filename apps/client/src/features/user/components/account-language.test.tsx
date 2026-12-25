@@ -146,12 +146,12 @@ describe("AccountLanguage", () => {
     expect(input.disabled).toBe(false);
     expect(document.activeElement).toBe(input);
     expect(document.activeElement).not.toBe(document.body);
-    expect(screen.getByLabelText("Saving…")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Saving…" })).toBeTruthy();
     expect(input.getAttribute("aria-busy")).toBe("true");
 
     await act(async () => save.resolve({ id: "u1", locale: "de-DE" }));
     expect(document.activeElement).toBe(input);
-    expect(screen.queryByLabelText("Saving…")).toBeNull();
+    expect(screen.queryByRole("status", { name: "Saving…" })).toBeNull();
     expect(input.getAttribute("aria-busy")).toBe("false");
   });
 
@@ -227,7 +227,7 @@ describe("AccountLanguage", () => {
       expect(notificationsShow).toHaveBeenCalledWith(
         expect.objectContaining({ message: "Language saved. Reload the page to apply it." }),
       );
-      expect(screen.queryByLabelText("Saving…")).toBeNull();
+      expect(screen.queryByRole("status", { name: "Saving…" })).toBeNull();
 
       // The busy flag was released.
       changeAppLanguage.mockResolvedValue(undefined);
