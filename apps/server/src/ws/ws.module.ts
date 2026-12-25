@@ -4,7 +4,7 @@ import { WsService } from './ws.service';
 import { WsTreeService } from './ws-tree.service';
 import { TokenModule } from '../core/auth/token.module';
 import { BaseRealtimeBridge } from './base-realtime.bridge';
-// CCC seam (UPSTREAM_MODIFICATIONS.md, #386): WsService's realtime page-event decisions (authz/ws-connection).
+// CCC seam (UPSTREAM_MODIFICATIONS.md, #387): WsService's realtime page-event decisions (authz/ws-connection).
 import { RealtimePageEvents } from '../authz/ws-connection/realtime-page-events';
 
 @Global()
