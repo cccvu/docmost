@@ -29,7 +29,7 @@ describe('pageEventRecipients (#716)', () => {
     });
     await expect(pageEventRecipients(r, PAGE, ['u1', 'u2'])).resolves.toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toMatch(new RegExp(`^WS_EVENT_DROPPED page=${PAGE} candidates=2\\b`));
+    expect(String(warn.mock.calls[0][0])).toMatch(new RegExp(`^WS_EVENT_DROPPED reason=unavailable page=${PAGE} candidates=2\\b`));
   });
 
   it('any other error is rethrown (only an outage degrades)', async () => {

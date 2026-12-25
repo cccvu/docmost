@@ -1,5 +1,7 @@
-import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
+import { EventEmitter } from 'node:events';
+import { Agent, createServer, get as httpGet, type IncomingMessage, type Server as HttpServer } from 'node:http';
 import { connect, type AddressInfo, type Socket as NetSocket } from 'node:net';
+import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Server, type Socket } from 'socket.io';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -9,8 +11,14 @@ import {
   hardenRealtimeServer,
   REALTIME_GATEWAY_OPTIONS,
   REALTIME_MAX_BUFFERED_CHUNKS,
+  REALTIME_OUTBOUND_QUEUE_CHARS,
+  REALTIME_RELAY_BURST,
+  REALTIME_RELAY_REFILL_PER_SEC,
+  REALTIME_SESSION_LINGER_MS,
+  REALTIME_SOCKETS_PER_SESSION,
   type RealtimeAccessVerifier,
   realtimeAccessVerifier,
+  RealtimeSessionBounds,
   RealtimeWsServer,
 } from './realtime-socket-bounds';
 
@@ -247,7 +255,7 @@ describe('#830 the engine middleware gate on a real engine (exactly one next per
   });
 
   it('a verifier that resolves: the gate calls next() once, and engine.io upgrades (101)', async () => {
-    const r = await rig({ hardened: true, verify: async () => undefined });
+    const r = await rig({ hardened: true, verify: async () => ({ sub: 'u1', sessionId: 's1' }) });
     const c = await openedRaw(r, 'a=b');
     await sleep(20);
     expect(r.gateNext).toHaveLength(1);
@@ -662,5 +670,360 @@ describe('#830 connectTimeout bounds a socket that never joins a namespace', () 
     await openedRaw(r);
     await sleep(800);
     expect(r.io.engine.clientsCount).toBe(1);
+  });
+});
+
+// --- per-connection and per-session bounds ------------------------------------------------------------------------
+const warnings = () => {
+  const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  return {
+    lines: (token: string) => warn.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith(token)),
+    restore: () => warn.mockRestore(),
+  };
+};
+const sessionCookie = (sessionId: string, sub = 'u1') => `authToken=${accessToken({ sub, sessionId })}`;
+
+describe('the upgrade gate holds an error listener while the verifier runs', () => {
+  /** A verifier that waits for `release()` before it answers like the production one. */
+  function slowVerifier() {
+    let started = 0;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const verify: RealtimeAccessVerifier = async (cookieHeader) => {
+      started++;
+      await held;
+      return verifier(cookieHeader);
+    };
+    return { verify, started: () => started, release: () => release() };
+  }
+
+  /**
+   * Observation only: every 'error' the server's raw socket emits, with the listeners it had. Node turns an 'error'
+   * with no listener into an uncaughtException, which jest reports as the running test's failure; `swallowUnheard`
+   * (the control) keeps that one from reaching the process so the control can assert it.
+   */
+  function probeErrors(socket: NetSocket, swallowUnheard: boolean) {
+    const seen: Array<{ code?: string; listeners: number }> = [];
+    const emit = socket.emit.bind(socket);
+    socket.emit = ((event: string | symbol, ...args: unknown[]) => {
+      if (event === 'error') {
+        const listeners = socket.listenerCount('error');
+        seen.push({ code: (args[0] as { code?: string } | undefined)?.code, listeners });
+        if (listeners === 0 && swallowUnheard) return false;
+      }
+      return emit(event, ...args);
+    }) as typeof socket.emit;
+    return seen;
+  }
+
+  /** The client resets its TCP connection while the verifier still runs, then the verifier answers. */
+  async function resetDuringVerifier(r: Rig, slow: ReturnType<typeof slowVerifier>, swallowUnheard: boolean) {
+    const c = rawUpgrade(r.port, VALID_COOKIE);
+    await until(() => slow.started() === 1 && r.upgradeSockets.length === 1, 2000, 'the verifier to start');
+    const serverSocket = r.upgradeSockets[0];
+    const errors = probeErrors(serverSocket, swallowUnheard);
+    c.sock.resetAndDestroy();
+    await until(() => errors.length > 0, 2000, 'the server socket to emit the reset');
+    slow.release();
+    await sleep(50);
+    return { serverSocket, errors };
+  }
+
+  it('no allowRequest is set: nothing async runs between the gate verdict and ws taking the socket', async () => {
+    const r = await rig({ hardened: true });
+    expect(r.io.engine.opts.allowRequest).toBeUndefined();
+  });
+
+  it('a client reset while a slow verifier runs raises no uncaughtException, and the gate refuses without counting it', async () => {
+    const slow = slowVerifier();
+    const r = await rig({ hardened: true, verify: slow.verify });
+    const { serverSocket, errors } = await resetDuringVerifier(r, slow, false);
+    expect(errors).toEqual([{ code: 'ECONNRESET', listeners: 1 }]); // the gate's listener heard it
+    expect(serverSocket.destroyed).toBe(true);
+    expect(serverSocket.listenerCount('error')).toBe(1); // abortUpgrade's own; the gate removed its listener at the verdict
+    expect(escaped).toEqual([]);
+    expect(r.gateNext).toHaveLength(1);
+    expect(r.gateNext[0]).toBeInstanceOf(Error); // destroyed at the verdict: refused, never handed to ws
+    expect(r.engineSockets).toHaveLength(0);
+    // not counted: the session still opens its full share
+    for (let i = 0; i < REALTIME_SOCKETS_PER_SESSION; i++) await openedRaw(r);
+    expect(r.io.engine.clientsCount).toBe(REALTIME_SOCKETS_PER_SESSION);
+  });
+
+  it('control: the same reset under a gate without the listener is an uncaughtException', async () => {
+    const slow = slowVerifier();
+    const r = await rig({
+      hardened: false,
+      gate: (req, _res, next) => {
+        slow.verify(req.headers.cookie).then(
+          () => next(),
+          () => next(new Error('unauthorized')),
+        );
+      },
+    });
+    const { errors } = await resetDuringVerifier(r, slow, true);
+    expect(errors).toEqual([{ code: 'ECONNRESET', listeners: 0 }]); // unheard: Node raises it as an uncaughtException
+  });
+});
+
+describe('the outbound queue bound (per connection)', () => {
+  /** An authenticated client that keeps writing pongs (so the ping timeout never ends it) and never reads. */
+  async function nonReadingClient(hardened: boolean) {
+    const sockets: Socket[] = [];
+    const r = await rig({ hardened, pingInterval: 100, pingTimeout: 100, onConnection: (s) => sockets.push(s) });
+    const c = await openedRaw(r);
+    c.sock.write(text('40'));
+    await until(() => c.rx().includes('40{"sid"'), 2000, 'the CONNECT ack');
+    c.sock.pause();
+    timers.push(setInterval(() => c.sock.writable && c.sock.write(text('3')), 50));
+    return { r, c, socket: sockets[0], conn: r.engineSockets[0] };
+  }
+  const CHUNK = 'x'.repeat(256 * 1024);
+  const CEILING = 64 * MiB;
+  /** Emit 256 KiB events to it until the engine connection closes or CEILING characters were sent. */
+  async function flood(r: Rig, socket: Socket): Promise<number> {
+    let sent = 0;
+    while (sent < CEILING && r.io.engine.clientsCount === 1) {
+      socket.emit('message', CHUNK);
+      sent += CHUNK.length;
+      await sleep(1);
+    }
+    return sent;
+  }
+  const queuedChars = (conn: any) =>
+    (conn.writeBuffer as Array<{ data?: string }>).reduce((n, p) => n + 1 + (p.data?.length ?? 0), 0);
+
+  it('a client that writes pongs and never reads is destroyed once its queue passes the cap', async () => {
+    const log = warnings();
+    try {
+      const { r, socket, conn } = await nonReadingClient(true);
+      const sent = await flood(r, socket);
+      await until(() => r.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
+      expect(conn.request.socket).toBe(r.upgradeSockets[0]); // the raw socket the bound destroys
+      expect(r.upgradeSockets[0].destroyed).toBe(true);
+      expect(sent).toBeLessThan(CEILING);
+      const lines = log.lines('WS_SOCKET_BOUND');
+      expect(lines).toEqual([expect.stringMatching(/^WS_SOCKET_BOUND bound=outbound user=u1 queued=\d+:/)]);
+      // destroyed by the packet that crossed the cap: the queue never held more than the cap plus that one packet
+      const queued = Number(/queued=(\d+)/.exec(lines[0])![1]);
+      expect(queued).toBeGreaterThan(REALTIME_OUTBOUND_QUEUE_CHARS);
+      expect(queued).toBeLessThanOrEqual(REALTIME_OUTBOUND_QUEUE_CHARS + 1 + `2["message","${CHUNK}"]`.length);
+    } finally {
+      log.restore();
+    }
+  }, 15_000);
+
+  it('control: on the stock server the queue grows past the ceiling and the connection stays open', async () => {
+    const { r, socket, conn } = await nonReadingClient(false);
+    const sent = await flood(r, socket);
+    expect(sent).toBe(CEILING);
+    expect(queuedChars(conn)).toBeGreaterThan(16 * REALTIME_OUTBOUND_QUEUE_CHARS);
+    expect(r.io.engine.clientsCount).toBe(1);
+  }, 15_000);
+
+  it('a reading client receives far more than the cap in total and stays connected (the count resets on each flush)', async () => {
+    const sockets: Socket[] = [];
+    const r = await rig({ hardened: true, onConnection: (s) => sockets.push(s) });
+    const c = await openedWs(r);
+    c.ws.send('40');
+    await until(() => c.messages.some((m) => m.startsWith('40{')), 2000, 'the CONNECT ack');
+    const frame = 'y'.repeat(1024 * 1024);
+    for (let i = 0; i < 8; i++) {
+      const before = c.messages.length;
+      sockets[0].emit('message', frame);
+      await until(() => c.messages.length > before, 2000, 'the client to read the event');
+    }
+    expect(8 * frame.length).toBeGreaterThan(3 * REALTIME_OUTBOUND_QUEUE_CHARS);
+    expect(c.closeCode()).toBeNull();
+    expect(r.io.engine.clientsCount).toBe(1);
+  });
+});
+
+describe('the client event rate (per session)', () => {
+  const event = (n: number) => `42["message",{"n":${n}}]`;
+  async function connected(r: Rig, cookieHeader = VALID_COOKIE) {
+    const c = await openedWs(r, cookieHeader);
+    c.ws.send('40');
+    await until(() => c.messages.some((m) => m.startsWith('40{')), 2000, 'the CONNECT ack');
+    return c;
+  }
+
+  it('a burst of REALTIME_RELAY_BURST is delivered, the next is dropped (logged once), and the bucket refills at the rate', async () => {
+    const log = warnings();
+    try {
+      const received: number[] = [];
+      const r = await rig({ hardened: true, onConnection: (s) => s.on('message', (d: { n: number }) => received.push(d.n)) });
+      const c = await connected(r);
+      for (let i = 0; i < REALTIME_RELAY_BURST + 5; i++) c.ws.send(event(i));
+      await until(() => received.length >= REALTIME_RELAY_BURST, 2000, 'the burst');
+      await sleep(100);
+      expect(received).toEqual(Array.from({ length: REALTIME_RELAY_BURST }, (_, i) => i));
+      expect(log.lines('WS_EVENT_DROPPED')).toEqual([expect.stringMatching(/^WS_EVENT_DROPPED reason=rate user=u1 dropped=1:/)]);
+      const drained = performance.now();
+      await sleep(1000);
+      received.length = 0;
+      for (let i = 0; i < 10; i++) c.ws.send(event(100 + i));
+      await sleep(200);
+      const elapsed = (performance.now() - drained) / 1000;
+      expect(received.length).toBeGreaterThanOrEqual(REALTIME_RELAY_REFILL_PER_SEC);
+      expect(received.length).toBeLessThanOrEqual(Math.floor(elapsed * REALTIME_RELAY_REFILL_PER_SEC) + 1);
+      expect(received.length).toBeLessThan(10);
+      expect(log.lines('WS_EVENT_DROPPED')).toHaveLength(1); // at most once a minute per session
+      expect(c.closeCode()).toBeNull(); // dropping events never closes the socket
+    } finally {
+      log.restore();
+    }
+  });
+
+  it("one session's connections share one bucket; another session has its own", async () => {
+    const received: string[] = [];
+    const r = await rig({
+      hardened: true,
+      onConnection: (s) => s.on('message', (d: { n: number }) => received.push(`${s.request.headers.cookie === sessionCookie('s2') ? 's2' : 's1'}:${d.n}`)),
+    });
+    const a = await connected(r, sessionCookie('s1'));
+    const b = await connected(r, sessionCookie('s1'));
+    const other = await connected(r, sessionCookie('s2'));
+    for (let i = 0; i < REALTIME_RELAY_BURST; i++) a.ws.send(event(i));
+    for (let i = 0; i < 5; i++) b.ws.send(event(i));
+    for (let i = 0; i < 5; i++) other.ws.send(event(i));
+    await sleep(200);
+    expect(received.filter((x) => x.startsWith('s1:'))).toHaveLength(REALTIME_RELAY_BURST);
+    expect(received.filter((x) => x.startsWith('s2:'))).toHaveLength(5);
+  });
+});
+
+describe('the session record lingers after its last connection', () => {
+  /** A stand-in request whose raw socket the test closes. */
+  const fakeRequest = () => {
+    const socket = Object.assign(new EventEmitter(), { destroyed: false });
+    return { req: { socket } as unknown as IncomingMessage, close: () => socket.emit('close') };
+  };
+  const claims = { sub: 'u1', sessionId: 's1' };
+  afterEach(() => jest.useRealTimers());
+
+  it('a reconnect within the linger gets the drained bucket back, not a fresh burst; the record goes after the linger', () => {
+    jest.useFakeTimers({ doNotFake: ['performance', 'Date', 'hrtime', 'nextTick', 'queueMicrotask'] });
+    const bounds = new RealtimeSessionBounds();
+    const first = fakeRequest();
+    expect(bounds.admit(first.req, claims)).toBeUndefined();
+    const rec = bounds.recordOf(first.req)!;
+    for (let i = 0; i < REALTIME_RELAY_BURST; i++) expect(bounds.take(rec)).toBe(true);
+    first.close();
+    expect(REALTIME_SESSION_LINGER_MS).toBe((REALTIME_RELAY_BURST / REALTIME_RELAY_REFILL_PER_SEC) * 1000);
+    jest.advanceTimersByTime(REALTIME_SESSION_LINGER_MS - 1);
+    expect(bounds.size).toBe(1);
+    const second = fakeRequest();
+    expect(bounds.admit(second.req, claims)).toBeUndefined();
+    expect(bounds.recordOf(second.req)).toBe(rec);
+    expect(bounds.take(rec)).toBe(false); // still drained: the reconnect did not refill it
+    jest.advanceTimersByTime(REALTIME_SESSION_LINGER_MS * 2);
+    expect(bounds.size).toBe(1); // the reconnect cancelled the linger
+    second.close();
+    jest.advanceTimersByTime(REALTIME_SESSION_LINGER_MS - 1);
+    expect(bounds.size).toBe(1);
+    jest.advanceTimersByTime(1);
+    expect(bounds.size).toBe(0);
+  });
+
+  it('a request whose socket is already destroyed is refused and never counted', () => {
+    const bounds = new RealtimeSessionBounds();
+    const gone = fakeRequest();
+    (gone.req.socket as unknown as { destroyed: boolean }).destroyed = true;
+    expect(bounds.admit(gone.req, claims)).toBeInstanceOf(Error);
+    expect(bounds.recordOf(gone.req)).toBeUndefined();
+    expect(bounds.size).toBe(0);
+  });
+});
+
+describe('a binary client message destroys the connection', () => {
+  async function connected(r: Rig) {
+    const c = await openedWs(r);
+    c.ws.send('40');
+    await until(() => c.messages.some((m) => m.startsWith('40{')), 2000, 'the CONNECT ack');
+    return c;
+  }
+  it.each([
+    ['a BINARY_EVENT and its attachment', ['451-["message",{"_placeholder":true,"num":0}]', Buffer.from([1, 2, 3])]],
+    ['a BINARY_EVENT header with no attachments', ['450-["message",{"n":1}]']],
+    ['a bare binary frame', [Buffer.from([1, 2, 3])]],
+  ])('%s: nothing is delivered and the raw socket is destroyed', async (_name, frames: Array<string | Buffer>) => {
+    const log = warnings();
+    try {
+      const received: unknown[] = [];
+      const r = await rig({ hardened: true, onConnection: (s) => s.on('message', (d: unknown) => received.push(d)) });
+      const c = await connected(r);
+      for (const f of frames) c.ws.send(f);
+      await until(() => r.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
+      await sleep(50);
+      expect(received).toEqual([]);
+      expect(r.upgradeSockets[0].destroyed).toBe(true);
+      expect(log.lines('WS_SOCKET_BOUND')).toEqual([expect.stringMatching(/^WS_SOCKET_BOUND bound=binary user=u1:/)]);
+    } finally {
+      log.restore();
+    }
+  });
+
+  it('control: the stock server delivers a binary event', async () => {
+    const received: unknown[] = [];
+    const r = await rig({ hardened: false, onConnection: (s) => s.on('message', (d: unknown) => received.push(d)) });
+    const c = await connected(r);
+    c.ws.send('451-["message",{"_placeholder":true,"num":0}]');
+    c.ws.send(Buffer.from([1, 2, 3]));
+    await until(() => received.length === 1, 2000, 'the binary event');
+    expect(Buffer.isBuffer(received[0])).toBe(true);
+    expect(r.io.engine.clientsCount).toBe(1);
+  });
+});
+
+describe('concurrent connections per session', () => {
+  it('the session opens REALTIME_SOCKETS_PER_SESSION; the next is refused 400 (logged) while another session connects, and a close frees a slot', async () => {
+    const log = warnings();
+    try {
+      const r = await rig({ hardened: true });
+      const own: RawClient[] = [];
+      for (let i = 0; i < REALTIME_SOCKETS_PER_SESSION; i++) own.push(await openedRaw(r, sessionCookie('s1')));
+      const over = rawUpgrade(r.port, sessionCookie('s1'));
+      await over.closed;
+      expect(over.status()).toBe('HTTP/1.1 400 Bad Request');
+      expect(log.lines('WS_SOCKET_BOUND')).toEqual([
+        `WS_SOCKET_BOUND bound=per_session user=u1 connections=${REALTIME_SOCKETS_PER_SESSION}: the session holds the most concurrent /socket.io connections; the upgrade was refused`,
+      ]);
+      await openedRaw(r, sessionCookie('s2')); // the same user's other session is unaffected
+      own[0].sock.destroy();
+      await until(() => r.io.engine.clientsCount === REALTIME_SOCKETS_PER_SESSION, 2000, 'the server to see the close');
+      await openedRaw(r, sessionCookie('s1'));
+      expect(r.io.engine.clientsCount).toBe(REALTIME_SOCKETS_PER_SESSION + 1);
+    } finally {
+      log.restore();
+    }
+  });
+
+  it('HTTP requests through the gate are never counted (only upgrades hold a connection)', async () => {
+    const r = await rig({ hardened: true });
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      for (let i = 0; i < REALTIME_SOCKETS_PER_SESSION + 1; i++) {
+        const status = await new Promise<number>((resolve, reject) => {
+          httpGet(`http://127.0.0.1:${r.port}/socket.io/?EIO=4&transport=polling`, { agent, headers: { cookie: VALID_COOKIE } }, (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode ?? 0));
+          }).on('error', reject);
+        });
+        expect(status).toBe(400); // engine.io's transport check (websocket only), after the gate passed it
+      }
+      expect(r.gateNext.filter((e) => e === undefined)).toHaveLength(REALTIME_SOCKETS_PER_SESSION + 1);
+      for (let i = 0; i < REALTIME_SOCKETS_PER_SESSION; i++) await openedRaw(r);
+      expect(r.io.engine.clientsCount).toBe(REALTIME_SOCKETS_PER_SESSION);
+    } finally {
+      agent.destroy();
+    }
+  });
+
+  it('a token without a sessionId is refused at the gate', async () => {
+    const r = await rig({ hardened: true });
+    const c = rawUpgrade(r.port, `authToken=${jwt.sign({ sub: 'u1', workspaceId: 'w1', type: 'access' })}`);
+    await c.closed;
+    expect(c.status()).toBe('HTTP/1.1 400 Bad Request');
   });
 });

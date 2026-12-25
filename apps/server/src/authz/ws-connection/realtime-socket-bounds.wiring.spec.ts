@@ -15,6 +15,7 @@ import { WsGateway } from '../../ws/ws.gateway';
 import { WsModule } from '../../ws/ws.module';
 import { WsService } from '../../ws/ws.service';
 import { WsTreeService } from '../../ws/ws-tree.service';
+import { RealtimePageEvents } from './realtime-page-events';
 import { RealtimeWsServer } from './realtime-socket-bounds';
 import { RealtimeSocketBoundsInstaller, RealtimeSocketBoundsModule } from './realtime-socket-bounds.module';
 
@@ -77,6 +78,8 @@ async function boot(withBounds: boolean) {
     .useValue({ setServer: () => undefined, isTreeEvent: () => false })
     .overrideProvider(WsTreeService)
     .useValue({})
+    .overrideProvider(RealtimePageEvents)
+    .useValue({})
     .compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter(), { logger: false });
   app.useWebSocketAdapter(new IoAdapter(app));
@@ -128,6 +131,8 @@ describe('#830 the /socket.io bounds in a real Nest boot (main.ts order)', () =>
     expect(wss).toBeInstanceOf(RealtimeWsServer);
     expect(wss.options).toMatchObject({ autoPong: false, maxFragments: 1024, maxBufferedChunks: 10_000, perMessageDeflate: false, maxPayload: 1e6 });
     expect(rig.io.connectTimeout()).toBe(10_000);
+    // the upgrade gate's error listener covers its verifier only; an async allowRequest would run after it, uncovered
+    expect(rig.io.engine.opts.allowRequest).toBeUndefined();
   });
 
   // The gateway decorator's `transports: ['websocket']` keeps engine.io's polling transport unreachable; the
