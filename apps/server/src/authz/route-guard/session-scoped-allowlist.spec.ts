@@ -2,7 +2,13 @@ import { readFileSync } from 'fs';
 import { join, relative, sep } from 'path';
 import * as ts from 'typescript';
 import { ownerOf, sourceFiles } from './ast-sink-scan';
-import { scanRoutes, NATIVE_SESSION_MINT_RE, SESSION_MINT_PRIMITIVES } from './static-route-scan';
+import {
+  scanRoutes,
+  HANDLER_MINT_PRIMITIVES,
+  NATIVE_SESSION_MINT_RE,
+  SESSION_MINT_PRIMITIVES,
+  StaticRoute,
+} from './static-route-scan';
 
 /**
  * Native-auth fail-closed ALLOWLIST fitness test — NOT upstream Docmost code (seams #87/#88).
@@ -27,7 +33,11 @@ import { scanRoutes, NATIVE_SESSION_MINT_RE, SESSION_MINT_PRIMITIVES } from './s
  *    class for mints written with the recognized patterns: such a route added without the guard — or wrongly
  *    allowlisted — fails RED here, not in production;
  *  - the direct callers of the session-mint primitives (`SESSION_MINT_PRIMITIVES`) are EXACTLY the pinned list,
- *    so a new minting call site anywhere in src/ fails RED until it is classified (indirect callers are not traced).
+ *    so a new minting call site anywhere in src/ fails RED until it is classified;
+ *  - one hop further, the route handlers that call one of those minting methods through `this.<method>(…)` or
+ *    `this.<dep>.<method>(…)` (matched by method name) are EXACTLY the pinned list, and each is denied in remote, so
+ *    a new route that returns a minted token in its body without setting the cookie fails RED too. Deeper hops and
+ *    other receivers are not traced.
  *
  * SCOPE (honest limits, not a blanket guarantee): the minter invariant is only as complete as the
  * `mintsNativeSession` text heuristic (see static-route-scan.ts). A future handler that establishes a
@@ -67,6 +77,37 @@ function mintCallers(files: Array<{ file: string; src: string }>): string[] {
   return [...out].sort();
 }
 
+/** The method names that call a primitive directly: each hop-1 entry's owner, `Class.method` -> `method`. */
+function mintingMethods(callers: readonly string[]): Set<string> {
+  return new Set(callers.map((c) => c.split(' :: ')[1].split(' -> ')[0].split('.').pop()!));
+}
+
+type HandlerSource = Pick<StaticRoute, 'file' | 'controller' | 'handler' | 'handlerText'>;
+
+// Hop 2: one entry per (route handler, receiver expression) for a call of a minting method on `this` or `this.<dep>`.
+function handlerHopCallers(routes: readonly HandlerSource[], methods: ReadonlySet<string>): string[] {
+  const out = new Set<string>();
+  const isThis = (e: ts.Expression) => e.kind === ts.SyntaxKind.ThisKeyword;
+  for (const r of routes) {
+    const sf = ts.createSourceFile('handler.ts', `class H {\n${r.handlerText}\n}`, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        methods.has(node.expression.name.text)
+      ) {
+        const recv = node.expression.expression;
+        if (isThis(recv) || (ts.isPropertyAccessExpression(recv) && isThis(recv.expression))) {
+          out.add(`${r.file} :: ${r.controller}.${r.handler} -> ${node.expression.getText(sf)}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return [...out].sort();
+}
+
 const EXPECTED_MINT_CALLERS = [
   'core/auth/auth.controller.ts :: AuthController.setAuthCookie -> setDocmostAuthCookie',
   'core/auth/services/auth.service.ts :: AuthService.login -> createSessionAndToken',
@@ -80,6 +121,16 @@ const EXPECTED_MINT_CALLERS = [
   'service-bridge/service-bridge.service.ts :: ServiceBridgeService.mintSession -> createSessionAndToken',
 ].sort();
 
+const EXPECTED_HANDLER_HOP = [
+  'core/auth/auth.controller.ts :: AuthController.login -> this.authService.login',
+  'core/auth/auth.controller.ts :: AuthController.login -> this.setAuthCookie',
+  'core/auth/auth.controller.ts :: AuthController.passwordReset -> this.authService.passwordReset',
+  'core/auth/auth.controller.ts :: AuthController.passwordReset -> this.setAuthCookie',
+  'core/auth/auth.controller.ts :: AuthController.setupWorkspace -> this.authService.setup',
+  'core/auth/auth.controller.ts :: AuthController.setupWorkspace -> this.setAuthCookie',
+  'core/workspace/controllers/workspace.controller.ts :: WorkspaceController.acceptInvite -> this.workspaceInvitationService.acceptInvitation',
+  'service-bridge/service-bridge.controller.ts :: ServiceBridgeController.mintSession -> this.service.mintSession',
+].sort();
 
 describe('native-auth fail-closed allowlist — @SessionScopedRoute() coverage (seams #87/#88)', () => {
   const routes = scanRoutes(SRC_ROOT);
@@ -152,9 +203,48 @@ describe('native-auth fail-closed allowlist — @SessionScopedRoute() coverage (
     // lives in the fork-owned `service-bridge/` broker (the remote-mode session mint).
     expect(callers).toEqual(EXPECTED_MINT_CALLERS);
     // The primitives a handler can call directly are also handler-level mint tells for the route scan.
-    for (const name of SESSION_MINT_PRIMITIVES) {
-      if (name !== 'generateAccessToken') expect(NATIVE_SESSION_MINT_RE.test(`${name}(`)).toBe(true);
+    for (const name of HANDLER_MINT_PRIMITIVES) {
+      expect(SESSION_MINT_PRIMITIVES.has(name)).toBe(true);
+      expect(NATIVE_SESSION_MINT_RE.test(`${name}(`)).toBe(true);
     }
+  });
+
+  it('pins every route handler that calls a minting method on this or this.<dep>, each denied in remote', () => {
+    const real = sourceFiles(SRC_ROOT).map((full) => ({
+      file: relative(SRC_ROOT, full).split(sep).join('/'),
+      src: readFileSync(full, 'utf8'),
+    }));
+    const methods = mintingMethods(mintCallers(real));
+    // Negative self-test: a probe route that returns `this.authService.login(…)` in its body is reported, through
+    // either receiver shape; a free function or another object's method of the same name is not.
+    const probe: HandlerSource = {
+      file: 'core/probe/probe.controller.ts',
+      controller: 'ProbeController',
+      handler: 'probe',
+      handlerText: [
+        "@Post('probe')",
+        'async probe() {',
+        '  login(x);',
+        '  other.authService.login(x);',
+        '  await this.login(x);',
+        '  return { token: await this.authService.login(x) };',
+        '}',
+      ].join('\n'),
+    };
+    expect(handlerHopCallers([probe], methods)).toEqual([
+      'core/probe/probe.controller.ts :: ProbeController.probe -> this.authService.login',
+      'core/probe/probe.controller.ts :: ProbeController.probe -> this.login',
+    ]);
+    const hop = handlerHopCallers(routes, methods);
+    // A new entry is classified first, as for the direct callers above.
+    expect(hop).toEqual(EXPECTED_HANDLER_HOP);
+    const hopRoutes = routes.filter((r) => hop.some((h) => h.includes(` :: ${key(r)} -> `)));
+    expect(hopRoutes).toHaveLength(5);
+    const notDenied = hopRoutes
+      .filter((r) => !r.file.startsWith(SERVICE_BRIDGE_PREFIX))
+      .filter((r) => !r.guardNames.includes('NativeAuthModeGuard') || r.isSessionScopedRoute)
+      .map(key);
+    expect(notDenied).toEqual([]);
   });
 });
 
