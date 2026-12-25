@@ -67,10 +67,10 @@ export interface RestrictedCreate {
 
 /**
  * The after-commit half, bound at boot by `RestrictedCreateModule` (it holds the PDP client and the audit sink, which
- * this DI-free function cannot). No method throws. Despite the name, it carries the after-commit effects of every
- * remote page create, restricted or open.
+ * this DI-free function cannot). No method throws. It carries the after-commit effects of every remote page
+ * create, restricted or open.
  */
-export interface RestrictedCreatePort {
+export interface CreateEffectsPort {
   readonly mode: AuthzMode;
   /** Settle the PDP to everything committed now (bounded): `confirmed` only when the platform confirmed it. */
   settle(): Promise<Propagation>;
@@ -85,10 +85,10 @@ export const RESTRICTED_CREATE_CLS_KEY = 'ccc.restrictedCreate';
 export const RESTRICTED_CREATE_REASON = 'created_in_restricted_section';
 
 const logger = new Logger('RestrictedCreate');
-let port: RestrictedCreatePort | undefined;
+let port: CreateEffectsPort | undefined;
 
 /** Called once at boot (and by specs); `undefined` unbinds. */
-export function bindRestrictedCreatePort(p: RestrictedCreatePort | undefined): void {
+export function bindCreateEffectsPort(p: CreateEffectsPort | undefined): void {
   port = p;
 }
 

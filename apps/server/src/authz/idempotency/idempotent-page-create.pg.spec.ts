@@ -14,7 +14,7 @@ import { IdempotencyLedgerInstaller } from './idempotency-ledger.installer';
 import { IdempotencyLedgerService, namespaceDigest, sha256hex, userPrincipal } from './idempotency-ledger.service';
 import { jsonToText } from '../../collaboration/collaboration.util';
 import { ClsServiceManager } from 'nestjs-cls';
-import { bindRestrictedCreatePort } from '../page-write/create-under-parent';
+import { bindCreateEffectsPort } from '../page-write/create-under-parent';
 
 /**
  * #616 `POST /api/pages/idempotent-create` on real Postgres, through the REAL upstream create path (PageService /
@@ -320,7 +320,7 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
         insert into page_access (page_id, workspace_id, space_id, access_level) values (${P}, ${WS}, ${S1}, 'members')
         returning id as aid`;
       await pg`insert into page_permissions (page_access_id, user_id, role) values (${aid}, ${ALICE}, 'writer')`;
-      bindRestrictedCreatePort({
+      bindCreateEffectsPort({
         mode: 'remote',
         settle: async () => (settles.push('settle'), 'pending'),
         audit: () => void audits.push('page.restricted'),
@@ -328,7 +328,7 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
       });
     });
     afterEach(() => {
-      bindRestrictedCreatePort(undefined);
+      bindCreateEffectsPort(undefined);
       settles.length = 0;
     });
     const keyed = (who = ALICE) => {

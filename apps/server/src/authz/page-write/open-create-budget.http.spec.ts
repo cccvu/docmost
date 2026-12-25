@@ -16,7 +16,7 @@ import { HttpAuthzClient, SETTLE_MARGIN_MS } from '../http-authz.client';
 import { RELAY_BUDGET_HEADER } from '../live-access/relay-budget';
 import { AUTHZ_MODE } from '../mode/authz-mode';
 import { InflightRequestsModule } from '../request-controls/inflight-requests.module';
-import { bindRestrictedCreatePort } from './create-under-parent';
+import { bindCreateEffectsPort } from './create-under-parent';
 import { RESTRICTED_CREATE_ROUTE } from './restricted-create.interceptor';
 import { RestrictedCreateModule } from './restricted-create.module';
 
@@ -24,7 +24,7 @@ import { RestrictedCreateModule } from './restricted-create.module';
  * CCC authorization integration — NOT upstream Docmost code.
  *
  * The open create's settle honours the caller's response budget over a real socket: the REAL `RestrictedCreateModule`
- * (its interceptor as an APP_INTERCEPTOR, its `RestrictedCreateEffects` bound at init as the create port) in front of
+ * (its interceptor as an APP_INTERCEPTOR, its `CreateEffects` bound at init as the create port) in front of
  * a stand-in `PageController.create` that takes 1 s, with an outbox read and a platform that can hang. The budget is
  * measured from Fastify's `reply.elapsedTime`, which is live only while a logger or an `onResponse` hook is installed:
  * the engine has no Fastify logger (main.ts gives its logger to Nest, not to the adapter), and its `onResponse` hook is
@@ -125,7 +125,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.close();
-  bindRestrictedCreatePort(undefined);
+  bindCreateEffectsPort(undefined);
   if (ENV === undefined) delete process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
   else process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = ENV;
 });

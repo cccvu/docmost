@@ -4,7 +4,7 @@ import { HttpException } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
-import { bindRestrictedCreatePort } from './create-under-parent';
+import { bindCreateEffectsPort } from './create-under-parent';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; create never touches it.
 jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGateway: class {} }));
@@ -84,7 +84,7 @@ d('PageService.create under a parent that another transaction holds', () => {
 
   beforeAll(async () => {
     // The parent-row lock in either mode; the restricted-section half (remote) is create-under-parent.restricted.pg.spec.
-    bindRestrictedCreatePort({
+    bindCreateEffectsPort({
       mode: 'native',
       settle: async () => 'pending',
       audit: () => undefined,
@@ -155,7 +155,7 @@ d('PageService.create under a parent that another transaction holds', () => {
   });
 
   afterAll(async () => {
-    bindRestrictedCreatePort(undefined);
+    bindCreateEffectsPort(undefined);
     await settleQueue();
     await db?.destroy();
     await pg?.end({ timeout: 5 });

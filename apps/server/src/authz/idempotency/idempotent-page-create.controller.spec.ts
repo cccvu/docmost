@@ -14,11 +14,11 @@ import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { ClsServiceManager } from 'nestjs-cls';
 import {
-  bindRestrictedCreatePort,
+  bindCreateEffectsPort,
   Propagation,
   RESTRICTED_CREATE_CLS_KEY,
   RestrictedCreate,
-  RestrictedCreatePort,
+  CreateEffectsPort,
 } from '../page-write/create-under-parent';
 
 /**
@@ -154,9 +154,9 @@ const statusOf = async (p: Promise<unknown>): Promise<{ status: number; body: un
 
 /** A bound port whose open-create settle is switched off, so specs not about the settle see the old answer. */
 beforeEach(() =>
-  bindRestrictedCreatePort({ mode: 'remote', settle: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined }),
+  bindCreateEffectsPort({ mode: 'remote', settle: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined }),
 );
-afterEach(() => bindRestrictedCreatePort(undefined));
+afterEach(() => bindCreateEffectsPort(undefined));
 
 describe('IdempotentCreatePageDto', () => {
   const check = async (plain: Record<string, unknown>) =>
@@ -434,7 +434,7 @@ describe('a keyed create under a restricted section', () => {
     spy: { tx: string[] },
     settleOpen: () => Promise<Propagation | undefined> = async () => 'confirmed',
   ) => {
-    const p: RestrictedCreatePort = {
+    const p: CreateEffectsPort = {
       mode: 'remote',
       settle: jest.fn(async () => {
         calls.push(`settle:${spy.tx.join('>')}`);
@@ -446,10 +446,10 @@ describe('a keyed create under a restricted section', () => {
         return settleOpen();
       }),
     };
-    bindRestrictedCreatePort(p);
+    bindCreateEffectsPort(p);
     return p;
   };
-  afterEach(() => bindRestrictedCreatePort(undefined));
+  afterEach(() => bindCreateEffectsPort(undefined));
 
   /** A fresh create whose PageService.create records a restricted create (the real one does so inside the trx). */
   const freshRestricted = (opts: Parameters<typeof build>[0] = {}) => {

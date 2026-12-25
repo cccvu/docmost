@@ -26,12 +26,12 @@ import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-heade
 import { settleBestEffort } from '../live-access/widening-settle';
 import { RELAY_BUDGET_HEADER, remainingRelayBudgetMs } from '../live-access/relay-budget';
 import {
-  bindRestrictedCreatePort,
+  bindCreateEffectsPort,
   PENDING_CREATE_PERMISSIONS,
   Propagation,
   RESTRICTED_CREATE_REASON,
   RestrictedCreate,
-  RestrictedCreatePort,
+  CreateEffectsPort,
   settleOpenCreate,
   takeRestrictedCreate,
 } from './create-under-parent';
@@ -40,12 +40,12 @@ import {
  * CCC authorization integration — NOT upstream Docmost code (ADR 0059 §1b: a page created under a restricted section
  * is created restricted).
  *
- * The after-commit half of that create (`create-under-parent.ts`), bound at boot as its `RestrictedCreatePort`: the
+ * The after-commit half of that create (`create-under-parent.ts`), bound at boot as its `CreateEffectsPort`: the
  * settle (the remote purge's fence and bound, read on a pool connection with no transaction open) and the one
  * `page.restricted` audit row. The audit sink is optional: the collaboration app has none and creates nothing.
  */
 @Injectable()
-export class RestrictedCreateEffects implements RestrictedCreatePort, OnModuleInit {
+export class CreateEffects implements CreateEffectsPort, OnModuleInit {
   private readonly logger = new Logger('RestrictedCreate');
   private readonly settleMs = purgeSettleWaitMs();
 
@@ -57,7 +57,7 @@ export class RestrictedCreateEffects implements RestrictedCreatePort, OnModuleIn
   ) {}
 
   onModuleInit(): void {
-    bindRestrictedCreatePort(this);
+    bindCreateEffectsPort(this);
   }
 
   async settle(): Promise<Propagation> {

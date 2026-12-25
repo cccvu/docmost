@@ -26,12 +26,12 @@ import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-heade
 import {
   pendingCreateBody,
   RESTRICTED_CREATE_ROUTE,
-  RestrictedCreateEffects,
+  CreateEffects,
   RestrictedCreateInterceptor,
 } from './restricted-create.interceptor';
 import { RestrictedCreateModule } from './restricted-create.module';
 import {
-  bindRestrictedCreatePort,
+  bindCreateEffectsPort,
   finishRestrictedCreate,
   PENDING_CREATE_PERMISSIONS,
   RESTRICTED_CREATE_CLS_KEY,
@@ -132,10 +132,10 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
   describe('a create that restricted nothing (an open create)', () => {
     const bindOpen = (settleOpen: () => Promise<'confirmed' | 'pending' | undefined>) => {
       const p = { mode: 'remote' as const, settle: jest.fn(), audit: jest.fn(), settleOpen: jest.fn(settleOpen) };
-      bindRestrictedCreatePort(p);
+      bindCreateEffectsPort(p);
       return p;
     };
-    afterEach(() => bindRestrictedCreatePort(undefined));
+    afterEach(() => bindCreateEffectsPort(undefined));
 
     it('answers only after its settle resolves, with Authz-Propagation; the restricted settle and audit never run', async () => {
       let resolve!: (v: 'confirmed' | 'pending') => void;
@@ -182,7 +182,7 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
       expect(p.settleOpen).toHaveBeenCalledTimes(1);
       expect(r.out).toEqual({ id: 'p' });
       expect(r.reply.header).not.toHaveBeenCalled();
-      bindRestrictedCreatePort(undefined);
+      bindCreateEffectsPort(undefined);
       const unbound = await run({ outcome: { body: { id: 'p' } } });
       expect(unbound.out).toEqual({ id: 'p' });
       expect(unbound.reply.header).not.toHaveBeenCalled();
@@ -191,7 +191,7 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
     it('the relay budget header: the settle gets what is left of it when it starts; none or an invalid one → no budget', async () => {
       const settleOpen = jest.fn(async (_remainingMs?: number) => 'confirmed' as const);
       const p = { mode: 'remote' as const, settle: jest.fn(), audit: jest.fn(), settleOpen };
-      bindRestrictedCreatePort(p);
+      bindCreateEffectsPort(p);
       const interceptor = new RestrictedCreateInterceptor('remote', new Reflector());
       const once = (headers: Record<string, unknown>, elapsedTime?: number) =>
         ClsServiceManager.getClsService().run(() =>
@@ -311,7 +311,7 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
     expect(providers).toEqual(
       expect.arrayContaining([
         HttpAuthzClient,
-        RestrictedCreateEffects,
+        CreateEffects,
         { provide: APP_INTERCEPTOR, useClass: RestrictedCreateInterceptor },
       ]),
     );
@@ -319,10 +319,10 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
   });
 });
 
-describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-under-parent', () => {
+describe('CreateEffects (#625/#1172) — the port bound for create-under-parent', () => {
   const ENV = process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
   afterEach(() => {
-    bindRestrictedCreatePort(undefined);
+    bindCreateEffectsPort(undefined);
     if (ENV === undefined) delete process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
     else process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = ENV;
   });
@@ -330,7 +330,7 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
   const effects = (settle: () => Promise<unknown>, audit?: { log: jest.Mock }) => {
     // `maxCommittedPosition` reads the outbox: an empty one (the zero cursor) is enough here.
     const db = spyKysely(() => []).db;
-    const e = new RestrictedCreateEffects(db as never, { settleProjection: jest.fn(settle) } as never, 'remote', audit as never);
+    const e = new CreateEffects(db as never, { settleProjection: jest.fn(settle) } as never, 'remote', audit as never);
     (e as unknown as { logger: { warn: jest.Mock } }).logger = { warn: jest.fn() };
     return e;
   };
@@ -338,7 +338,7 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
   it('binds itself at init: settleRestrictedCreate and settleOpenCreate go through it', async () => {
     process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
     const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
-    const e = new RestrictedCreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
+    const e = new CreateEffects(spyKysely(() => []).db as never, { settleProjection } as never, 'remote');
     const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     try {
       expect(await settleRestrictedCreate()).toBe('pending'); // unbound: nothing can confirm
@@ -374,7 +374,7 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
     process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '3000';
     const settleProjection = jest.fn(async () => ({ status: 'confirmed' }));
     const db = spyKysely(() => []).db;
-    const e = new RestrictedCreateEffects(db as never, { settleProjection } as never, 'remote');
+    const e = new CreateEffects(db as never, { settleProjection } as never, 'remote');
     expect(await e.settleOpen()).toBe('confirmed');
     expect(settleProjection.mock.calls[0]).toEqual([expect.any(String), 2000, 'widen']);
 
@@ -388,7 +388,7 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
 
     process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '0';
     const off = jest.fn();
-    expect(await new RestrictedCreateEffects(db as never, { settleProjection: off } as never, 'remote').settleOpen()).toBeUndefined();
+    expect(await new CreateEffects(db as never, { settleProjection: off } as never, 'remote').settleOpen()).toBeUndefined();
     expect(off).not.toHaveBeenCalled();
   });
 
@@ -425,11 +425,11 @@ describe('RestrictedCreateEffects (#625/#1172) — the port bound for create-und
 });
 
 describe('finishRestrictedCreate — the one after-commit settle + audit both creates run', () => {
-  afterEach(() => bindRestrictedCreatePort(undefined));
+  afterEach(() => bindCreateEffectsPort(undefined));
 
   it.each(['confirmed', 'pending'] as const)('settles FIRST, then audits once; records and returns the verdict (%s)', async (verdict) => {
     const order: string[] = [];
-    bindRestrictedCreatePort({
+    bindCreateEffectsPort({
       mode: 'remote',
       settle: async () => {
         order.push('settle');
@@ -525,7 +525,7 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
 
   it('an open create is answered only once its settle resolves, enveloped, with Authz-Propagation', async () => {
     let resolve!: (v: 'confirmed') => void;
-    bindRestrictedCreatePort({
+    bindCreateEffectsPort({
       mode: 'remote',
       settle: async () => 'pending',
       audit: () => undefined,
@@ -544,7 +544,7 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
       expect(res.headers['authz-propagation']).toBe('confirmed');
       expect(res.json()).toEqual({ data: { id: 'open-page' }, success: true, status: 200 });
     } finally {
-      bindRestrictedCreatePort(undefined);
+      bindCreateEffectsPort(undefined);
     }
   });
 
