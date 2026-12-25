@@ -1,6 +1,11 @@
 import { PayloadTooLargeException } from '@nestjs/common';
+import * as fs from 'fs-extra';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { Readable } from 'stream';
 import { AttachmentService } from './attachment.service';
+import { StorageService } from '../../../integrations/storage/storage.service';
+import { LocalDriver } from '../../../integrations/storage/drivers/local.driver';
 
 /**
  * CCC #308: an oversize upload is TRUNCATED by @fastify/multipart at the `fileSize` cap (busboy sets
@@ -294,6 +299,29 @@ describe('AttachmentService — #308 oversize upload fails closed (413), never t
 
     expect(storage.uploadedKeys[0]).toMatch(/^ws-1\/files\/att-1\/tmp-[0-9a-f-]+$/);
     expect(tmpKeys(storage.objects)).toEqual([]);
+  });
+
+  it('on OVERWRITE against the real local driver, a truncated re-save keeps the file and a complete one replaces it', async () => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'attachment-overwrite-'));
+    try {
+      await fs.outputFile(join(root, EXISTING_PATH), ORIGINAL);
+      const storage = new StorageService(new LocalDriver({ storagePath: root }));
+      const service = makeService(storage, overwriteRepo(), { add: jest.fn() });
+      const folder = join(root, 'ws-1/files/att-1');
+
+      await expect(overwrite(service, multipartFile(Buffer.from('x'.repeat(64)), { truncated: true }))).rejects.toBeInstanceOf(
+        PayloadTooLargeException,
+      );
+      expect(await fs.readFile(join(root, EXISTING_PATH))).toEqual(ORIGINAL);
+      expect(await fs.readdir(folder)).toEqual(['diagram.pdf']);
+
+      const bytes = Buffer.from('new-bytes');
+      await overwrite(service, multipartFile(bytes));
+      expect(await fs.readFile(join(root, EXISTING_PATH))).toEqual(bytes);
+      expect(await fs.readdir(folder)).toEqual(['diagram.pdf']);
+    } finally {
+      await fs.remove(root);
+    }
   });
 
   it('a FRESH upload writes straight to its filePath, never copies, and inserts the row', async () => {
