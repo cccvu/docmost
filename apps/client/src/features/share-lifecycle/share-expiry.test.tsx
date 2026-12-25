@@ -336,7 +336,7 @@ describe("ShareExpiry (#335)", () => {
   });
 
   // Holds the next expiry lookup open, so the in-flight state renders before it fails.
-  async function failRetryLater() {
+  async function failRetryLater(whileInFlight: () => void = () => {}) {
     const retry = await screen.findByRole("button", { name: "Retry" });
     let fail = () => {};
     postMock.mockImplementation(async (url: string) => {
@@ -349,6 +349,7 @@ describe("ShareExpiry (#335)", () => {
     fireEvent.click(retry);
     // With nothing cached the query is pending again, which unmounts the button.
     await waitFor(() => expect(retry.isConnected).toBe(false));
+    whileInFlight();
     await act(async () => fail());
   }
 
@@ -359,6 +360,23 @@ describe("ShareExpiry (#335)", () => {
 
     const retry = await screen.findByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(retry));
+    expect(describedTexts(retry)).toEqual(["Couldn't load the link expiry."]);
+  });
+
+  it("a failed Retry leaves focus where the user moved it during the refetch", async () => {
+    route({ info: { status: 500 } });
+    renderExpiry();
+    const other = document.createElement("button");
+    document.body.appendChild(other);
+    try {
+      await failRetryLater(() => other.focus());
+
+      await screen.findByRole("button", { name: "Retry" });
+      await act(async () => {});
+      expect(document.activeElement).toBe(other);
+    } finally {
+      other.remove();
+    }
   });
 
   it("a load after a failed Retry moves no focus", async () => {

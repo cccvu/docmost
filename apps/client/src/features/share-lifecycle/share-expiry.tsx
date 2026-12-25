@@ -50,11 +50,14 @@ export function ShareExpiry({
   const remote = !isNativeAuthEnabled();
   const stateId = useId();
   const hintId = useId();
+  const errorId = useId();
   const selectRef = useRef<HTMLInputElement>(null);
   const stateRef = useRef<HTMLParagraphElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
-  // Set by Retry: once that fetch ends, focus moves to what replaced the button instead of dropping to the page.
+  // Set by Retry: once that fetch ends, focus moves to what replaced the button instead of dropping to the page,
+  // unless the user has put focus somewhere else meanwhile.
   const focusAfterRetry = useRef(false);
+  const focusLost = () => document.activeElement === null || document.activeElement === document.body;
 
   const { data: share } = useShareForPageQuery(remote ? pageId : undefined);
   const eligible =
@@ -87,6 +90,7 @@ export function ShareExpiry({
   useEffect(() => {
     if (!ready || !focusAfterRetry.current) return;
     focusAfterRetry.current = false;
+    if (!focusLost()) return;
     // A disabled select cannot take focus; the expiry text can (tabIndex -1).
     (selectRef.current && !selectRef.current.disabled ? selectRef.current : stateRef.current)?.focus();
   }, [ready]);
@@ -95,7 +99,7 @@ export function ShareExpiry({
   useEffect(() => {
     if (!expiryQuery.isError || !focusAfterRetry.current) return;
     focusAfterRetry.current = false;
-    retryRef.current?.focus();
+    if (focusLost()) retryRef.current?.focus();
   }, [expiryQuery.isError, expiryQuery.errorUpdatedAt]);
 
   if (!eligible || notFound || expiryQuery.isPending) return null;
@@ -103,11 +107,12 @@ export function ShareExpiry({
   if (expiryQuery.isError) {
     return (
       <Group gap="xs" mt="sm" wrap="nowrap">
-        <Text size="xs" c="dimmed">
+        <Text size="xs" c="dimmed" id={errorId}>
           {t("Couldn't load the link expiry.")}
         </Text>
         <Button
           ref={retryRef}
+          aria-describedby={errorId}
           size="compact-xs"
           variant="subtle"
           loading={expiryQuery.isFetching}

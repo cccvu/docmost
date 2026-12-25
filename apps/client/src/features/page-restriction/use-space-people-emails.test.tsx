@@ -1,5 +1,5 @@
 // Share → Access in remote mode: two people with the same name are told apart by the real address the platform
-// returns to an administrator who can already see them. Only a successful answer for the current user and space is
+// returns only to a workspace or space administrator. Only a successful answer for the current user and space is
 // shown, never the synthetic account address, and native mode is unchanged.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
