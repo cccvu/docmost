@@ -178,6 +178,67 @@ describe('settleBestEffort with a response budget (remainingMs)', () => {
     expect(spy.calls).toEqual([]);
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget remainingMs=\d+: the thing is created; /);
+    expect(String(logger.warn.mock.calls[0][0])).toContain('(nothing was asked)');
+  });
+
+  it('capMs replaces the default cap; the configured wait and the budget still bound it', async () => {
+    for (const [remaining, settleMs, capMs, sent] of [
+      [10_000, 3000, 3000, 3000],
+      [10_000, 400, 3000, 400],
+      [10_000, 3000, undefined, 2000],
+      [4000, 3000, 3000, 2500],
+    ] as const) {
+      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      await settleBestEffort({ settleProjection } as never, spyKysely(() => []).db, { ...opts(remaining, undefined, settleMs), capMs });
+      expect(settleProjection.mock.calls[0][1]).toBe(sent);
+    }
+    const noBudget = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    await settleBestEffort({ settleProjection: noBudget } as never, spyKysely(() => []).db, { ...opts(undefined), capMs: 3000 });
+    expect(noBudget.mock.calls[0][1]).toBe(3000);
+  });
+
+  it('minWaitMs: a budget that leaves less → pending/budget, nothing read or asked; at the floor it asks', async () => {
+    for (const [remaining, asked] of [
+      [2499, false],
+      [2500, true],
+      [10_000, true],
+    ] as const) {
+      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      const spy = spyKysely(() => []);
+      const logger = { warn: jest.fn() };
+      const r = await settleBestEffort({ settleProjection } as never, spy.db, { ...opts(remaining, logger), minWaitMs: 1000 });
+      expect(settleProjection).toHaveBeenCalledTimes(asked ? 1 : 0);
+      if (asked) {
+        expect(r).toBe('confirmed');
+        expect(settleProjection.mock.calls[0][1]).toBeGreaterThanOrEqual(1000);
+      } else {
+        expect(r).toBe('pending');
+        expect(spy.calls).toEqual([]);
+        expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget remainingMs=2499: the thing is created; /);
+      }
+    }
+  });
+
+  it('minWaitMs never refuses a configured wait already below it', async () => {
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    await expect(
+      settleBestEffort({ settleProjection } as never, spyKysely(() => []).db, { ...opts(2200, undefined, 500), minWaitMs: 1000 }),
+    ).resolves.toBe('confirmed');
+    expect(settleProjection.mock.calls[0][1]).toBe(500);
+  });
+
+  it('minWaitMs holds after the outbox read too: a read that leaves under it makes no call', async () => {
+    const g = gatedDb();
+    const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    const logger = { warn: jest.fn() };
+    const p = settleBestEffort({ settleProjection } as never, g.db, { ...opts(4000, logger), minWaitMs: 1000 });
+    await jest.advanceTimersByTimeAsync(1600); // 2400 left: 900 past the margin, under the floor
+    g.release([]);
+    await jest.advanceTimersByTimeAsync(0);
+    await new Promise((r) => setImmediate(r));
+    expect(settleProjection).not.toHaveBeenCalled();
+    await expect(p).resolves.toBe('pending');
+    expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget position=/);
   });
 
   it('switched off (settleMs 0) with a budget → undefined, nothing asked or logged', async () => {
@@ -199,7 +260,10 @@ describe('settleBestEffort with a response budget (remainingMs)', () => {
     await jest.advanceTimersByTimeAsync(1);
     expect(s).toEqual({ done: true, value: 'pending' });
     expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget /);
+    expect(String(logger.warn.mock.calls[0][0])).toMatch(
+      /^X_SETTLE_PENDING reason=budget remainingMs=0 budgetMs=3000: the thing is created; the settle used the whole budget/,
+    );
+    expect(String(logger.warn.mock.calls[0][0])).not.toContain('nothing was asked');
     await jest.advanceTimersByTimeAsync(60_000);
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0); // the race timer is cleared
