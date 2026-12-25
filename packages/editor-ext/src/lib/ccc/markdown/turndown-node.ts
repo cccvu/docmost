@@ -1,11 +1,10 @@
 /**
  * CCC #145 — `<details>` helpers that never parse a new document. Fork-owned.
  *
- * The `<details>` rule converts its summary separately. Upstream passed it (and each child) as an HTML string, and in
- * Node Turndown parses a string with `new JSDOM(…)` and never closes it: N toggles left N × (M + 1) unreleased windows
- * inside one conversion, the accumulation #699 removed from the export. Turndown also takes a DOM node (it deep-clones
- * it within the same document), so the rule hands it the summary element. Since #756 the children are not converted
- * again at all: the rule uses the content Turndown already converted (details.ts).
+ * Upstream's `<details>` rule passed its summary (and each child) to Turndown as an HTML string, and in Node Turndown
+ * parses a string with `new JSDOM(…)` and never closes it: N toggles left N × (M + 1) unreleased windows inside one
+ * conversion, the accumulation #699 removed from the export. The rule now hands Turndown no string: it writes the
+ * summary element itself (`summaryHtml`, #1415) and uses the content Turndown already converted (#756; details.ts).
  */
 
 /**

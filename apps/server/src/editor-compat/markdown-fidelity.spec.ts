@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
+import { isAllowedUri } from '@tiptap/extension-link';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { bareLinkBoundary, URL_AT, URL_START } from '../../../../packages/editor-ext/src/lib/ccc/markdown/literal-escape';
@@ -336,8 +337,8 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     }
   });
 
-  // Turndown's own escapes are off in the title too: marked never unescapes a raw HTML block, so `\\`, `*` or `_`
-  // escaped there would gain backslashes on every pass. A tag-shaped run is written as character references.
+  // No Markdown escape applies in the title: marked never unescapes a raw HTML block, so `\\`, `*` or `_` escaped
+  // there would gain backslashes on every pass. A tag-shaped run is written as character references.
   it('a toggle title with Markdown syntax and a tag-shaped run comes back verbatim over two round trips', () => {
     const title = 'a \\ b *c* _d_ [e] `f` # g <i>h</i> ~x~ ==y==';
     let page = doc({
@@ -386,9 +387,9 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     }
   });
 
-  it('a < or > that a rule writes into a toggle title (a code span) is encoded too, so the title holds no element', () => {
+  it('a < or > in a toggle title\'s code span is encoded too, so the title holds no element', () => {
     const markdown = jsonToMarkdown(toggle(text('t '), text('<img src=x title=t//', [{ type: 'code' }])));
-    expect(markdown).toContain('<summary>t `&lt;img src=x title=t//`</summary>');
+    expect(markdown).toContain('<summary>t <code>&lt;img src=x title=t//</code></summary>');
     expect(md(markdown)).not.toMatch(/<img/i);
   });
 
@@ -411,6 +412,178 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
       page = htmlToJson(md(markdown)) as Json;
       expect(marksOf(findAll(page, 'detailsSummary')[0])).toEqual(['subscript', 'superscript']);
     }
+  });
+
+  // #1415: a `<summary>` block is HTML that Markdown readers pass through unread, so the title is written as inline HTML
+  // the writer builds from an allowlist, never as Markdown.
+  const markTypes = (summary: Json): Record<string, string[]> =>
+    Object.fromEntries(findAll(summary, 'text').map((t) => [t.text, (t.marks ?? []).map((m) => m.type)]));
+  const linkOf = (summary: Json, t: string): Record<string, unknown> | undefined =>
+    findAll(summary, 'text').find((n) => n.text === t)?.marks?.find((m) => m.type === 'link')?.attrs;
+
+  it('a toggle title keeps its marks, link and hard break over two round trips', () => {
+    const link = { type: 'link', attrs: { href: 'https://e.org/a?b=1&c=2', title: 'T "q" & <x>' } };
+    let page = toggle(
+      text('x '),
+      text('b', [{ type: 'bold' }]),
+      text(' '),
+      text('i', [{ type: 'italic' }]),
+      text(' '),
+      text('s', [{ type: 'strike' }]),
+      text(' '),
+      text('c', [{ type: 'code' }]),
+      text(' '),
+      text('l', [link]),
+      text(' '),
+      text('h', [{ type: 'highlight' }]),
+      text(' '),
+      text('2', [{ type: 'subscript' }]),
+      text('3', [{ type: 'superscript' }]),
+      { type: 'hardBreak' },
+      text('end '),
+      { type: 'mathInline', attrs: { text: 'a^2' } },
+    );
+    for (let pass = 0; pass < 2; pass++) {
+      const markdown = jsonToMarkdown(page);
+      expect(markdown).toContain(
+        '<summary>x <strong>b</strong> <em>i</em> <s>s</s> <code>c</code> ' +
+          '<a href="https://e.org/a?b=1&amp;c=2" title="T &quot;q&quot; &amp; &lt;x&gt;">l</a> <mark>h</mark> ' +
+          '<sub>2</sub><sup>3</sup><br>end $a^2$</summary>',
+      );
+      page = htmlToJson(md(markdown)) as Json;
+      const summary = findAll(page, 'detailsSummary')[0];
+      expect(plain(summary)).toBe('x b i s c l h 23end $a^2$'); // inline math stays `$…$` text, as before
+      expect(markTypes(summary)).toMatchObject({
+        b: ['bold'], i: ['italic'], s: ['strike'], c: ['code'], l: ['link'], h: ['highlight'],
+        '2': ['subscript'], '3': ['superscript'], 'end $a^2$': [],
+      });
+      expect(linkOf(summary, 'l')).toMatchObject(link.attrs);
+      expect(findAll(summary, 'hardBreak')).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    ['followed directly by text', 'z'],
+    ['followed directly by a ~', '~z'],
+  ])('a link whose text is its href, %s, stays a link in a toggle title over two round trips', (_name, after) => {
+    const href = 'https://e.org/a';
+    let page = toggle(text(href, [{ type: 'link', attrs: { href } }]), text(after));
+    for (let pass = 0; pass < 2; pass++) {
+      const markdown = jsonToMarkdown(page);
+      expect(markdown).toContain(`<summary><a href="${href}">${href}</a>${after}</summary>`);
+      page = htmlToJson(md(markdown)) as Json;
+      const summary = findAll(page, 'detailsSummary')[0];
+      expect(plain(summary)).toBe(href + after);
+      expect(linkOf(summary, href)?.href).toBe(href);
+      expect(markTypes(summary)[after]).toEqual([]);
+    }
+  });
+
+  it('a tag in a toggle title\'s code span or link title stays text and comes back exactly', () => {
+    const code = '<sub>x</sub> &amp; <sup>';
+    const title = '<ins>"&';
+    let page = toggle(
+      text('t '),
+      text(code, [{ type: 'code' }]),
+      text(' '),
+      text('l', [{ type: 'link', attrs: { href: 'https://e.org/', title } }]),
+    );
+    for (let pass = 0; pass < 2; pass++) {
+      const html = md(jsonToMarkdown(page));
+      expect(html).not.toMatch(/<(?:sub|sup|ins)\b/i);
+      page = htmlToJson(html) as Json;
+      const summary = findAll(page, 'detailsSummary')[0];
+      expect(findAll(summary, 'text').find((t) => t.text === code)?.marks?.map((m) => m.type)).toEqual(['code']);
+      expect(linkOf(summary, 'l')?.title).toBe(title);
+    }
+  });
+
+  // The done criterion: whatever a title holds, the exported `<summary>` holds only the elements the writer builds for
+  // that title (each row names them), the HTML block does not end early, and a link keeps only an href the Link mark
+  // would accept and a title.
+  describe('a toggle title exports no element of its own content', () => {
+    const ALLOWED = new Set(['STRONG', 'EM', 'S', 'CODE', 'MARK', 'SUB', 'SUP', 'BR', 'A']);
+    const JSDOM = turndownJsdom();
+    const expectOnly = (markdown: string, tags: string[]) => {
+      const dom = new JSDOM(md(markdown)) as unknown as { window: { document: Document; close(): void } };
+      try {
+        const document = dom.window.document;
+        expect(document.querySelectorAll('details')).toHaveLength(1);
+        expect(document.querySelectorAll('summary')).toHaveLength(1);
+        const details = document.querySelector('details')!;
+        expect(Array.from(details.children).map((c) => `${c.tagName}:${c.textContent}`)).toEqual([
+          expect.stringMatching(/^SUMMARY:/),
+          'P:body',
+        ]);
+        const elements = Array.from(document.querySelector('summary')!.querySelectorAll('*'));
+        expect(elements.map((el) => el.tagName)).toEqual(tags);
+        for (const el of elements) {
+          expect(ALLOWED.has(el.tagName)).toBe(true);
+          const names = el.getAttributeNames();
+          if (el.tagName !== 'A') {
+            expect(names).toEqual([]);
+            continue;
+          }
+          expect(names.filter((n) => n !== 'href' && n !== 'title')).toEqual([]);
+          const href = el.getAttribute('href');
+          expect(href).toBeTruthy();
+          expect(isAllowedUri(href!)).toBeTruthy();
+        }
+      } finally {
+        dom.window.close();
+      }
+    };
+
+    const breakout = '"></summary><img src=x onerror=alert(1)>';
+    const blank = 'a\n\n<img src=x onerror=alert(1)>';
+    const link = (href: string | null, title?: string): Json[] => [{ type: 'link', attrs: { href, title: title ?? null } }];
+    it.each<[string, Json[], string[]]>([
+      ['a breakout in text', [text(breakout)], []],
+      ['a breakout in code', [text(breakout, [{ type: 'code' }])], ['CODE']],
+      ['a breakout in an href', [text('h', link(`https://e.org/${breakout}`))], ['A']],
+      ['a breakout in a link title', [text('t', link('https://e.org/', breakout))], ['A']],
+      ['a breakout in inline math', [{ type: 'mathInline', attrs: { text: breakout } }], []],
+      ['a blank line in text', [text(blank)], []],
+      ['a blank line in an href', [text('h', link(`https://e.org/${blank}`))], ['A']],
+      ['a blank line in a link title', [text('t', link('https://e.org/', blank))], ['A']],
+      ['a javascript: href', [text('j', link('javascript:alert(1)'))], []],
+      ['a control-prefixed javascript: href', [text('j', link('\x01javascript:alert(1)'))], []],
+      ['a mixed-case, space-prefixed javascript: href', [text('j', link(' JaVaScRiPt:alert(1)'))], []],
+      ['a character reference in an href (stays literal)', [text('j', link('javascript&#58;x'))], ['A']],
+      ['an empty href', [text('e', link(''))], []],
+      ['no href', [text('n', link(null))], []],
+      ['a tag in a code span', [text('<sub>x</sub> <img src=x onerror=alert(1)>', [{ type: 'code' }])], ['CODE']],
+    ])('jsonToMarkdown: %s', (_name, title, tags) => {
+      expectOnly(jsonToMarkdown(toggle(...title)), tags);
+    });
+
+    const enc = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    it.each<[string, string, string[]]>([
+      ['an image whose alt is a tag', 't <img alt="<sub>" src="x" onerror="alert(1)">', []],
+      ['a script', 't <script>alert(1)</script>', []],
+      ['a javascript: link with a handler', '<a onclick="alert(1)" href="javascript:alert(1)">x</a>', []],
+      ['underline and a styled span', '<u>u</u> <span style="color:red" onclick="x()">c</span>', []],
+      ['marks with attributes', '<strong class="c" onclick="x()">b</strong><code style="x">c</code>', ['STRONG', 'CODE']],
+      ['an element inside code', '<code>a<sub>x</sub><img src=x></code>', ['CODE']],
+      ['a breakout in text', `a ${enc(breakout)} b`, []],
+      ['a breakout in code', `<code>${enc(breakout)}</code>`, ['CODE']],
+      ['a breakout in an href', `<a href="https://e.org/${enc(breakout)}">h</a>`, ['A']],
+      ['a breakout in a link title', `<a href="https://e.org/" title="${enc(breakout)}">t</a>`, ['A']],
+      ['a breakout in inline math', `<span data-type="mathInline" data-katex="true">${enc(breakout)}</span>`, []],
+      ['a blank line before a raw element', 'a\n\n<img src=x onerror=alert(1)>', []],
+      ['a blank line in an href', '<a href="https://e.org/a&#10;&#10;&lt;img src=x onerror=alert(1)&gt;">h</a>', ['A']],
+      ['a blank line in a link title', '<a href="https://e.org/" title="a&#13;&#10;&#10;&lt;img src=x&gt;">t</a>', ['A']],
+      ['a control-prefixed javascript: href', '<a href="&#1;javascript:alert(1)">j</a>', []],
+      ['a mixed-case, space-prefixed javascript: href', '<a href=" JaVaScRiPt:alert(1)">j</a>', []],
+      // The first href is the literal text `javascript&#58;x` (a relative URL); the second decodes to `javascript:x`.
+      ['a character reference in an href', '<a href="javascript&amp;#58;x">j</a> <a href="javascript&#58;x">k</a>', ['A']],
+      ['a link with no href', '<a>n</a>', []],
+      ['a link with an empty href', '<a href="">e</a>', []],
+      ['block children', '<p>a</p><p>b</p><div>c</div>', []],
+    ])('htmlToMarkdown: %s', (_name, summary, tags) => {
+      const html = `<details><summary>${summary}</summary><div data-type="detailsContent"><p>body</p></div></details>`;
+      expectOnly(htmlToMarkdown(html), tags);
+    });
   });
 });
 
@@ -599,7 +772,8 @@ describe('task lists keep their content (#145)', () => {
 
 describe('<details> converts its children as DOM nodes (#145)', () => {
   // Captured from the pre-#145 string-based rule: the DOM-node rule must not move a byte. Every editor-shaped case is
-  // byte-identical through #756 too; only the non-editor 'text nodes and whitespace' case differs (see there).
+  // byte-identical through #756 too; only the non-editor 'text nodes and whitespace' case differs (see there). Since
+  // #1415 a title's marks are written as HTML tags ('nested').
   const GOLDEN: Array<[string, string, string]> = [
     [
       'snippet',
@@ -611,7 +785,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       '<details open=""><summary data-type="detailsSummary">Outer <strong>b</strong></summary><div data-type="detailsContent"><p>one</p>' +
         '<details><summary data-type="detailsSummary">Inner</summary><div data-type="detailsContent"><p>deep <em>e</em></p><ul><li><p>x</p></li></ul></div></details>' +
         '<p>two</p></div></details>',
-      '<details>\n<summary>Outer **b**</summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep _e_\n\n- x\n\n</details>\n\ntwo\n\n</details>',
+      '<details>\n<summary>Outer <strong>b</strong></summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep _e_\n\n- x\n\n</details>\n\ntwo\n\n</details>',
     ],
     [
       // Not the editor's shape (direct text and block children, no detailsContent). The children are converted once,
@@ -652,7 +826,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       spy.mockRestore();
     }
     expect(out).toContain('<summary>T9</summary>');
-    expect(inputs.length).toBe(1 + 10); // the root, then each toggle's summary (#756: the content is converted once)
+    expect(inputs.length).toBe(1); // the root only: the content is converted once (#756), the summary written (#1415)
     expect(inputs.filter((i) => typeof i === 'string')).toEqual([]);
   });
 
@@ -681,7 +855,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
     const counts = [4, 5, 6, 7, 8].map(work);
     const steps = counts.slice(1).map((c, i) => c - counts[i]);
     expect(new Set(steps).size).toBe(1); // the same added work per level
-    expect(steps[0]).toBeLessThanOrEqual(4); // a level holds 2 text nodes (summary, paragraph); the summary twice
+    expect(steps[0]).toBe(2); // a level adds 2 text nodes (summary, paragraph), each escaped once, by the root pass
     expect(htmlToMarkdown(nested(2))).toBe(
       '<details>\n<summary>S1</summary>\n\np1\n\n<details>\n<summary>S2</summary>\n\np2\n\nleaf\n\n</details>\n\n</details>',
     );

@@ -5,8 +5,8 @@ import { stripTableColgroups } from '../../ccc/markdown/strip-colgroup'; // CCC 
 import { collapseTableCellBreaks } from '../../ccc/markdown/table-row-breaks'; // CCC #145
 import { taskItemMarkdown } from '../../ccc/markdown/task-item'; // CCC #145
 import { summaryOf } from '../../ccc/markdown/turndown-node'; // CCC #145
-import { detailsContentMarkdown, detailsSummaryRule } from '../../ccc/markdown/details'; // CCC #756
-import { installLiteralTextRules, withoutTextEscapes } from '../../ccc/markdown/literal-escape'; // CCC #756
+import { detailsContentMarkdown, detailsSummaryRule, summaryHtml } from '../../ccc/markdown/details'; // CCC #756
+import { installLiteralTextRules } from '../../ccc/markdown/literal-escape'; // CCC #756
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -140,7 +140,7 @@ function preserveDetail(turndownService: _TurndownService) {
       let detailSummary = '';
 
       if (summary) {
-        detailSummary = `<summary>${withoutTextEscapes(turndownService, () => turndownService.turndown(summary as HTMLElement))}</summary>`; // CCC #145: a node, no new JSDOM; CCC #756: raw HTML, text as character references
+        detailSummary = `<summary>${summaryHtml(summary as HTMLElement)}</summary>`; // CCC #145: a node, no new JSDOM; CCC #1415: inline HTML from an allowlist
       }
 
       const detailsContent = detailsContentMarkdown(content); // CCC #756: the converted children, once
