@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import * as ts from 'typescript';
 import { PdpSpaceMemberRepo } from './pdp-space-member.repo';
 import SpaceAbilityFactory from '../core/casl/abilities/space-ability.factory';
 import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
@@ -144,5 +148,50 @@ describe('PdpSpaceMemberRepo native space list (#1307): PDP roles, never the mir
     // The db stub is `{}`: reaching it would throw a TypeError, not the 503.
     const { repo } = repoWith('lookup');
     await expect(repo.getUserSpaces(USER, { limit: 20 } as any)).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+});
+
+/**
+ * SOURCE TRIPWIRE — the `getUserSpaces` override copies upstream's query body (search filter, member count, cursor
+ * paging), so an upstream change to it would not reach the replacement. A changed token in the upstream method turns
+ * this red: RE-READ it, re-sync the override, then pin the digest printed in the failure. Comments and formatting do
+ * not count. Pinned at upstream v0.95.0.
+ */
+describe('tripwire — upstream SpaceMemberRepo.getUserSpaces, which the PDP override replicates', () => {
+  const UPSTREAM = 'database/repos/space/space-member.repo.ts';
+  const PINNED_DIGEST = '10c40459ca5a229e';
+
+  const tokenStream = (src: string): string => {
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, src);
+    const out: string[] = [];
+    for (let k = scanner.scan(); k !== ts.SyntaxKind.EndOfFileToken; k = scanner.scan()) out.push(scanner.getTokenText());
+    return out.filter((t, i) => !(t === ',' && [')', ']', '}'].includes(out[i + 1]))).join(' ');
+  };
+  const digest = (src: string) => createHash('sha256').update(tokenStream(src)).digest('hex').slice(0, 16);
+
+  const upstreamMethod = (): string => {
+    const file = ts.createSourceFile(
+      UPSTREAM,
+      readFileSync(join(__dirname, '..', UPSTREAM), 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    for (const node of file.statements) {
+      if (ts.isClassDeclaration(node) && node.name?.text === 'SpaceMemberRepo') {
+        const found = node.members.find((m) => ts.isMethodDeclaration(m) && m.name.getText(file) === 'getUserSpaces');
+        if (found) return found.getText(file);
+      }
+    }
+    throw new Error('SpaceMemberRepo.getUserSpaces not found: upstream renamed it, re-sync the PDP override');
+  };
+
+  it('is unchanged since the override was last synced', () => {
+    const now = digest(upstreamMethod());
+    if (now !== PINNED_DIGEST) {
+      throw new Error(
+        `SpaceMemberRepo.getUserSpaces changed upstream (digest ${now}, pinned ${PINNED_DIGEST}). Re-read it, re-sync ` +
+          `authz/pdp-space-member.repo.ts getUserSpaces (selection, search filter, cursor fields), then pin '${now}'.`,
+      );
+    }
   });
 });

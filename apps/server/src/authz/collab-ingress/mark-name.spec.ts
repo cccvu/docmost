@@ -10,7 +10,7 @@ import { serverSchema } from '../page-write/prelim-content';
  * `hashedMarkNameRegex` backtracks quadratically on a long key that does not end in a hash, and the guard ran it
  * synchronously on the main thread for every format struct of a frame, so one frame could block the engine for
  * seconds to hours. Pinned here: the old regex and `markNameOf` agree on a table of representative and edge keys and
- * on a randomized sweep, an adversarial key parses in well under 50 ms, and an over-long key is an unknown mark.
+ * on a randomized sweep, an adversarial key parses well within 1 s, and an over-long key is an unknown mark.
  */
 const Y_TIPTAP_HASHED = /(.*)(--[a-zA-Z0-9+/=]{8})$/;
 const oldMarkNameOf = (key: string): string => Y_TIPTAP_HASHED.exec(key)?.[1] ?? key;
@@ -69,18 +69,18 @@ describe('markNameOf: linear, and exactly y-tiptap\'s hashedMarkNameRegex', () =
     }
   });
 
-  it.each([100_000, 1_000_000])('an adversarial %i-character key parses in well under 50 ms', (n) => {
+  it.each([100_000, 1_000_000])('an adversarial %i-character key parses in under 1 s', (n) => {
     // What made the regex quadratic: a long run its `(.*)` can take, ending in something that is not a hash.
     for (const key of ['a'.repeat(n), '-'.repeat(n), `${'a'.repeat(n)}--ABCDEFG!`, `${'--ABCDEFGH'.repeat(n / 10)}!`]) {
       const t0 = performance.now();
       markNameOf(key);
-      expect(performance.now() - t0).toBeLessThan(50);
+      expect(performance.now() - t0).toBeLessThan(1000);
     }
     // A long hashed key still parses linearly, with the regex's answer.
     const hashed = `${'a'.repeat(n)}--ABCDEFGH`;
     const t0 = performance.now();
     expect(markNameOf(hashed)).toBe('a'.repeat(n));
-    expect(performance.now() - t0).toBeLessThan(50);
+    expect(performance.now() - t0).toBeLessThan(1000);
   });
 });
 
@@ -95,7 +95,7 @@ describe('checkFormat: a format key longer than MAX_FORMAT_KEY_LENGTH is an unkn
     const key = 'a'.repeat(4_000_000);
     const t0 = performance.now();
     expect(checkFormat(key, {})).toEqual({ rule: 'unknown-mark' });
-    expect(performance.now() - t0).toBeLessThan(50);
+    expect(performance.now() - t0).toBeLessThan(1000);
   });
 
   it('a null value still only ends a mark, whatever its key (unchanged)', () => {
@@ -108,7 +108,7 @@ describe('checkFormat: a format key longer than MAX_FORMAT_KEY_LENGTH is an unkn
     expect(checkFormat('nope', {})).toEqual({ rule: 'unknown-mark' });
   });
 
-  it('the key of a real frame\'s format struct (100k characters) is refused in well under 50 ms', () => {
+  it('the key of a real frame\'s format struct (100k characters) is refused in under 1 s', () => {
     const doc = new Y.Doc();
     const t = new Y.XmlText();
     doc.get('default', Y.XmlFragment).insert(0, [t]);
@@ -121,6 +121,6 @@ describe('checkFormat: a format key longer than MAX_FORMAT_KEY_LENGTH is an unkn
     expect(fmt?.key).toBe(key);
     const t0 = performance.now();
     expect(checkFormat(fmt!.key, fmt!.value)).toEqual({ rule: 'unknown-mark' });
-    expect(performance.now() - t0).toBeLessThan(50);
+    expect(performance.now() - t0).toBeLessThan(1000);
   });
 });

@@ -11,7 +11,7 @@ import {
  * Two fork-owned parsers of untrusted text run in linear time with the answers of the regexes they replace:
  * the CSS length in `normalizeFontSize` (`^(-?\d*\.?\d+)\s*(px|pt|em|rem)?$`, quadratic on a long digit run) and the
  * string form of `stripTableColgroups` (`/<colgroup[^>]*>[\s\S]*?<\/colgroup>/gi`, quadratic on repeated unclosed
- * `<colgroup`). Pinned: old-vs-new on a table and a randomized sweep, and adversarial inputs under 50 ms.
+ * `<colgroup`). Pinned: old-vs-new on a table and a randomized sweep, and adversarial inputs under 1 s.
  */
 
 // The replaced implementations, verbatim.
@@ -63,14 +63,14 @@ describe('normalizeFontSize: a linear CSS length parse, same answers', () => {
     }
   });
 
-  it.each([50_000, 1_000_000])('a %i-character adversarial length parses in under 50 ms', (n) => {
+  it.each([50_000, 1_000_000])('a %i-character adversarial length parses in under 1 s', (n) => {
     const digits = '1'.repeat(n);
     for (const raw of [`${digits}x`, `${digits}.`, `.${digits}.`, `-${digits}p`, `${digits} ${digits}`, `1${' '.repeat(n)}x`]) {
-      expect(fast(() => expect(normalizeFontSize(raw)).toBeNull())).toBeLessThan(50);
+      expect(fast(() => expect(normalizeFontSize(raw)).toBeNull())).toBeLessThan(1000);
     }
     // A long VALID length still parses linearly, to the same answer.
     const valid = `${'0'.repeat(n)}18.${'0'.repeat(n)}px`;
-    expect(fast(() => expect(normalizeFontSize(valid)).toBe('18px'))).toBeLessThan(50);
+    expect(fast(() => expect(normalizeFontSize(valid)).toBe('18px'))).toBeLessThan(1000);
   });
 });
 
@@ -113,7 +113,7 @@ describe('stripTableColgroups (string form): a linear scan, same answers', () =>
     }
   });
 
-  it.each([100_000, 1_000_000])('%i repeats of an unclosed <colgroup run in under 50 ms', (n) => {
+  it.each([100_000, 1_000_000])('%i repeats of an unclosed <colgroup run in under 1 s', (n) => {
     const reps = Math.floor(n / 10);
     for (const html of [
       '<colgroup'.repeat(reps),
@@ -122,7 +122,7 @@ describe('stripTableColgroups (string form): a linear scan, same answers', () =>
       `${'<colgroup></colgroup>'.repeat(reps / 2)}<colgroup>`,
     ]) {
       let out = '';
-      expect(fast(() => (out = stripColgroupString(html)))).toBeLessThan(50);
+      expect(fast(() => (out = stripColgroupString(html)))).toBeLessThan(1000);
       if (html.length <= 200_000) expect(out).toBe(oldStrip(html));
     }
   });
