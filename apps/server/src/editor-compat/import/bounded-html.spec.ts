@@ -10,6 +10,7 @@ jest.mock('@sindresorhus/slugify', () => ({
 import { readdirSync, readFileSync, statSync } from 'fs';
 import * as path from 'path';
 import { load } from 'cheerio';
+import type { AnyNode } from 'domhandler';
 import {
   IMPORT_HTML_LIMITS,
   ImportBoundError,
@@ -24,7 +25,8 @@ import { normalizeImportHtml } from '../../integrations/import/utils/import-form
  *   - byte-identical to cheerio's `load(html)` + `$.html()` on honest input (the golden corpus and synthetic samples
  *     of every tree-construction quirk), also after the formatters' fragment parses;
  *   - each cap (elements, depth, characters) refuses at exactly its limit, with its detail;
- *   - fragment parses made through `$` charge the same budget, and the depth counter starts over for each parse.
+ *   - fragment parses made through `$` charge the same budget, and the depth counter starts over for each parse;
+ *   - every node's parent/prev/next agree with its parent's children (serialization reads no sibling link).
  */
 
 const FIXTURES = path.join(__dirname, '__fixtures__', 'import-golden');
@@ -95,6 +97,56 @@ describe('loadImportHtml: byte-identical to cheerio load (wiki-v2 issue 1032)', 
     const bounded = loadImportHtml(html);
     normalizeImportHtml(bounded, bounded.root());
     expect(bounded.html()).toBe(plain.html());
+  });
+});
+
+/** Parser inputs that move nodes: adoption agency (detach + re-append) and foster parenting (insert before). */
+const RELINKING: Array<[string, string]> = [
+  ['adoption agency: formatting closed inside a block', '<b><p>x</b>y</p>'],
+  ['adoption agency: a link around a block', '<a><div>..</a>'],
+  ['adoption agency: a furthest block with several children', '<b><p>one<i>two</i><!--c-->three</b>tail</p>'],
+  ['adoption agency: elements between, more than one round', '<b><i><div><p>1</b>2</i>3'],
+  ['adoption agency inside a table', '<table><b><div>x</b>y</table>'],
+  ['foster parenting', '<div><table>text<tr><td>a</td></tr>more<b>bold</b>x<!--c--></table>tail</div>'],
+];
+
+/** Each parent/prev/next link that disagrees, by index, with the `children` array holding the node. */
+function brokenLinks(node: AnyNode, at = ''): string[] {
+  if (!('children' in node)) return [];
+  return node.children.flatMap((child, i) => {
+    const where = `${at}/${i}:${'name' in child ? child.name : child.type}`;
+    const broken: string[] = [];
+    if (child.parent !== node) broken.push(`${where} parent`);
+    if (child.prev !== (node.children[i - 1] ?? null)) broken.push(`${where} prev`);
+    if (child.next !== (node.children[i + 1] ?? null)) broken.push(`${where} next`);
+    return broken.concat(brokenLinks(child, where));
+  });
+}
+
+describe('loadImportHtml: tree links (wiki-v2 issue 1280)', () => {
+  it('the walk reports a wrong link below the root', () => {
+    const $ = load('<p><i>1</i><i>2</i></p>');
+    $('i')[1].prev = null;
+    expect(brokenLinks($.root()[0])).toEqual(['/0:html/1:body/0:p/1:i prev']);
+  });
+
+  it.each([...fixtureHtml(), ...SYNTHETIC, ...RELINKING])('%s: parent, prev and next match children', (_name, html) => {
+    const $ = loadImportHtml(html);
+    expect(brokenLinks($.root()[0])).toEqual([]);
+    expect($.html()).toBe(load(html).html());
+  });
+
+  // The adoption agency detaches last children, so it never reaches the adapter's `indexOf` fallback. A `<frameset>`
+  // replacing a `<body>` that a comment follows does: <body> is the middle one of head, body, comment.
+  it('detaching a middle child relinks its neighbours', () => {
+    const html = '</body><!--c--><frameset></frameset>';
+    const $ = loadImportHtml(html);
+    expect(brokenLinks($.root()[0])).toEqual([]);
+    expect($('html').contents().toArray().map((n) => ('name' in n ? n.name : n.type))).toEqual([
+      'head',
+      'comment',
+      'frameset',
+    ]);
   });
 });
 
