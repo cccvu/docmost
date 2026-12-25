@@ -365,7 +365,7 @@ describe('INV-4 (#797): how it is decided', () => {
     expect(m.order).not.toContain('write');
   });
 
-  it('a disabled fence (0) proves nothing: 503 grant_ceiling_unconfirmed for a non-admin (logged), nothing asked or written', async () => {
+  it('a disabled fence (0) proves nothing: 503 grant_ceiling_unconfirmed for a non-admin (logged), nothing asked or written — and a preview answers the same 503', async () => {
     const prev = process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
     process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '0';
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -379,6 +379,11 @@ describe('INV-4 (#797): how it is decided', () => {
       expect(m.order.filter((o) => o.startsWith('page#'))).toEqual([]);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('PAGE_ACL_CEILING_UNCONFIRMED reason=settle-disabled'));
       expect(m.audit.log).not.toHaveBeenCalled();
+      const p = make({ access: 'bview' });
+      await expect(
+        p.service.preview({ pageId: PAGE_ID, action: 'add', role: 'reader', userIds: [TARGET] } as RestrictionPreviewDto, p.user),
+      ).rejects.toMatchObject({ status: 503, response: { code: 'grant_ceiling_unconfirmed' } });
+      expect(p.authz.settleProjection).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
       if (prev === undefined) delete process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS;
