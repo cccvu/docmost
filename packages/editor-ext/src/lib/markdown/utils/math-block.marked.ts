@@ -1,4 +1,6 @@
-import { Token, marked } from 'marked';
+import { Token } from 'marked';
+// CCC #1445: the formula is its source text, not Markdown, so it reads back as written.
+import { mathSourceHtml } from '../../ccc/markdown/math-source';
 
 interface MathBlockToken {
   type: 'mathBlock';
@@ -26,11 +28,7 @@ export const mathBlockExtension = {
   },
   renderer(token: Token) {
     const mathBlockToken = token as MathBlockToken;
-    // parse to prevent escaping slashes
-    const latex = marked
-      .parse(mathBlockToken.text)
-      .toString()
-      .replace(/<(\/)?p>/g, '');
+    const latex = mathSourceHtml(mathBlockToken.text);
 
     return `<div data-type="${mathBlockToken.type}" data-katex="true">${latex}</div>`;
   },

@@ -101,7 +101,7 @@ export function summaryHtml(summary: Element): string {
     if (name === "BR") return open("<br>");
     // A code span holds text only (the code mark excludes every other mark).
     if (name === "CODE") return word(`<code>${escapeHtmlText((el.textContent ?? "").replace(HTML_SPACES, " "))}</code>`);
-    // Inline math stays `$…$` text: the math node reads its source from innerHTML, so it would grow each round trip.
+    // Inline math is written as `$…$` text: the title holds only the allowlisted tags, so it reads back as plain text.
     if (name === "SPAN" && el.getAttribute("data-type") === "mathInline") return text(`$${el.textContent ?? ""}$`);
     if (name === "IMG") return text(el.getAttribute("alt") ?? "");
     const tag = MARK_TAGS.get(name);
