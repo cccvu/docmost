@@ -336,8 +336,8 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     }
   });
 
-  // Turndown's own escapes are off in the title too: marked never unescapes a raw HTML block, so `\\`, `*` or `_`
-  // escaped there would gain backslashes on every pass. A tag-shaped run is written as character references.
+  // No Markdown escape applies in the title: marked never unescapes a raw HTML block, so `\\`, `*` or `_` escaped
+  // there would gain backslashes on every pass. A tag-shaped run is written as character references.
   it('a toggle title with Markdown syntax and a tag-shaped run comes back verbatim over two round trips', () => {
     const title = 'a \\ b *c* _d_ [e] `f` # g <i>h</i> ~x~ ==y==';
     let page = doc({
@@ -386,9 +386,9 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     }
   });
 
-  it('a < or > that a rule writes into a toggle title (a code span) is encoded too, so the title holds no element', () => {
+  it('a < or > in a toggle title\'s code span is encoded too, so the title holds no element', () => {
     const markdown = jsonToMarkdown(toggle(text('t '), text('<img src=x title=t//', [{ type: 'code' }])));
-    expect(markdown).toContain('<summary>t `&lt;img src=x title=t//`</summary>');
+    expect(markdown).toContain('<summary>t <code>&lt;img src=x title=t//</code></summary>');
     expect(md(markdown)).not.toMatch(/<img/i);
   });
 
@@ -599,7 +599,8 @@ describe('task lists keep their content (#145)', () => {
 
 describe('<details> converts its children as DOM nodes (#145)', () => {
   // Captured from the pre-#145 string-based rule: the DOM-node rule must not move a byte. Every editor-shaped case is
-  // byte-identical through #756 too; only the non-editor 'text nodes and whitespace' case differs (see there).
+  // byte-identical through #756 too; only the non-editor 'text nodes and whitespace' case differs (see there). Since
+  // #1415 a title's marks are written as HTML tags ('nested').
   const GOLDEN: Array<[string, string, string]> = [
     [
       'snippet',
@@ -611,7 +612,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       '<details open=""><summary data-type="detailsSummary">Outer <strong>b</strong></summary><div data-type="detailsContent"><p>one</p>' +
         '<details><summary data-type="detailsSummary">Inner</summary><div data-type="detailsContent"><p>deep <em>e</em></p><ul><li><p>x</p></li></ul></div></details>' +
         '<p>two</p></div></details>',
-      '<details>\n<summary>Outer **b**</summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep _e_\n\n- x\n\n</details>\n\ntwo\n\n</details>',
+      '<details>\n<summary>Outer <strong>b</strong></summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep _e_\n\n- x\n\n</details>\n\ntwo\n\n</details>',
     ],
     [
       // Not the editor's shape (direct text and block children, no detailsContent). The children are converted once,
@@ -652,7 +653,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       spy.mockRestore();
     }
     expect(out).toContain('<summary>T9</summary>');
-    expect(inputs.length).toBe(1 + 10); // the root, then each toggle's summary (#756: the content is converted once)
+    expect(inputs.length).toBe(1); // the root only: the content is converted once (#756), the summary written (#1415)
     expect(inputs.filter((i) => typeof i === 'string')).toEqual([]);
   });
 
@@ -681,7 +682,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
     const counts = [4, 5, 6, 7, 8].map(work);
     const steps = counts.slice(1).map((c, i) => c - counts[i]);
     expect(new Set(steps).size).toBe(1); // the same added work per level
-    expect(steps[0]).toBeLessThanOrEqual(4); // a level holds 2 text nodes (summary, paragraph); the summary twice
+    expect(steps[0]).toBe(2); // a level adds 2 text nodes (summary, paragraph), each escaped once, by the root pass
     expect(htmlToMarkdown(nested(2))).toBe(
       '<details>\n<summary>S1</summary>\n\np1\n\n<details>\n<summary>S2</summary>\n\np2\n\nleaf\n\n</details>\n\n</details>',
     );
