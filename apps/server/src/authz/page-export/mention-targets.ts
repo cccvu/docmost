@@ -60,6 +60,9 @@ export async function filterMentionTargets(
     if (req && actingServiceId !== undefined) req[ACTING_SERVICE_APPLIED] = actingServiceId;
     return [];
   }
+  // At most two filter legs per exported page with mentions (the second only under an acting service account, over a
+  // non-empty user answer), each one bulk call per FILTER_CHUNK ids, never one per mention; bounded by the export's
+  // page cap and build deadline (wiki-v2 #1368).
   const userIds = await repo.filterAccessiblePageIds(opts);
   if (!req || actingServiceId === undefined) return userIds;
   const both = await (repo as PagePermissionRepo & ServiceLeg).filterAccessiblePageIdsForService(userIds, actingServiceId);

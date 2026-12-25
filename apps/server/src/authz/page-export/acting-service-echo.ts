@@ -6,7 +6,8 @@ import { ACTING_SERVICE_APPLIED, ACTING_SERVICE_APPLIED_HEADER } from './mention
  *
  * A Fastify `onSend` hook: when `filterMentionTargets` recorded on the raw request that the response's mention
  * resolution was decided under an acting service account, the response carries `x-ccc-acting-service-applied` with
- * that account's id. Nothing recorded → nothing added. Installed by `PageExportModule`.
+ * that account's id. Nothing recorded → nothing added. Installed by `PageExportModule` for the native page export and
+ * the page version export; the platform refuses (503) an on-behalf-of export whose response lacks the echo.
  */
 export function actingServiceEchoHook() {
   return (

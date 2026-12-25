@@ -51,6 +51,7 @@ const VERSIONED = { version: expect.stringMatching(/^[0-9a-f]{64}$/) };
 d('ServiceSpaceService member mutations on real Postgres (#486)', () => {
   jest.setTimeout(30_000); // provisioning bcrypt-hashes an unusable password per new shadow user
 
+  // Unlike `db`, `pg` does not camel-case: alias a column that is read by a camelCase name.
   let pg: postgres.Sql;
   let appPg: postgres.Sql;
   let db: Kysely<any>;
@@ -266,8 +267,8 @@ d('ServiceSpaceService member mutations on real Postgres (#486)', () => {
       await personal(uuid(10), alice, true);
       await personal(uuid(11), alice, false);
       await expect(svc.unarchive(uuid(10))).rejects.toBeInstanceOf(ConflictException);
-      const rows = await pg<{ deletedAt: Date | null }[]>`select deleted_at from spaces where id = ${uuid(10)}`;
-      expect(rows[0].deletedAt).not.toBeNull();
+      const rows = await pg<{ deletedAt: Date | null }[]>`select deleted_at as "deletedAt" from spaces where id = ${uuid(10)}`;
+      expect(rows[0].deletedAt).toBeInstanceOf(Date);
     });
 
     it('restores an ordinary archived space', async () => {
@@ -300,7 +301,7 @@ d('ServiceSpaceService member mutations on real Postgres (#486)', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0].deletedAt).toBeNull();
       const [spaceRow] = await pg<{ deletedAt: Date | null }[]>`select deleted_at as "deletedAt" from spaces where id = ${S}`;
-      expect(spaceRow.deletedAt).not.toBeNull();
+      expect(spaceRow.deletedAt).toBeInstanceOf(Date);
 
       // Snapshot phase 0 (spaces) then phase 1 (space_members), followed through the opaque cursor.
       const snapshot = new AuthzSnapshotService(db as any);
@@ -360,8 +361,8 @@ d('ServiceSpaceService member mutations on real Postgres (#486)', () => {
     it('refuses reviving your own SOFT-DELETED row (it ranks as no membership)', async () => {
       const own = await member(S, { userId: await shadow('alice') }, 'admin', { deleted: true });
       await selfGrant(svc.addMember(S, { externalId: 'alice', role: 'reader', addedByExternalId: 'alice' }));
-      const rows = await pg<{ deletedAt: Date | null }[]>`select deleted_at from space_members where id = ${own}`;
-      expect(rows[0].deletedAt).not.toBeNull();
+      const rows = await pg<{ deletedAt: Date | null }[]>`select deleted_at as "deletedAt" from space_members where id = ${own}`;
+      expect(rows[0].deletedAt).toBeInstanceOf(Date);
     });
 
     it('PATCH: refuses raising your own row (also via an upper-cased memberId or actor id); allows demoting it', async () => {
