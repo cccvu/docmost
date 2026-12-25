@@ -68,7 +68,8 @@ const logger = new Logger('CopyRestrictionGuard');
  *     insert), so it cannot cycle with a mover holding `FOR NO KEY UPDATE`. A wait past the bound, a deadlock or a
  *     statement timeout here is a retryable 503 `engine_busy`. The bounds are `SET LOCAL`, so they also cover the
  *     insert that follows (no unbounded wait while holding the workspace lock); a timeout there is a 503
- *     `engine_busy` too (seam #121 maps the transaction's busy codes), and nothing is written.
+ *     `engine_busy` too (seam #121 maps the transaction's busy codes with `copyBusyAsEngineBusy`), and nothing is
+ *     written. Each busy answer logs one `PAGE_COPY_BUSY` line: here for this step, else the seam's.
  *  3. Any page in the set with its OWN `page_access` row → 409. Local truth, so a restriction the PDP has not
  *     projected yet (a stale PDP allow) is refused too.
  *  4. A copy to ANOTHER space whose root sits in a restricted section (its ancestor walk, trashed ancestors included,
@@ -122,7 +123,7 @@ export async function assertCopyKeepsRestrictions(trx: KyselyTransaction, args: 
   } catch (err) {
     const busy = asEngineBusy(err);
     if (busy) {
-      logger.warn(`PAGE_COPY_BUSY code=${(err as { code?: string }).code}: answered 503 engine_busy (#573)`);
+      logger.warn(`PAGE_COPY_BUSY code=${(err as { code?: string }).code} stage=guard: answered 503 engine_busy (#573)`);
       throw busy;
     }
     throw err;
@@ -131,4 +132,18 @@ export async function assertCopyKeepsRestrictions(trx: KyselyTransaction, args: 
     logger.log(`PAGE_COPY_REFUSED page=${rootPage.id} reason=${refusal}: a copy would drop a restriction (#573)`);
     throw new ConflictException({ message: RESTRICTED_COPY_MESSAGES[refusal], code: RESTRICTED_COPY });
   }
+}
+
+/**
+ * Seam #121: a busy SQLSTATE from the duplicate's copy transaction (it rolled back; nothing was copied) → the retryable
+ * 503 `engine_busy`, logged as `PAGE_COPY_BUSY ... stage=transaction` so load shedding counts it (#1369). This covers
+ * the same-space parent lock, upstream's insert and a statement timeout anywhere in the transaction (57014 stays
+ * retryable: the 15 s bound sheds load, it is not a verdict on the copy). Anything else, including the guard's own
+ * already-logged 503, passes through unchanged and unlogged.
+ */
+export function copyBusyAsEngineBusy(err: unknown): unknown {
+  const busy = asEngineBusy(err);
+  if (!busy) return err;
+  logger.warn(`PAGE_COPY_BUSY code=${(err as { code?: string }).code} stage=transaction: answered 503 engine_busy`);
+  return busy;
 }

@@ -25,7 +25,8 @@ import { lockPageAclShared } from '../page-restriction/acl-lock';
  * back, so nothing was created.
  *
  * `PageService.duplicatePage` in the same space places the copy under the original's parent, so it takes the same
- * parent lock (`lockParentForInsert`) first in its own copy transaction, and maps busy the same way.
+ * parent lock (`lockParentForInsert`) first in its own copy transaction, and maps busy the same way (logged as a copy:
+ * `copyBusyAsEngineBusy`, authz/page-copy).
  *
  * Restricted sections (remote mode only; ADR 0059 §1b): a page's own restriction replaces its ancestors', so a page
  * created without one under a restricted (or unwalkable: fails closed) lineage would be visible to nobody. Such a create
@@ -201,9 +202,18 @@ async function readParentForShare(trx: KyselyTransaction, parent: CreateParent):
   }
 }
 
-/** A busy SQLSTATE from a transaction that rolled back → the retryable 503 `engine_busy`; anything else unchanged. */
-export function busyAsEngineBusy(err: unknown): unknown {
-  return asEngineBusy(err) ?? err;
+const busyLogger = new Logger('CreateUnderParent');
+
+/**
+ * A busy SQLSTATE from the create's own transaction (it rolled back) → the retryable 503 `engine_busy`, logged once as
+ * `PAGE_CREATE_BUSY` so load shedding counts it (#1369); anything else, an already-coded 503 included, passes through
+ * unlogged. A caller transaction (the keyed create) never reaches this: its owner maps and logs its own busy answer.
+ */
+function createBusyAsEngineBusy(err: unknown): unknown {
+  const busy = asEngineBusy(err);
+  if (!busy) return err;
+  busyLogger.warn(`PAGE_CREATE_BUSY code=${(err as { code?: string }).code}: answered 503 engine_busy`);
+  return busy;
 }
 
 /** The `restricted_section_needs_grant` texts: the parent has an access list the creator is not an editor on, or none. */
@@ -313,7 +323,7 @@ export async function insertUnderLockedParent<T extends CreatedPageRow>(
   try {
     page = await db.transaction().execute((trx) => run(trx, true));
   } catch (err) {
-    throw busyAsEngineBusy(err);
+    throw createBusyAsEngineBusy(err);
   }
   if (restricted) {
     const created = restricted;

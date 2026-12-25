@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { ConflictException, HttpException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, HttpException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { PageService } from '../../core/page/services/page.service';
@@ -108,6 +108,10 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
     expect(e).toBeInstanceOf(ConflictException);
     expect((e as HttpException).getResponse()).toEqual({ message: RESTRICTED_COPY_MESSAGES[kind], code: RESTRICTED_COPY });
   };
+  const spyWarn = () => jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  /** The busy lines a warn spy saw (any `*_BUSY` token): each busy answer logs exactly one counted token. */
+  const busyLines = (warn: jest.SpyInstance) =>
+    warn.mock.calls.map((c) => String(c[0])).filter((m) => /^[A-Z_]+_BUSY /.test(m));
   /** Resolves once some session WAITS on an advisory lock. */
   const waitForAdvisoryWaiter = async () => {
     for (let i = 0; i < 100; i++) {
@@ -401,6 +405,8 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
     it('a lock wait past the bound in upstream\'s insert, after the guard, is a retryable 503 engine_busy too (#674)', async () => {
       // The guard's bounds are transaction-wide, so they also cover the insert (no unbounded wait while holding the
       // workspace lock); the seam answers a busy code from any statement of that transaction as engine_busy.
+      const warn = spyWarn();
+      let busy: string[] = [];
       const holder = await side.reserve();
       let e: unknown;
       try {
@@ -412,12 +418,17 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       } finally {
         await holder`rollback`;
         holder.release();
+        busy = busyLines(warn);
+        warn.mockRestore();
       }
       expect(e).toBeInstanceOf(ServiceUnavailableException);
       expect((e as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
+      expect(busy).toEqual(['PAGE_COPY_BUSY code=55P03 stage=transaction: answered 503 engine_busy']);
     });
 
     it('the workspace lock held elsewhere: the duplicate waits, then gives up with a retryable 503 engine_busy', async () => {
+      const warn = spyWarn();
+      let busy: string[] = [];
       const holder = await side.reserve();
       let e: unknown;
       try {
@@ -429,9 +440,58 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       } finally {
         await holder`rollback`;
         holder.release();
+        busy = busyLines(warn);
+        warn.mockRestore();
       }
       expect(e).toBeInstanceOf(ServiceUnavailableException);
       expect((e as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
+      // The guard logs its own busy answer; the seam passes the coded 503 through without a second line.
+      expect(busy).toEqual(['PAGE_COPY_BUSY code=55P03 stage=guard: answered 503 engine_busy (#573)']);
+    });
+
+    it('a same-space copy stuck past its statement timeout: a retryable 503 engine_busy, nothing copied, one PAGE_COPY_BUSY (#1369)', async () => {
+      // A test-only trigger parks the copy's insert in pg_sleep and records the statement_timeout in force there (a
+      // sequence survives the rollback); cancelling that backend raises 57014, the statement timeout's own SQLSTATE,
+      // without waiting out the 15 s bound.
+      await pg`create sequence dup_timeout_probe`;
+      await pg`
+        create function dup_timeout_stall() returns trigger language plpgsql as $$
+        begin
+          perform setval('dup_timeout_probe', extract(epoch from current_setting('statement_timeout')::interval)::bigint);
+          perform pg_sleep(60);
+          return null;
+        end $$`;
+      await pg`create trigger dup_timeout_stall before insert on pages for each statement execute function dup_timeout_stall()`;
+      const warn = spyWarn();
+      let busy: string[] = [];
+      let e: unknown;
+      try {
+        const duplicating = refusedWith(duplicate(remote, R));
+        let pid: number | undefined;
+        for (let i = 0; i < 250 && pid === undefined; i++) {
+          const rows = await pg<{ pid: number }[]>`
+            select pid from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep'`;
+          if (rows.length) pid = rows[0].pid;
+          else await new Promise((r) => setTimeout(r, 20));
+        }
+        if (pid === undefined) throw new Error('the copy never reached its insert');
+        await pg`select pg_cancel_backend(${pid})`;
+        e = await duplicating;
+      } finally {
+        busy = busyLines(warn);
+        warn.mockRestore();
+        await pg`drop trigger if exists dup_timeout_stall on pages`;
+        await pg`drop function if exists dup_timeout_stall()`;
+      }
+      try {
+        expect(Number((await pg<{ v: string }[]>`select last_value::text as v from dup_timeout_probe`)[0].v)).toBe(15);
+      } finally {
+        await pg`drop sequence if exists dup_timeout_probe`;
+      }
+      expect(e).toBeInstanceOf(ServiceUnavailableException);
+      expect((e as HttpException).getResponse()).toMatchObject({ code: 'engine_busy' });
+      expect(busy).toEqual(['PAGE_COPY_BUSY code=57014 stage=transaction: answered 503 engine_busy']);
+      expect(await copies()).toEqual([]);
     });
   });
 
