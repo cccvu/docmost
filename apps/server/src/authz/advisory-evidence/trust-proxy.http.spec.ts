@@ -8,9 +8,9 @@
  * below pins that. `request.port` follows a port in X-Forwarded-Host on fastify 5.12; nothing reads it.
  *
  * The handler-time `request.ip` (and `raw.ip`) is the platform's trusted-proxy walk (`collab-ingress/client-address.ts`),
- * never a header a client chooses: the production providers fetch the trust from a stand-in platform, and the stock
- * `ThrottlerGuard` (what the native auth controller uses) keys on it. The control app, without the hook, shows what
- * `fastify-ip` alone hands handlers.
+ * never a header a client chooses: EdgeTrustModule fetches the trust from a stand-in platform, and the stock
+ * `ThrottlerGuard` (what the native auth controller uses) and the `@Public` throttler's fallback key on it. The control
+ * app, without the hook, shows what `fastify-ip` alone hands handlers.
  */
 import { Controller, Get, Req, UseGuards } from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
@@ -23,8 +23,9 @@ import { connect, type AddressInfo } from 'node:net';
 import { join, relative } from 'node:path';
 import { Public } from '../../common/decorators/public.decorator';
 import { CollabClientTrust } from '../collab-ingress/client-trust';
-import { collabClientTrustProvider, collabSocketBoundsProvider } from '../collab-ingress/socket-bounds';
 import { AUTHZ_MODE } from '../mode/authz-mode';
+import { PublicSurfaceThrottlerGuard } from '../route-guard/public-surface-throttler.guard';
+import { EdgeTrustModule } from '../trusted-ip/edge-trust.module';
 import { TrustedRequestIpInstaller } from '../trusted-ip/trusted-request-ip';
 
 const SRC = join(__dirname, '..', '..');
@@ -60,7 +61,17 @@ class ProxyProbeController {
   throttled() {
     return { ok: true };
   }
+
+  @Public()
+  @UseGuards(PublicSurfaceThrottlerGuard)
+  @Get('public-throttled')
+  publicThrottled() {
+    return { ok: true };
+  }
 }
+
+/** AuthzModeModule's shape (a global AUTHZ_MODE), so EdgeTrustModule resolves it as it does in AppModule. */
+class AuthzModeStub {}
 
 /** What the stand-in platform serves at GET /authz/edge-trust; null answers 404 (the trust stays unknown). */
 let edgeTrust: { trustedProxies: string[]; xffTrusted: boolean } | null = null;
@@ -68,14 +79,13 @@ let platform: Server;
 
 async function boot(withHook: boolean): Promise<{ app: NestFastifyApplication; port: number }> {
   const moduleRef = await Test.createTestingModule({
-    imports: [ThrottlerModule.forRoot({ throttlers: [{ name: 'auth', ttl: 60_000, limit: LIMIT }] })],
-    controllers: [ProxyProbeController],
-    providers: [
-      { provide: AUTHZ_MODE, useValue: 'remote' },
-      collabSocketBoundsProvider,
-      collabClientTrustProvider,
-      ...(withHook ? [TrustedRequestIpInstaller] : []),
+    imports: [
+      ThrottlerModule.forRoot({ throttlers: [{ name: 'auth', ttl: 60_000, limit: LIMIT }] }),
+      { module: AuthzModeStub, global: true, providers: [{ provide: AUTHZ_MODE, useValue: 'remote' }], exports: [AUTHZ_MODE] },
+      EdgeTrustModule,
     ],
+    controllers: [ProxyProbeController],
+    providers: withHook ? [TrustedRequestIpInstaller] : [],
   }).compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(
     new FastifyAdapter({
@@ -114,6 +124,11 @@ function send(port: number, path: string, headers: string[]): Promise<{ status: 
   });
 }
 
+/**
+ * The @Public throttler's tracker, spied on before boot: ThrottlerGuard binds `getTracker` once, in its onModuleInit.
+ * Calls through; restored in afterAll.
+ */
+let trackerSpy: jest.SpyInstance;
 let hooked: { app: NestFastifyApplication; port: number };
 let control: { app: NestFastifyApplication; port: number };
 const get = async (headers: string[]) => (await send(hooked.port, 'request', headers)).body;
@@ -126,6 +141,7 @@ async function setTrust(value: typeof edgeTrust): Promise<void> {
 }
 
 beforeAll(async () => {
+  trackerSpy = jest.spyOn(PublicSurfaceThrottlerGuard.prototype as any, 'getTracker');
   platform = createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/authz/edge-trust' && req.headers['x-authz-service-secret'] === SECRET && edgeTrust) {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -146,6 +162,7 @@ afterAll(async () => {
   await hooked?.app.close();
   await control?.app.close();
   await new Promise<void>((r) => platform.close(() => r()));
+  trackerSpy?.mockRestore();
   for (const k of ENV_KEYS) {
     if (ORIGINAL_ENV[k] === undefined) delete process.env[k];
     else process.env[k] = ORIGINAL_ENV[k];
@@ -212,6 +229,22 @@ describe('handler-time request.ip is the trusted-proxy walk (production provider
     const statuses: number[] = [];
     for (let i = 1; i <= LIMIT + 2; i++) statuses.push((await send(control.port, 'throttled', [`X-Client-IP: 6.6.8.${i}`])).status);
     expect(statuses).toEqual(new Array(LIMIT + 2).fill(200));
+  });
+
+  it('trust unknown, no X-Real-IP: the @Public throttler keys every request on the socket peer, never a rotating forged header (#1286)', async () => {
+    const trackers = async (port: number, n: number, tag: number) => {
+      trackerSpy.mockClear();
+      for (let i = 1; i <= n; i++) {
+        const res = await send(port, 'public-throttled', [`X-Client-IP: 6.6.${tag}.${i}`, `X-Forwarded-For: 6.7.${tag}.${i}`]);
+        expect(res.status).toBe(200);
+      }
+      return Promise.all(trackerSpy.mock.results.map((r) => r.value as Promise<string>));
+    };
+    expect(hooked.app.get(CollabClientTrust).state).toBe('unknown');
+    expect(control.app.get(CollabClientTrust).state).toBe('unknown');
+    expect(await trackers(hooked.port, 4, 9)).toEqual(new Array(4).fill(PEER));
+    // control, no hook: the same requests are keyed on the forged X-Client-IP (the test sees the difference)
+    expect(await trackers(control.port, 4, 10)).toEqual(['6.6.10.1', '6.6.10.2', '6.6.10.3', '6.6.10.4']);
   });
 
   it('trust active: the walk’s client, direct or through the trusted proxy; forged headers ignored', async () => {

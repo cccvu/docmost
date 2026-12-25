@@ -14,6 +14,10 @@ import * as ts from 'typescript';
  * - only `CollabSocketBounds.open` wires a socket (the bounded socket, the frame check, the keepalive), and the gateway
  *   calls it exactly once on each of its two paths;
  * - every seam takes the injected instance.
+ *
+ * The client trust is the one exception: the process's ONE `CollabClientTrust` is EdgeTrustModule's (#1279), injected
+ * into the bounds, the trusted `request.ip` hook and the public-surface throttler, so HTTP client-IP trust never hangs
+ * off the collab module. The bounds build one only as a never-fetching default for specs that build bounds directly.
  */
 const SRC = join(__dirname, '..', '..');
 const BOUNDS_FILE = 'authz/collab-ingress/socket-bounds.ts';
@@ -24,10 +28,12 @@ const PARTS = [
   'CollabAuthRate',
   'CollabUserConnectionsExtension',
   'BoundedCollabSocket',
-  'CollabClientTrust', // #810: one trust fetch per process, shared with the public-surface throttler
   'CollabSocketBytes', // #810: one byte budget per process (the adapter tracks, the bounded socket charges)
 ];
 const WIRING_CALLS = ['keepCollabSocketAlive', 'admitCollabFrame'];
+const EDGE_TRUST_FILE = 'authz/trusted-ip/edge-trust.module.ts';
+const TRUST_FILE = 'authz/collab-ingress/client-trust.ts';
+const GUARD_FILE = 'authz/route-guard/public-surface-throttler.guard.ts';
 
 /** Every production source under src/ (specs, testkits and declarations excluded), as a path relative to src/. */
 function productionSources(dir = SRC): string[] {
@@ -124,6 +130,34 @@ function openCallsPerBranch(text: string): number[] | null {
 }
 
 const read = (rel: string) => readFileSync(join(SRC, rel), 'utf8');
+
+/** Every module specifier `text` imports or re-exports from (static, dynamic and `require`). */
+function importSpecifiers(file: string, text: string): string[] {
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
+      out.push(n.moduleSpecifier.text);
+    }
+    if (
+      ts.isCallExpression(n) &&
+      (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require')) &&
+      n.arguments[0] &&
+      ts.isStringLiteral(n.arguments[0])
+    ) {
+      out.push(n.arguments[0].text);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(parse(file, text));
+  return out;
+}
+/** The specifiers of `file` that resolve into src/collaboration/ or to the collab bounds (socket-bounds). */
+const collabImports = (file: string, text: string): string[] =>
+  importSpecifiers(file, text).filter((spec) => {
+    if (!spec.startsWith('.')) return false;
+    const target = relative(SRC, join(SRC, file, '..', spec)).split(sep).join('/');
+    return target === 'collaboration' || target.startsWith('collaboration/') || /(^|\/)socket-bounds$/.test(target);
+  });
 const code = (text: string) => text.replace(/\/\/.*$/gm, ''); // comments may name it; code may not
 
 describe('#810 fitness: one CollabSocketBounds per process', () => {
@@ -137,6 +171,7 @@ describe('#810 fitness: one CollabSocketBounds per process', () => {
     // and socket-bounds.ts builds each part exactly once (the auth rate twice: per session and per user, #810), in its
     // constructor, and wires a socket only in open()
     const own = scan(BOUNDS_FILE, read(BOUNDS_FILE), PARTS, WIRING_CALLS).map((f) => `${f.fn}: ${f.what}`);
+    expect(PARTS).not.toContain('CollabClientTrust'); // #1279: EdgeTrustModule's, pinned below
     expect(own.sort()).toEqual(
       [
         ...PARTS.filter((p) => p !== 'BoundedCollabSocket').map((p) => `constructor: new ${p}`),
@@ -211,8 +246,64 @@ describe('#810 fitness: one CollabSocketBounds per process', () => {
     expect(module).toMatch(/^\s*collabSocketBoundsProvider,\s*$/m);
     expect(module).toMatch(/private readonly collabSocketBounds: CollabSocketBounds/);
     expect(module).toMatch(/new CollabWsAdapter\(this\.collabSocketBounds\)/);
-    // #810: the bounds' own client trust is what the module exports (never a second CollabClientTrust)
-    expect(module).toMatch(/^\s*collabClientTrustProvider,\s*$/m);
-    expect(module).toMatch(/exports: \[CollaborationGateway, collabClientTrustProvider\]/);
+    // #1279: the bounds key on EdgeTrustModule's trust; the module neither provides nor exports a CollabClientTrust
+    expect(module).toMatch(/^import \{ EdgeTrustModule \} from '\.\.\/authz\/trusted-ip\/edge-trust\.module';/m);
+    expect(module).toMatch(/^\s*EdgeTrustModule,\s*$/m);
+    expect(module).toMatch(/exports: \[CollaborationGateway\],/);
+    expect(module).not.toMatch(/collabClientTrustProvider|CollabClientTrust/);
+  });
+});
+
+describe('#1279 fitness: one edge trust per process, owned by EdgeTrustModule, not the collab module', () => {
+  const files = productionSources();
+
+  it('only EdgeTrustModule builds a fetching CollabClientTrust; the bounds build one only as a never-fetching default', () => {
+    const builds = files.flatMap((f) => scan(f, read(f), ['CollabClientTrust']));
+    expect(builds).toEqual(
+      expect.arrayContaining([
+        { file: BOUNDS_FILE, what: 'new CollabClientTrust', fn: 'constructor', variable: null },
+        { file: EDGE_TRUST_FILE, what: 'new CollabClientTrust', fn: 'useFactory', variable: 'edgeTrustProvider' },
+      ]),
+    );
+    expect(builds).toHaveLength(2);
+    expect(code(read(BOUNDS_FILE))).toMatch(/opts\.clientTrust \?\? new CollabClientTrust\(\{ fetchTrust: null, limitLog: this\.limitLog \}\)/);
+  });
+
+  it('exactly one production call site of platformEdgeTrustFetch: EdgeTrustModule’s provider', () => {
+    const calls = files.flatMap((f) => scan(f, read(f), [], ['platformEdgeTrustFetch']));
+    expect(calls).toEqual([{ file: EDGE_TRUST_FILE, what: 'platformEdgeTrustFetch()', fn: 'useFactory', variable: 'edgeTrustProvider' }]);
+  });
+
+  it('only EdgeTrustModule starts or stops a trust, and collabSocketBoundsProvider injects it', () => {
+    const START_STOP = /\b\w*[tT]rust\??\.(start|stop)\(/;
+    expect(files.filter((f) => START_STOP.test(code(read(f))))).toEqual([EDGE_TRUST_FILE]);
+    const edge = code(read(EDGE_TRUST_FILE));
+    expect(edge).toMatch(/onModuleInit\(\): void \{\s*this\.trust\.start\(\);\s*\}/);
+    expect(edge).toMatch(/onModuleDestroy\(\): void \{\s*this\.trust\.stop\(\);\s*\}/);
+    expect(edge).toMatch(/exports: \[CollabClientTrust\]/);
+
+    const bounds = code(read(BOUNDS_FILE));
+    expect(bounds).toMatch(/inject: \[CollabClientTrust\],\s*useFactory: \(clientTrust: CollabClientTrust\): CollabSocketBounds => new CollabSocketBounds\(\{ clientTrust \}\)/);
+    expect(bounds).not.toMatch(/onModuleInit|onModuleDestroy|fetchEdgeTrust|collabClientTrustProvider/);
+
+    const trustedIp = code(read('authz/trusted-ip/trusted-ip.module.ts'));
+    expect(trustedIp).toMatch(/imports: \[EdgeTrustModule\]/);
+    expect(trustedIp).toMatch(/exports: \[EdgeTrustModule\]/); // AppModule's APP_GUARD throttler resolves it through this
+    expect(trustedIp).not.toMatch(/CollaborationModule/);
+  });
+
+  it('the trust, the trusted-ip module and the throttler import nothing from collaboration/ or the collab bounds', () => {
+    const scoped = files.filter((f) => f === TRUST_FILE || f === GUARD_FILE || f.startsWith('authz/trusted-ip/'));
+    expect(scoped).toEqual(expect.arrayContaining([TRUST_FILE, GUARD_FILE, EDGE_TRUST_FILE, 'authz/trusted-ip/trusted-ip.module.ts']));
+    expect(scoped.flatMap((f) => collabImports(f, read(f)).map((s) => `${f} -> ${s}`))).toEqual([]);
+  });
+
+  it('anti-vacuity: the scans catch a second fetch, a bounds-owned start and a collab import', () => {
+    expect(scan('x.ts', 'const f = platformEdgeTrustFetch(mode);', [], ['platformEdgeTrustFetch'])).toHaveLength(1);
+    expect(/\b\w*[tT]rust\??\.(start|stop)\(/.test('onModuleInit() { this.clientTrust.start(); }')).toBe(true);
+    expect(collabImports('authz/trusted-ip/trusted-ip.module.ts', "import { CollaborationModule } from '../../collaboration/collaboration.module';")).toHaveLength(1);
+    expect(collabImports(TRUST_FILE, "import type { CollabSocketBounds } from './socket-bounds';")).toHaveLength(1);
+    expect(collabImports(GUARD_FILE, "import { x } from '../collab-ingress/socket-bounds';")).toHaveLength(1);
+    expect(collabImports(GUARD_FILE, "import { CollabClientTrust } from '../collab-ingress/client-trust';")).toEqual([]);
   });
 });
