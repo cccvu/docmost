@@ -186,23 +186,3 @@ export async function grantHoldersForPage(db: KyselyDB, pageId: string, userIds:
 export async function pagesGrantedToUser(db: KyselyDB, userId: string, pageIds: string[]): Promise<string[]> {
   return (await grantedPairs(db, pageIds, [userId])).map((r) => r.pageId);
 }
-
-/**
- * Of `parentIds`, those with at least one live child whose OWN restriction grants `userId` (the same predicate as
- * `pagesGrantedToUser`), in one query. Throws on a failed read.
- */
-export async function parentsWithGrantedChildren(
-  db: KyselyDB,
-  userId: string,
-  parentIds: string[],
-): Promise<string[]> {
-  if (parentIds.length === 0) return [];
-  const res = await sql<{ parentPageId: string }>`
-    select distinct c.parent_page_id
-    from pages c
-    join page_access pa on pa.page_id = c.id and pa.workspace_id = c.workspace_id
-    join users u on u.id = ${userId}
-    where c.parent_page_id = any(${parentIds}::uuid[]) and c.deleted_at is null and ${grantsUser}
-  `.execute(db);
-  return res.rows.map((r) => r.parentPageId);
-}

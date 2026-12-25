@@ -69,10 +69,10 @@ import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
 // CCC seam #121: in a space with no restriction rows, a parent whose own lineage is not open lists only the children
-// the user may view AND holds a grant on, and keeps a child's expand arrow only when one of its children is granted.
+// the user may view AND holds a grant on; a filtered listing's expand arrows show only for a non-empty child listing.
 import {
   sidebarChildGrants,
-  sidebarParentsWithChildren,
+  sidebarParentsWithListableChildren,
 } from '../../../authz/page-list/sidebar-child-grants';
 
 @Injectable()
@@ -438,18 +438,20 @@ export class PageService {
         );
         if (pagesWithChildren.length > 0) {
           const parentIds = pagesWithChildren.map((p: any) => p.id);
-          const parentsWithAccessibleChildren =
-            await this.pagePermissionRepo.getParentIdsWithAccessibleChildren(
-              parentIds,
+          // CCC seam #121: each child's own listing filters (grant, PDP view) decide its arrow.
+          const hasAccessibleChildrenSet =
+            await sidebarParentsWithListableChildren(
+              this.db,
+              spaceId,
               userId,
+              parentIds,
+              grantedChildren !== null,
+              (ids) =>
+                this.pagePermissionRepo.filterAccessiblePageIdsWithPermissions(
+                  ids,
+                  userId,
+                ),
             );
-          // CCC seam #121: on the grant-filtered path, only parents with a granted child too.
-          const hasAccessibleChildrenSet = await sidebarParentsWithChildren(
-            this.db,
-            grantedChildren,
-            userId,
-            parentsWithAccessibleChildren,
-          );
 
           result.items = result.items.map((p: any) => ({
             ...p,
