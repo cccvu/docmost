@@ -165,6 +165,24 @@ describe('AuthzChangeFeedService (R2 commit-safe cursor)', () => {
     expect(dropped[0]).not.toContain('users');
   });
 
+  it('lists at most 20 rows in one AUTHZ_CHANGE_EVENT_DROPPED line and counts them all', async () => {
+    const rows = Array.from({ length: 25 }, (_, i) => ({
+      id: i + 1,
+      op: 'INSERT',
+      table_name: 'space_members',
+      payload_json: JSON.stringify({ user_id: 'u1', role: 'reader' }), // no space_id -> null
+      xact_id: '50',
+    }));
+    const { svc } = feed(responder({ head: { xact_id: '50', id: '25' }, rows, oldestAgeMs: null }));
+    const warn = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => undefined);
+    const res = await svc.getChanges('49.0', 0, 500);
+    expect(res.dropped).toBe(25); // the reply is not sampled, only the log line
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0][0]);
+    expect(line).toContain('count=25 ');
+    expect(line.match(/:id=\d+:/g)).toHaveLength(20);
+  });
+
   it('surfaces oldestPendingAgeMs from the feed (fork-provided, no platform DB query)', async () => {
     const { svc } = feed(responder({ head: { xact_id: '50', id: '7' }, rows: [memberRow(6, '50')], oldestAgeMs: 4200 }));
     const res = await svc.getChanges('49.0', 0, 500);

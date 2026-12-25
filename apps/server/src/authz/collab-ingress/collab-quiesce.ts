@@ -56,7 +56,7 @@ import { bindCollabDrain, collabDraining, type CollabDrainState } from './collab
 
 export { bindCollabDrain, collabDraining, type CollabDrainState };
 
-/** A quiesce run's budget: under the ALB's 60 s idle timeout, so the caller always gets an answer (contract: ≤45 s). */
+/** A quiesce run's budget, counted from the call: under the ALB's 60 s idle timeout, so the caller always gets an answer. */
 export const QUIESCE_DRAIN_BUDGET_MS = 40_000;
 /** The shutdown run's budget: under the ECS stopTimeout (90 s), leaving time for the rest of Nest's shutdown. */
 export const SHUTDOWN_DRAIN_BUDGET_MS = 60_000;
