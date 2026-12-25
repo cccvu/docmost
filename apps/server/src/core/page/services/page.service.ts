@@ -54,7 +54,7 @@ import {
 // CCC #626 (UPSTREAM_MODIFICATIONS #121): HTML/Markdown is converted off the event loop, within fixed bounds.
 import { parseUntrustedContent } from '../../../editor-compat/content-parse/content-parse.service';
 // CCC #573 (UPSTREAM_MODIFICATIONS #121): remote mode refuses a duplicate that would drop a restriction.
-import { hasCopyRestrictionGuard } from '../../../authz/page-copy/copy-restriction.guard';
+import { copyBusyAsEngineBusy, hasCopyRestrictionGuard } from '../../../authz/page-copy/copy-restriction.guard';
 // CCC #716 (UPSTREAM_MODIFICATIONS #121): an append/prepend to a page already at the API size cap is refused 422.
 import { applyWithinPageCap, assertPageCanGrow } from '../../../authz/page-write/page-size';
 import { CollabQuiescedException } from '../../../authz/collab-ingress/collab-quiesce'; // CCC seam #121 (wiki-v2 #919)
@@ -62,7 +62,6 @@ import { CollabQuiescedException } from '../../../authz/collab-ingress/collab-qu
 import { assertCollabSafeContent } from '../../../authz/collab-ingress/content-rules';
 // CCC seam #121: a create (and a same-space duplicate) under a parent locks the parent row in its transaction.
 import {
-  busyAsEngineBusy,
   insertUnderLockedParent,
   lockParentForInsert,
 } from '../../../authz/page-write/create-under-parent';
@@ -902,7 +901,7 @@ export class PageService {
       }
       await trx.insertInto('pages').values(insertablePages).execute();
     }).catch((err) => {
-      throw busyAsEngineBusy(err);
+      throw copyBusyAsEngineBusy(err);
     });
 
     // Extract transclusions from every duplicated page and persist them in

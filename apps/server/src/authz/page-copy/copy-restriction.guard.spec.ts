@@ -1,4 +1,4 @@
-import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { PdpPagePermissionRepo } from '../pdp-page-permission.repo';
@@ -6,6 +6,7 @@ import { CYCLE_LOCK_CLASS } from '../../service-bridge/page-cycle-guard.installe
 import { spyKysely, SpyQuery } from '../../service-bridge/kysely-spy.testkit';
 import {
   assertCopyKeepsRestrictions,
+  copyBusyAsEngineBusy,
   hasCopyRestrictionGuard,
   RESTRICTED_COPY,
   RESTRICTED_COPY_MESSAGES,
@@ -105,17 +106,24 @@ describe('assertCopyKeepsRestrictions', () => {
     expect(again.outcome).toBeInstanceOf(ServiceUnavailableException);
   });
 
-  it.each(['55P03', '40P01', '57014'])('a busy SQLSTATE (%s) → 503 engine_busy', async (code) => {
-    const { outcome } = await run(
-      {},
-      {
-        fail: (q) => {
-          if (q.sql.includes('pg_advisory_xact_lock')) throw Object.assign(new Error('busy'), { code });
+  it.each(['55P03', '40P01', '57014'])('a busy SQLSTATE (%s) → 503 engine_busy, logged once at stage=guard', async (code) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const { outcome } = await run(
+        {},
+        {
+          fail: (q) => {
+            if (q.sql.includes('pg_advisory_xact_lock')) throw Object.assign(new Error('busy'), { code });
+          },
         },
-      },
-    );
-    expect(outcome).toBeInstanceOf(ServiceUnavailableException);
-    expect((outcome as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'engine_busy' });
+      );
+      expect(outcome).toBeInstanceOf(ServiceUnavailableException);
+      expect((outcome as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'engine_busy' });
+      const lines = warn.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('PAGE_COPY_BUSY'));
+      expect(lines).toEqual([`PAGE_COPY_BUSY code=${code} stage=guard: answered 503 engine_busy (#573)`]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('any other error passes through untouched', async () => {
@@ -215,5 +223,35 @@ describe('assertCopyKeepsRestrictions', () => {
       const { outcome } = await run({}, { restricted: ['c'], lineage: [parent(true)] });
       expect((outcome as ConflictException).getResponse()).toMatchObject({ message: RESTRICTED_COPY_MESSAGES.own });
     });
+  });
+});
+
+describe('copyBusyAsEngineBusy — seam #121 maps the copy transaction\'s busy codes (#1369)', () => {
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+  const lines = () => warn.mock.calls.map((c) => String(c[0]));
+
+  it.each(['55P03', '40P01', '57014'])('a raw busy SQLSTATE (%s) → the retryable 503 engine_busy, one PAGE_COPY_BUSY line', (code) => {
+    const out = copyBusyAsEngineBusy(Object.assign(new Error('busy'), { code }));
+    expect(out).toBeInstanceOf(ServiceUnavailableException);
+    expect((out as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'engine_busy' });
+    expect(lines()).toEqual([`PAGE_COPY_BUSY code=${code} stage=transaction: answered 503 engine_busy`]);
+  });
+
+  it('an already-coded 503 (the guard logged it) passes through as the same object, unlogged', () => {
+    const coded = new ServiceUnavailableException({ message: 'the resource is busy; retry shortly', code: 'engine_busy' });
+    expect(copyBusyAsEngineBusy(coded)).toBe(coded);
+    expect(lines()).toEqual([]);
+  });
+
+  it('a non-busy error (a refusal, a driver fault) passes through unchanged, unlogged', () => {
+    const refusal = new ConflictException({ code: RESTRICTED_COPY });
+    const fault = Object.assign(new Error('boom'), { code: 'XX000' });
+    expect(copyBusyAsEngineBusy(refusal)).toBe(refusal);
+    expect(copyBusyAsEngineBusy(fault)).toBe(fault);
+    expect(lines()).toEqual([]);
   });
 });
