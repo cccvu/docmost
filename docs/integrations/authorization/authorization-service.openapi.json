@@ -136,7 +136,7 @@
         "operationId": "filterResources",
         "tags": ["authz"],
         "summary": "Resource-side filter: keep the authorized ids.",
-        "description": "Given a bounded list of candidate resource ids, return the subset the subject may access under the permission. On any non-2xx / malformed body (on any chunk) the fork reveals nothing, never the raw candidates: its list paths answer their caller a retryable 503, never an empty or partial list.",
+        "description": "Given a bounded list of candidate resource ids, return the subset the subject may access under the permission. On any non-2xx / malformed body (on any chunk) the fork reveals nothing, never the raw candidates: its list paths answer their caller a retryable 503, never an empty or partial list. The fork asks a lock permission (`locked`) only through check and check-bulk, never here; a set answer would read 'locked on none', so an implementation may refuse one with 400.",
         "requestBody": {
           "required": true,
           "content": {
@@ -190,7 +190,7 @@
         "operationId": "lookupResources",
         "tags": ["authz"],
         "summary": "Reverse index: all resource ids the subject may access.",
-        "description": "Return every resource id of resourceType the subject may access under the permission (no candidate list). On any non-2xx / malformed body the fork reveals nothing: its list paths answer their caller a retryable 503, never an empty list; only the realtime socket connect degrades to no space rooms.",
+        "description": "Return every resource id of resourceType the subject may access under the permission (no candidate list). On any non-2xx / malformed body the fork reveals nothing: its list paths answer their caller a retryable 503, never an empty list; only the realtime socket connect degrades to no space rooms. The fork asks a lock permission (`locked`) only through check and check-bulk, never here; a set answer would read 'locked on none', so an implementation may refuse one with 400.",
         "requestBody": {
           "required": true,
           "content": {
@@ -237,7 +237,7 @@
         "operationId": "filterSubjects",
         "tags": ["authz"],
         "summary": "Subject-side filter: which candidate subjects may access one resource.",
-        "description": "Given a bounded list of candidate subjects and one resource, return the subset that may access it under the permission. The body carries candidates, NOT a top-level subject. Passing subjects are echoed back VERBATIM (the caller keeps its own id namespace); the fork reads externalId off each returned subject (every returned subject must carry a string externalId, or the answer is malformed). On any non-2xx / malformed body (on any chunk) the fork notifies nobody from it: the recipient filter fails with a retryable 503 (a notification job retries; a realtime event is dropped), never a partial recipient list.",
+        "description": "Given a bounded list of candidate subjects and one resource, return the subset that may access it under the permission. The body carries candidates, NOT a top-level subject. Passing subjects are echoed back VERBATIM (the caller keeps its own id namespace); the fork reads externalId off each returned subject (every returned subject must carry a string externalId, or the answer is malformed). On any non-2xx / malformed body (on any chunk) the fork notifies nobody from it: the recipient filter fails with a retryable 503 (a notification job retries; a realtime event is dropped), never a partial recipient list. The fork asks a lock permission (`locked`) only through check and check-bulk, never here; a set answer would read 'locked on none', so an implementation may refuse one with 400.",
         "requestBody": {
           "required": true,
           "content": {
