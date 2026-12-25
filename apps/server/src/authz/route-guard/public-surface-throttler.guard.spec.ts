@@ -1,4 +1,12 @@
-import { Controller, ExecutionContext, HttpStatus, Post, type Provider } from '@nestjs/common';
+import {
+  Controller,
+  ExecutionContext,
+  HttpStatus,
+  Logger,
+  Post,
+  ServiceUnavailableException,
+  type Provider,
+} from '@nestjs/common';
 import { APP_GUARD, Reflector } from '@nestjs/core';
 import {
   FastifyAdapter,
@@ -77,7 +85,7 @@ async function boot(
     providers: [
       Reflector,
       { provide: APP_GUARD, useClass: PublicSurfaceThrottlerGuard },
-      // the guard requires the collab bounds' trust (#810); unknown unless a block provides its own
+      // the guard requires the client trust (#1279); unknown unless a block provides its own
       ...(extraProviders.length ? extraProviders : [{ provide: CollabClientTrust, useValue: unknownTrust() }]),
     ],
   });
@@ -245,6 +253,54 @@ describe('PublicSurfaceThrottlerGuard — fails OPEN when throttle storage is un
       await app.close();
     }
   }, 10_000);
+});
+
+describe('PublicSurfaceThrottlerGuard — fail-open logging (wiki-v2 #1285)', () => {
+  it('logs one line on entering fail-open and one on recovery, never one per request; every request is admitted', async () => {
+    let down = true;
+    const app = await boot({
+      increment: async () => {
+        if (down) {
+          throw new ServiceUnavailableException('Rate limiting is temporarily unavailable; retry later.', {
+            cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6379'), { code: 'ECONNREFUSED' }),
+          });
+        }
+        return { totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 };
+      },
+    });
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const lines = (spy: jest.SpyInstance) =>
+      spy.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('@Public rate limiter'));
+    try {
+      const open = (i: number) =>
+        app.inject({ method: 'POST', url: '/probe/open', payload: {}, headers: { 'x-real-ip': `203.0.113.${100 + i}` } });
+      for (let i = 0; i < 20; i++) expect((await open(i)).statusCode).toBe(HttpStatus.CREATED);
+      expect(lines(warn)).toEqual([
+        '@Public rate limiter failing OPEN (throttle storage unavailable): Error: connect ECONNREFUSED 127.0.0.1:6379 [ECONNREFUSED]',
+      ]);
+      expect(lines(log)).toEqual([]);
+
+      down = false;
+      expect((await open(30)).statusCode).toBe(HttpStatus.CREATED);
+      expect((await open(31)).statusCode).toBe(HttpStatus.CREATED);
+      expect(lines(warn)).toHaveLength(1);
+      expect(lines(log)).toEqual(['@Public rate limiter recovered (throttle storage answering again)']);
+    } finally {
+      warn.mockRestore();
+      log.mockRestore();
+      await app.close();
+    }
+  });
+});
+
+describe('PublicSurfaceThrottlerGuard — getTracker fallback (wiki-v2 #1286)', () => {
+  it('with no client-trust key and no X-Real-IP, the tracker is exactly req.ip', async () => {
+    const guard = new PublicSurfaceThrottlerGuard({} as ThrottlerStorage, new Reflector(), unknownTrust());
+    const tracker = (guard as unknown as { getTracker(req: object): Promise<string> }).getTracker.bind(guard);
+    const ip = '198.51.100.7';
+    expect(await tracker({ headers: {}, ip, raw: { headers: {}, socket: { remoteAddress: '10.0.0.9' } } })).toBe(ip);
+  });
 });
 
 describe('isPublicHttpRoute — scoping predicate (#29)', () => {

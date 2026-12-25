@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { ThrottlerModule } from '@nestjs/throttler';
-import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
 import { EnvironmentService } from '../environment/environment.service';
 import { EnvironmentModule } from '../environment/environment.module';
 import { parseRedisUrl } from '../../common/helpers';
@@ -11,6 +10,8 @@ import {
   harden,
   REDIS_CLIENT_HARDENING,
 } from '../../authz/redis/redis-client-hardening';
+// CCC seam §118 (wiki-v2 #1285): command/socket timeouts, no offline queue, an in-flight cap, 503 on failure.
+import { THROTTLE_REDIS_BOUNDS, throttleStorage } from '../../authz/redis/throttle-storage';
 
 @Module({
   imports: [
@@ -25,7 +26,7 @@ import {
             { name: AI_CHAT_THROTTLER, ttl: 60_000, limit: 25 },
           ],
           errorMessage: 'Too many requests',
-          storage: new ThrottlerStorageRedisService(
+          storage: throttleStorage(
             harden(
               new Redis({
                 host: redisConfig.host,
@@ -35,6 +36,7 @@ import {
                 family: redisConfig.family,
                 tls: redisConfig.tls, // #267: TLS for a rediss:// URL (undefined otherwise)
                 keyPrefix: 'throttle:',
+                ...THROTTLE_REDIS_BOUNDS,
                 ...REDIS_CLIENT_HARDENING,
               }),
               'throttle',
