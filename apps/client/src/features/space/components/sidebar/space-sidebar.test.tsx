@@ -1,6 +1,8 @@
 // wiki-v2 UI cleanup: the space menu offers "Export space" (and mounts its modal) only to a caller
 // with space Manage Settings — what the server's spaces/export requires (export.controller.ts).
 // Import pages and Trash keep their Manage Page gate. Real CASL over the space's serialized rules.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   describe,
   it,
@@ -198,10 +200,18 @@ describe("SpaceSidebar — root create buttons while a create is in flight", () 
     const BUSY = { busy: true, ariaDisabled: true, disabled: false, spinner: true, plus: false };
     expect(state(newPage)).toEqual(BUSY);
     expect(state(header)).toEqual(BUSY);
-    // The "New page" button looks disabled: not-allowed cursor, dimmed, no hover background.
-    expect(newPage.style.cursor).toBe("not-allowed");
-    expect(newPage.style.opacity).toBe("0.6");
-    expect(newPage.style.backgroundColor).toBe("transparent");
+    // The disabled look comes from the module's `.menu[aria-disabled="true"]` rule (below), never an inline style.
+    expect(newPage.getAttribute("style")).toBeNull();
+  });
+
+  // jsdom applies no CSS modules, so this pins the rule the busy "New page" relies on as text.
+  it('space-sidebar.module.css gives an aria-disabled menu item the disabled look', () => {
+    const css = readFileSync(resolve(__dirname, "space-sidebar.module.css"), "utf8");
+    const rule = /&\[aria-disabled="true"\]\s*\{([^}]*)&:hover\s*\{([^}]*)\}/.exec(css);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toMatch(/cursor:\s*not-allowed;/);
+    expect(rule![1]).toMatch(/opacity:\s*0\.5;/);
+    expect(rule![2]).toMatch(/background-color:\s*transparent;/);
   });
 
   it("a click on a busy root create starts nothing", () => {
@@ -227,6 +237,5 @@ describe("SpaceSidebar — root create buttons while a create is in flight", () 
     const FREE = { busy: false, ariaDisabled: false, disabled: false, spinner: false, plus: true };
     expect(state(newPage)).toEqual(FREE);
     expect(state(header)).toEqual(FREE);
-    expect(newPage.style.cursor).toBe("");
   });
 });

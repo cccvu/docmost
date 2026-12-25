@@ -80,6 +80,11 @@ export default function PasswordlessVerify() {
   useEffect(() => {
     if (incomplete) incompleteRef.current?.focus();
   }, [incomplete]);
+  // The withdrawn button had focus: hand it to the way forward, not to the page body.
+  const backToSignInRef = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (spent) backToSignInRef.current?.focus();
+  }, [spent]);
 
   /**
    * Drop the live token from the address bar and from this history entry at the moment the user commits
@@ -191,18 +196,34 @@ export default function PasswordlessVerify() {
             </Alert>
           ) : (
             <>
-              <Text c="dimmed" ta="center" mb="lg">
-                {t("For your security, click below to finish signing in.")}
-              </Text>
+              {!spent && (
+                <Text c="dimmed" ta="center" mb="lg">
+                  {t("For your security, click below to finish signing in.")}
+                </Text>
+              )}
               {error && (
                 <Alert color="red" mb="md" role="alert">
-                  {error}{" "}
-                  <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN}>
-                    {t("Back to sign in")}
-                  </Anchor>
+                  {error}
+                  {!spent && (
+                    <>
+                      {" "}
+                      <Anchor component={Link} to={APP_ROUTE.AUTH.LOGIN}>
+                        {t("Back to sign in")}
+                      </Anchor>
+                    </>
+                  )}
                 </Alert>
               )}
-              {!spent && (
+              {spent ? (
+                <Button
+                  ref={backToSignInRef}
+                  component={Link}
+                  to={APP_ROUTE.AUTH.LOGIN}
+                  fullWidth
+                >
+                  {t("Back to sign in")}
+                </Button>
+              ) : (
                 <Button
                   fullWidth
                   loading={isVerifying}

@@ -444,16 +444,38 @@ describe("PasswordlessVerify — what a failed redeem says", () => {
 
   it("a session failure withdraws the spent token: no fragment restored, no redeem button, sign-in link is the way on", async () => {
     const failure = Object.assign(new Error("session-bridge-failed"), { stage: "bridge" });
-    const alertText = await redeem(failure);
-    expect(alertText).toContain("Back to sign in");
-    await new Promise((r) => setTimeout(r, 20));
+    await redeem(failure);
+    // The link-button appears only once the catch has run, so the fragment check below sees its final state.
+    const way = await screen.findByRole("link", { name: /back to sign in/i });
     expect(screen.getByTestId("loc").getAttribute("data-hash")).toBe("");
     expect(screen.queryByRole("button", { name: /complete sign-in/i })).toBeNull();
-    expect(
-      within(screen.getByRole("alert"))
-        .getByRole("link", { name: /back to sign in/i })
-        .getAttribute("href"),
-    ).toBe("/login");
+    expect(way.getAttribute("href")).toBe("/login");
+    // One way forward, and it has focus (the withdrawn button had it).
+    expect(screen.getAllByRole("link", { name: /back to sign in/i })).toHaveLength(1);
+    expect(within(screen.getByRole("alert")).queryByRole("link")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(way));
+    // The "click below" prompt no longer describes the page.
+    expect(screen.queryByText("For your security, click below to finish signing in.")).toBeNull();
     expect(completeSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fresh link opened after a session failure brings the redeem button back, and it redeems the NEW token", async () => {
+    completeSignIn.mockRejectedValueOnce(
+      Object.assign(new Error("session-bridge-failed"), { stage: "bridge" }),
+    );
+    renderWithFragmentNav(
+      "/login/verify#token=first-token",
+      "/login/verify#token=second-token",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /complete sign-in/i }));
+    await screen.findByRole("link", { name: /back to sign in/i });
+    expect(screen.queryByRole("button", { name: /complete sign-in/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /open another link/i }));
+    const button = await screen.findByRole("button", { name: /complete sign-in/i });
+    expect(screen.getByText("For your security, click below to finish signing in.")).toBeTruthy();
+    fireEvent.click(button);
+    await waitFor(() => expect(completeSignIn).toHaveBeenCalledTimes(2));
+    expect(completeSignIn).toHaveBeenLastCalledWith({ token: "second-token" });
   });
 });

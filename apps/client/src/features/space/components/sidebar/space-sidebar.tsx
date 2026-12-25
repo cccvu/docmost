@@ -196,15 +196,6 @@ export function SpaceSidebar({
                 <UnstyledButton
                   className={classes.menu}
                   {...rootCreateBusy}
-                  style={
-                    creatingRootPage
-                      ? {
-                          cursor: "not-allowed",
-                          opacity: 0.6,
-                          backgroundColor: "transparent",
-                        }
-                      : undefined
-                  }
                   onClick={() => {
                     if (creatingRootPage) return;
                     handleCreatePage();
