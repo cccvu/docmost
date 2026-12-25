@@ -24,7 +24,10 @@
  *     comes back here and schedules the next. One timer per document, unref'd (a kept document never keeps a process,
  *     or a test run, alive), and not Hocuspocus's debouncer (whose pending store would keep the document busy for the
  *     drain). Not while the collab drain runs: the drain retries on its own interval. A lineage-moved document or one
- *     with no recorded payload is not retried (a retry cannot succeed, or has no author to store as).
+ *     with no recorded payload is not retried (a retry cannot succeed, or has no author to store as). When the timer
+ *     fires and a store of the same document is pending, running or holding its save mutex (`storesIdle`), the timer
+ *     waits another KEPT_RETRY_MS instead: an immediate store would replace that newer store and its author. If the
+ *     newer store fails, it records its own payload, and the next tick retries that one.
  * The throw carries a `reason` and no `message`, so Hocuspocus logs nothing per attempt; the failure itself was logged
  * and alarmed (COLLAB_STORE_FAILED) when it happened.
  *
@@ -43,6 +46,24 @@ export const KEPT_RETRY_MS = 10_000;
 
 /** Documents with a retry timer pending (at most one each). */
 const retryPending = new WeakSet<object>();
+
+/** The debouncer reads `storesIdle` makes. */
+type StoreSignals = Pick<Hocuspocus['debouncer'], 'isDebounced' | 'isCurrentlyExecuting'>;
+
+/** The part of Hocuspocus a kept document's retry timer uses. */
+export type RetryInstance = Pick<Hocuspocus, 'storeDocumentHooks'> & { debouncer: StoreSignals };
+
+/** Hocuspocus 4.7.1's debouncer key for a document's store (`storeDocumentHooks`). */
+export const storeId = (document: Pick<Document, 'name'>) => `onStoreDocument-${document.name}`;
+
+/**
+ * No store pending, running or queued for this one document (Hocuspocus's own `shouldUnloadDocument` signals, keyed
+ * per document name). Shared with the collab drain (collab-quiesce.ts).
+ */
+export function storesIdle(instance: { debouncer: StoreSignals }, document: Document): boolean {
+  const id = storeId(document);
+  return !instance.debouncer.isDebounced(id) && !instance.debouncer.isCurrentlyExecuting(id) && !document.saveMutex.isLocked();
+}
 
 /**
  * True when the document holds content its stores failed to persist: its last store failed, and no own compaction
@@ -83,7 +104,7 @@ export async function retryFailedStore(
  */
 export function keepFailedDocumentResident(data: {
   document: Document;
-  instance?: Pick<Hocuspocus, 'storeDocumentHooks'> | null;
+  instance?: RetryInstance | null;
 }): void {
   const { document, instance } = data;
   if (!storeFailedForGood(document)) return;
@@ -114,9 +135,7 @@ function releaseProcessHold(document: Document): void {
  * this a kept document would wait for an unload attempt that, with no connection left, never comes:
  * schedule each one. Never throws.
  */
-export function rearmFailedStoreRetries(
-  instance: Pick<Hocuspocus, 'storeDocumentHooks' | 'documents'>,
-): void {
+export function rearmFailedStoreRetries(instance: RetryInstance & Pick<Hocuspocus, 'documents'>): void {
   try {
     for (const document of instance.documents.values()) {
       if (storeFailedForGood(document) && canRetryFailedStore(document)) scheduleRetry(instance, document);
@@ -126,12 +145,20 @@ export function rearmFailedStoreRetries(
   }
 }
 
-function scheduleRetry(instance: Pick<Hocuspocus, 'storeDocumentHooks'>, document: Document): void {
+function scheduleRetry(instance: RetryInstance, document: Document): void {
   if (retryPending.has(document)) return;
   retryPending.add(document);
   const timer = setTimeout(() => {
     retryPending.delete(document);
     if ((document as { isDestroyed?: boolean }).isDestroyed || collabDraining(instance)) return;
+    if (!storeFailedForGood(document) || !canRetryFailedStore(document)) return; // stored (or superseded) since
+    let idle = false;
+    try {
+      idle = storesIdle(instance, document);
+    } catch {
+      // unknown: wait, never run the older payload over a store that may be newer
+    }
+    if (!idle) return scheduleRetry(instance, document);
     void retryFailedStore(instance, document, true);
   }, KEPT_RETRY_MS);
   (timer as { unref?: () => void }).unref?.();

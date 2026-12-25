@@ -48,6 +48,9 @@ import {
   rearmFailedStoreRetries,
   retryFailedStore,
   storeFailedForGood,
+  storeId,
+  storesIdle,
+  type RetryInstance,
 } from '../page-write/keep-failed-store';
 import { bindCollabDrain, collabDraining, type CollabDrainState } from './collab-drain-state';
 
@@ -121,7 +124,7 @@ export interface CollabLiftableBounds {
  * nothing once the shutdown drain began.
  */
 export function liftCollabQuiesce(
-  hocuspocus: Pick<Hocuspocus, 'storeDocumentHooks' | 'documents'>,
+  hocuspocus: RetryInstance & Pick<Hocuspocus, 'documents'>,
   bounds: CollabLiftableBounds,
 ): void {
   if (!bounds.endDrain()) throw new CollabShuttingDownException();
@@ -175,14 +178,6 @@ function resultOf(hocuspocus: DrainableHocuspocus): CollabDrainResult {
   const failed: string[] = [];
   for (const [name, document] of hocuspocus.documents) if (storeFailedForGood(document)) failed.push(name);
   return { resident: hocuspocus.documents.size + hocuspocus.loadingDocuments.size, failed };
-}
-
-const storeId = (document: Document) => `onStoreDocument-${document.name}`;
-
-/** No store pending, running or queued for the document (Hocuspocus's own `shouldUnloadDocument` signals). */
-function storesIdle(hocuspocus: DrainableHocuspocus, document: Document): boolean {
-  const id = storeId(document);
-  return !hocuspocus.debouncer.isDebounced(id) && !hocuspocus.debouncer.isCurrentlyExecuting(id) && !document.saveMutex.isLocked();
 }
 
 const nextMacrotask = () => new Promise<void>((resolve) => setImmediate(resolve));

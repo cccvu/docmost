@@ -12,9 +12,10 @@
  *
  * #827 adds three hooks, each doing its #827 work synchronously (a throw, never a rejection after an await) and first
  * in its chain:
- *   - `connected`: a join to a resident document that is compacting, draining or superseded closes the socket 1013 with
- *     the compacting reason (the editor waits read-only and retries; the next load is the new lineage), so a socket that
- *     joined during a drain and never sends a frame cannot keep the document resident. Deliberately AFTER
+ *   - `connected`: a join to a resident document that is compacting, draining for compaction (a per-document drain,
+ *     not the process drain below) or superseded closes the socket 1013 with the compacting reason (the editor waits
+ *     read-only and retries; the next load is the new lineage), so a socket that joined during that drain and never
+ *     sends a frame cannot keep the document resident. Deliberately AFTER
  *     authentication: 4.7.1 runs `onAuthenticate` hooks by priority and this extension outranks the auth extension, so a
  *     join gate there would tell a client holding nothing but a page id that the page exists and is compacting. The
  *     frames a socket queued before it was authenticated reach the frame hook first (4.7.1 drains the queue, then runs
@@ -29,8 +30,9 @@
  *     cleanup, so `afterAllTransactions` never fires) is charged when Hocuspocus destroys the document.
  *
  * #919 (collab-quiesce.ts): while the process drains (a quiesce, or the shutdown), the frame hook refuses every frame
- * but a CLOSE (1013, before the guard's own check) and `onLoadDocument` refuses every load, a socket's (try-later) and a
- * direct connection's (the compacting refusal, a 503 to the API caller), first and synchronously like the #827 gates.
+ * but a CLOSE (1013 with the try-later reason, before the guard's own check) and `onLoadDocument` refuses every load,
+ * a socket's (try-later) and a direct connection's (the compacting refusal, a 503 to the API caller), first and
+ * synchronously like the #827 gates.
  * The drain flag is the one the gateway bound to this Hocuspocus instance (`collabDraining(payload.instance)`).
  *
  * `afterLoadDocument` is not on any frame's path; after the charge it runs the load repair of legacy values
@@ -174,8 +176,9 @@ export class CollabUpdateGuardExtension {
   }
 
   /**
-   * #827: a socket that joined a resident document closed for compaction (its auth passed after the drain started) is
-   * closed 1013 with the compacting reason. Post-authentication only (see the header). Synchronous, never throws.
+   * #827: a socket that joined a resident document closed for compaction (its auth passed after that compaction's drain
+   * started) is closed 1013 with the compacting reason. Post-authentication only (see the header). Synchronous, never
+   * throws.
    */
   connected(payload: connectedPayload): Promise<void> {
     try {

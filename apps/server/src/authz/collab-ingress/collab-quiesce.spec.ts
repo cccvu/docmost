@@ -15,15 +15,16 @@ import { tiptapExtensions } from '../../collaboration/collaboration.util';
 import { CollaborationGateway } from '../../collaboration/collaboration.gateway';
 import { CollaborationHandler } from '../../collaboration/collaboration.handler';
 import { PersistenceExtension } from '../../collaboration/extensions/persistence.extension';
-import { authFrame, DOC_NAME, FakeSocket, MSG, readServerFrame, RemoteClient, syncFrame } from './collab-ingress.testkit';
+import { authFrame, DOC_NAME, FakeSocket, MSG, readServerFrame, RemoteClient, SYNC, syncFrame } from './collab-ingress.testkit';
 import { CollabSocketBounds, COLLAB_DRAIN_TOKEN } from './socket-bounds';
 import { SocketLimitLog } from './socket-limit-log';
 import { CollabQuiescedException, CollabShuttingDownException, SHUTDOWN_DRAIN_BUDGET_MS } from './collab-quiesce';
-import { COLLAB_PAGE_COMPACTING_REASON } from './collab-reasons';
+import { TRY_LATER_REASON } from './update-guard';
 import { memoryHealStore } from '../page-write/heal-image.testkit';
 import { hasStoreFailure, recordStoreFailure } from '../page-write/store-failure-registry';
 import { markSuperseded, resumeCompactionsForTests } from '../page-write/compaction-registry';
 import * as keepFailedStore from '../page-write/keep-failed-store';
+import { KEPT_RETRY_MS } from '../page-write/keep-failed-store';
 
 const PAGE_ID = DOC_NAME.replace(/^page\./, '');
 const SEED = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'seed' }] }] };
@@ -72,7 +73,7 @@ function stack() {
     ydoc: Buffer.from(Y.encodeStateAsUpdate(seed)) as Buffer | null,
   };
   const db = { down: false };
-  const findById = jest.fn(async () => ({
+  const findById = jest.fn(async (id?: string) => (id !== undefined && id !== PAGE_ID ? undefined : {
     ...row,
     content: JSON.parse(JSON.stringify(row.content)),
     ydoc: row.ydoc ? Buffer.from(row.ydoc) : null,
@@ -111,11 +112,11 @@ function stack() {
   const hp = (gateway as unknown as { hocuspocus: import('@hocuspocus/server').Hocuspocus }).hocuspocus;
   const handlers = new CollaborationHandler().getHandlers(hp);
   const sockets: FakeSocket[] = [];
-  const connect = (token: string) => {
+  const connect = (token: string, docName = DOC_NAME) => {
     const sock = new FakeSocket();
     sockets.push(sock);
     gateway.handleConnection(sock as never, { method: 'GET', url: '/collab', headers: {}, socket: { remoteAddress: '10.0.0.1' } } as never);
-    sock.deliver(authFrame(token));
+    sock.deliver(authFrame(token, docName));
     return sock;
   };
   const live = () => hp.documents.get(DOC_NAME) as unknown as Y.Doc | undefined;
@@ -196,6 +197,108 @@ describe('#919 a failed store keeps its document in memory', () => {
   });
 });
 
+const DOC_B = 'page.00000000-0000-4000-8000-000000000782'; // a second page (no row: its store writes nothing)
+
+describe('a kept failed store never replaces a newer store of the same page', () => {
+  /** alice's store failed and she left: the document is kept, its retry due in KEPT_RETRY_MS. */
+  async function kept(s: Stack) {
+    const sock = await failedEdit(s, 'typed by alice');
+    sock.close(1000, 'bye');
+    await advance();
+    expect(s.hp.documents.has(DOC_NAME)).toBe(true);
+  }
+
+  it("another editor's store is pending when the retry is due: the retry waits, the newer store runs as its author", async () => {
+    const s = stack();
+    await kept(s);
+    const bob = s.connect('bob');
+    await advance();
+    bob.deliver(s.editFrame('typed by bob')); // debounced: due after the kept retry
+    await advance();
+    s.db.down = false;
+    const writes = s.updatePage.mock.calls.length;
+    await advance(KEPT_RETRY_MS); // the kept retry is due first, then bob's store
+    expect(s.updatePage.mock.calls.length).toBe(writes + 1); // one store: bob's, never alice's over it
+    expect(rowText(s.row.ydoc)).toContain('typed by alice');
+    expect(rowText(s.row.ydoc)).toContain('typed by bob');
+    expect(last(s.updatePage.mock.calls)[0].lastUpdatedById).toBe('bob');
+    expect(hasStoreFailure(s.live()!)).toBe(false);
+    await advance(2 * KEPT_RETRY_MS); // the re-armed timer finds the failure cleared: nothing more
+    expect(s.updatePage.mock.calls.length).toBe(writes + 1);
+    expect(bob.closed).toBeNull();
+  });
+
+  it("a store pending on ANOTHER page does not hold this page's retry back", async () => {
+    const s = stack();
+    await kept(s);
+    const carol = s.connect('carol', DOC_B);
+    await advance(3_000);
+    const docB = s.hp.documents.get(DOC_B) as unknown as Y.Doc;
+    expect(docB).toBeDefined();
+    carol.deliver(syncFrame(new RemoteClient(docB).edit(docB, paragraph('on page b')), SYNC.Update, MSG.Sync, DOC_B));
+    await advance();
+    s.db.down = false;
+    await advance(KEPT_RETRY_MS - 3_000); // past the kept retry, before page B's debounced store
+    expect(s.hp.debouncer.isDebounced(`onStoreDocument-${DOC_B}`)).toBe(true);
+    expect(rowText(s.row.ydoc)).toContain('typed by alice');
+    expect(last(s.updatePage.mock.calls)[0].lastUpdatedById).toBe('alice');
+    expect(s.hp.documents.has(DOC_NAME)).toBe(false); // stored, then unloaded
+  });
+
+  it('the newer store is pending at the retry and then FAILS too: the next round retries the newer store, as its author', async () => {
+    const s = stack();
+    await kept(s);
+    const bob = s.connect('bob');
+    await advance();
+    bob.deliver(s.editFrame('typed by bob'));
+    await advance();
+    await advance(KEPT_RETRY_MS); // the kept retry waits; bob's store runs and fails (the database is still down)
+    expect(hasStoreFailure(s.live()!)).toBe(true);
+    expect(rowText(s.row.ydoc)).not.toContain('typed by bob');
+    s.db.down = false;
+    await advance(KEPT_RETRY_MS); // the re-armed timer: bob is still connected, so nothing else would store
+    expect(rowText(s.row.ydoc)).toContain('typed by alice');
+    expect(rowText(s.row.ydoc)).toContain('typed by bob');
+    expect(last(s.updatePage.mock.calls)[0].lastUpdatedById).toBe('bob');
+    expect(bob.closed).toBeNull();
+  });
+});
+
+describe('the handler refuses a settle and a write the quiesce began under', () => {
+  it('a settle of a page still resident when the quiesce begins fails closed, though its store would succeed', async () => {
+    const s = stack();
+    const sock = s.connect('alice');
+    await advance();
+    sock.deliver(s.editFrame('pending at the settle')); // debounced; the database is up
+    await advance();
+    const drain = s.gateway.quiesce(); // the flag is set now; the document is still resident
+    expect(s.hp.documents.has(DOC_NAME)).toBe(true);
+    await expect(run(s.handlers.flushPageContent(DOC_NAME, { withDigest: true }))).resolves.toEqual({ flushed: false, reason: 'error' });
+    await expect(run(drain)).resolves.toEqual({ resident: 0, failed: [] });
+  });
+
+  it('a direct write whose load is reading the row when the quiesce begins is refused, and writes nothing', async () => {
+    const s = stack();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const read = s.findById.getMockImplementation()!;
+    s.findById.mockImplementationOnce(async (id?: string) => {
+      await gate;
+      return read(id);
+    });
+    const write = s.handlers.updatePageContent(DOC_NAME, { prosemirrorJson: JSON_APPEND, operation: 'append', user: API_USER });
+    write.catch(() => undefined);
+    await advance();
+    expect(s.findById).toHaveBeenCalledTimes(1); // inside the load, past the load's own drain check
+    const drain = s.gateway.quiesce();
+    release();
+    await expect(run(write)).rejects.toBeInstanceOf(CollabQuiescedException);
+    await run(drain);
+    expect(rowText(s.row.ydoc)).not.toContain('from the API');
+    expect(s.updatePage).not.toHaveBeenCalled();
+  });
+});
+
 describe('#919 while draining nothing loads, applies or writes', () => {
   it('a websocket (re)connect does not load the page; no direct write runs; a settle of a resident page fails closed', async () => {
     const s = stack();
@@ -242,7 +345,8 @@ describe('#919 while draining nothing loads, applies or writes', () => {
     const late = syncFrame(new RemoteClient(doc).edit(doc, paragraph('two')));
     sock.deliver(authFrame('alice'), late);
     await advance();
-    expect(sock.closed).toEqual({ code: 1013, reason: COLLAB_PAGE_COMPACTING_REASON }); // refused by the frame hook
+    // refused by the frame hook, with the try-later reason (not the compacting one: the page is not being compacted)
+    expect(sock.closed).toEqual({ code: 1013, reason: TRY_LATER_REASON });
     expect(rowText(Y.encodeStateAsUpdate(s.live()!))).not.toContain('two'); // never applied, never acknowledged
     expect(
       sock.sent
