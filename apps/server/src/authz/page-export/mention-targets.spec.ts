@@ -259,7 +259,10 @@ describe('PageExportModule wiring', () => {
     const { readFileSync } = require('fs');
     const src: string = readFileSync(require.resolve('../../app.module.ts'), 'utf8');
     expect(src).toMatch(/^import \{ PageExportModule \} from '\.\/authz\/page-export\/page-export\.module';$/m);
-    expect(src).toMatch(/^\s+ExportModule,\n\s+PageExportModule,/m);
+    // The root module's own `imports:` array (two-space indent; nested `forRootAsync({ imports })` sit deeper).
+    const imports = src.match(/^@Module\(\{\n {2}imports: \[\n([\s\S]*?)\n {2}\],$/m);
+    expect(imports).not.toBeNull();
+    expect(imports![1]).toMatch(/^ {4}PageExportModule,/m);
     const collab: string = readFileSync(require.resolve('../../collaboration/server/collab-app.module.ts'), 'utf8');
     expect(collab).not.toContain('PageExportModule');
   });

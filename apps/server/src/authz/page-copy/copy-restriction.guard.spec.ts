@@ -108,19 +108,22 @@ describe('assertCopyKeepsRestrictions', () => {
 
   it.each(['55P03', '40P01', '57014'])('a busy SQLSTATE (%s) → 503 engine_busy, logged once at stage=guard', async (code) => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    const { outcome } = await run(
-      {},
-      {
-        fail: (q) => {
-          if (q.sql.includes('pg_advisory_xact_lock')) throw Object.assign(new Error('busy'), { code });
+    try {
+      const { outcome } = await run(
+        {},
+        {
+          fail: (q) => {
+            if (q.sql.includes('pg_advisory_xact_lock')) throw Object.assign(new Error('busy'), { code });
+          },
         },
-      },
-    );
-    expect(outcome).toBeInstanceOf(ServiceUnavailableException);
-    expect((outcome as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'engine_busy' });
-    const lines = warn.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('PAGE_COPY_BUSY'));
-    warn.mockRestore();
-    expect(lines).toEqual([`PAGE_COPY_BUSY code=${code} stage=guard: answered 503 engine_busy (#573)`]);
+      );
+      expect(outcome).toBeInstanceOf(ServiceUnavailableException);
+      expect((outcome as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'engine_busy' });
+      const lines = warn.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('PAGE_COPY_BUSY'));
+      expect(lines).toEqual([`PAGE_COPY_BUSY code=${code} stage=guard: answered 503 engine_busy (#573)`]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('any other error passes through untouched', async () => {

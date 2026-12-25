@@ -450,29 +450,33 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
     });
 
     it('a same-space copy stuck past its statement timeout: a retryable 503 engine_busy, nothing copied, one PAGE_COPY_BUSY (#1369)', async () => {
-      // A test-only trigger parks the copy's insert in pg_sleep and records the statement_timeout in force there (a
-      // sequence survives the rollback); cancelling that backend raises 57014, the statement timeout's own SQLSTATE,
-      // without waiting out the 15 s bound.
+      // A test-only trigger parks the copy's insert in pg_sleep, recording its own backend pid and the statement_timeout
+      // in force there in sequences (non-transactional: visible to other sessions at once and kept through the
+      // rollback). Cancelling exactly that backend raises 57014, the statement timeout's own SQLSTATE, without waiting
+      // out the 15 s bound; other specs sharing the database may be in pg_sleep too, so no other backend is touched.
       await pg`create sequence dup_timeout_probe`;
-      await pg`
+      await pg`create sequence dup_timeout_pid minvalue 0 start 0`;
+      await pg.unsafe(`
         create function dup_timeout_stall() returns trigger language plpgsql as $$
         begin
-          perform setval('dup_timeout_probe', extract(epoch from current_setting('statement_timeout')::interval)::bigint);
+          perform setval('${SCHEMA}.dup_timeout_pid', pg_backend_pid());
+          perform setval('${SCHEMA}.dup_timeout_probe', extract(epoch from current_setting('statement_timeout')::interval)::bigint);
           perform pg_sleep(60);
           return null;
-        end $$`;
+        end $$`);
       await pg`create trigger dup_timeout_stall before insert on pages for each statement execute function dup_timeout_stall()`;
+      const stalledPid = async () =>
+        Number((await pg<{ v: string }[]>`select last_value::text as v from dup_timeout_pid`)[0].v) || undefined;
       const warn = spyWarn();
       let busy: string[] = [];
       let e: unknown;
+      let duplicating: Promise<unknown> | undefined;
       try {
-        const duplicating = refusedWith(duplicate(remote, R));
+        duplicating = refusedWith(duplicate(remote, R));
         let pid: number | undefined;
         for (let i = 0; i < 250 && pid === undefined; i++) {
-          const rows = await pg<{ pid: number }[]>`
-            select pid from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep'`;
-          if (rows.length) pid = rows[0].pid;
-          else await new Promise((r) => setTimeout(r, 20));
+          pid = await stalledPid();
+          if (pid === undefined) await new Promise((r) => setTimeout(r, 20));
         }
         if (pid === undefined) throw new Error('the copy never reached its insert');
         await pg`select pg_cancel_backend(${pid})`;
@@ -480,8 +484,16 @@ d('PageService.duplicatePage refuses a copy that would drop a restriction (#573)
       } finally {
         busy = busyLines(warn);
         warn.mockRestore();
+        // A parked insert would hold up the drop below: end it first. Without a recorded pid, the copy's own
+        // statement_timeout ends it.
+        const pid = await stalledPid();
+        if (pid !== undefined) {
+          await pg`select pg_terminate_backend(pid) from pg_stat_activity where pid = ${pid} and state = 'active'`;
+        }
+        await duplicating?.catch(() => undefined);
         await pg`drop trigger if exists dup_timeout_stall on pages`;
         await pg`drop function if exists dup_timeout_stall()`;
+        await pg`drop sequence if exists dup_timeout_pid`;
       }
       try {
         expect(Number((await pg<{ v: string }[]>`select last_value::text as v from dup_timeout_probe`)[0].v)).toBe(15);

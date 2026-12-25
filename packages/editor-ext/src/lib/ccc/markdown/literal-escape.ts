@@ -127,45 +127,46 @@ function keepsHref(node: Element): boolean {
 }
 
 /**
- * Turndown's own link rule with two changes, one rule so neither hides the other (Turndown tries the newest rule
- * first and uses only one):
- *  - Label text is escaped in full: `inLabel()` is true while the label of a link written as a Markdown link is being
- *    converted. Turndown calls a rule's `escapeContent(node)` before it converts the node's children and its
- *    `replacement` right after; a link enters in `escapeContent` and leaves in `replacement` only if it entered, so a
- *    link written as text (its href dropped) neither enters nor leaves. The stock rule leaves a label equal to its href
- *    unescaped; here that holds only for a link it writes bare (the output is then the href, not the label), so a
- *    `mailto:` or `www.` label equal to its href is escaped too.
- *  - A link written as a bare URL is written `<url>` when text follows it directly. Without this, the URL would take
- *    in that text on the next read (`https://x.com/` + `\~` reads back as the href `https://x.com/%5C`). Only an
- *    `http(s)` output equal to the trimmed href is wrapped: any other bare output is link text Turndown kept after
- *    dropping the href (a `javascript:` one), which must stay text, never become a `<…>` autolink.
- * The state is per call, so per Turndown service (`htmlToMarkdown` builds one per conversion).
+ * Turndown's own link rule with two changes, in one rule (Turndown uses only the newest matching rule):
+ *  - `inLabel()` is true while a link's label is converted, so its text gets the full escape. A link enters in
+ *    `escapeContent` (called before its children) and leaves in `replacement` (right after) only if it entered; a link
+ *    whose href is dropped never enters. Only a label the stock rule writes bare (as the href itself) stays unescaped,
+ *    so a `mailto:` or `www.` label equal to its href is escaped.
+ *  - A bare `http(s)` output equal to the trimmed href is written `<url>` when text follows directly, so the next read
+ *    does not take that text into the URL; other bare output is the text of a dropped href and never becomes `<…>`.
+ * The state is per call, so per Turndown service.
  */
 export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRule; inLabel(): boolean } {
+  /** The links whose label is being converted; a link leaves only on a successful delete. */
   const open = new Set<Element>();
-  let depth = 0;
-  /** The stock rule writes the link bare: its unescaped text gives exactly that text back (the bare href). */
+  /**
+   * The stock rule writes the link bare: its href equals its text, the label is text nodes only (the stock rule
+   * compares the converted content, so any element child makes it `[…](…)`), and that text gives back the bare href.
+   */
   const writtenBare = (node: Element): boolean => {
     const text = node.textContent ?? "";
-    return node.getAttribute("href") === text && inlineLink.replacement(text, node, options) === text.trim();
+    return (
+      node.getAttribute("href") === text &&
+      Array.from(node.childNodes).every((c) => c.nodeType === TEXT_NODE) &&
+      inlineLink.replacement(text, node, options) === text.trim()
+    );
   };
   const rule: LinkRule = {
     filter: (node, opts) => inlineLink.filter(node, opts),
     escapeContent: (node) => {
       if (!keepsHref(node)) return inlineLink.escapeContent ? inlineLink.escapeContent(node) : true;
       open.add(node);
-      depth++;
       return !writtenBare(node);
     },
     replacement: (content, node, opts, previousNode) => {
-      if (open.delete(node)) depth--;
+      open.delete(node);
       const out = inlineLink.replacement(content, node, opts, previousNode);
       const bare =
         HTTP_URL.test(out) && out === node.getAttribute("href")?.trim() && ANGLE_AUTOLINK.test(out) && gluesToNext(node);
       return bare ? `<${out}>` : out;
     },
   };
-  return { rule, inLabel: () => depth > 0 };
+  return { rule, inLabel: () => open.size > 0 };
 }
 
 /**

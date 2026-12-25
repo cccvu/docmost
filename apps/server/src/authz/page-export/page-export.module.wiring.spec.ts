@@ -1,5 +1,16 @@
 import 'reflect-metadata';
-import { CanActivate, Controller, ExecutionContext, Global, Module, Post, Res, ValidationPipe } from '@nestjs/common';
+import {
+  CanActivate,
+  Controller,
+  ExecutionContext,
+  Global,
+  HttpCode,
+  HttpStatus,
+  Module,
+  Post,
+  Res,
+  ValidationPipe,
+} from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import { ClsModule } from 'nestjs-cls';
@@ -30,6 +41,7 @@ const SA = '00000000-0000-4000-8000-0000000005a1';
 const WS = '00000000-0000-4000-8000-0000000000aa';
 const USER = { id: '00000000-0000-4000-8000-000000000901' };
 const PAGE_ID = '00000000-0000-4000-8000-000000000701';
+const OTHER_PAGE_ID = '00000000-0000-4000-8000-000000000702';
 const HIST_ID = '00000000-0000-4000-8000-000000000801';
 
 // A service leg exists, so the mention rule reads the acting-service header (as in remote mode).
@@ -41,6 +53,7 @@ const permissionRepo = {
 /** Stands in for an export route of another module: resolves mentions, then sends the file itself via `@Res()`. */
 @Controller('probe')
 class OtherExportController {
+  @HttpCode(HttpStatus.OK) // as the native `POST /api/pages/export`
   @Post('export')
   async export(@Res() res: FastifyReply): Promise<void> {
     await filterMentionTargets(permissionRepo as never, { pageIds: ['m'], userId: USER.id });
@@ -71,6 +84,9 @@ const history = spyKysely((q: SpyQuery) =>
 })
 class StubsModule {}
 
+/** Version builds the stubbed `ExportService.exportPage` ran. */
+let builds = 0;
+
 /** The authenticated human, as the JWT strategy leaves them on the request. */
 class AuthenticatedHuman implements CanActivate {
   canActivate(ctx: ExecutionContext): boolean {
@@ -91,6 +107,7 @@ describe('PageExportModule, booted on Fastify', () => {
       .overrideProvider(ExportService)
       .useValue({
         exportPage: async () => {
+          builds++;
           await filterMentionTargets(permissionRepo as never, { pageIds: ['m'], userId: USER.id });
           return 'built';
         },
@@ -103,12 +120,12 @@ describe('PageExportModule, booted on Fastify', () => {
   });
   afterAll(() => app.close());
 
-  const exportVersion = (headers: Record<string, string> = {}) =>
+  const exportVersion = (headers: Record<string, string> = {}, pageId = PAGE_ID) =>
     app.inject({
       method: 'POST',
       url: '/pages/history/export',
       headers,
-      payload: { historyId: HIST_ID, pageId: PAGE_ID, format: 'markdown' },
+      payload: { historyId: HIST_ID, pageId, format: 'markdown' },
     });
 
   it('the version export, on behalf of a service account: the file, with the echo', async () => {
@@ -125,9 +142,28 @@ describe('PageExportModule, booted on Fastify', () => {
     expect(r.headers[ACTING_SERVICE_APPLIED_HEADER]).toBeUndefined();
   });
 
+  it('a pageId that is not the version\'s page, through the whitelist pipe: 404, no page id, no build, no content read', async () => {
+    const buildsBefore = builds;
+    const readsBefore = history.calls.length;
+    const r = await exportVersion({ 'x-ccc-acting-service': SA }, OTHER_PAGE_ID);
+    expect(r.statusCode).toBe(404);
+    expect(r.headers[VERSION_PAGE_ID_HEADER]).toBeUndefined();
+    expect(r.headers[ACTING_SERVICE_APPLIED_HEADER]).toBeUndefined();
+    expect(builds).toBe(buildsBefore);
+    expect(history.calls.slice(readsBefore).some((q) => q.sql.includes('"content"'))).toBe(false);
+  });
+
   it('an export route of another module gets the echo from the same hook', async () => {
     const r = await app.inject({ method: 'POST', url: '/probe/export', headers: { 'x-ccc-acting-service': SA } });
+    expect(r.statusCode).toBe(200);
     expect(r.body).toBe('other');
     expect(r.headers[ACTING_SERVICE_APPLIED_HEADER]).toBe(SA);
+  });
+
+  it('that route for the human alone: no echo', async () => {
+    const r = await app.inject({ method: 'POST', url: '/probe/export' });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toBe('other');
+    expect(r.headers[ACTING_SERVICE_APPLIED_HEADER]).toBeUndefined();
   });
 });
