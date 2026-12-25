@@ -19,7 +19,7 @@ export default function RootGate() {
   if (isLoading) {
     return (
       <Center h="100vh">
-        <Loader aria-label={t("Loading…")} />
+        <Loader role="status" aria-label={t("Loading…")} />
       </Center>
     );
   }

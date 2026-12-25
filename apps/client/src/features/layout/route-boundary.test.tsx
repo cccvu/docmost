@@ -92,11 +92,11 @@ describe("RouteBoundary", () => {
         <Route path="/slow" element={<Slow />} />
       </Routes>,
     );
-    expect(screen.getByLabelText("Loading…")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeTruthy();
 
     await act(async () => resolve({ default: () => <p>slow page</p> }));
     expect(screen.getByText("slow page")).toBeTruthy();
-    expect(screen.queryByLabelText("Loading…")).toBeNull();
+    expect(screen.queryByRole("status", { name: "Loading…" })).toBeNull();
   });
 
   it("a chunk that fails again inside the reload window shows the Reload screen, not a blank page", async () => {
@@ -211,7 +211,7 @@ describe("RouteBoundary", () => {
     await tick();
 
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText("Loading…")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 
