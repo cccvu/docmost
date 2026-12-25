@@ -14,11 +14,9 @@ import { settle, SettleResult } from './settle';
  */
 
 /**
- * The default cap of a best-effort settle (the open create, the space create). Shorter than the fence's
- * (`purgeSettleWaitMs`, up to 3 s): it runs after the write committed, inside the caller's deadline, and a create
- * answered after that deadline reads as "outcome unknown" although it succeeded. The client adds `SETTLE_MARGIN_MS`
- * (1.5 s), so the worst case is 3.5 s; a caller that sends its remaining budget (`remainingMs`) gets less. The
- * restricted create passes its own cap (`capMs`: the fence's 3 s).
+ * The default cap of a best-effort settle (open create, space create): shorter than the fence's because it runs after
+ * the commit, inside the caller's deadline, where a late answer reads as "outcome unknown". The client adds
+ * `SETTLE_MARGIN_MS`; a caller's `remainingMs` and `capMs` override it.
  */
 export const CREATE_SETTLE_MAX_MS = 2000;
 
