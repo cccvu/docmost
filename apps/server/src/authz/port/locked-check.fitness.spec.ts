@@ -6,7 +6,9 @@
  * failed call into `false`; `tryCheckBulk` reports it as `null`, which the callers answer as a retryable 503 or as
  * "unknown". This scans every non-spec server source with the TypeScript AST (comments do not count) and fails when:
  *   - the string literal `'locked'` appears in a file, or a count, that the allowlist below does not record;
- *   - an allowlisted file calls `check(` or `checkBulk(` at all (a value can flow to it through a variable, so the
+ *   - an allowlisted file hands the literal to any call but the ones recorded for it (so a helper, here or in
+ *     another file, cannot carry it to a fail-closed method);
+ *   - an allowlisted file calls `check` or `checkBulk` (dotted or `['…']`) at all (a value can flow to it through a variable, so the
  *     whole file is held to `tryCheckBulk`), or never calls `tryCheckBulk`.
  * A new reader of `locked` uses `tryCheckBulk`, treats `null` as unknown, and is added here.
  *
@@ -21,10 +23,10 @@ const PERMISSION = 'locked';
 const REPO = 'authz/pdp-page-permission.repo.ts';
 const REVALIDATOR = 'authz/live-access/live-access.revalidator.ts';
 
-/** Every file that may name `locked`, and how many times. */
-const ALLOWED: Record<string, number> = {
-  [REPO]: 1, // canUserEditPage's batch item
-  [REVALIDATOR]: 2, // the CheckSet item and its result key
+/** Every file that may name `locked`, how many times, and the only calls that may receive the literal. */
+const ALLOWED: Record<string, { count: number; into: string[] }> = {
+  [REPO]: { count: 1, into: ['this.authz.tryCheckBulk'] }, // canUserEditPage's batch item
+  [REVALIDATOR]: { count: 2, into: ['checks.add', 'checkKey'] }, // the CheckSet item and its result key
 };
 /** The fail-closed client methods: a failure reads as `false`, which for `locked` is "unrestricted". */
 const FAIL_CLOSED = new Set(['check', 'checkBulk']);
@@ -48,7 +50,21 @@ function calleeName(node: ts.CallExpression): string {
   const callee = node.expression;
   if (ts.isIdentifier(callee)) return callee.text;
   if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  if (ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)) {
+    return callee.argumentExpression.text;
+  }
   return '';
+}
+
+/** The callee text of the nearest call that takes `node` inside an argument. */
+function receiver(node: ts.Node): string | undefined {
+  for (let n = node; n.parent; n = n.parent) {
+    const call = n.parent;
+    if (ts.isCallExpression(call) && call.arguments.includes(n as ts.Expression)) {
+      return call.expression.getText().replace(/\s|\?/g, '');
+    }
+  }
+  return undefined;
 }
 
 function findings(files: Map<string, string>): Finding[] {
@@ -62,6 +78,12 @@ function findings(files: Map<string, string>): Finding[] {
       if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text === PERMISSION) {
         counts[rel] = (counts[rel] ?? 0) + 1;
         if (!allowlisted) found.push({ file: rel, why: `names '${PERMISSION}'` });
+        else {
+          const into = receiver(node);
+          if (!into || !ALLOWED[rel].into.includes(into)) {
+            found.push({ file: rel, why: `passes '${PERMISSION}' to ${into ?? 'no call'}` });
+          }
+        }
       }
       if (allowlisted && ts.isCallExpression(node)) {
         const name = calleeName(node);
@@ -73,7 +95,7 @@ function findings(files: Map<string, string>): Finding[] {
     visit(sf);
     if (allowlisted && !callsTry) found.push({ file: rel, why: `never calls ${TRY}` });
   }
-  for (const [rel, n] of Object.entries(ALLOWED)) {
+  for (const [rel, { count: n }] of Object.entries(ALLOWED)) {
     const seen = counts[rel] ?? 0;
     if (seen !== n) found.push({ file: rel, why: `names '${PERMISSION}' ${seen} times, recorded ${n}` });
   }
@@ -98,6 +120,25 @@ describe(`the PDP's '${PERMISSION}' permission is read only through ${TRY}`, () 
     expect(real.get(REVALIDATOR)).toContain('authz.tryCheckBulk(');
   });
 
+  it('flags an element-access fail-closed call', () => {
+    const element = new Map(real);
+    element.set(REVALIDATOR, `${real.get(REVALIDATOR)}\nconst ok = await authz['checkBulk'](s, items);`);
+    expect(findings(element)).toEqual([{ file: REVALIDATOR, why: 'calls checkBulk' }]);
+  });
+
+  it(`flags '${PERMISSION}' handed to a helper, directly or through a variable`, () => {
+    const item = `{ permission: '${PERMISSION}', resourceType: 'page', resourceId: pageId }`;
+    const through = (replacement: string): Finding[] => {
+      expect(real.get(REPO)!.split(item)).toHaveLength(2);
+      return findings(new Map(real).set(REPO, real.get(REPO)!.replace(item, replacement)));
+    };
+    expect(through(`...askVia(this.authz, ${item})`)).toEqual([
+      { file: REPO, why: `passes '${PERMISSION}' to askVia` },
+    ]);
+    const viaVariable = new Map(real).set(REPO, `${real.get(REPO)!.replace(item, 'ITEM')}\nconst ITEM = ${item};`);
+    expect(findings(viaVariable)).toEqual([{ file: REPO, why: `passes '${PERMISSION}' to no call` }]);
+  });
+
   it(`flags a new file naming '${PERMISSION}' and a fail-closed call carrying it, but not a comment`, () => {
     const newFile = new Map(real);
     newFile.set('authz/other.ts', `const items = [{ permission: '${PERMISSION}', resourceType: 'page', resourceId: id }];`);
@@ -110,6 +151,7 @@ describe(`the PDP's '${PERMISSION}' permission is read only through ${TRY}`, () 
     );
     expect(findings(failClosed)).toEqual([
       { file: REPO, why: 'calls checkBulk' },
+      { file: REPO, why: `passes '${PERMISSION}' to this.authz.checkBulk` },
       { file: REPO, why: `names '${PERMISSION}' 2 times, recorded 1` },
     ]);
 
