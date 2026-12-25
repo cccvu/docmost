@@ -7,7 +7,7 @@
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
 import { markdownToHtml } from '@docmost/editor-ext';
-import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
+import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 
 type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string };
 
@@ -69,7 +69,18 @@ describe('math keeps its source over a Markdown round trip (#1445)', () => {
     }
   });
 
-  // A formula whose source holds the 5 characters `&lt;` is read as `<`: the export writes `<` the same way.
+  it.each(pages.flatMap(([kind, page, type]) => SOURCES.map((src) => [kind, src, page, type] as const)))(
+    '%s math %j is byte-identical over three HTML round trips',
+    (_kind, src, page, type) => {
+      let current = page(src);
+      for (let pass = 0; pass < 3; pass++) {
+        current = htmlToJson(jsonToHtml(current)) as Json;
+        expect(source(current, type)).toBe(src);
+      }
+    },
+  );
+
+  // A formula whose source holds the 4 characters `&lt;` is read as `<`: the export writes `<` the same way.
   it('a literal &lt; in a formula reads back as < and is stable from the second pass', () => {
     let current = doc(para(text('x '), inline('a&lt;b'), text(' y')));
     for (let pass = 0; pass < 3; pass++) {
@@ -108,6 +119,10 @@ describe('Markdown math reads as its source (#1445)', () => {
     expect(readInline(`$a\\${p}b$`)).toBe(`a${p}b`);
   });
 
+  it('a formula is written as escaped element text', () => {
+    expect(markdownToHtml('$a&b<c>d$')).toContain('<span data-type="mathInline" data-katex="true">a&amp;b&lt;c&gt;d</span>');
+  });
+
   it('a block formula reads with no trailing line break', () => {
     expect(source(htmlToJson(markdownToHtml('$$\nx^2\n$$') as string) as Json, 'mathBlock')).toBe('x^2');
   });
@@ -119,5 +134,10 @@ describe('a math element reads its text, not its HTML (#1445)', () => {
     ['mathBlock', '<div data-type="mathBlock" data-katex="true">a&amp;b&nbsp;&lt;c</div>'],
   ] as const)('%s', (type, html) => {
     expect(source(htmlToJson(html) as Json, type)).toBe('a&b\u00A0<c');
+  });
+
+  it('a math element with child markup reads as its text', () => {
+    const html = '<p><span data-type="mathInline" data-katex="true"><b>a</b>&lt;b</span></p>';
+    expect(source(htmlToJson(html) as Json, 'mathInline')).toBe('a<b');
   });
 });
