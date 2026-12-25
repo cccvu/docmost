@@ -6,8 +6,8 @@ import { userAtom } from "@/features/user/atoms/current-user-atom";
 import { isNativeAuthEnabled } from "@/features/auth-native/lib/auth-mode";
 
 // NOT upstream Docmost code: in remote mode the Docmost email is a synthetic address, so the Share → Access picker
-// and grant rows read people's real addresses from the platform, which answers only an administrator who can already
-// see them.
+// and grant rows read people's real addresses from the platform, which returns them only to a workspace or space
+// administrator.
 
 export const PEOPLE_BATCH = 50;
 const NONE: ReadonlyMap<string, string> = new Map();

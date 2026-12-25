@@ -60,7 +60,8 @@ export function MultiMemberSelect({
     includeGroups,
     spaceId,
   });
-  // In remote mode, the real address an administrator can already see (never the synthetic one).
+  // In remote mode, the real address the platform returns only to a workspace or space administrator (never the
+  // synthetic one).
   const emails = useSpacePeopleEmails(spaceId, isError ? undefined : suggestion?.users);
 
   // CCC: options come from the current answer only, so a failed search never keeps the last one's list.

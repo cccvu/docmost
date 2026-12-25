@@ -113,8 +113,9 @@ export function PagePermissionList({
   };
 
   const members = data?.pages.flatMap((page) => page.items) ?? [];
-  // In remote mode, the real addresses an administrator can already see (never the synthetic one); asked only by
-  // a viewer who can manage the list, so a read-only viewer never calls the administrator-only lookup.
+  // In remote mode, the real addresses the platform returns only to a workspace or space administrator (never the
+  // synthetic one); asked only by a viewer who can manage the list, so a read-only viewer never calls the
+  // administrator-only lookup.
   const emails = usePagePeopleEmails(pageId, canManage ? members.filter((m) => m.type === "user") : undefined);
 
   const sortedMembers = [...members].sort((a, b) => {
