@@ -103,8 +103,10 @@ export async function sidebarParentsWithListableChildren(
  * Expand arrows on a listing that is not PDP-filtered (the root, or a parent whose lineage is open, in a space with no
  * restriction rows): of `listed`, the pages whose arrow must not show. A listed page with a restriction of its own
  * lists grant-filtered, so its arrow follows that listing; any other listed page sits under an open lineage and lists
- * every live child, so it keeps upstream's arrow. Costs one indexed read when a listed page has children, and the PDP
- * only for pages with a restriction of their own.
+ * every live child, so it keeps upstream's arrow. This agrees with the listing's own test (`readLineageState` not
+ * open): at the root or under an open parent, a page's lineage is non-open only through its own row; the accepted gap
+ * is a walk the depth bound (`LIFECYCLE_MAX_DEPTH`) cuts short, which the cycle guard allows only at its deepest page.
+ * Costs one indexed read when a listed page has children, and the PDP only for pages with a restriction of their own.
  */
 export async function sidebarOpenListingHiddenArrows(
   db: KyselyDB,

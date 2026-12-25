@@ -4,6 +4,7 @@ import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { PageService } from '../../core/page/services/page.service';
 import {
   requirePg,
@@ -68,6 +69,10 @@ const C2_ = uuid(63);
 const D1 = uuid(64);
 const E1 = uuid(65);
 const F1 = uuid(66);
+// Native-mode rows, in OTHER_SPACE (no restriction rows name it): NP open -> NC granted to U -> NG granted to U and X.
+const NP = uuid(70);
+const NC = uuid(71);
+const NG = uuid(72);
 const G_KIDS = Array.from({ length: 300 }, (_, i) => uuid(1000 + i));
 
 d('getSidebarPages in a space with no restriction rows of its own (real Postgres)', () => {
@@ -177,6 +182,12 @@ d('getSidebarPages in a space with no restriction rows of its own (real Postgres
     await pg`update pages set deleted_at = now() where id = ${D1}`;
     await child(E1, PE, { groupId: GROUP_W });
     await child(F1, PF, { userId: W }, OTHER_SPACE);
+    await pg`alter table page_access add column space_id uuid`; // null: no restriction row names SPACE or OTHER_SPACE
+    await page(NP, null, OTHER_SPACE);
+    await child(NC, NP, { userId: U }, OTHER_SPACE);
+    await child(NG, NC, { userId: U }, OTHER_SPACE);
+    await pg`insert into page_permissions (page_access_id, user_id, role)
+             select id, ${X}, 'reader' from page_access where page_id = ${NG}`;
     for (const g of G_KIDS) await child(g, PG, { userId: W });
   });
 
@@ -276,6 +287,36 @@ d('getSidebarPages in a space with no restriction rows of its own (real Postgres
     expect(probeCalls).toHaveLength(1); // A1, C2_, E1 and PG's 300 fit one round
     expect(probeCalls[0]).toEqual({ pageIds: expect.any(Array), userId: W }); // no spaceId: the listing's own filter
     expect((probeCalls[0].pageIds as string[]).length).toBe(303);
+  });
+
+  // AUTHZ_MODE=native: upstream's own repo answers the listing's filter and the arrows' probe over the same rows.
+  it('native repo: the arrow probe (no spaceId) walks the ancestors, as the listing does', async () => {
+    const nativeListing = (parent: string, userId: string) =>
+      new PageService(
+        new PageRepo(db as never, {} as never, {} as never),
+        new PagePermissionRepo(db as never, {} as never, {} as never),
+        {} as never,
+        db as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      ).getSidebarPages(OTHER_SPACE, { limit: 1000 } as never, parent, userId, true);
+    const nativeArrows = async (parent: string, userId: string) =>
+      Object.fromEntries(((await nativeListing(parent, userId)).items as any[]).map((p) => [p.id, p.hasChildren]));
+    const nativeSidebar = async (parent: string, userId: string) =>
+      ((await nativeListing(parent, userId)).items as any[]).map((p) => p.id);
+
+    expect(await nativeArrows(NP, U)).toEqual({ [NC]: true }); // U holds NC and NG: NG is visible
+    expect(await nativeSidebar(NC, U)).toEqual([NG]);
+    expect(await nativeArrows(NP, X)).toEqual({ [NC]: false }); // X holds NG, not its restricted parent NC
+    expect(await nativeSidebar(NC, X)).toEqual([]);
+    expect(await nativeArrows(NP, V)).toEqual({ [NC]: false }); // V holds nothing: NG is ungranted
+    expect(await nativeSidebar(NC, V)).toEqual([]);
   });
 
   // The equivalence: in every filtered listing, a child's arrow shows exactly when its own listing is non-empty.
