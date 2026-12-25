@@ -52,7 +52,8 @@ export function ShareExpiry({
   const hintId = useId();
   const selectRef = useRef<HTMLInputElement>(null);
   const stateRef = useRef<HTMLParagraphElement>(null);
-  // Set by Retry: once the control is back, focus moves to it instead of dropping to the page.
+  const retryRef = useRef<HTMLButtonElement>(null);
+  // Set by Retry: once that fetch ends, focus moves to what replaced the button instead of dropping to the page.
   const focusAfterRetry = useRef(false);
 
   const { data: share } = useShareForPageQuery(remote ? pageId : undefined);
@@ -89,6 +90,13 @@ export function ShareExpiry({
     // A disabled select cannot take focus; the expiry text can (tabIndex -1).
     (selectRef.current && !selectRef.current.disabled ? selectRef.current : stateRef.current)?.focus();
   }, [ready]);
+  // A failed Retry mounts a new button (with nothing cached the query is pending while it refetches).
+  // `errorUpdatedAt` moves on every failure; clearing the flag keeps a later load from taking focus.
+  useEffect(() => {
+    if (!expiryQuery.isError || !focusAfterRetry.current) return;
+    focusAfterRetry.current = false;
+    retryRef.current?.focus();
+  }, [expiryQuery.isError, expiryQuery.errorUpdatedAt]);
 
   if (!eligible || notFound || expiryQuery.isPending) return null;
 
@@ -99,6 +107,7 @@ export function ShareExpiry({
           {t("Couldn't load the link expiry.")}
         </Text>
         <Button
+          ref={retryRef}
           size="compact-xs"
           variant="subtle"
           loading={expiryQuery.isFetching}

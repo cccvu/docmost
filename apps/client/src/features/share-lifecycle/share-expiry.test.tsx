@@ -335,6 +335,48 @@ describe("ShareExpiry (#335)", () => {
     await waitFor(() => expect(document.activeElement).toBe(state));
   });
 
+  // Holds the next expiry lookup open, so the in-flight state renders before it fails.
+  async function failRetryLater() {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    let fail = () => {};
+    postMock.mockImplementation(async (url: string) => {
+      if (url !== "/shares/expiry/info") return { data: DIRECT_SHARE };
+      return new Promise((_resolve, reject) => {
+        fail = () => reject(httpError(500));
+      });
+    });
+    retry.focus();
+    fireEvent.click(retry);
+    // With nothing cached the query is pending again, which unmounts the button.
+    await waitFor(() => expect(retry.isConnected).toBe(false));
+    await act(async () => fail());
+  }
+
+  it("a failed Retry moves focus back to the Retry button", async () => {
+    route({ info: { status: 500 } });
+    renderExpiry();
+    await failRetryLater();
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(document.activeElement).toBe(retry));
+  });
+
+  it("a load after a failed Retry moves no focus", async () => {
+    route({ info: { status: 500 } });
+    const { client } = renderExpiry();
+    await failRetryLater();
+    (await screen.findByRole("button", { name: "Retry" })).focus();
+
+    route({});
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["share-expiry", "share-1"] });
+    });
+
+    await screen.findByRole("combobox", { name: "Link expires" });
+    await act(async () => {});
+    expect(document.activeElement).toBe(document.body);
+  });
+
   const describedTexts = (input: HTMLElement) =>
     (input.getAttribute("aria-describedby") ?? "")
       .split(" ")
