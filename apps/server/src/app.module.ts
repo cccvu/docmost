@@ -25,6 +25,7 @@ import { StaticModule } from './integrations/static/static.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { HealthModule } from './integrations/health/health.module';
 import { ExportModule } from './integrations/export/export.module';
+import { PageExportModule } from './authz/page-export/page-export.module';
 import { ImportModule } from './integrations/import/import.module';
 import { SecurityModule } from './integrations/security/security.module';
 import { TelemetryModule } from './integrations/telemetry/telemetry.module';
@@ -108,6 +109,7 @@ try {
     HealthModule,
     ImportModule,
     ExportModule,
+    PageExportModule, // CCC seam (wiki-v2 #1368): the page version export and the export routes' acting-service echo hook
     StorageModule.forRootAsync({
       imports: [EnvironmentModule],
     }),

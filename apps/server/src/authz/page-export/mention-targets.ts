@@ -60,6 +60,9 @@ export async function filterMentionTargets(
     if (req && actingServiceId !== undefined) req[ACTING_SERVICE_APPLIED] = actingServiceId;
     return [];
   }
+  // Two bulk PDP calls per exported page with mentions (the user's, then the service account's over what the user may
+  // see), each covering all of that page's mentions, never one per mention. A subtree export calls this once per page
+  // from upstream's build loop: 2N calls, bounded by the export's page cap and build deadline (wiki-v2 #1368).
   const userIds = await repo.filterAccessiblePageIds(opts);
   if (!req || actingServiceId === undefined) return userIds;
   const both = await (repo as PagePermissionRepo & ServiceLeg).filterAccessiblePageIdsForService(userIds, actingServiceId);

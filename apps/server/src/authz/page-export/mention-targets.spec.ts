@@ -254,10 +254,13 @@ describe('PageExportModule wiring', () => {
     expect(() => new PageExportModule(undefined).onModuleInit()).not.toThrow();
   });
 
-  it('ConditionalPageModule (mounted at the app root, never in the collab process) imports PageExportModule', () => {
+  it('the app root (never the collab process) mounts PageExportModule beside the export module', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { readFileSync } = require('fs');
-    const src: string = readFileSync(require.resolve('../page-write/conditional-page.module.ts'), 'utf8');
-    expect(src).toMatch(/imports:\s*\[[^\]]*\bPageExportModule\b[^\]]*\]/);
+    const src: string = readFileSync(require.resolve('../../app.module.ts'), 'utf8');
+    expect(src).toMatch(/^import \{ PageExportModule \} from '\.\/authz\/page-export\/page-export\.module';$/m);
+    expect(src).toMatch(/^\s+ExportModule,\n\s+PageExportModule,/m);
+    const collab: string = readFileSync(require.resolve('../../collaboration/server/collab-app.module.ts'), 'utf8');
+    expect(collab).not.toContain('PageExportModule');
   });
 });
