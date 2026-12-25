@@ -308,7 +308,7 @@
                 "properties": {
                   "position": { "type": "string", "pattern": "^\\d{1,20}\\.\\d{1,20}$" },
                   "timeoutMs": { "type": "integer", "minimum": 0, "maximum": 60000 },
-                  "purpose": { "type": "string", "maxLength": 32, "description": "OPTIONAL (1.4.0). `widen`: the settle follows a write that GRANTS access (an open page create), so a `pending` refuses nothing and need not alert. Absent: a narrowing fence. The verdict rule is the same either way. A fork before 1.4.0 never sends it; an implementation that rejects it with 400 makes those creates answer `pending`." }
+                  "purpose": { "type": "string", "maxLength": 32, "description": "OPTIONAL (1.4.0). `widen`: the settle follows a write that GRANTS access (an open page create), or a restricted page create whose wait the caller's relay budget cut short (that create answers 200 with pending permissions), so a `pending` refuses nothing and need not alert. Absent: a narrowing fence. The verdict rule is the same either way. A fork before 1.4.0 never sends it; an implementation that rejects it with 400 makes those creates answer `pending`." }
                 }
               },
               "example": { "position": "48213.907", "timeoutMs": 3000 }
