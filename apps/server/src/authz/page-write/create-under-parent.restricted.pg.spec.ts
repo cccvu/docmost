@@ -14,7 +14,7 @@ import {
 } from '../../service-bridge/page-restriction-guard.installer';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import {
-  bindRestrictedCreatePort,
+  bindCreateEffectsPort,
   Propagation,
   RESTRICTED_CREATE_CLS_KEY,
   RESTRICTED_SECTION_NEEDS_GRANT_MESSAGES,
@@ -169,9 +169,9 @@ d('a create under a restricted section, and a move into one (#625)', () => {
   const restrict = (id: string, actor = ADMIN) => restriction.restrict(id, { id: actor, workspaceId: WS } as never);
 
   const bindRemote = () =>
-    bindRestrictedCreatePort({
+    bindCreateEffectsPort({
       mode: 'remote',
-      settle: async () => {
+      settleRestricted: async () => {
         // After the commit: another connection already sees every page created.
         const [{ c }] = await pg<{ c: number }[]>`select count(*)::int as c from pages where parent_page_id is not null
                                                   and title = 'Child'`;
@@ -274,7 +274,7 @@ d('a create under a restricted section, and a move into one (#625)', () => {
   });
 
   afterAll(async () => {
-    bindRestrictedCreatePort(undefined);
+    bindCreateEffectsPort(undefined);
     await db?.destroy();
     await side?.end({ timeout: 5 });
     await pg?.end({ timeout: 5 });
@@ -395,9 +395,9 @@ d('a create under a restricted section, and a move into one (#625)', () => {
     });
 
     it('native mode: upstream behaviour — no restriction written and no ACL lock taken', async () => {
-      bindRestrictedCreatePort({
+      bindCreateEffectsPort({
         mode: 'native',
-        settle: async () => 'confirmed',
+        settleRestricted: async () => 'confirmed',
         audit: () => undefined,
         settleOpen: async () => undefined,
       });

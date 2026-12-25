@@ -40,6 +40,10 @@ const DEFAULT_TIMEOUT_MS = 1500;
 export const SETTLE_MARGIN_MS = 1500;
 /** Why a settle is asked, when it is not a narrowing fence. `widen`: a widening write, so a pending answer is no alarm. */
 export type SettlePurpose = 'widen';
+/** A settle's answer; a `pending` says who gave it: the platform (its verdict, logged there) or no one (`settle-*`). */
+export type SettleProjection =
+  | { status: 'confirmed' }
+  | { status: 'pending'; reason: string; from: 'platform' | 'none' };
 /** At most one ERROR line per authz path per window. During a PDP brown-out every request fails, so an unthrottled
  *  line per call floods the logs at request rate; one per path per window (with the count it stood for) keeps the
  *  signal. Mirrors the platform's own per-op WARN throttle (pdp.service.ts). */
@@ -65,16 +69,18 @@ export function sanitizeAuthzTimeoutMs(
   return clamp(Number.isFinite(n) && n > 0 ? n : fallback);
 }
 
+/** The bound on one call to the platform's Authorization API, in ms: `PLATFORM_AUTHZ_TIMEOUT_MS`, sanitized. */
+export function authzCallTimeoutMs(): number {
+  return sanitizeAuthzTimeoutMs(process.env.PLATFORM_AUTHZ_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
+}
+
 @Injectable()
 export class HttpAuthzClient {
   private readonly logger = new Logger(HttpAuthzClient.name);
   private readonly baseUrl =
     process.env.PLATFORM_AUTHZ_URL ?? 'http://platform:4000';
   private readonly secret = process.env.PLATFORM_AUTHZ_SERVICE_SECRET ?? '';
-  private readonly timeoutMs = sanitizeAuthzTimeoutMs(
-    process.env.PLATFORM_AUTHZ_TIMEOUT_MS,
-    DEFAULT_TIMEOUT_MS,
-  );
+  private readonly timeoutMs = authzCallTimeoutMs();
 
   private readonly lastFailureLogMs = new Map<string, number>();
   private readonly suppressedFailures = new Map<string, number>();
@@ -395,15 +401,16 @@ export class HttpAuthzClient {
    * (`POST /sync/settle`), waiting at most `waitMs` there. Resolves `confirmed` ONLY on a well-formed 200 that says
    * so; anything else — a platform without the route (404), a timeout, a transport error, a malformed body — is
    * `pending` (an unproven change must never read as enforced). Never throws. Its own deadline (the platform's
-   * wait plus a margin), not the 1.5 s decision timeout. A `settle-*` reason means the platform gave NO verdict
-   * (so it logged nothing); any other reason is the platform's own, already logged and alarmed there. `purpose` is
-   * sent only when given (an older platform answers 400 to it: `settle-http-400`, pending).
+   * wait plus a margin), not the 1.5 s decision timeout. `from` says who answered a `pending`: `'none'` (a
+   * `settle-*` reason) means the platform gave NO verdict, so it logged nothing; `'platform'` is the platform's own
+   * reason, already logged and alarmed there. `purpose` is sent only when given (an older platform answers 400 to it:
+   * `settle-http-400`, pending).
    */
   async settleProjection(
     position: string,
     waitMs: number,
     purpose?: SettlePurpose,
-  ): Promise<{ status: 'confirmed' } | { status: 'pending'; reason: string }> {
+  ): Promise<SettleProjection> {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(),
@@ -427,14 +434,14 @@ export class HttpAuthzClient {
         redirect: 'error', // carries the service secret (see post())
       });
       if (!res.ok)
-        return { status: 'pending', reason: `settle-http-${res.status}` };
+        return { status: 'pending', reason: `settle-http-${res.status}`, from: 'none' };
       const body = (await res.json()) as {
         status?: unknown;
         reason?: unknown;
       } | null;
       if (body?.status === 'confirmed') return { status: 'confirmed' };
       if (body?.status !== 'pending')
-        return { status: 'pending', reason: 'settle-malformed' };
+        return { status: 'pending', reason: 'settle-malformed', from: 'none' };
       // A verdict from the platform: its own reason (never `settle-*`, which marks "no verdict" below).
       const reason =
         typeof body.reason === 'string' && REASON_RE.test(body.reason)
@@ -443,6 +450,7 @@ export class HttpAuthzClient {
       return {
         status: 'pending',
         reason: reason.startsWith('settle-') ? 'unrecognized' : reason,
+        from: 'platform',
       };
     } catch {
       return {
@@ -450,6 +458,7 @@ export class HttpAuthzClient {
         reason: controller.signal.aborted
           ? 'settle-timeout'
           : 'settle-unreachable',
+        from: 'none',
       };
     } finally {
       clearTimeout(timer);

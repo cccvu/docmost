@@ -1,27 +1,30 @@
 import type { Logger } from '@nestjs/common';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { HttpAuthzClient, SETTLE_MARGIN_MS, SettlePurpose } from '../http-authz.client';
-import { settle, SettleResult } from '../page-delete/page-delete-decision';
+import { settle, SettleResult } from './settle';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code.
  *
- * The best-effort settle after a write that WIDENS access (a create): the caller's next request is decided by the PDP,
- * which sees the write only once the relay has projected it. Unlike a narrowing fence, an unconfirmed settle refuses
- * nothing: the write is committed, so the answer only says whether the PDP enforces it yet.
+ * The best-effort settle after a create: the caller's next request is decided by the PDP, which sees the write only
+ * once the relay has projected it. Unlike a narrowing fence, an unconfirmed settle refuses nothing: the write is
+ * committed, so the answer only says whether the PDP enforces it yet. It hosts the open create's settle (`widen`),
+ * the space create's, and the restricted create's (the fence cap, `capMs`), whose pending to an uncut wait is the
+ * platform's alarm: a wait the caller's budget cut short sends `purposeWhenCut` instead.
  */
 
 /**
- * The post-create settle's own cap. Shorter than the fence's (`purgeSettleWaitMs`, up to 3 s): it runs after the write
- * committed, inside the caller's deadline, and a create answered after that deadline reads as "outcome unknown"
- * although it succeeded. The client adds `SETTLE_MARGIN_MS` (1.5 s), so the worst case is 3.5 s; a caller that sends
- * its remaining budget (`remainingMs`) gets less. A widening waiter never marks the relay stalled on the platform.
+ * The default cap of a best-effort settle (open create, space create): shorter than the fence's because it runs after
+ * the commit, inside the caller's deadline, where a late answer reads as "outcome unknown". The client adds
+ * `SETTLE_MARGIN_MS`; a caller's `remainingMs` and `capMs` override it.
  */
 export const CREATE_SETTLE_MAX_MS = 2000;
 
 export interface BestEffortSettle {
-  /** The configured settle wait (`purgeSettleWaitMs`), capped here at {@link CREATE_SETTLE_MAX_MS}; 0 = switched off. */
+  /** The configured settle wait (`purgeSettleWaitMs`), capped here at `capMs`; 0 = switched off. */
   settleMs: number;
+  /** The cap on the wait; default {@link CREATE_SETTLE_MAX_MS}. */
+  capMs?: number;
   /** The token the pending line starts with. */
   logToken: string;
   logger: Pick<Logger, 'warn'>;
@@ -31,18 +34,26 @@ export interface BestEffortSettle {
    * `'widen'` only when the write can only widen access (it takes nothing away), so a pending answer leaves nothing
    * open that should be closed: the platform then neither alarms on the pending outcome nor lets this wait mark the
    * relay stalled. Any write that may narrow access sends none. The space create also sends none, deliberately, so its
-   * pending still alarms.
+   * pending still alarms; so does the restricted create's uncut wait (see {@link purposeWhenCut}).
    */
   purpose?: SettlePurpose;
   /**
+   * Sent instead of no purpose when `remainingMs` cut the platform's wait below the capped wait (the wait it would get
+   * with no budget), before the outbox read or after it. The restricted create sends `'widen'` here: its cut-short
+   * pending refuses nothing (the create answers 200 pending), so ordinary relay lag inside a short budget neither
+   * alarms nor marks the relay stalled, while its full wait keeps the alarm. Ignored when `purpose` is set.
+   */
+  purposeWhenCut?: SettlePurpose;
+  /**
    * The caller's remaining response budget in ms. Absent: only the cap applies. Present: the settle answers within it
    * (`pending`, `reason=budget`, when it cannot), asks the platform to wait at most `remainingMs − SETTLE_MARGIN_MS`,
-   * and asks nothing at all when that leaves under 1 ms.
+   * and asks nothing at all when that leaves under 1 ms (before the outbox read and again after it).
    */
   remainingMs?: number;
 }
 
-type Attempt = { settled: SettleResult } | { failed: unknown } | 'budget';
+/** `no-room`: the budget left too little to ask anything; `expired`: the settle used the whole budget unanswered. */
+type Attempt = { settled: SettleResult } | { failed: unknown } | 'no-room' | 'expired';
 
 /** One settle, never rejecting: what `settle()` answered, or what it threw. */
 function attempt(
@@ -67,11 +78,21 @@ function warn(opts: BestEffortSettle, line: string): void {
 
 /** The answer for one attempt, and its one pending line. */
 function report(outcome: Attempt, opts: BestEffortSettle, remainingMs?: number): 'confirmed' | 'pending' | undefined {
-  if (outcome === 'budget') {
+  const budgetMs = Math.max(0, Math.floor(remainingMs ?? 0));
+  if (outcome === 'no-room') {
     warn(
       opts,
-      `${opts.logToken} reason=budget remainingMs=${Math.max(0, Math.floor(remainingMs ?? 0))}: ${opts.committed}; ` +
-        "the caller's deadline left no time to settle; the creator's next request may be refused until the PDP catches up",
+      `${opts.logToken} reason=budget remainingMs=${budgetMs}: ${opts.committed}; ` +
+        "the caller's deadline left too little time to settle (nothing was asked); " +
+        "the creator's next request may be refused until the PDP catches up",
+    );
+    return 'pending';
+  }
+  if (outcome === 'expired') {
+    warn(
+      opts,
+      `${opts.logToken} reason=budget remainingMs=0 budgetMs=${budgetMs}: ${opts.committed}; ` +
+        "the settle used the whole budget without an answer; the creator's next request may be refused until the PDP catches up",
     );
     return 'pending';
   }
@@ -101,20 +122,21 @@ function report(outcome: Attempt, opts: BestEffortSettle, remainingMs?: number):
  *
  * With `remainingMs`, the whole settle (the outbox read AND the platform call) races a timer of `remainingMs`, read on
  * the monotonic clock. The first to finish answers and logs; whatever finishes later is dropped unlogged, and once the
- * deadline has passed the platform is no longer asked (a read that finishes late makes no call).
+ * deadline has passed the platform is no longer asked (a read that finishes late makes no call). A wait the budget
+ * cut below the capped wait carries `purposeWhenCut` when no `purpose` is set.
  */
 export async function settleBestEffort(
   authz: Pick<HttpAuthzClient, 'settleProjection'>,
   db: KyselyDB,
   opts: BestEffortSettle,
 ): Promise<'confirmed' | 'pending' | undefined> {
-  const capped = Math.min(opts.settleMs, CREATE_SETTLE_MAX_MS);
+  const capped = Math.min(opts.settleMs, opts.capMs ?? CREATE_SETTLE_MAX_MS);
   const remainingMs = opts.remainingMs;
   if (remainingMs === undefined) return report(await attempt(authz, db, capped, opts.purpose), opts);
   if (capped === 0) return undefined; // switched off: nothing asked, nothing logged, budget or not
 
   const room = Math.floor(remainingMs - SETTLE_MARGIN_MS);
-  if (!(room >= 1)) return report('budget', opts, remainingMs);
+  if (!(room >= 1)) return report('no-room', opts, remainingMs);
 
   const deadline = performance.now() + remainingMs;
   let settled = false;
@@ -122,13 +144,19 @@ export async function settleBestEffort(
   const bounded: Pick<HttpAuthzClient, 'settleProjection'> = {
     settleProjection: (position, waitMs, ...purpose) => {
       const left = Math.floor(deadline - performance.now() - SETTLE_MARGIN_MS);
-      if (settled || left < 1) return Promise.resolve({ status: 'pending' as const, reason: 'budget' });
-      return authz.settleProjection(position, Math.min(waitMs, left), ...purpose);
+      if (settled || left < 1) {
+        return Promise.resolve({ status: 'pending' as const, reason: 'budget', from: 'none' as const });
+      }
+      const wait = Math.min(waitMs, left);
+      if (purpose.length === 0 && opts.purposeWhenCut !== undefined && wait < capped) {
+        return authz.settleProjection(position, wait, opts.purposeWhenCut);
+      }
+      return authz.settleProjection(position, wait, ...purpose);
     },
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<Attempt>((resolve) => {
-    timer = setTimeout(() => resolve('budget'), remainingMs);
+    timer = setTimeout(() => resolve('expired'), remainingMs);
     (timer as unknown as { unref?: () => void }).unref?.();
   });
   // `attempt` never rejects, so the losing side can raise no unhandled rejection; the catch is belt and braces.

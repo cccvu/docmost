@@ -14,7 +14,8 @@ import { asEngineBusy, boundWaits, engineBusy } from '../../service-bridge/resou
 import { HttpAuthzClient } from '../http-authz.client';
 import { OpSemaphore, OpSemaphoreTimeout } from '../page-write/op-semaphore';
 import { lockSubtree, readTarget, SUBTREE_MAX_PASSES, walkTrashBatch } from './page-subtree';
-import { Decision, decideAll, humanSubject, purgeSettleWaitMs, serviceSubject, settle } from './page-delete-decision';
+import { Decision, decideAll, humanSubject, serviceSubject } from './page-delete-decision';
+import { purgeSettleWaitMs, settle } from '../live-access/settle';
 import { restoreGuardConflict, restoreNeedsEdit, restoreUnconfirmed } from './page-delete-errors';
 
 export type RestoreOutcome = 'applied' | 'noop';

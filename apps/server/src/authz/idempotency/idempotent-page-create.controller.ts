@@ -41,6 +41,7 @@ import {
   takeRestrictedCreate,
 } from '../page-write/create-under-parent';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
+import { armRelayDeadline, relayRemainingMs, viewCheckReserveMs } from '../live-access/relay-budget';
 import {
   boundLedgerTx,
   IdempotencyLedgerService,
@@ -82,8 +83,10 @@ export class IdempotentCreatePageDto extends CreatePageDto {
   @IsRequestFingerprint() fingerprint: string;
   /**
    * `false`: the caller never reads the new page right after the create, so an open create (or its replay) skips the
-   * best-effort settle and answers no `Authz-Propagation`. Absent or `true`: it settles. A restricted create always
-   * settles. Not part of the ledger fingerprint, which the caller computes over its public request.
+   * best-effort settle and answers no `Authz-Propagation` (the relay budget header is then irrelevant). Absent or
+   * `true`: it settles. A restricted create always settles, whatever this says. The relay budget header shortens a
+   * FRESH create's settle (open or restricted), keeping back the view check's reserve; a replay's settle is never
+   * budgeted. Not part of the ledger fingerprint, which the caller computes over its public request.
    */
   @IsOptional() @IsBoolean() awaitPropagation?: boolean;
 }
@@ -125,6 +128,10 @@ export class IdempotentCreatePageDto extends CreatePageDto {
  * - An open create (and the replay of an open page) settles best effort at the same point (`settleOpenCreate`), so
  *   the caller's next request finds the page placed; it answers `Authz-Propagation: confirmed|pending` (none when the
  *   settle is switched off, or when the caller sent `awaitPropagation: false`) and changes nothing else.
+ * - The relay budget (`armRelayDeadline`, armed first) bounds a fresh create's settle, open or restricted, so that the
+ *   view check after it still fits (`viewCheckReserveMs`); a restricted settle it cuts short is `pending`, answered as
+ *   above, never a 403. A replay settles unbudgeted: a replay cut short would be view-checked before the PDP placed
+ *   the page.
  *
  * A NORMAL relayed route under `JwtAuthGuard` as the caller's own (shadow) user, like `conditional-update`; 404 unless
  * `AUTHZ_MODE=remote` (the ledger exists only there). Keeps the upstream `{ data, success }` envelope; the body is the
@@ -155,10 +162,11 @@ export class IdempotentPageCreateController {
     @AuthWorkspace() workspace: Workspace,
     @Res({ passthrough: true }) reply?: FastifyReply,
   ) {
+    armRelayDeadline(reply);
     // Transport fields never reach PageService.create.
     const { idempotencyKey, idempotencyNamespace, fingerprint, awaitPropagation, ...createPageDto } = dto;
-    const settleOpen = (): Promise<Propagation | undefined> =>
-      awaitPropagation === false ? Promise.resolve(undefined) : settleOpenCreate();
+    const settleOpen = (remainingMs?: number): Promise<Propagation | undefined> =>
+      awaitPropagation === false ? Promise.resolve(undefined) : settleOpenCreate(remainingMs);
 
     if (createPageDto.parentPageId) {
       // Creating under a parent page - check edit permission on parent
@@ -218,7 +226,7 @@ export class IdempotentPageCreateController {
         propagation = await settleOpen();
       }
     } else {
-      propagation = await settleOpen();
+      propagation = await settleOpen(relayRemainingMs(viewCheckReserveMs()));
     }
     if (propagation && reply && !reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, propagation);
 

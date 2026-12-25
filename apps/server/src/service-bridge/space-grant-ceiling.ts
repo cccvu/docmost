@@ -3,7 +3,7 @@ import { InjectKysely } from 'nestjs-kysely';
 import { sql } from 'kysely';
 import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
 import { HttpAuthzClient, AuthzCheckItem, AuthzSubject } from '../authz/http-authz.client';
-import { purgeSettleWaitMs, settle } from '../authz/page-delete/page-delete-decision';
+import { purgeSettleWaitMs, settle } from '../authz/live-access/settle';
 import { authzUnavailable } from '../authz/authz-unavailable';
 import { CREATE_SETTLE_MAX_MS, settleBestEffort as settleAfterWidening } from '../authz/live-access/widening-settle';
 import { refusal } from './resource-version';
