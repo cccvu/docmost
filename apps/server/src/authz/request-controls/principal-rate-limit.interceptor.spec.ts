@@ -232,6 +232,40 @@ describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
     }
   }, 10_000);
 
+  it('logs one line per fail-open episode and one on recovery, never one per request (wiki-v2 #1285)', async () => {
+    let down = true;
+    const app = await boot({
+      storage: {
+        increment: async () => {
+          if (down) throw new Error('redis down');
+          return { totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 };
+        },
+      },
+    });
+    // Only the clock and timers are faked: Fastify's inject runs on setImmediate / nextTick.
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const lines = (spy: jest.SpyInstance) => spy.mock.calls.map((c) => String(c[0]));
+    try {
+      const u = { 'x-user-id': 'user-L' };
+      for (let i = 0; i < 20; i++) expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
+      expect(lines(warn)).toEqual([
+        'Per-principal rate limiter failing OPEN (throttle storage unavailable): Error: redis down',
+      ]);
+      down = false;
+      jest.advanceTimersByTime(10_000);
+      expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
+      expect(lines(log)).toEqual(['Per-principal rate limiter recovered (20 request(s) admitted unthrottled over 10s)']);
+      expect(lines(warn)).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+      warn.mockRestore();
+      log.mockRestore();
+      await app.close();
+    }
+  });
+
   it('count mode: over-limit is ADMITTED (never 429) and logs PRINCIPAL_RATE_LIMIT_WOULD_BLOCK', async () => {
     const app = await boot({ storage: countingStorage(), env: { PRINCIPAL_RATE_LIMIT_MODE: 'count' } });
     const warn = spyWarn();

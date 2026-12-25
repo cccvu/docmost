@@ -89,7 +89,7 @@ describe('secret-bearing outbound fetches refuse redirects (#1307)', () => {
 
   it('HttpAuthzClient.settleProjection: pending (no verdict), the redirect target never reached', async () => {
     const out = await new HttpAuthzClient().settleProjection('1', 100);
-    expect(out).toEqual({ status: 'pending', reason: 'settle-unreachable' });
+    expect(out).toEqual({ status: 'pending', reason: 'settle-unreachable', from: 'none' });
     expect(platformHits).toBe(1);
     expect(reached).toEqual([]);
   });

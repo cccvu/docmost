@@ -65,6 +65,7 @@ import { BoundedCollabSocket } from './bounded-socket';
 import { COLLAB_AUTH_FRAMES_PER_SOCKET, COLLAB_CONNECTIONS_PER_USER, COLLAB_DOCUMENTS_PER_SOCKET, COLLAB_HOCUSPOCUS_OPTIONS } from './limits';
 import { CollabUpdateGuardExtension } from './collab-update-guard.extension';
 import { CollabSocketBounds, collabSocketBoundsProvider } from './socket-bounds';
+import { edgeTrustProvider } from '../trusted-ip/edge-trust.module';
 import { CollabSocketDocuments } from './socket-documents';
 import { SocketLimitLog } from './socket-limit-log';
 import { CollabUserConnectionsExtension } from './user-connections';
@@ -328,6 +329,7 @@ describe('#810 one CollabSocketBounds per process: the Nest provider, injected a
     const userRepo = { findById: jest.fn(async () => undefined) };
     const moduleRef = await Test.createTestingModule({
       providers: [
+        edgeTrustProvider, // #1279: the process's CollabClientTrust, which the bounds provider injects (native: never fetches)
         provider,
         AuthenticationExtension,
         CollaborationGateway,

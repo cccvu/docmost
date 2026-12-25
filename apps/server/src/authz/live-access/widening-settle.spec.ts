@@ -178,6 +178,86 @@ describe('settleBestEffort with a response budget (remainingMs)', () => {
     expect(spy.calls).toEqual([]);
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget remainingMs=\d+: the thing is created; /);
+    expect(String(logger.warn.mock.calls[0][0])).toContain('(nothing was asked)');
+  });
+
+  it('capMs replaces the default cap; the configured wait and the budget still bound it', async () => {
+    for (const [remaining, settleMs, capMs, sent] of [
+      [10_000, 3000, 3000, 3000],
+      [10_000, 400, 3000, 400],
+      [10_000, 3000, undefined, 2000],
+      [4000, 3000, 3000, 2500],
+    ] as const) {
+      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      await settleBestEffort({ settleProjection } as never, spyKysely(() => []).db, { ...opts(remaining, undefined, settleMs), capMs });
+      expect(settleProjection.mock.calls[0][1]).toBe(sent);
+    }
+    const noBudget = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+    await settleBestEffort({ settleProjection: noBudget } as never, spyKysely(() => []).db, { ...opts(undefined), capMs: 3000 });
+    expect(noBudget.mock.calls[0][1]).toBe(3000);
+  });
+
+  describe('purposeWhenCut (the restricted create: no purpose on its full wait)', () => {
+    const cut = (remainingMs: number | undefined, extra: Record<string, unknown> = {}) => ({
+      ...opts(remainingMs),
+      purpose: undefined,
+      capMs: 3000,
+      purposeWhenCut: 'widen' as const,
+      ...extra,
+    });
+
+    it('a wait the budget left whole sends no purpose; one it cut sends purposeWhenCut', async () => {
+      for (const [remaining, call] of [
+        [undefined, [expect.any(String), 3000]],
+        [10_000, [expect.any(String), 3000]],
+        [4500, [expect.any(String), 3000]],
+        [4499, [expect.any(String), 2999, 'widen']],
+        [2499, [expect.any(String), 999, 'widen']],
+        [1501, [expect.any(String), 1, 'widen']],
+      ] as const) {
+        const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+        await expect(settleBestEffort({ settleProjection } as never, spyKysely(() => []).db, cut(remaining))).resolves.toBe('confirmed');
+        expect(settleProjection.mock.calls).toEqual([call]);
+      }
+    });
+
+    it('measured against the configured wait when it is under the cap', async () => {
+      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      await settleBestEffort({ settleProjection } as never, spyKysely(() => []).db, cut(2200, { settleMs: 500 }));
+      expect(settleProjection.mock.calls).toEqual([[expect.any(String), 500]]);
+      const short = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      await settleBestEffort({ settleProjection: short } as never, spyKysely(() => []).db, cut(1900, { settleMs: 500 }));
+      expect(short.mock.calls).toEqual([[expect.any(String), 400, 'widen']]);
+    });
+
+    it('a cut the outbox read caused counts too', async () => {
+      const g = gatedDb();
+      const settleProjection = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      const p = settleBestEffort({ settleProjection } as never, g.db, cut(5000));
+      await jest.advanceTimersByTimeAsync(1000); // 4000 left: a 2500 ms wait past the margin
+      g.release([]);
+      await expect(p).resolves.toBe('confirmed');
+      expect(settleProjection.mock.calls).toEqual([[expect.any(String), 2500, 'widen']]);
+    });
+
+    it('an explicit purpose wins; without purposeWhenCut a cut wait sends none', async () => {
+      const own = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      await settleBestEffort({ settleProjection: own } as never, spyKysely(() => []).db, cut(2499, { purpose: 'widen', purposeWhenCut: undefined }));
+      expect(own.mock.calls).toEqual([[expect.any(String), 999, 'widen']]);
+      const none = jest.fn(async (..._a: unknown[]) => ({ status: 'confirmed' }));
+      await settleBestEffort({ settleProjection: none } as never, spyKysely(() => []).db, cut(2499, { purposeWhenCut: undefined }));
+      expect(none.mock.calls).toEqual([[expect.any(String), 999]]);
+    });
+
+    it('no time past the margin: nothing read or asked, pending/budget, as for every settle', async () => {
+      const settleProjection = jest.fn();
+      const spy = spyKysely(() => []);
+      const logger = { warn: jest.fn() };
+      await expect(settleBestEffort({ settleProjection } as never, spy.db, { ...cut(1500), logger })).resolves.toBe('pending');
+      expect(settleProjection).not.toHaveBeenCalled();
+      expect(spy.calls).toEqual([]);
+      expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget remainingMs=1500: /);
+    });
   });
 
   it('switched off (settleMs 0) with a budget → undefined, nothing asked or logged', async () => {
@@ -199,7 +279,10 @@ describe('settleBestEffort with a response budget (remainingMs)', () => {
     await jest.advanceTimersByTimeAsync(1);
     expect(s).toEqual({ done: true, value: 'pending' });
     expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(String(logger.warn.mock.calls[0][0])).toMatch(/^X_SETTLE_PENDING reason=budget /);
+    expect(String(logger.warn.mock.calls[0][0])).toMatch(
+      /^X_SETTLE_PENDING reason=budget remainingMs=0 budgetMs=3000: the thing is created; the settle used the whole budget/,
+    );
+    expect(String(logger.warn.mock.calls[0][0])).not.toContain('nothing was asked');
     await jest.advanceTimersByTimeAsync(60_000);
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0); // the race timer is cleared

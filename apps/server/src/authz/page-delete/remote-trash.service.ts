@@ -13,7 +13,8 @@ import { asEngineBusy, boundWaits, engineBusy } from '../../service-bridge/resou
 import { HttpAuthzClient } from '../http-authz.client';
 import { OpSemaphore, OpSemaphoreTimeout } from '../page-write/op-semaphore';
 import { assertExpectedEtags, lockSubtree, readTarget, SUBTREE_MAX_PASSES, walkLive } from './page-subtree';
-import { DECIDE_CHUNK, Decision, decideAll, humanSubject, purgeSettleWaitMs, serviceSubject, settle } from './page-delete-decision';
+import { DECIDE_CHUNK, Decision, decideAll, humanSubject, serviceSubject } from './page-delete-decision';
+import { purgeSettleWaitMs, settle } from '../live-access/settle';
 import { trashNeedsEdit, trashSubtreeChanged, trashUnconfirmed } from './page-delete-errors';
 
 export type TrashOutcome = 'applied' | 'noop';

@@ -14,9 +14,10 @@
  *   proxy's bucket. An attacker cannot cause it: the call is loopback plus the secret.
  * - `active`: the last good answer. A failed refresh keeps it.
  *
- * `start()` (CollabSocketBounds.onModuleInit) fetches at once without blocking the boot, retries with backoff
- * (TRUST_RETRY_MIN_MS doubling to TRUST_RETRY_MAX_MS) until it succeeds, then refreshes every TRUST_REFRESH_MS. Its
- * timers are unref'd and `stop()` (onModuleDestroy) ends them. Outside remote mode, or with no PLATFORM_AUTHZ_URL, it
+ * The process has one, EdgeTrustModule's (authz/trusted-ip/edge-trust.module.ts, #1279). `start()` (its
+ * onModuleInit) fetches at once without blocking the boot, retries with backoff (TRUST_RETRY_MIN_MS doubling to
+ * TRUST_RETRY_MAX_MS) until it succeeds, then refreshes every TRUST_REFRESH_MS. Its timers are unref'd and `stop()`
+ * (its onModuleDestroy) ends them. Outside remote mode, or with no PLATFORM_AUTHZ_URL, it
  * never fetches and logs `unknown` once.
  *
  * Logged `COLLAB_SOCKET_LIMIT {"limit":"client_address_trust","state":…}` on every change of state, list size, xff or

@@ -587,6 +587,7 @@ describe('HttpAuthzClient.settleProjection (#501 Part B)', () => {
     expect(await client.settleProjection('9.5', 2000, 'widen')).toEqual({
       status: 'pending',
       reason: 'settle-http-400',
+      from: 'none',
     });
   });
 
@@ -597,6 +598,7 @@ describe('HttpAuthzClient.settleProjection (#501 Part B)', () => {
     expect(await client.settleProjection('9.5', 3000)).toEqual({
       status: 'pending',
       reason: 'dead-letter',
+      from: 'platform',
     });
   });
 
@@ -621,6 +623,7 @@ describe('HttpAuthzClient.settleProjection (#501 Part B)', () => {
     expect(await client.settleProjection('9.5', 3000)).toEqual({
       status: 'pending',
       reason,
+      from: 'none',
     });
   });
 
@@ -643,6 +646,7 @@ describe('HttpAuthzClient.settleProjection (#501 Part B)', () => {
       expect(await client.settleProjection('9.5', 3000)).toEqual({
         status: 'pending',
         reason,
+        from: 'platform',
       });
     },
   );
@@ -652,6 +656,7 @@ describe('HttpAuthzClient.settleProjection (#501 Part B)', () => {
     expect(await client.settleProjection('9.5', 3000)).toEqual({
       status: 'pending',
       reason: 'settle-unreachable',
+      from: 'none',
     });
   });
 
@@ -673,7 +678,7 @@ describe('HttpAuthzClient.settleProjection (#501 Part B)', () => {
       await Promise.resolve();
       expect(settled).toBe(false); // still inside wait + margin
       await jest.advanceTimersByTimeAsync(20);
-      expect(await p).toEqual({ status: 'pending', reason: 'settle-timeout' });
+      expect(await p).toEqual({ status: 'pending', reason: 'settle-timeout', from: 'none' });
     } finally {
       jest.useRealTimers();
     }

@@ -1,6 +1,6 @@
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
-import { ForbiddenException, HttpException } from '@nestjs/common';
+import { ForbiddenException, HttpException, Logger } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
 import { AuthzOutboxInstaller } from '../../service-bridge/authz-outbox.installer';
@@ -14,7 +14,7 @@ import { IdempotencyLedgerInstaller } from './idempotency-ledger.installer';
 import { IdempotencyLedgerService, namespaceDigest, sha256hex, userPrincipal } from './idempotency-ledger.service';
 import { jsonToText } from '../../collaboration/collaboration.util';
 import { ClsServiceManager } from 'nestjs-cls';
-import { bindRestrictedCreatePort } from '../page-write/create-under-parent';
+import { bindCreateEffectsPort } from '../page-write/create-under-parent';
 
 /**
  * #616 `POST /api/pages/idempotent-create` on real Postgres, through the REAL upstream create path (PageService /
@@ -27,6 +27,8 @@ import { bindRestrictedCreatePort } from '../page-write/create-under-parent';
  *   - the key is bound to the fork-authenticated user: another user (or another namespace) with the same key, the same
  *     namespace string and the same body gets its OWN page — never the first caller's;
  *   - a ledger row held elsewhere past lock_timeout → 503 `engine_busy`, nothing created;
+ *   - a parent row held past lock_timeout → 503 `engine_busy`, nothing created, and the one busy line is
+ *     `IDEMPOTENT_CREATE_BUSY` (never `PAGE_CREATE_BUSY`, which is the unkeyed create's);
  *   - content is parsed before the transaction and stored exactly as the native create stores it;
  *   - #1172: the replay of the caller's own restricted create while the settle is pending answers as the first time
  *     did (`pending`, no view check); once their own writer grant is gone, the replay is view-checked again.
@@ -292,6 +294,27 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
     expect(await pages()).toEqual([]);
   });
 
+  it('a parent held past lock_timeout → 503 engine_busy, one IDEMPOTENT_CREATE_BUSY line and no PAGE_CREATE_BUSY', async () => {
+    const parent = uuid(11);
+    await pg`insert into pages (id, title, space_id, workspace_id, position) values (${parent}, 'Parent', ${S1}, ${WS}, 'a0')`;
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    let busy: string[] = [];
+    const side = await appPg.reserve();
+    try {
+      await side`begin`;
+      await side`select id from pages where id = ${parent} for update`;
+      expect(await outcome(controller.create(body({ parentPageId: parent }), user(ALICE), WORKSPACE))).toBe('503:engine_busy');
+    } finally {
+      await side`rollback`;
+      side.release();
+      busy = warn.mock.calls.map((c) => String(c[0])).filter((m) => /^[A-Z_]+_BUSY /.test(m));
+      warn.mockRestore();
+    }
+    expect(busy).toEqual(['IDEMPOTENT_CREATE_BUSY code=55P03: answered 503 engine_busy']);
+    expect((await pages()).map((p) => p.id)).toEqual([parent]);
+    expect(await ledgerRows()).toEqual([]);
+  }, 15_000);
+
   it('content is parsed before the transaction and stored as the native create stores it (JSON and HTML)', async () => {
     const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello json' }] }] };
     const j = (await controller.create(body({ content: doc, format: 'json' }), user(ALICE), WORKSPACE)) as { id: string };
@@ -320,15 +343,15 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
         insert into page_access (page_id, workspace_id, space_id, access_level) values (${P}, ${WS}, ${S1}, 'members')
         returning id as aid`;
       await pg`insert into page_permissions (page_access_id, user_id, role) values (${aid}, ${ALICE}, 'writer')`;
-      bindRestrictedCreatePort({
+      bindCreateEffectsPort({
         mode: 'remote',
-        settle: async () => (settles.push('settle'), 'pending'),
+        settleRestricted: async () => (settles.push('settle'), 'pending'),
         audit: () => void audits.push('page.restricted'),
         settleOpen: async () => undefined,
       });
     });
     afterEach(() => {
-      bindRestrictedCreatePort(undefined);
+      bindCreateEffectsPort(undefined);
       settles.length = 0;
     });
     const keyed = (who = ALICE) => {

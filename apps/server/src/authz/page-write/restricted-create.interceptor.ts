@@ -6,102 +6,25 @@ import {
   Injectable,
   Logger,
   NestInterceptor,
-  OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { FastifyReply, FastifyRequest } from 'fastify';
-import { InjectKysely } from 'nestjs-kysely';
+import type { FastifyReply } from 'fastify';
 import { Observable, catchError, from, map, mergeMap, of, throwError } from 'rxjs';
-import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { AuditEvent, AuditResource } from '../../common/events/audit-events';
 import { getPageTitle } from '../../common/helpers';
 import { TransformHttpResponseInterceptor } from '../../common/interceptors/http-response.interceptor';
 import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.service';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
-import { HttpAuthzClient } from '../http-authz.client';
-import { purgeSettleWaitMs, settle } from '../page-delete/page-delete-decision';
-import { aclAuditPayload } from '../page-restriction/acl-audit';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
-import { settleBestEffort } from '../live-access/widening-settle';
-import { RELAY_BUDGET_HEADER, remainingRelayBudgetMs } from '../live-access/relay-budget';
+import { armRelayDeadline, relayRemainingMs } from '../live-access/relay-budget';
 import {
-  bindRestrictedCreatePort,
   PENDING_CREATE_PERMISSIONS,
   Propagation,
-  RESTRICTED_CREATE_REASON,
   RestrictedCreate,
-  RestrictedCreatePort,
   settleOpenCreate,
   takeRestrictedCreate,
 } from './create-under-parent';
-
-/**
- * CCC authorization integration — NOT upstream Docmost code (ADR 0059 §1b: a page created under a restricted section
- * is created restricted).
- *
- * The after-commit half of that create (`create-under-parent.ts`), bound at boot as its `RestrictedCreatePort`: the
- * settle (the remote purge's fence and bound, read on a pool connection with no transaction open) and the one
- * `page.restricted` audit row. The audit sink is optional: the collaboration app has none and creates nothing.
- */
-@Injectable()
-export class RestrictedCreateEffects implements RestrictedCreatePort, OnModuleInit {
-  private readonly logger = new Logger('RestrictedCreate');
-  private readonly settleMs = purgeSettleWaitMs();
-
-  constructor(
-    @InjectKysely() private readonly db: KyselyDB,
-    private readonly authz: HttpAuthzClient,
-    @Inject(AUTHZ_MODE) readonly mode: AuthzMode,
-    @Optional() @Inject(AUDIT_SERVICE) private readonly auditSink?: IAuditService,
-  ) {}
-
-  onModuleInit(): void {
-    bindRestrictedCreatePort(this);
-  }
-
-  async settle(): Promise<Propagation> {
-    try {
-      const r = await settle(this.authz, this.db, this.settleMs);
-      if (r.ok) return 'confirmed';
-      this.logger.warn(`RESTRICTED_CREATE_PENDING reason=${r.reason ?? '-'} position=${r.position ?? '-'}`);
-    } catch (e) {
-      this.logger.warn(`RESTRICTED_CREATE_PENDING reason=settle-failed: ${(e as Error)?.message ?? String(e)}`);
-    }
-    return 'pending';
-  }
-
-  settleOpen(remainingMs?: number): Promise<Propagation | undefined> {
-    return settleBestEffort(this.authz, this.db, {
-      remainingMs,
-      settleMs: this.settleMs,
-      logToken: 'PAGE_CREATE_SETTLE_PENDING',
-      logger: this.logger,
-      committed: 'the page is created',
-      purpose: 'widen',
-    });
-  }
-
-  audit(created: RestrictedCreate): void {
-    if (!this.auditSink) return;
-    const writer = { userId: created.creatorId, groupId: null, role: 'writer' };
-    const row = aclAuditPayload(
-      'restrict',
-      { id: created.pageId, spaceId: created.spaceId },
-      { restrictedBefore: false, restrictedAfter: true, added: [writer], changed: [], removed: [], retainedRole: 'writer' },
-      RESTRICTED_CREATE_REASON,
-    );
-    try {
-      void Promise.resolve(this.auditSink.log(row)).catch((err) => this.auditFailed(created, err));
-    } catch (err) {
-      this.auditFailed(created, err);
-    }
-  }
-
-  private auditFailed(created: RestrictedCreate, err: unknown): void {
-    this.logger.warn(`RESTRICTED_CREATE_AUDIT_FAILED page=${created.pageId}: ${(err as Error)?.message ?? String(err)}`);
-  }
-}
 
 /** The native route this answers for. */
 export const RESTRICTED_CREATE_ROUTE = 'PageController.create';
@@ -127,9 +50,9 @@ export function pendingCreateBody(created: RestrictedCreate): Record<string, unk
  * A successful create that restricted nothing settles best effort (`settleOpenCreate`) before the answer leaves, after
  * the handler's commit, so the creator's next request finds the page placed: `Authz-Propagation: confirmed|pending`,
  * none when the settle is switched off. In this interceptor because only the CLS record tells the two creates apart,
- * and `takeRestrictedCreate` consumes it. A caller that sends its response budget (`RELAY_BUDGET_HEADER`) gets the
- * settle bounded by what is left of it when the settle starts (`reply.elapsedTime`, or this interceptor's own clock if
- * that reads less); without the header, the settle's own cap only.
+ * and `takeRestrictedCreate` consumes it. The request's relay budget is armed here (`armRelayDeadline`), before the
+ * handler: the open settle gets what is left of it when it starts; the restricted settle, inside the handler, keeps
+ * back the view check's reserve (`finishRestrictedCreate`). Without the header, each settle's own cap only.
  */
 @Injectable()
 export class RestrictedCreateInterceptor implements NestInterceptor {
@@ -149,8 +72,7 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
     if (`${context.getClass().name}.${context.getHandler().name}` !== RESTRICTED_CREATE_ROUTE) return next.handle();
     const http = context.switchToHttp();
     const reply = http.getResponse<FastifyReply>();
-    const budget = http.getRequest<FastifyRequest>()?.headers?.[RELAY_BUDGET_HEADER];
-    const startedAt = performance.now();
+    armRelayDeadline(reply);
     const header = (value: Propagation) => {
       if (!reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, value);
     };
@@ -161,12 +83,8 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
           if (created.propagation) header(created.propagation);
           return of(body);
         }
-        // Fastify's clock starts at route entry (before the body parse and the guards), so it normally reads more.
-        const remaining = remainingRelayBudgetMs(
-          budget,
-          Math.max(Number(reply.elapsedTime) || 0, performance.now() - startedAt),
-        );
-        const settling = remaining === undefined ? settleOpenCreate() : settleOpenCreate(remaining);
+        // No reserve: the handler's view check already ran.
+        const settling = settleOpenCreate(relayRemainingMs());
         return from(settling.catch((): Propagation => 'pending')).pipe(
           map((propagation) => {
             if (propagation) header(propagation);

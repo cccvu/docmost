@@ -25,15 +25,8 @@ import {
   spacesOf,
   SUBTREE_MAX_PASSES,
 } from './page-subtree';
-import {
-  decideAll,
-  DECIDE_CHUNK,
-  humanSubject,
-  purgeSettleWaitMs,
-  serviceSubject,
-  settle,
-  SETTLE_MAX_MS,
-} from './page-delete-decision';
+import { decideAll, DECIDE_CHUNK, humanSubject, serviceSubject } from './page-delete-decision';
+import { purgeSettleWaitMs, settle, SETTLE_MAX_MS } from '../live-access/settle';
 import {
   purgeNeedsEdit,
   purgeSubtreeChanged,
@@ -42,7 +35,7 @@ import {
   spaceArchived,
 } from './page-delete-errors';
 
-export { purgeSettleWaitMs } from './page-delete-decision';
+export { purgeSettleWaitMs } from '../live-access/settle';
 export { purgeNeedsEdit, purgeSubtreeChanged, purgeUnconfirmed } from './page-delete-errors';
 
 /** Subtree recomputations under the locks before the purge gives up with a retryable 409. */

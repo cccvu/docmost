@@ -12,8 +12,9 @@
  * - the byte budget (socket-bytes.ts): tracked by the ws adapter at the upgrade (seam §226), charged by every
  *   `BoundedCollabSocket` send and its first Authenticated reply, re-sampled by the keepalive;
  * - the client trust (client-trust.ts): the platform's trusted-proxy list, which keys the pre-auth slots per client
- *   address at the upgrade (client-address.ts) and the public-surface throttler (seam #4's APP_GUARD). It starts
- *   fetching in `onModuleInit` (Nest calls it on this factory-built instance) and stops in `onModuleDestroy`.
+ *   address at the upgrade (client-address.ts). It is not a part: the process's one trust is EdgeTrustModule's
+ *   (authz/trusted-ip/edge-trust.module.ts, #1279), which starts and stops its fetch and shares it with the trusted
+ *   `request.ip` hook and the public-surface throttler; `collabSocketBoundsProvider` injects it.
  * A part split across two instances fails silently (a slot never released, ending in 503s; a cap the early check never
  * sees; a reaper reading an empty registry), so the parts live only here and nothing else builds one
  * (socket-bounds.fitness.spec.ts).
@@ -38,7 +39,7 @@
  * bounds (an invalid token, a 4xx access refusal: auth-refusal.ts) log through this object's sink too.
  */
 import type { IncomingMessage } from 'http';
-import { Logger, type FactoryProvider, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Logger, type FactoryProvider } from '@nestjs/common';
 import type { WebSocketLike } from '@hocuspocus/server';
 import { chargeCollabAuth, chargeCollabSessionAuth, CollabAuthRate } from './auth-rate';
 import {
@@ -50,7 +51,7 @@ import {
   type CollabAuthRefusal,
 } from './auth-refusal';
 import { BoundedCollabSocket, type RawCollabSocket } from './bounded-socket';
-import { CollabClientTrust, platformEdgeTrustFetch, type EdgeTrustFetch } from './client-trust';
+import { CollabClientTrust } from './client-trust';
 import { admitCollabFrame, type AddressedSocket } from './frame-admission';
 import { answerCollabUpgrade, CollabPreAuthSlots, type PreAuthSocket, type PreAuthTransport, type VerifyCallback } from './preauth-slots';
 import { CollabSocketDocuments } from './socket-documents';
@@ -59,7 +60,6 @@ import { CollabSocketBytes, type BytesSocket } from './socket-bytes';
 import { collabSocketLimitLog, type SocketLimitLog } from './socket-limit-log';
 import { answerCollabPings, type PongSocket } from './socket-pong';
 import { admitCollabUserConnection, CollabUserConnections, CollabUserConnectionsExtension } from './user-connections';
-import { AUTHZ_MODE, type AuthzMode } from '../mode/authz-mode';
 import { stopCompactions } from '../page-write/compaction-registry';
 
 /** The ws client socket `open` wires: what the bounded socket, the frame check and the keepalive read. */
@@ -80,10 +80,9 @@ export interface CollabSocketBoundsOptions {
   documents?: CollabSocketDocuments;
   authRate?: CollabAuthRate;
   sessionAuthRate?: CollabAuthRate;
+  /** The process's edge trust (EdgeTrustModule); absent: one that never fetches, so the trust stays unknown, the share off. */
   clientTrust?: CollabClientTrust;
   bytes?: CollabSocketBytes;
-  /** The platform's edge-trust endpoint (client-trust.ts); absent or null: the trust stays unknown, the share off. */
-  fetchEdgeTrust?: EdgeTrustFetch | null;
   pingIntervalMs?: number;
   /** Where the COLLAB_DRAIN lines go (a Nest logger by default). */
   drainLog?: { log(message: string): void };
@@ -102,9 +101,9 @@ export interface CollabDrainCounts {
   failed: number;
 }
 
-export class CollabSocketBounds implements OnModuleInit, OnModuleDestroy {
+export class CollabSocketBounds {
   readonly limitLog: SocketLimitLog;
-  /** The platform's trusted-proxy list: keys the pre-auth slots per client address once it is known. */
+  /** The platform's trusted-proxy list (EdgeTrustModule's): keys the pre-auth slots per client address once it is known. */
   readonly clientTrust: CollabClientTrust;
   readonly preAuth: CollabPreAuthSlots;
   readonly connections: CollabUserConnections;
@@ -128,7 +127,7 @@ export class CollabSocketBounds implements OnModuleInit, OnModuleDestroy {
 
   constructor(opts: CollabSocketBoundsOptions = {}) {
     this.limitLog = opts.limitLog ?? collabSocketLimitLog;
-    this.clientTrust = opts.clientTrust ?? new CollabClientTrust({ fetchTrust: opts.fetchEdgeTrust ?? null, limitLog: this.limitLog });
+    this.clientTrust = opts.clientTrust ?? new CollabClientTrust({ fetchTrust: null, limitLog: this.limitLog });
     this.preAuth = opts.preAuth ?? new CollabPreAuthSlots({ limitLog: this.limitLog, clientKey: (req) => this.clientTrust.keyFor(req) });
     this.connections = opts.connections ?? new CollabUserConnections({ limitLog: this.limitLog });
     this.documents = opts.documents ?? new CollabSocketDocuments();
@@ -210,16 +209,6 @@ export class CollabSocketBounds implements OnModuleInit, OnModuleDestroy {
     answerCollabPings(ws);
   }
 
-  /** Nest, once the module is built: start fetching the platform's trust list (never blocks the boot). */
-  onModuleInit(): void {
-    this.clientTrust.start();
-  }
-
-  /** Nest, at shutdown: stop the trust fetch's timers. */
-  onModuleDestroy(): void {
-    this.clientTrust.stop();
-  }
-
   /**
    * In `onAuthenticate` when the collab JWT does not verify (seam §213): the refusal to throw, logged `invalid_token` with
    * its kind only (auth-refusal.ts).
@@ -288,23 +277,11 @@ export class CollabSocketBounds implements OnModuleInit, OnModuleDestroy {
 }
 
 /**
- * The one instance per process (the `trashCleanupProvider` pattern): registered in CollaborationModule, seam §227. In
- * remote mode with PLATFORM_AUTHZ_URL set it fetches the platform's trust list; otherwise (native mode, the standalone
- * smokes) the trust stays unknown and the share off. AUTHZ_MODE is @Global (AuthzModeModule); optional only so a spec
- * can build the provider without it, which is native's answer.
+ * The one instance per process (the `trashCleanupProvider` pattern): registered in CollaborationModule, seam §227, on
+ * the process's one edge trust (EdgeTrustModule, which CollaborationModule imports; #1279).
  */
 export const collabSocketBoundsProvider: FactoryProvider<CollabSocketBounds> = {
   provide: CollabSocketBounds,
-  inject: [{ token: AUTHZ_MODE, optional: true }],
-  useFactory: (mode?: AuthzMode): CollabSocketBounds => new CollabSocketBounds({ fetchEdgeTrust: platformEdgeTrustFetch(mode) }),
-};
-
-/**
- * The bounds' client trust for consumers outside the collab module (the public-surface throttler, seam #4's APP_GUARD):
- * the same instance, never a second fetch loop. Exported by CollaborationModule (seam §227).
- */
-export const collabClientTrustProvider: FactoryProvider<CollabClientTrust> = {
-  provide: CollabClientTrust,
-  inject: [CollabSocketBounds],
-  useFactory: (bounds: CollabSocketBounds): CollabClientTrust => bounds.clientTrust,
+  inject: [CollabClientTrust],
+  useFactory: (clientTrust: CollabClientTrust): CollabSocketBounds => new CollabSocketBounds({ clientTrust }),
 };

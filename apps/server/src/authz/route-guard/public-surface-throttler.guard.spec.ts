@@ -1,4 +1,12 @@
-import { Controller, ExecutionContext, HttpStatus, Post, type Provider } from '@nestjs/common';
+import {
+  Controller,
+  ExecutionContext,
+  HttpStatus,
+  Logger,
+  Post,
+  ServiceUnavailableException,
+  type Provider,
+} from '@nestjs/common';
 import { APP_GUARD, Reflector } from '@nestjs/core';
 import {
   FastifyAdapter,
@@ -77,7 +85,7 @@ async function boot(
     providers: [
       Reflector,
       { provide: APP_GUARD, useClass: PublicSurfaceThrottlerGuard },
-      // the guard requires the collab bounds' trust (#810); unknown unless a block provides its own
+      // the guard requires the client trust (#1279); unknown unless a block provides its own
       ...(extraProviders.length ? extraProviders : [{ provide: CollabClientTrust, useValue: unknownTrust() }]),
     ],
   });
@@ -245,6 +253,85 @@ describe('PublicSurfaceThrottlerGuard — fails OPEN when throttle storage is un
       await app.close();
     }
   }, 10_000);
+});
+
+describe('PublicSurfaceThrottlerGuard — fail-open logging (wiki-v2 #1285)', () => {
+  type Answer = 'down' | 'ok' | 'blocked';
+  let answer: Answer = 'down';
+  let app: NestFastifyApplication;
+  let warn: jest.SpyInstance;
+  let log: jest.SpyInstance;
+  const lines = (spy: jest.SpyInstance) =>
+    spy.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('@Public rate limiter'));
+  let n = 0;
+  const open = () =>
+    app.inject({ method: 'POST', url: '/probe/open', payload: {}, headers: { 'x-real-ip': `203.0.113.${100 + (n++ % 100)}` } });
+  const FAILING =
+    '@Public rate limiter failing OPEN (throttle storage unavailable): Error: connect ECONNREFUSED 127.0.0.1:6379 [ECONNREFUSED]';
+
+  beforeEach(async () => {
+    answer = 'down';
+    app = await boot({
+      increment: async () => {
+        if (answer === 'down') {
+          throw new ServiceUnavailableException('Rate limiting is temporarily unavailable; retry later.', {
+            cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6379'), { code: 'ECONNREFUSED' }),
+          });
+        }
+        const isBlocked = answer === 'blocked';
+        return { totalHits: isBlocked ? 3 : 1, timeToExpire: 60, isBlocked, timeToBlockExpire: isBlocked ? 60 : 0 };
+      },
+    });
+    // Only the clock and timers are faked: Fastify's inject runs on setImmediate / nextTick.
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(async () => {
+    jest.useRealTimers();
+    warn.mockRestore();
+    log.mockRestore();
+    await app.close();
+  });
+
+  it('one line on entering fail-open and one on recovery counting the admitted requests; every request is admitted', async () => {
+    for (let i = 0; i < 20; i++) expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(warn)).toEqual([FAILING]);
+    expect(lines(log)).toEqual([]);
+
+    jest.advanceTimersByTime(4_000);
+    answer = 'ok';
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(log)).toEqual([]); // inside the interval: written when it ends
+    jest.advanceTimersByTime(6_000);
+    expect(lines(log)).toEqual(['@Public rate limiter recovered (20 request(s) admitted unthrottled over 4s)']);
+    expect(lines(warn)).toHaveLength(1);
+  });
+
+  it('a real 429 while failing open ends the episode: it propagates, recovery is logged, and the next outage warns again', async () => {
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(warn)).toEqual([FAILING]);
+
+    answer = 'blocked';
+    jest.advanceTimersByTime(10_000);
+    expect((await open()).statusCode).toBe(HttpStatus.TOO_MANY_REQUESTS);
+    expect(lines(log)).toEqual(['@Public rate limiter recovered (1 request(s) admitted unthrottled over 10s)']);
+
+    answer = 'down';
+    jest.advanceTimersByTime(10_000);
+    expect((await open()).statusCode).toBe(HttpStatus.CREATED);
+    expect(lines(warn)).toEqual([FAILING, FAILING]);
+  });
+});
+
+describe('PublicSurfaceThrottlerGuard — getTracker fallback (wiki-v2 #1286)', () => {
+  it('with no client-trust key and no X-Real-IP, the tracker is exactly req.ip', async () => {
+    const guard = new PublicSurfaceThrottlerGuard({} as ThrottlerStorage, new Reflector(), unknownTrust());
+    const tracker = (guard as unknown as { getTracker(req: object): Promise<string> }).getTracker.bind(guard);
+    const ip = '198.51.100.7';
+    expect(await tracker({ headers: {}, ip, raw: { headers: {}, socket: { remoteAddress: '10.0.0.9' } } })).toBe(ip);
+  });
 });
 
 describe('isPublicHttpRoute — scoping predicate (#29)', () => {

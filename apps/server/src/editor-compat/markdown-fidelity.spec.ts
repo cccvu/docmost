@@ -19,7 +19,7 @@ import { runInNewContext } from 'node:vm';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
-import { bareLinkBoundary, URL_AT, URL_START } from '../../../../packages/editor-ext/src/lib/ccc/markdown/literal-escape';
+import { linkRule, URL_AT, URL_START } from '../../../../packages/editor-ext/src/lib/ccc/markdown/literal-escape';
 
 type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
 
@@ -414,10 +414,9 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
   });
 });
 
-
 // A bare-URL link is written `<url>` only when Turndown wrote it bare because it linkified it (an http(s) href equal to
 // its text). Other bare output is link text whose href Turndown dropped, which must stay text, never a live autolink.
-describe('bareLinkBoundary wraps only a linkified http(s) URL', () => {
+describe('linkRule wraps only a linkified http(s) URL in <…>', () => {
   it.each<[string, string, string]>([
     ['https (wrapped)', '<p><a href="https://x.com/">https://x.com/</a>~b</p>', '<https://x.com/>\\~b'],
     ['javascript: (href dropped, text kept)', '<p><a href="javascript:alert(1)">javascript:alert(1)</a>b</p>', 'javascript:alert(1)b'],
@@ -442,11 +441,12 @@ describe('bareLinkBoundary wraps only a linkified http(s) URL', () => {
         },
       });
     }
-    const rule = bareLinkBoundary({ filter: () => true, replacement: (content: string) => content });
+    const { rule } = linkRule({ filter: () => true, replacement: (content: string) => content }, {});
+    const write = (id: string) => rule.replacement('https://x.com/', document.getElementById(id), {});
     try {
-      expect(rule.filter(document.getElementById('a1'), {})).toBe(true); // `~` glues to the URL
-      expect(rule.filter(document.getElementById('a2'), {})).toBe(false); // a space ends the URL
-      expect(rule.filter(document.getElementById('a3'), {})).toBe(false); // no text at all
+      expect(write('a1')).toBe('<https://x.com/>'); // `~` glues to the URL
+      expect(write('a2')).toBe('https://x.com/'); // a space ends the URL
+      expect(write('a3')).toBe('https://x.com/'); // no text at all
     } finally {
       dom.window.close();
     }

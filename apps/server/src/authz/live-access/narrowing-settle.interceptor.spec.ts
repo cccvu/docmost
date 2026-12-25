@@ -3,12 +3,8 @@ import { defer, lastValueFrom, of, throwError } from 'rxjs';
 import { ClsServiceManager } from 'nestjs-cls';
 import { maxCommittedPosition } from '../../service-bridge/authz-change-feed.service';
 import { AUTHZ_PROPAGATION_HEADER } from './authz-propagation-header';
-import {
-  NarrowingSettleInterceptor,
-  narrowingSettleTimeoutMs,
-  REQUEST_BUDGET_MS,
-  REVALIDATE_WAIT_MS,
-} from './narrowing-settle.interceptor';
+import { NarrowingSettleInterceptor, REQUEST_BUDGET_MS, REVALIDATE_WAIT_MS } from './narrowing-settle.interceptor';
+import { narrowingSettleTimeoutMs } from './settle';
 import { afterNarrowingSettle } from './after-narrowing-settle';
 
 // The revalidator is injected as a stub; don't load the collab gateway's ESM (Hocuspocus/lib0) graph.
@@ -36,7 +32,11 @@ class PageController {
   movePage() {}
 }
 
-function ctx(controller: new () => object, handler: string) {
+function ctx(
+  controller: new () => object,
+  handler: string,
+  request: object = { user: { user: { id: 'user-1' } } },
+) {
   const reply = {
     sent: false,
     headers: {} as Record<string, string>,
@@ -49,7 +49,7 @@ function ctx(controller: new () => object, handler: string) {
     getClass: () => controller,
     getHandler: () =>
       (controller.prototype as Record<string, unknown>)[handler],
-    switchToHttp: () => ({ getResponse: () => reply }),
+    switchToHttp: () => ({ getResponse: () => reply, getRequest: () => request }),
   };
   return { context: context as any, reply };
 }
@@ -109,6 +109,7 @@ describe('NarrowingSettleInterceptor', () => {
     const settle = jest.fn(async () => ({
       status: 'pending',
       reason: 'timeout',
+      from: 'platform',
     }));
     const { icpt, liveAccess } = build({ settle });
     const { context, reply } = ctx(PageRestrictionController, 'restrict');
@@ -117,7 +118,7 @@ describe('NarrowingSettleInterceptor', () => {
     expect(liveAccess.signal).not.toHaveBeenCalled();
     const line = String(warn.mock.calls[0][0]);
     expect(line).toMatch(
-      /route=PageRestrictionController\.restrict position=42\.7 reason=timeout/,
+      /route=PageRestrictionController\.restrict position=42\.7 user=user-1 reason=timeout/,
     );
     // The platform answered (and logged the alarmed line itself): the fork must not count it twice.
     expect(line).not.toContain('AUTHZ_PROPAGATION_PENDING');
@@ -127,14 +128,32 @@ describe('NarrowingSettleInterceptor', () => {
     const settle = jest.fn(async () => ({
       status: 'pending',
       reason: 'settle-http-404',
+      from: 'none',
     }));
     const { icpt } = build({ settle });
     const { context, reply } = ctx(PageRestrictionController, 'restrict');
     await run(icpt, context);
     expect(reply.headers[AUTHZ_PROPAGATION_HEADER]).toBe('pending');
     expect(String(warn.mock.calls[0][0])).toMatch(
-      /^AUTHZ_PROPAGATION_PENDING reason=settle-http-404 route=PageRestrictionController\.restrict position=42\.7/,
+      /^AUTHZ_PROPAGATION_PENDING reason=settle-http-404 route=PageRestrictionController\.restrict position=42\.7 user=user-1 /,
     );
+  });
+
+  it('who logs the alarm is the explicit `from`, not the reason spelling: a no-verdict pending is alarmed here', async () => {
+    const settle = jest.fn(async () => ({ status: 'pending', reason: 'budget', from: 'none' }));
+    const { icpt } = build({ settle });
+    const { context, reply } = ctx(PageRestrictionController, 'restrict');
+    await run(icpt, context);
+    expect(reply.headers[AUTHZ_PROPAGATION_HEADER]).toBe('pending');
+    expect(String(warn.mock.calls[0][0])).toMatch(/^AUTHZ_PROPAGATION_PENDING reason=budget route=/);
+  });
+
+  it('a route with no acting user (a service-bridge call) logs user=-', async () => {
+    const settle = jest.fn(async () => ({ status: 'pending', reason: 'settle-timeout', from: 'none' }));
+    const { icpt } = build({ settle });
+    const { context } = ctx(PageRestrictionController, 'restrict', {});
+    await run(icpt, context);
+    expect(String(warn.mock.calls[0][0])).toMatch(/^AUTHZ_PROPAGATION_PENDING reason=settle-timeout .* position=42\.7 user=- /);
   });
 
   it('a fence that cannot be read after the handler is pending (alarmed), never an error', async () => {
@@ -148,7 +167,7 @@ describe('NarrowingSettleInterceptor', () => {
     expect(reply.headers[AUTHZ_PROPAGATION_HEADER]).toBe('pending');
     expect(authz.settleProjection).not.toHaveBeenCalled();
     expect(String(warn.mock.calls[0][0])).toMatch(
-      /^AUTHZ_PROPAGATION_PENDING reason=settle-fence-unreadable/,
+      /^AUTHZ_PROPAGATION_PENDING reason=settle-fence-unreadable route=PageRestrictionController\.restrict position=\? user=user-1 /,
     );
   });
 
@@ -250,11 +269,45 @@ describe('NarrowingSettleInterceptor', () => {
     await lastValueFrom(out);
     expect(settle).toHaveBeenCalledWith('42.7', 500);
 
-    const out2 = icpt.intercept(context, { handle: () => of({}) });
-    now.mockReturnValue(t0 + 4000 + 5000); // this one took 5 s: nothing left → check once, do not wait
-    await lastValueFrom(out2);
-    expect(settle).toHaveBeenLastCalledWith('42.7', 0);
     expect(REQUEST_BUDGET_MS).toBeLessThan(8000); // under the platform's relay / service-client timeout
+  });
+
+  it.each([
+    ['the handler took 5 s', 5000],
+    ['under 1 ms left to wait', 4500 - 0.5],
+  ])('no budget left to settle (%s): asks nothing, answers pending, logs settle-budget', async (_n, took) => {
+    const t0 = 1_000_000;
+    const now = jest.spyOn(performance, 'now').mockReturnValue(t0);
+    const settle = jest.fn(async () => ({ status: 'confirmed' }));
+    const { icpt, liveAccess } = build({ settle });
+    const { context, reply } = ctx(PageRestrictionController, 'restrict');
+    const out = icpt.intercept(context, { handle: () => of({}) });
+    now.mockReturnValue(t0 + took);
+    await lastValueFrom(out);
+    // The call adds its own margin to any wait (even 0 ms), which would carry the request past the budget.
+    expect(settle).not.toHaveBeenCalled();
+    expect(liveAccess.signal).not.toHaveBeenCalled();
+    expect(reply.headers[AUTHZ_PROPAGATION_HEADER]).toBe('pending');
+    expect(String(warn.mock.calls[0][0])).toMatch(
+      /^AUTHZ_PROPAGATION_PENDING reason=settle-budget route=PageRestrictionController\.restrict position=42\.7 user=user-1 /,
+    );
+  });
+
+  it('asks for whole milliseconds (the platform refuses a fractional timeoutMs), down to 1 ms', async () => {
+    const t0 = 1_000_000;
+    const now = jest.spyOn(performance, 'now').mockReturnValue(t0);
+    const settle = jest.fn(async () => ({ status: 'confirmed' }));
+    const { icpt } = build({ settle });
+    const { context } = ctx(PageRestrictionController, 'restrict');
+    const out = icpt.intercept(context, { handle: () => of({}) });
+    now.mockReturnValue(t0 + 4000.4); // 499.6 ms left to wait
+    await lastValueFrom(out);
+    expect(settle).toHaveBeenLastCalledWith('42.7', 499);
+
+    const out2 = icpt.intercept(context, { handle: () => of({}) });
+    now.mockReturnValue(t0 + 4000.4 + 4499); // exactly 1 ms left
+    await lastValueFrom(out2);
+    expect(settle).toHaveBeenLastCalledWith('42.7', 1);
   });
 
   it('wiki-v2 #736: the budget is on the monotonic clock: a wall-clock step forward does not cut the settle wait to 0', async () => {
@@ -311,7 +364,9 @@ describe('NarrowingSettleInterceptor', () => {
     });
     const { icpt } = build({ settle, signal });
     const { context, reply } = ctx(PageRestrictionController, 'restrict');
+    const startedAt = Date.now(); // real elapsed time: `performance.now` is mocked here
     await run(icpt, context); // real timers: a 0 ms wait, so this returns at once
+    expect(Date.now() - startedAt).toBeLessThan(REVALIDATE_WAIT_MS / 2); // uncapped, it waits the full 1.5 s
     expect(signal).toHaveBeenCalledWith('narrowing');
     expect(reply.headers[AUTHZ_PROPAGATION_HEADER]).toBe('confirmed');
   });
@@ -358,8 +413,8 @@ describe('NarrowingSettleInterceptor: work deferred until the settle', () => {
 
   it.each([
     ['confirmed', { status: 'confirmed' }, 'confirmed'],
-    ['pending from the platform', { status: 'pending', reason: 'timeout' }, 'pending'],
-    ['pending on a settle timeout (no verdict)', { status: 'pending', reason: 'settle-timeout' }, 'pending'],
+    ['pending from the platform', { status: 'pending', reason: 'timeout', from: 'platform' }, 'pending'],
+    ['pending on a settle timeout (no verdict)', { status: 'pending', reason: 'settle-timeout', from: 'none' }, 'pending'],
   ])('%s: the deferred work runs after the settle resolved, once', async (_n, verdict, header) => {
     const events: string[] = [];
     const { icpt } = build({ settle: settleRecording(events, verdict) });

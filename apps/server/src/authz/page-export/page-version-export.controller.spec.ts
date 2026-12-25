@@ -6,6 +6,7 @@ import { validateSync } from 'class-validator';
 import { ExportService } from '../../integrations/export/export.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RemoteOnlyGuard } from '../mode/remote-only.guard';
+import { spyKysely, SpyQuery } from '../../service-bridge/kysely-spy.testkit';
 import { PageVersionExportController, PageVersionExportDto, VERSION_PAGE_ID_HEADER } from './page-version-export.controller';
 
 const serializeCalls: Array<{ format: string; queue: any }> = [];
@@ -28,12 +29,14 @@ jest.mock('@sindresorhus/slugify', () => ({ __esModule: true, default: (s: strin
  * `POST /api/pages/history/export`: one saved version as a Markdown/HTML file, authorized like `/pages/history/info`
  * (the version and its page exist in the caller's workspace, and the caller may view the page), built by the
  * single-page export from the VERSION's title and content, serialized in the conversion worker under the human's
- * turn, with the page id in `x-ccc-page-id`.
+ * turn, with the page id in `x-ccc-page-id`. The version's ids are read first, its title and content only after the
+ * view check; a `pageId` naming another page, a missing version and another workspace are one identical 404.
  */
 const WS = 'ws-1';
 const USER = { id: '00000000-0000-4000-8000-000000000901' };
 const PAGE_ID = '00000000-0000-4000-8000-000000000701';
 const HIST_ID = '00000000-0000-4000-8000-000000000801';
+const OTHER_PAGE_ID = '00000000-0000-4000-8000-000000000702';
 const MENTIONED = '00000000-0000-4000-8000-0000000000a1';
 
 const versionContent = {
@@ -52,11 +55,16 @@ const versionContent = {
   ],
 };
 
-function fixture(over: { history?: any; page?: any; canView?: boolean } = {}) {
+const NOT_FOUND = 'Page history not found';
+const META_SQL = 'select "id", "page_id", "workspace_id" from "page_history" where "id" = $1';
+const CONTENT_SQL =
+  'select "id", "title", "content" from "page_history" where "id" = $1 and "page_id" = $2 and "workspace_id" = $3';
+
+function fixture(over: { history?: any; contentRow?: any; page?: any; canView?: boolean } = {}) {
   const history =
-    'history' in over
-      ? over.history
-      : { id: HIST_ID, pageId: PAGE_ID, workspaceId: WS, title: 'Plan v1', content: versionContent };
+    'history' in over ? over.history : { id: HIST_ID, page_id: PAGE_ID, workspace_id: WS };
+  const contentRow =
+    'contentRow' in over ? over.contentRow : { id: HIST_ID, title: 'Plan v1', content: versionContent };
   const page =
     'page' in over
       ? over.page
@@ -64,12 +72,17 @@ function fixture(over: { history?: any; page?: any; canView?: boolean } = {}) {
   const calls: string[] = [];
   const audits: any[] = [];
   const mentionChecks: Array<{ pageIds: string[]; userId: string }> = [];
-  const pageHistoryRepo = {
-    findById: jest.fn(async (id: string, opts: unknown) => {
-      calls.push(`history:${id}:${JSON.stringify(opts)}`);
-      return history ?? undefined;
-    }),
-  };
+  const historyDb = spyKysely((q: SpyQuery) => {
+    if (q.sql === META_SQL) {
+      calls.push(`history-ids:${q.parameters.join(',')}`);
+      return history ? [history] : [];
+    }
+    if (q.sql === CONTENT_SQL) {
+      calls.push(`history-content:${q.parameters.join(',')}`);
+      return contentRow ? [contentRow] : [];
+    }
+    throw new Error(`unexpected query: ${q.sql}`);
+  });
   const pageRepo = {
     findById: jest.fn(async (id: string) => {
       calls.push(`page:${id}`);
@@ -103,12 +116,22 @@ function fixture(over: { history?: any; page?: any; canView?: boolean } = {}) {
   const exportService = new ExportService(pageRepo as never, repo as never, db as never, {} as never, {} as never, {
     getUrl: () => 'https://wiki.test',
   } as never);
+  const exportPage = exportService.exportPage.bind(exportService);
+  jest.spyOn(exportService, 'exportPage').mockImplementation(async (...a: Parameters<ExportService['exportPage']>) => {
+    calls.push('build');
+    return exportPage(...a);
+  });
   const controller = new PageVersionExportController(
-    pageHistoryRepo as never,
+    historyDb.db,
     pageRepo as never,
     pageAccessService as never,
     exportService,
-    { log: (e: unknown) => audits.push(e) } as never,
+    {
+      log: (e: unknown) => {
+        calls.push('audit');
+        audits.push(e);
+      },
+    } as never,
   );
   const sent: { headers: Record<string, string>; body?: unknown } = { headers: {} };
   const res = {
@@ -142,7 +165,15 @@ describe('PageVersionExportController', () => {
   it('exports the VERSION (its title and content, not the current page) as Markdown, with the page id header', async () => {
     const f = fixture();
     await f.run();
-    expect(f.calls).toEqual([`history:${HIST_ID}:{"includeContent":true}`, `page:${PAGE_ID}`, 'view']);
+    // The order: the version's ids, its page, the view check, and only then the content, the build and the audit.
+    expect(f.calls).toEqual([
+      `history-ids:${HIST_ID}`,
+      `page:${PAGE_ID}`,
+      'view',
+      `history-content:${HIST_ID},${PAGE_ID},${WS}`,
+      'build',
+      'audit',
+    ]);
     const body = String(f.sent.body);
     expect(body).toMatch(/^# Plan v1/);
     expect(body).toContain('the version body');
@@ -176,37 +207,66 @@ describe('PageVersionExportController', () => {
     expect(f.sent.headers['Content-Disposition']).toBe('attachment; filename="Plan%20v1.html"');
   });
 
+  it('with a matching pageId: the same export, in the same order', async () => {
+    const f = fixture();
+    await f.run({ historyId: HIST_ID, pageId: PAGE_ID, format: 'markdown' as never });
+    expect(f.calls).toEqual([
+      `history-ids:${HIST_ID}`,
+      `page:${PAGE_ID}`,
+      'view',
+      `history-content:${HIST_ID},${PAGE_ID},${WS}`,
+      'build',
+      'audit',
+    ]);
+    expect(f.sent.headers[VERSION_PAGE_ID_HEADER]).toBe(PAGE_ID);
+  });
+
+  const ids = [`history-ids:${HIST_ID}`];
+  const idsAndPage = [`history-ids:${HIST_ID}`, `page:${PAGE_ID}`];
   it.each([
-    ['the version does not exist', { history: null }, [`history:${HIST_ID}:{"includeContent":true}`]],
-    ['the version is in another workspace', { history: { id: HIST_ID, pageId: PAGE_ID, workspaceId: 'other' } }, [`history:${HIST_ID}:{"includeContent":true}`]],
-    ['its page does not exist', { page: null }, [`history:${HIST_ID}:{"includeContent":true}`, `page:${PAGE_ID}`]],
-    ['its page is in another workspace', { page: { id: PAGE_ID, workspaceId: 'other' } }, [`history:${HIST_ID}:{"includeContent":true}`, `page:${PAGE_ID}`]],
-  ])('404 when %s, before any view check or conversion', async (_n, over, calls) => {
+    ['the version does not exist', { history: null }, {}, ids],
+    ['the version is in another workspace', { history: { id: HIST_ID, page_id: PAGE_ID, workspace_id: 'other' } }, {}, ids],
+    ['the version belongs to another page than the pageId sent', {}, { pageId: OTHER_PAGE_ID }, ids],
+    ['its page does not exist', { page: null }, {}, idsAndPage],
+    ['its page is in another workspace', { page: { id: PAGE_ID, workspaceId: 'other' } }, {}, idsAndPage],
+    [
+      'the version is gone once the view check passed',
+      { contentRow: null },
+      {},
+      [...idsAndPage, 'view', `history-content:${HIST_ID},${PAGE_ID},${WS}`],
+    ],
+  ])('the one 404 when %s, with nothing built, sent or audited', async (_n, over, dto, calls) => {
     const f = fixture(over as never);
-    const err = await f.run().then(
+    const err = await f.run({ historyId: HIST_ID, format: 'markdown' as never, ...dto }).then(
       () => null,
       (e) => e,
     );
     expect(err).toBeInstanceOf(NotFoundException);
+    // Byte-identical: the same status, message and body whichever check refused.
+    expect(err.getResponse()).toEqual(new NotFoundException(NOT_FOUND).getResponse());
     expect(f.calls).toEqual(calls);
-    expect(serializeCalls).toEqual([]);
-    expect(f.sent.body).toBeUndefined();
-  });
-
-  it('a caller who cannot view the page is refused (403), with nothing converted, sent or audited', async () => {
-    const f = fixture({ canView: false });
-    expect(await status(f.run())).toBe(403);
     expect(serializeCalls).toEqual([]);
     expect(f.sent.body).toBeUndefined();
     expect(f.audits).toEqual([]);
   });
 
-  it('the body: a UUID historyId and a format of markdown or html only', () => {
+  it('a caller who cannot view the page is refused (403) before the content is read, with nothing built, sent or audited', async () => {
+    const f = fixture({ canView: false });
+    expect(await status(f.run())).toBe(403);
+    expect(f.calls).toEqual([`history-ids:${HIST_ID}`, `page:${PAGE_ID}`, 'view']);
+    expect(serializeCalls).toEqual([]);
+    expect(f.sent.body).toBeUndefined();
+    expect(f.audits).toEqual([]);
+  });
+
+  it('the body: a UUID historyId, an optional UUID pageId and a format of markdown or html only', () => {
     const errs = (b: unknown) => validateSync(plainToInstance(PageVersionExportDto, b)).map((e) => e.property);
     expect(errs({ historyId: HIST_ID, format: 'markdown' })).toEqual([]);
     expect(errs({ historyId: HIST_ID, format: 'html' })).toEqual([]);
     expect(errs({ historyId: HIST_ID, format: 'json' })).toEqual(['format']);
     expect(errs({ historyId: 'not-a-uuid', format: 'html' })).toEqual(['historyId']);
     expect(errs({ format: 'html' })).toEqual(['historyId']);
+    expect(errs({ historyId: HIST_ID, pageId: PAGE_ID, format: 'html' })).toEqual([]);
+    expect(errs({ historyId: HIST_ID, pageId: 'not-a-uuid', format: 'html' })).toEqual(['pageId']);
   });
 });

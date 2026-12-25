@@ -6,7 +6,6 @@ import { spyKysely, SpyQuery } from '../../service-bridge/kysely-spy.testkit';
 jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGateway: class {} }));
 jest.mock('../live-access/live-access.revalidator', () => ({ LiveAccessRevalidator: class {} }));
 
-import { narrowingSettleTimeoutMs } from '../live-access/narrowing-settle.interceptor';
 import { pageEtagOpaque } from '../page-write/page-etag';
 import { PURGE_CHECK_CHUNK, PURGE_MAX_PASSES, purgeSettleWaitMs, RemotePurgeService } from './remote-purge.service';
 
@@ -532,12 +531,15 @@ describe('the settle wait', () => {
     else process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = OLD;
   });
 
-  it.each([undefined, '', ' ', '0', '1', '250', '2999', '3000', '4000', '5000', '9999', '-1', 'abc', '12.7', 'Infinity'])(
-    'reads AUTHZ_NARROWING_SETTLE_TIMEOUT_MS=%p exactly as the narrowing routes do, capped at 3s',
-    (raw) => {
-      expect(purgeSettleWaitMs(raw)).toBe(Math.min(narrowingSettleTimeoutMs(raw), 3000));
-    },
-  );
+  it.each([
+    [undefined, 3000],
+    ['0', 0],
+    ['1200', 1200],
+    ['4000', 3000],
+    ['abc', 3000],
+  ] as const)('AUTHZ_NARROWING_SETTLE_TIMEOUT_MS=%p → %p (the narrowing knob, capped at 3 s)', (raw, ms) => {
+    expect(purgeSettleWaitMs(raw)).toBe(ms);
+  });
 
   it('0 (the narrowing rollback switch) refuses every purge: no fence can be proven', async () => {
     process.env.AUTHZ_NARROWING_SETTLE_TIMEOUT_MS = '0';

@@ -8,19 +8,20 @@ import { Public } from '../../common/decorators/public.decorator';
 import { AUTHZ_MODE } from '../mode/authz-mode';
 import { PublicSurfaceThrottlerGuard } from '../route-guard/public-surface-throttler.guard';
 import { CollabClientTrust } from './client-trust';
-import { CollabSocketBounds, collabClientTrustProvider, collabSocketBoundsProvider } from './socket-bounds';
+import { CollabSocketBounds, collabSocketBoundsProvider } from './socket-bounds';
+import { EdgeTrustModule } from '../trusted-ip/edge-trust.module';
 
 /**
  * CCC spec (#810, ADR 0036) — NOT upstream Docmost code.
  *
  * The per-address share and the public-surface throttler's key are fail-safe: while the trust is `unknown` the share is
  * off and the throttler keys on `X-Real-IP` (else `req.ip`), so a wiring break (a renamed inject token, a lost
- * `onModuleInit`, a guard that no longer receives the bounds' trust) would leave CI green and the share silently off.
- * This spec builds the two production providers and the guard the way Nest does (the real factories, `AUTHZ_MODE` as an
- * injected value, `app.init()` running the lifecycle hooks) against a real HTTP server standing in for the platform,
- * and proves:
- * - remote mode: the bounds fetch `GET /authz/edge-trust` with the service secret at init and turn `active`, and the
- *   APP_GUARD throttler holds that same trust and keys on the walk;
+ * `onModuleInit`, a guard that no longer receives the process's trust) would leave CI green and the share silently off.
+ * This spec builds EdgeTrustModule, the bounds provider and the guard the way Nest does (the real factories,
+ * `AUTHZ_MODE` as an injected value, `app.init()` running the lifecycle hooks) against a real HTTP server standing in
+ * for the platform, and proves:
+ * - remote mode: EdgeTrustModule fetches `GET /authz/edge-trust` with the service secret at init and the trust turns
+ *   `active`, and the bounds and the APP_GUARD throttler hold that same trust and key on the walk;
  * - native mode: nothing is fetched and the trust stays `unknown` (the control arm).
  */
 @Controller('probe')
@@ -31,6 +32,9 @@ class ProbeController {
     return { ok: true };
   }
 }
+
+/** AuthzModeModule's shape (a global AUTHZ_MODE), so EdgeTrustModule resolves it as it does in AppModule. */
+class AuthzModeStub {}
 
 const PROXY = '192.0.2.200';
 const ALB = '172.31.20.10';
@@ -75,18 +79,16 @@ beforeEach(() => {
 /** The production providers and guard, with AUTHZ_MODE injected as AuthzModeModule provides it. */
 async function boot(mode: 'native' | 'remote'): Promise<NestFastifyApplication> {
   const moduleRef = await Test.createTestingModule({
-    imports: [ThrottlerModule.forRoot({ throttlers: [{ name: 'ignored', ttl: 60_000, limit: 1000 }] })],
-    controllers: [ProbeController],
-    providers: [
-      Reflector,
-      { provide: AUTHZ_MODE, useValue: mode },
-      collabSocketBoundsProvider,
-      collabClientTrustProvider,
-      { provide: APP_GUARD, useClass: PublicSurfaceThrottlerGuard },
+    imports: [
+      ThrottlerModule.forRoot({ throttlers: [{ name: 'ignored', ttl: 60_000, limit: 1000 }] }),
+      { module: AuthzModeStub, global: true, providers: [{ provide: AUTHZ_MODE, useValue: mode }], exports: [AUTHZ_MODE] },
+      EdgeTrustModule,
     ],
+    controllers: [ProbeController],
+    providers: [Reflector, collabSocketBoundsProvider, { provide: APP_GUARD, useClass: PublicSurfaceThrottlerGuard }],
   }).compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-  await app.init(); // runs CollabSocketBounds.onModuleInit: the trust fetch starts here
+  await app.init(); // runs EdgeTrustModule.onModuleInit: the trust fetch starts here
   await app.getHttpAdapter().getInstance().ready();
   return app;
 }
@@ -107,7 +109,7 @@ describe('#810 the bounds and the throttler as Nest wires them', () => {
       await until(() => bounds.clientTrust.state === 'active');
       expect(seen).toEqual([{ method: 'GET', url: '/authz/edge-trust', secret: SECRET }]);
       expect(bounds.clientTrust.trust).toEqual({ trustedProxies: [PROXY], xffTrusted: true });
-      // one instance: the exported trust is the bounds' own, never a second fetch loop
+      // one instance: the bounds hold EdgeTrustModule's trust, never a second fetch loop
       expect(app.get(CollabClientTrust)).toBe(bounds.clientTrust);
 
       // The APP_GUARD received that trust: a direct caller rotating a forged X-Real-IP stays in its own bucket (with
@@ -142,7 +144,7 @@ describe('#810 the bounds and the throttler as Nest wires them', () => {
     }
   });
 
-  it('a graph without the bounds refuses to build the guard (no silent fallback to X-Real-IP)', async () => {
+  it('a graph without the trust refuses to build the guard (no silent fallback to X-Real-IP)', async () => {
     const build = Test.createTestingModule({
       imports: [ThrottlerModule.forRoot({ throttlers: [{ name: 'ignored', ttl: 60_000, limit: 1000 }] })],
       controllers: [ProbeController],
