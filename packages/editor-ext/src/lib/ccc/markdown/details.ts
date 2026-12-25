@@ -70,8 +70,8 @@ const htmlAttribute = (value: string): string => value.replace(/[&"<>\n\r]/g, (c
  * never copied: text and attribute values are character-escaped; the only tags are the attribute-free mark tags above,
  * `<code>` and `<br>`, plus an `<a>` with its href (only one the Link mark's `isAllowedUri` accepts) and its title if
  * it has one; anything else gives its text only (an image its alt). Each run of HTML whitespace, across nodes and block
- * boundaries, becomes one space, none at either end, so the title holds no line break and the HTML block cannot end
- * inside it. One pass over the title's nodes.
+ * boundaries, becomes one space; the title has none at either end, except a code span's own edge spaces. So the title
+ * holds no line break and the HTML block cannot end inside it. One pass over the title's nodes.
  */
 export function summaryHtml(summary: Element): string {
   let out = "";
