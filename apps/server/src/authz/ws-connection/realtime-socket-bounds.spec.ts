@@ -1,5 +1,12 @@
 import { EventEmitter } from 'node:events';
-import { Agent, createServer, get as httpGet, type IncomingMessage, type Server as HttpServer } from 'node:http';
+import {
+  Agent,
+  createServer,
+  get as httpGet,
+  type IncomingMessage,
+  request as httpRequest,
+  type Server as HttpServer,
+} from 'node:http';
 import { connect, type AddressInfo, type Socket as NetSocket } from 'node:net';
 import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -94,6 +101,8 @@ interface RigOptions {
   pingInterval?: number;
   pingTimeout?: number;
   onConnection?: (socket: Socket) => unknown;
+  /** engine.io transports (default: websocket only, as ws.gateway.ts sets) */
+  transports?: Array<'polling' | 'websocket'>;
   /** the hardened gate's verifier (default: the production verifier) */
   verify?: RealtimeAccessVerifier;
   /** a control's own engine middleware in place of the hardening's gate */
@@ -124,7 +133,7 @@ async function rig(o: RigOptions): Promise<Rig> {
   const http = createServer();
   const io = new Server(http, {
     cors: { origin: '*' },
-    transports: ['websocket'],
+    transports: o.transports ?? ['websocket'],
     ...(o.hardened ? REALTIME_GATEWAY_OPTIONS : {}),
     ...(o.connectTimeout ? { connectTimeout: o.connectTimeout } : {}),
     pingInterval: o.pingInterval ?? 10_000,
@@ -653,6 +662,40 @@ describe('#830 one CONNECT per engine connection', () => {
   });
 });
 
+describe('a CONNECT on an engine connection the upgrade gate never counted', () => {
+  /** One engine.io polling request; resolves with its status and body. */
+  const poll = (port: number, method: 'GET' | 'POST', query: string, body?: string) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest(
+        { host: '127.0.0.1', port, method, path: `/socket.io/?EIO=4&transport=polling${query}`, headers: { cookie: VALID_COOKIE } },
+        (res) => {
+          let data = '';
+          res.setEncoding('latin1');
+          res.on('data', (d: string) => (data += d));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data }));
+        },
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
+
+  // ws.gateway.ts allows only websocket, so this path is the backstop: a polling handshake passes the gate as an HTTP
+  // request, which is never counted, so its engine connection has no session record
+  it('is refused: the handler never runs and the engine connection closes', async () => {
+    const r = await rig({ hardened: true, transports: ['polling', 'websocket'] });
+    const open = await poll(r.port, 'GET', '');
+    expect(open.status).toBe(200);
+    const sid = (JSON.parse(open.body.slice(open.body.indexOf('{'))) as { sid: string }).sid;
+    expect(r.io.engine.clientsCount).toBe(1);
+    const pending = poll(r.port, 'GET', `&sid=${sid}`); // held open until the server writes
+    expect((await poll(r.port, 'POST', `&sid=${sid}`, '40')).status).toBe(200);
+    const reply = await pending;
+    await until(() => r.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
+    expect(r.handlerRuns).toBe(0);
+    expect(reply.body).not.toContain('40{');
+  });
+});
+
 describe('#830 connectTimeout bounds a socket that never joins a namespace', () => {
   it('a silent socket closes at the configured connectTimeout', async () => {
     const r = await rig({ hardened: true, connectTimeout: 300 });
@@ -848,26 +891,30 @@ describe('the client event rate (per session)', () => {
     return c;
   }
 
-  it('a burst of REALTIME_RELAY_BURST is delivered, the next is dropped (logged once), and the bucket refills at the rate', async () => {
+  // Real sockets and the real clock: these check the wiring, so they assert only what the bucket guarantees at any
+  // speed (a full bucket at admission, at most REALTIME_RELAY_REFILL_PER_SEC more per elapsed second). The exact
+  // counts are pinned on RealtimeSessionBounds with a fake clock below.
+  const sent = 200;
+  const ceiling = (since: number) =>
+    REALTIME_RELAY_BURST + Math.floor(((performance.now() - since) / 1000) * REALTIME_RELAY_REFILL_PER_SEC) + 1;
+
+  it('events past the bucket are dropped before the handler (logged once), the socket stays open, and a later event is delivered', async () => {
     const log = warnings();
     try {
       const received: number[] = [];
       const r = await rig({ hardened: true, onConnection: (s) => s.on('message', (d: { n: number }) => received.push(d.n)) });
+      const since = performance.now(); // before the gate admits the session, so before its bucket exists
       const c = await connected(r);
-      for (let i = 0; i < REALTIME_RELAY_BURST + 5; i++) c.ws.send(event(i));
+      for (let i = 0; i < sent; i++) c.ws.send(event(i));
       await until(() => received.length >= REALTIME_RELAY_BURST, 2000, 'the burst');
+      await until(() => log.lines('WS_EVENT_DROPPED').length > 0, 2000, 'a dropped event');
       await sleep(100);
-      expect(received).toEqual(Array.from({ length: REALTIME_RELAY_BURST }, (_, i) => i));
+      expect(received.slice(0, REALTIME_RELAY_BURST)).toEqual(Array.from({ length: REALTIME_RELAY_BURST }, (_, i) => i));
+      expect(received.length).toBeLessThanOrEqual(ceiling(since));
       expect(log.lines('WS_EVENT_DROPPED')).toEqual([expect.stringMatching(/^WS_EVENT_DROPPED reason=rate user=u1 dropped=1:/)]);
-      const drained = performance.now();
-      await sleep(1000);
-      received.length = 0;
-      for (let i = 0; i < 10; i++) c.ws.send(event(100 + i));
-      await sleep(200);
-      const elapsed = (performance.now() - drained) / 1000;
-      expect(received.length).toBeGreaterThanOrEqual(REALTIME_RELAY_REFILL_PER_SEC);
-      expect(received.length).toBeLessThanOrEqual(Math.floor(elapsed * REALTIME_RELAY_REFILL_PER_SEC) + 1);
-      expect(received.length).toBeLessThan(10);
+      await sleep(1000 / REALTIME_RELAY_REFILL_PER_SEC);
+      c.ws.send(event(1000));
+      await until(() => received.includes(1000), 2000, 'the event after the refill');
       expect(log.lines('WS_EVENT_DROPPED')).toHaveLength(1); // at most once a minute per session
       expect(c.closeCode()).toBeNull(); // dropping events never closes the socket
     } finally {
@@ -881,15 +928,105 @@ describe('the client event rate (per session)', () => {
       hardened: true,
       onConnection: (s) => s.on('message', (d: { n: number }) => received.push(`${s.request.headers.cookie === sessionCookie('s2') ? 's2' : 's1'}:${d.n}`)),
     });
+    const since = performance.now();
     const a = await connected(r, sessionCookie('s1'));
     const b = await connected(r, sessionCookie('s1'));
     const other = await connected(r, sessionCookie('s2'));
-    for (let i = 0; i < REALTIME_RELAY_BURST; i++) a.ws.send(event(i));
-    for (let i = 0; i < 5; i++) b.ws.send(event(i));
-    for (let i = 0; i < 5; i++) other.ws.send(event(i));
-    await sleep(200);
-    expect(received.filter((x) => x.startsWith('s1:'))).toHaveLength(REALTIME_RELAY_BURST);
-    expect(received.filter((x) => x.startsWith('s2:'))).toHaveLength(5);
+    for (let i = 0; i < sent; i++) {
+      a.ws.send(event(i));
+      b.ws.send(event(i));
+      other.ws.send(event(i));
+    }
+    const of = (session: string) => received.filter((x) => x.startsWith(`${session}:`)).length;
+    await until(() => of('s1') >= REALTIME_RELAY_BURST && of('s2') >= REALTIME_RELAY_BURST, 2000, 'both bursts');
+    await sleep(100);
+    expect(of('s1')).toBeLessThanOrEqual(ceiling(since)); // two buckets would deliver about twice the burst
+    expect(of('s2')).toBeLessThanOrEqual(ceiling(since));
+  });
+});
+
+describe('the event bucket (RealtimeSessionBounds, fake clock)', () => {
+  const fakeRequest = () =>
+    ({ socket: Object.assign(new EventEmitter(), { destroyed: false }) }) as unknown as IncomingMessage;
+  let t = 1_000;
+  const clock = () => t;
+  beforeEach(() => {
+    t = 1_000;
+  });
+  const takeAll = (bounds: RealtimeSessionBounds, rec: Parameters<RealtimeSessionBounds['take']>[0], max = 100) => {
+    let n = 0;
+    while (n < max && bounds.take(rec)) n++;
+    return n;
+  };
+
+  it('a full bucket delivers REALTIME_RELAY_BURST, then one event per 1/REALTIME_RELAY_REFILL_PER_SEC s, capped at the burst', () => {
+    const log = warnings();
+    try {
+      const bounds = new RealtimeSessionBounds(clock);
+      const req = fakeRequest();
+      expect(bounds.admit(req, { sub: 'u1', sessionId: 's1' })).toBeUndefined();
+      const rec = bounds.recordOf(req)!;
+      expect(takeAll(bounds, rec)).toBe(REALTIME_RELAY_BURST);
+      const step = 1000 / REALTIME_RELAY_REFILL_PER_SEC;
+      t += step - 1;
+      expect(bounds.take(rec)).toBe(false);
+      t += 1;
+      expect(bounds.take(rec)).toBe(true);
+      expect(bounds.take(rec)).toBe(false);
+      t += 3 * step;
+      expect(takeAll(bounds, rec)).toBe(3);
+      t += 60_000; // far past a full refill
+      expect(takeAll(bounds, rec)).toBe(REALTIME_RELAY_BURST);
+      expect(log.lines('WS_EVENT_DROPPED')).toEqual([
+        expect.stringMatching(/^WS_EVENT_DROPPED reason=rate user=u1 dropped=1:/),
+        expect.stringMatching(/^WS_EVENT_DROPPED reason=rate user=u1 dropped=4:/), // a minute later: the drops since
+      ]);
+    } finally {
+      log.restore();
+    }
+  });
+
+  it('logs drops at most once a minute per session, carrying the count since the last line', () => {
+    const log = warnings();
+    try {
+      const bounds = new RealtimeSessionBounds(clock);
+      const req = fakeRequest();
+      bounds.admit(req, { sub: 'u1', sessionId: 's1' });
+      const rec = bounds.recordOf(req)!;
+      const drain = () => {
+        for (let i = 0; i < REALTIME_RELAY_BURST; i++) expect(bounds.take(rec)).toBe(true);
+      };
+      drain();
+      for (let i = 0; i < 5; i++) expect(bounds.take(rec)).toBe(false);
+      expect(log.lines('WS_EVENT_DROPPED')).toHaveLength(1);
+      t += 59_999; // refills the whole bucket
+      drain();
+      for (let i = 0; i < 2; i++) expect(bounds.take(rec)).toBe(false);
+      expect(log.lines('WS_EVENT_DROPPED')).toHaveLength(1);
+      t += 1;
+      expect(bounds.take(rec)).toBe(false);
+      expect(log.lines('WS_EVENT_DROPPED')).toEqual([
+        expect.stringMatching(/dropped=1:/),
+        expect.stringMatching(/dropped=7:/), // 4 + 2 + 1 since the first line
+      ]);
+    } finally {
+      log.restore();
+    }
+  });
+
+  it("one session's connections share one record; another session or another user has its own", () => {
+    const bounds = new RealtimeSessionBounds(clock);
+    const [a, b, otherSession, otherUser] = [fakeRequest(), fakeRequest(), fakeRequest(), fakeRequest()];
+    bounds.admit(a, { sub: 'u1', sessionId: 's1' });
+    bounds.admit(b, { sub: 'u1', sessionId: 's1' });
+    bounds.admit(otherSession, { sub: 'u1', sessionId: 's2' });
+    bounds.admit(otherUser, { sub: 'u2', sessionId: 's1' });
+    expect(bounds.recordOf(b)).toBe(bounds.recordOf(a));
+    expect(takeAll(bounds, bounds.recordOf(a)!)).toBe(REALTIME_RELAY_BURST);
+    expect(bounds.take(bounds.recordOf(b)!)).toBe(false); // the second connection did not refill the bucket
+    expect(takeAll(bounds, bounds.recordOf(otherSession)!)).toBe(REALTIME_RELAY_BURST);
+    expect(takeAll(bounds, bounds.recordOf(otherUser)!)).toBe(REALTIME_RELAY_BURST);
+    expect(bounds.size).toBe(3);
   });
 });
 
@@ -1025,5 +1162,20 @@ describe('concurrent connections per session', () => {
     const c = rawUpgrade(r.port, `authToken=${jwt.sign({ sub: 'u1', workspaceId: 'w1', type: 'access' })}`);
     await c.closed;
     expect(c.status()).toBe('HTTP/1.1 400 Bad Request');
+  });
+
+  it.each([
+    ['no sessionId', { sessionId: undefined }],
+    ['an empty sessionId', { sessionId: '' }],
+    ['a non-string sessionId', { sessionId: 7 }],
+    ['no sub', { sub: undefined }],
+    ['an empty sub', { sub: '' }],
+    ['a non-string sub', { sub: 7 }],
+  ])('the verifier refuses a signature-valid ACCESS token with %s', async (_name, over) => {
+    await expect(verifier(`authToken=${accessToken(over)}`)).rejects.toThrow('the token names no user or session');
+  });
+
+  it('the verifier returns the claims of a token naming a user and a session', async () => {
+    await expect(verifier(VALID_COOKIE)).resolves.toEqual({ sub: 'u1', sessionId: 's1' });
   });
 });

@@ -160,11 +160,13 @@ interface SessionRecord {
 /**
  * One server's per-session state: the connection count (the gate) and the event bucket (`socket.use`) share one record
  * per (sub, sessionId). Per session, not per user, so one token can never use up the user's other sessions' share.
- * Times read `performance.now()`.
+ * Times read the `now` clock, `performance.now()` by default (a spec injects a fake one).
  */
 export class RealtimeSessionBounds {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly byRequest = new WeakMap<IncomingMessage, SessionRecord>();
+
+  constructor(private readonly now: () => number = () => performance.now()) {}
 
   /** Records held, lingering ones included. */
   get size(): number {
@@ -187,7 +189,7 @@ export class RealtimeSessionBounds {
         userId: claims.sub,
         connections: 0,
         tokens: REALTIME_RELAY_BURST,
-        refilledAt: performance.now(),
+        refilledAt: this.now(),
         dropped: 0,
         rateLoggedAt: -Infinity,
         capLoggedAt: -Infinity,
@@ -196,7 +198,7 @@ export class RealtimeSessionBounds {
       this.sessions.set(key, rec);
     }
     if (rec.connections >= REALTIME_SOCKETS_PER_SESSION) {
-      const now = performance.now();
+      const now = this.now();
       if (now - rec.capLoggedAt >= BOUND_LOG_INTERVAL_MS) {
         rec.capLoggedAt = now;
         logger.warn(
@@ -223,7 +225,7 @@ export class RealtimeSessionBounds {
 
   /** One client event against its session's bucket: true to deliver it. */
   take(rec: SessionRecord): boolean {
-    const now = performance.now();
+    const now = this.now();
     rec.tokens = Math.min(
       REALTIME_RELAY_BURST,
       rec.tokens + ((now - rec.refilledAt) * REALTIME_RELAY_REFILL_PER_SEC) / 1000,

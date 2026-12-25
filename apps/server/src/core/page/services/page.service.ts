@@ -69,8 +69,12 @@ import {
 import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
-// CCC seam #121: a parent whose own lineage is restricted lists only the children the user holds a grant on.
-import { sidebarChildGrants } from '../../../service-bridge/page-lineage';
+// CCC seam #121: in a space with no restriction rows, a parent whose own lineage is not open lists only the children
+// the user may view AND holds a grant on, and keeps a child's expand arrow only when one of its children is granted.
+import {
+  sidebarChildGrants,
+  sidebarParentsWithChildren,
+} from '../../../authz/page-list/sidebar-child-grants';
 
 @Injectable()
 export class PageService {
@@ -440,7 +444,11 @@ export class PageService {
               parentIds,
               userId,
             );
-          const hasAccessibleChildrenSet = new Set(
+          // CCC seam #121: on the grant-filtered path, only parents with a granted child too.
+          const hasAccessibleChildrenSet = await sidebarParentsWithChildren(
+            this.db,
+            grantedChildren,
+            userId,
             parentsWithAccessibleChildren,
           );
 

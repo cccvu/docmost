@@ -6,8 +6,8 @@ const logger = new Logger('WsEventRecipients');
 /**
  * CCC authorization integration — NOT upstream Docmost code.
  *
- * Who of a room's connected users may receive a realtime event about a page (`ws.service.ts`
- * `broadcastToAuthorizedUsers`, seam #197), before the grant-holder intersection (`realtime-page-events.ts`). In
+ * Who of a room's connected users may receive a realtime event about a restricted page (`RealtimePageEvents.recipients`
+ * for `ws.service.ts`, seam #197), before the grant-holder intersection. In
  * remote mode `getUserIdsWithPageAccess` is the PDP, and a PDP that could not answer is a 503 (`authzUnavailable`,
  * #716), never `[]`. That is right for every request path, but this one is fire-and-forget: upstream's comment
  * create/update/delete call `emitCommentEvent` without awaiting it, so the 503 would surface as a process-level

@@ -1,7 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { sql } from 'kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
-import { authzUnavailable } from '../authz/authz-unavailable';
 
 /**
  * CCC service-bridge — NOT upstream Docmost code (#485, #524).
@@ -9,10 +8,12 @@ import { authzUnavailable } from '../authz/authz-unavailable';
  * The ONE restriction-lineage walk over the fork's own rows, shared by the `/v1` lifecycle facts
  * (`ServicePageLifecycleService`), the PEP (`PdpPagePermissionRepo`, #524), the live-connection revalidator
  * (`LiveAccessRevalidator`, #501), the duplicate's copy guard (`authz/page-copy`, #573), the realtime page events
- * (`authz/ws-connection/realtime-page-events.ts`) and the sidebar's child listing (`PageService.getSidebarPages`), so
+ * (`authz/ws-connection/realtime-page-events.ts`) and the sidebar's child listing (`authz/page-list/`), so
  * none of them can disagree about which pages sit in a restricted section. It reads `pages`/`page_access` directly because the PDP
  * cannot answer this for a page it has not placed: a new or re-parented page has no `#space`/`#parent` edge until
  * the relay projects it. (A trashed page keeps its edges, ADR 0027 Release B; only a purge reaps them.)
+ * Data reads only: callers decide what a failure means. A decision uses `readLineageState` (never throws, a failed
+ * read is `unreadable`); `readPageLineage` is for a caller that needs the chain itself and handles the throw.
  */
 
 /**
@@ -131,32 +132,51 @@ export async function lineageDenies(db: KyselyDB, pageId: string): Promise<boole
 }
 
 /**
+ * The ONE page-local grant predicate: the `page_access pa` row's `page_permissions` grant the `users u` row directly or
+ * through a live group, user and group both in the page's workspace. Every grant read below embeds it, so they cannot
+ * disagree about who holds a grant.
+ */
+const grantsUser = sql`(
+  u.workspace_id = pa.workspace_id
+  and exists (
+    select 1 from page_permissions pp
+    where pp.page_access_id = pa.id
+      and (
+        pp.user_id = u.id
+        or exists (
+          select 1 from group_users gu
+          join groups g on g.id = gu.group_id and g.workspace_id = pa.workspace_id and g.deleted_at is null
+          where gu.user_id = u.id and gu.group_id = pp.group_id
+        )
+      )
+  )
+)`;
+
+/** The (page, user) pairs of `pageIds` x `userIds` where the page's OWN restriction grants the user. Throws on a failed read. */
+async function grantedPairs(
+  db: KyselyDB,
+  pageIds: string[],
+  userIds: string[],
+): Promise<Array<{ pageId: string; userId: string }>> {
+  if (pageIds.length === 0 || userIds.length === 0) return [];
+  const res = await sql<{ pageId: string; userId: string }>`
+    select distinct pa.page_id, u.id as user_id
+    from unnest(${userIds}::uuid[]) as cu(user_id)
+    join users u on u.id = cu.user_id
+    join page_access pa on pa.page_id = any(${pageIds}::uuid[])
+    join pages p on p.id = pa.page_id and p.workspace_id = pa.workspace_id
+    where ${grantsUser}
+  `.execute(db);
+  return res.rows;
+}
+
+/**
  * Of `userIds`, those holding a grant on the page's OWN restriction (a `page_permissions` row on its `page_access`),
  * directly or through a group, all within the page's workspace. Read from the fork's rows only, so the answer never
  * depends on the PDP having projected the restriction. Throws on a failed read (callers fail closed).
  */
 export async function grantHoldersForPage(db: KyselyDB, pageId: string, userIds: string[]): Promise<string[]> {
-  if (userIds.length === 0) return [];
-  const res = await sql<{ userId: string }>`
-    select distinct cu.user_id
-    from unnest(${userIds}::uuid[]) as cu(user_id)
-    join page_access pa on pa.page_id = ${pageId}
-    join pages p on p.id = pa.page_id and p.workspace_id = pa.workspace_id
-    join users u on u.id = cu.user_id and u.workspace_id = pa.workspace_id
-    where exists (
-      select 1 from page_permissions pp
-      where pp.page_access_id = pa.id
-        and (
-          pp.user_id = cu.user_id
-          or exists (
-            select 1 from group_users gu
-            join groups g on g.id = gu.group_id and g.workspace_id = pa.workspace_id and g.deleted_at is null
-            where gu.user_id = cu.user_id and gu.group_id = pp.group_id
-          )
-        )
-    )
-  `.execute(db);
-  return res.rows.map((r) => r.userId);
+  return (await grantedPairs(db, [pageId], userIds)).map((r) => r.userId);
 }
 
 /**
@@ -164,47 +184,25 @@ export async function grantHoldersForPage(db: KyselyDB, pageId: string, userIds:
  * workspace; a page with no restriction of its own is never in the answer. Throws on a failed read.
  */
 export async function pagesGrantedToUser(db: KyselyDB, userId: string, pageIds: string[]): Promise<string[]> {
-  if (pageIds.length === 0) return [];
-  const res = await sql<{ pageId: string }>`
-    select distinct pa.page_id
-    from page_access pa
-    join pages p on p.id = pa.page_id and p.workspace_id = pa.workspace_id
-    join users u on u.id = ${userId} and u.workspace_id = pa.workspace_id
-    where pa.page_id = any(${pageIds}::uuid[])
-      and exists (
-        select 1 from page_permissions pp
-        where pp.page_access_id = pa.id
-          and (
-            pp.user_id = u.id
-            or exists (
-              select 1 from group_users gu
-              join groups g on g.id = gu.group_id and g.workspace_id = pa.workspace_id and g.deleted_at is null
-              where gu.user_id = u.id and gu.group_id = pp.group_id
-            )
-          )
-      )
-  `.execute(db);
-  return res.rows.map((r) => r.pageId);
+  return (await grantedPairs(db, pageIds, [userId])).map((r) => r.pageId);
 }
 
 /**
- * The sidebar's child listing under `parentPageId` (`PageService.getSidebarPages`, in a space with no restriction
- * rows): null when the parent's lineage is open (upstream lists every child); otherwise the children `userId` holds a
- * grant on, which the caller intersects with the PDP's view answer. A restricted, incomplete or unreadable parent
- * lineage all take the filtered path. A failed grant read is a 503, never an empty or partial list (#716).
+ * Of `parentIds`, those with at least one live child whose OWN restriction grants `userId` (the same predicate as
+ * `pagesGrantedToUser`), in one query. Throws on a failed read.
  */
-export async function sidebarChildGrants(
+export async function parentsWithGrantedChildren(
   db: KyselyDB,
-  parentPageId: string | undefined,
   userId: string,
-  childIds: string[],
-): Promise<Set<string> | null> {
-  if (!parentPageId) return null;
-  if ((await readLineageState(db, parentPageId)) === 'open') return null;
-  try {
-    return new Set(await pagesGrantedToUser(db, userId, childIds));
-  } catch (err) {
-    logger.error(`sidebar child grants for page=${parentPageId} could not be read: ${(err as Error).message}`);
-    throw authzUnavailable();
-  }
+  parentIds: string[],
+): Promise<string[]> {
+  if (parentIds.length === 0) return [];
+  const res = await sql<{ parentPageId: string }>`
+    select distinct c.parent_page_id
+    from pages c
+    join page_access pa on pa.page_id = c.id and pa.workspace_id = c.workspace_id
+    join users u on u.id = ${userId}
+    where c.parent_page_id = any(${parentIds}::uuid[]) and c.deleted_at is null and ${grantsUser}
+  `.execute(db);
+  return res.rows.map((r) => r.parentPageId);
 }

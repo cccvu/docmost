@@ -29,7 +29,7 @@ const UNWALKABLE_PAGE = '0198c2a1-0000-7000-8000-0000000000a3';
 const EDITOR = '0198c2a1-0000-7000-8000-000000000e01';
 const READER = '0198c2a1-0000-7000-8000-000000000e02';
 const GRANTED = '0198c2a1-0000-7000-8000-000000000e03'; // PDP view + a grant row on the restricted page
-const VIEW_ONLY = '0198c2a1-0000-7000-8000-000000000e04'; // PDP view, no grant row (a PDP revision without the marker)
+const VIEW_ONLY = '0198c2a1-0000-7000-8000-000000000e04'; // PDP view, no grant row (grant rows are read from the fork's own tables, independent of projection)
 const GRANT_ONLY = '0198c2a1-0000-7000-8000-000000000e05'; // a grant row, no PDP view
 const USERS = [EDITOR, READER, GRANTED, VIEW_ONLY, GRANT_ONLY];
 
@@ -99,10 +99,12 @@ describe('realtime page events on a real socket.io server', () => {
     } as never);
     const pageRepo = {
       findById: async (id: string) =>
-        [OPEN_PAGE, RESTRICTED_PAGE, UNWALKABLE_PAGE].includes(id) ? { id, spaceId: SPACE, workspaceId: WS } : undefined,
+        [OPEN_PAGE, RESTRICTED_PAGE, UNWALKABLE_PAGE].includes(id)
+          ? { id, slugId: 's', title: 'New page', icon: null, position: 'a0', parentPageId: null, spaceId: SPACE, workspaceId: WS, isBase: false }
+          : undefined,
     };
     const access = new PageAccessService(pagePermissionRepo as never, spaceAbility, {} as never);
-    const events = new RealtimePageEvents(spyKysely(respond).db, pageRepo as never, access, spaceAbility);
+    const events = new RealtimePageEvents(spyKysely(respond).db, pageRepo as never, access, spaceAbility, pagePermissionRepo as never);
     ws = new WsService(pagePermissionRepo as never, events);
     const handleTreeEvent = ws.handleTreeEvent.bind(ws);
     ws.handleTreeEvent = async (client, data) => {
@@ -213,7 +215,22 @@ describe('realtime page events on a real socket.io server', () => {
     await emitFrom(EDITOR, addNode(OPEN_PAGE));
     const seen = await beforeSentinel();
     expect(recipientsOf(seen)).toEqual(USERS.filter((u) => u !== EDITOR));
-    expect(seen[READER]).toEqual([addNode(OPEN_PAGE)]);
+    const relayed = addNode(OPEN_PAGE);
+    Object.assign(relayed.payload.data, { name: 'New page', icon: null, isBase: false });
+    expect(seen[READER]).toEqual([relayed]);
+  });
+
+  it('an editor’s updateOne reaches the room with the page row’s slugId and title, not the sender’s', async () => {
+    await emitFrom(EDITOR, {
+      operation: 'updateOne',
+      spaceId: SPACE,
+      entity: ['pages'],
+      id: OPEN_PAGE,
+      payload: { title: { x: 1 }, slugId: 'another-page', icon: null },
+    });
+    expect((await beforeSentinel())[READER]).toEqual([
+      { operation: 'updateOne', spaceId: SPACE, entity: ['pages'], id: OPEN_PAGE, payload: { title: 'New page', slugId: 's', icon: null } },
+    ]);
   });
 
   it('an editor’s root refetch goes out payload-free', async () => {
