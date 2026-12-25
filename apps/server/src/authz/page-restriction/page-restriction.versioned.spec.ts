@@ -87,8 +87,8 @@ function make(opts: {
     getUserSpaceRoles: async () => [{ userId: ADMIN_ID, role: opts.role ?? 'admin' }],
   } as never);
   const ws = {
-    invalidateSpaceRestrictionCache: jest.fn(async () => {
-      events.push(`invalidate after [${spy.tx.join(',')}]`); // the transaction's state when the cache is dropped
+    emitToSpaceExceptUsers: jest.fn(async () => {
+      events.push(`refetch after [${spy.tx.join(',')}]`); // the transaction's state when the tree refetch goes out
     }),
   };
   const service = new PageRestrictionService(
@@ -149,10 +149,10 @@ describe('ACL writes are one bounded, per-page-locked transaction (#616)', () =>
     });
   });
 
-  it('drops the socket.io restriction cache only AFTER the commit', async () => {
+  it('sends the space tree refetch only AFTER the commit', async () => {
     const { service, events } = make({ restricted: false, after: { restricted: true, grants: [] } });
     await service.restrict(PAGE_ID, admin);
-    expect(events).toContain('invalidate after [begin,commit]');
+    expect(events).toContain('refetch after [begin,commit]');
   });
 
   it('a stale expectedVersion is a 412 before any write, rolled back; "*" and the current version pass', async () => {
@@ -217,7 +217,7 @@ describe('restriction-preview (#616)', () => {
     });
     expect(repo.insertPageAccess).toHaveBeenCalled(); // the real write ran…
     expect(spy.tx).toEqual(['begin', 'rollback']); // …and was rolled back
-    expect(ws.invalidateSpaceRestrictionCache).not.toHaveBeenCalled();
+    expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled();
   });
 
   it('a write that changes nothing is a noop', async () => {
