@@ -1,5 +1,5 @@
 import { ConflictException, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { bindRestrictedCreatePort, insertUnderLockedParent } from './create-under-parent';
+import { bindCreateEffectsPort, insertUnderLockedParent } from './create-under-parent';
 
 /**
  * Unit: how a create under a parent answers a failed transaction of its own (#1369). A raw busy SQLSTATE becomes the
@@ -15,14 +15,14 @@ const failingDb = (err: unknown) => ({ transaction: () => ({ execute: () => Prom
 describe('insertUnderLockedParent — busy answers of its own transaction', () => {
   let warn: jest.SpyInstance;
   beforeAll(() =>
-    bindRestrictedCreatePort({
+    bindCreateEffectsPort({
       mode: 'native',
-      settle: async () => 'pending',
+      settleRestricted: async () => 'pending',
       audit: () => undefined,
       settleOpen: async () => undefined,
     }),
   );
-  afterAll(() => bindRestrictedCreatePort(undefined));
+  afterAll(() => bindCreateEffectsPort(undefined));
   beforeEach(() => {
     warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
