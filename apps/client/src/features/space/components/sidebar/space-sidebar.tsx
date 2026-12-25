@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   Group,
+  Loader,
   Menu,
   Text,
   Tooltip,
@@ -81,7 +82,8 @@ export function SpaceSidebar({
 
   const spaceRules = space?.membership?.permissions;
   const spaceAbility = useSpaceAbility(spaceRules);
-  const { handleCreate } = useTreeMutation(space?.id ?? "");
+  const { handleCreate, isCreating } = useTreeMutation(space?.id ?? "");
+  const creatingRootPage = isCreating(null);
 
   if (!space) {
     return <></>;
@@ -186,6 +188,8 @@ export function SpaceSidebar({
                 t("New page"),
                 <UnstyledButton
                   className={classes.menu}
+                  disabled={creatingRootPage}
+                  aria-busy={creatingRootPage}
                   onClick={() => {
                     handleCreatePage();
                     if (mobileSidebarOpened) {
@@ -194,7 +198,11 @@ export function SpaceSidebar({
                   }}
                 >
                   <div className={classes.menuItemInner}>
-                    <IconPlus className={classes.menuItemIcon} stroke={2} />
+                    {creatingRootPage ? (
+                      <Loader size={16} className={classes.menuItemIcon} />
+                    ) : (
+                      <IconPlus className={classes.menuItemIcon} stroke={2} />
+                    )}
                     <span>{t("New page")}</span>
                   </div>
                 </UnstyledButton>,
@@ -237,6 +245,7 @@ export function SpaceSidebar({
                     variant="default"
                     size={18}
                     onClick={handleCreatePage}
+                    loading={creatingRootPage}
                     aria-label={t("Create page")}
                   >
                     <IconPlus />

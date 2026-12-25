@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useAtom, useStore } from "jotai";
 import { notifications } from "@mantine/notifications";
 import { useTranslation } from "react-i18next";
@@ -25,6 +25,8 @@ import { refusalMessage } from "@/features/request-errors/request-error"; // CCC
 export type UseTreeMutation = {
   handleMove: (sourceId: string, op: DropOp) => Promise<void>;
   handleCreate: (parentId: string | null) => Promise<void>;
+  // CCC: true while this hook instance's create under `parentId` (null: the root) is in flight.
+  isCreating: (parentId: string | null) => boolean;
   handleRename: (id: string, name: string) => Promise<void>;
   handleDelete: (id: string) => Promise<void>;
 };
@@ -192,21 +194,35 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
     [spaceId, createPageMutation, setData, store, emit, navigate, spaceSlug],
   );
 
-  // CCC: one create per parent in flight, so a double click makes one page. A ref, not `isPending`: two clicks
-  // within one render both see the same stale state.
+  // CCC: one create per parent in flight per hook instance (each tree row and the sidebar call this hook), so a double
+  // click makes one page. A ref, because two clicks within one render both see the same stale state; `isCreating`
+  // mirrors it for the busy UI.
   const creatingUnder = useRef(new Set<string>());
+  const [busyParents, setBusyParents] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const handleCreate = useCallback(
     async (parentId: string | null) => {
       const key = parentId ?? "";
       if (creatingUnder.current.has(key)) return;
       creatingUnder.current.add(key);
+      setBusyParents((prev) => new Set(prev).add(key));
       try {
         await createUnguarded(parentId);
       } finally {
         creatingUnder.current.delete(key);
+        setBusyParents((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
       }
     },
     [createUnguarded],
+  );
+  const isCreating = useCallback(
+    (parentId: string | null) => busyParents.has(parentId ?? ""),
+    [busyParents],
   );
 
   const handleRename = useCallback(
@@ -272,7 +288,7 @@ export function useTreeMutation(spaceId: string): UseTreeMutation {
     [removePageMutation, setData, store, pageSlug, navigate, spaceSlug, emit, spaceId],
   );
 
-  return { handleMove, handleCreate, handleRename, handleDelete };
+  return { handleMove, handleCreate, isCreating, handleRename, handleDelete };
 }
 
 function isPageInNode(node: SpaceTreeNode, pageSlug: string): boolean {

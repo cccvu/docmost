@@ -237,7 +237,7 @@ function CreateNode({
   onExpandTree,
 }: CreateNodeProps) {
   const { t } = useTranslation();
-  const { handleCreate } = useTreeMutation(node.spaceId);
+  const { handleCreate, isCreating } = useTreeMutation(node.spaceId);
 
   async function handleClickCreate() {
     if (node.hasChildren && !hasChildren) {
@@ -259,6 +259,7 @@ function CreateNode({
       className={classes.actionIcon}
       aria-label={t("Create subpage of {{name}}", { name: node.name || t("untitled") })}
       tabIndex={-1}
+      loading={isCreating(node.id)}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();

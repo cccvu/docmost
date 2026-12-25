@@ -50,8 +50,13 @@ vi.mock("@/features/favorite/queries/favorite-query", () => ({
   useAddFavoriteMutation: () => ({ mutate: vi.fn() }),
   useRemoveFavoriteMutation: () => ({ mutate: vi.fn() }),
 }));
+// The parent ids (null: the root) with a create in flight.
+const creating = vi.hoisted(() => new Set<string | null>());
 vi.mock("@/features/page/tree/hooks/use-tree-mutation.ts", () => ({
-  useTreeMutation: () => ({ handleCreate: vi.fn() }),
+  useTreeMutation: () => ({
+    handleCreate: vi.fn(),
+    isCreating: (parentId: string | null) => creating.has(parentId),
+  }),
 }));
 vi.mock("@/features/page/tree/components/space-tree.tsx", () => ({
   default: () => null,
@@ -110,11 +115,12 @@ beforeAll(() => {
 
 beforeEach(() => {
   spaceState.rules = [];
+  creating.clear();
 });
 
 afterEach(cleanup);
 
-function openSpaceMenu() {
+function renderSidebar() {
   render(
     <MantineProvider env="test">
       <MemoryRouter initialEntries={["/s/eng"]}>
@@ -124,6 +130,10 @@ function openSpaceMenu() {
       </MemoryRouter>
     </MantineProvider>,
   );
+}
+
+function openSpaceMenu() {
+  renderSidebar();
   fireEvent.click(screen.getByRole("button", { name: "Space menu" }));
 }
 
@@ -160,5 +170,41 @@ describe("SpaceSidebar — space membership not loaded yet (#858 T2)", () => {
     expect(screen.queryByRole("menuitem", { name: "Trash" })).toBeNull();
     expect(screen.queryByTestId("export-modal")).toBeNull();
     expect(screen.queryByTestId("import-modal")).toBeNull();
+  });
+});
+
+describe("SpaceSidebar — root create buttons while a create is in flight", () => {
+  const rootButtons = () => ({
+    newPage: screen.getByRole("button", { name: "New page" }) as HTMLButtonElement,
+    header: screen.getByRole("button", { name: "Create page" }) as HTMLButtonElement,
+  });
+  const state = (button: HTMLButtonElement) => ({
+    busy: button.getAttribute("aria-busy") === "true",
+    disabled: button.disabled,
+    spinner: button.querySelector(".mantine-Loader-root") !== null,
+    plus: button.querySelector(".tabler-icon-plus") !== null,
+  });
+
+  it("a root create in flight: both are busy and disabled", () => {
+    spaceState.rules = WRITER_RULES;
+    creating.add(null);
+    renderSidebar();
+    const { newPage, header } = rootButtons();
+
+    expect(state(newPage)).toEqual({ busy: true, disabled: true, spinner: true, plus: false });
+    expect(state(header)).toMatchObject({ busy: true, disabled: true, spinner: true });
+  });
+
+  it.each([
+    ["nothing in flight", []],
+    ["only a subpage create in flight", ["page-1"]],
+  ])("%s: both are free", (_name, parents) => {
+    spaceState.rules = WRITER_RULES;
+    parents.forEach((p) => creating.add(p));
+    renderSidebar();
+    const { newPage, header } = rootButtons();
+
+    expect(state(newPage)).toEqual({ busy: false, disabled: false, spinner: false, plus: true });
+    expect(state(header)).toMatchObject({ busy: false, disabled: false, spinner: false });
   });
 });
