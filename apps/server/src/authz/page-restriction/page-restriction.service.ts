@@ -147,8 +147,6 @@ interface AclRun {
   versionBefore: string;
   effect: AclEffect;
   page: Page;
-  /** Set by a restrict that wrote: the space whose socket.io restriction cache is dropped after the commit. */
-  invalidateSpace?: string;
   /** #797: set by a grant (add, or an update that raises) once INV-4 passed — `settle` audits an admin override. */
   ceiling?: CeilingDecision;
 }
@@ -229,7 +227,7 @@ export class PageRestrictionService {
     private readonly spaceAbility: SpaceAbilityFactory,
     @Inject(AUTHZ_MODE) private readonly mode: AuthzMode,
     private readonly authz: HttpAuthzClient,
-    // #501: `settle` drops the socket.io plane's "does this space have ANY restriction" cache entry (see there).
+    // #1172: `settle` sends the space room's tree refetch through the socket.io plane (see `emitTreeRefetch`).
     // Optional because the collaboration app (CollabAppModule) reaches this module through DatabaseModule →
     // AuthzModule but mounts no WsModule, so a required token would break collab boot; the web app's @Global
     // WsModule always provides it (page-restriction.module.spec.ts compiles the module without it).
@@ -539,7 +537,6 @@ export class PageRestrictionService {
         versionBefore,
         effect: { ...diffAcl(before, after), restrictedAfter: true, retainedRole: retained },
         page,
-        invalidateSpace: page.spaceId,
       };
     });
   }
@@ -879,22 +876,16 @@ export class PageRestrictionService {
   }
 
   /**
-   * After the COMMIT of a restrict (never a preview, which never reaches here): drop the socket.io plane's "does this
-   * space have any restriction" cache entry. Belt-and-braces only: that cache is positive-only (`ws.service.ts`
-   * `spaceHasRestrictions`, #540), so a stale "no restrictions" is never trusted and there is nothing unsafe to drop.
-   * A cache failure never fails the write.
-   * Then the write's one domain-audit row (#503), for an applied write only: emitted here, after the commit, so a
-   * row never describes a write that rolled back. Fire-and-forget (`emitAudit`) — a sink that throws or rejects is
-   * logged, never surfaced: the write has already committed.
+   * After the COMMIT (never a preview, which never reaches here): the write's one domain-audit row (#503), for an
+   * applied write only: emitted here, after the commit, so a row never describes a write that rolled back.
+   * Fire-and-forget (`emitAudit`) — a sink that throws or rejects is logged, never surfaced: the write has already
+   * committed.
    * #1172: then the space room's data-free `refetchRootTreeNodeEvent`, so every open client in the space re-reads its
    * page tree through the re-authorized API (fire-and-forget, never inside the transaction). It goes out only after the
    * route's narrowing settle (`afterNarrowingSettle`): sent at the commit, a narrowed member's re-read reached the PDP
    * before the relay and kept the page.
    */
   private async settle(action: AclAuditAction, run: AclRun): Promise<AclWriteResult> {
-    if (run.outcome === 'applied' && run.invalidateSpace) {
-      await this.wsService?.invalidateSpaceRestrictionCache(run.invalidateSpace).catch(() => undefined);
-    }
     if (run.outcome === 'applied') this.emitAudit(action, aclAuditPayload(action, run.page, run.effect));
     if (run.outcome === 'applied') this.emitTreeRefetch(action, run.page.spaceId);
     if (run.outcome === 'applied' && run.ceiling?.basis === 'admin_override' && (action === 'add' || action === 'update')) {

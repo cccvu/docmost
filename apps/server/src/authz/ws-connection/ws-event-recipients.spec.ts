@@ -29,7 +29,7 @@ describe('pageEventRecipients (#716)', () => {
     });
     await expect(pageEventRecipients(r, PAGE, ['u1', 'u2'])).resolves.toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toMatch(new RegExp(`^WS_EVENT_DROPPED page=${PAGE} candidates=2\\b`));
+    expect(String(warn.mock.calls[0][0])).toMatch(new RegExp(`^WS_EVENT_DROPPED reason=unavailable page=${PAGE} candidates=2\\b`));
   });
 
   it('any other error is rethrown (only an outage degrades)', async () => {
@@ -47,10 +47,13 @@ describe('pageEventRecipients (#716)', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('ws.service.ts routes its recipients through this helper (the seam is wired)', () => {
+  it('the recipients go through this helper (RealtimePageEvents.recipients), and ws.service.ts through that', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const src = require('fs').readFileSync(require('path').join(__dirname, '../../ws/ws.service.ts'), 'utf8');
-    expect(src).toMatch(/pageEventRecipients\(\s*this\.pagePermissionRepo,\s*pageId,\s*candidateUserIds,?\s*\)/);
-    expect(src).not.toMatch(/this\.pagePermissionRepo\.getUserIdsWithPageAccess\(/);
+    const read = (rel: string) => require('fs').readFileSync(require('path').join(__dirname, rel), 'utf8');
+    expect(read('realtime-page-events.ts')).toMatch(/pageEventRecipients\(\s*this\.pagePermissionRepo,\s*pageId,\s*candidates,?\s*\)/);
+    const ws = read('../../ws/ws.service.ts');
+    expect(ws).toMatch(/this\.realtimePageEvents\.recipients\(\s*pageId,/);
+    expect(ws).not.toMatch(/\.getUserIdsWithPageAccess\(/);
+    expect(read('realtime-page-events.ts')).not.toMatch(/\.getUserIdsWithPageAccess\(/);
   });
 });

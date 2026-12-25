@@ -20,7 +20,9 @@ import { PG_URL, uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb 
  *  - the stale check is STRICT `>`: a cursor BELOW the mark throws `StaleCursorError` (409 -> rebaseline), a
  *    cursor AT the mark passes (an idle-at-tail consumer whose last row was reclaimed must NOT spuriously
  *    rebaseline), a cursor ABOVE the mark passes. Both sides are asserted, so a `>` -> `>=` edit (or the
- *    reverse) fails.
+ *    reverse) fails;
+ *  - a sweep that commits between that check and the read (first read or long-poll re-read) is still answered
+ *    `StaleCursorError`, never a page of events with a gap.
  *
  * Runs only when AUTHZ_TEST_PG_URL points at a PostgreSQL 13+ instance; otherwise it self-skips so the
  * Docker-less unit lane stays green. The `docmost-authz-pg` CI job provisions Postgres and sets the URL. The
@@ -212,6 +214,38 @@ d('AuthzChangeFeedService retention on real Postgres (gc sweep + stale-cursor ma
         nextCursor: expect.stringMatching(/^\d+\.\d+$/),
       });
     }
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the first read', 1, 0],
+    ['a long-poll re-read', 2, 20],
+  ])('a sweep that commits just before %s is answered StaleCursorError, never a gap', async (_when, sweepAt, waitMs) => {
+    await insertRow(pg, 1);
+    const [r1] = await outboxRows();
+    type Read = (...args: unknown[]) => Promise<unknown>;
+    const seam = feed as unknown as { readRawAfter: Read };
+    const read = seam.readRawAfter.bind(feed) as Read;
+    let reads = 0;
+    let swept: Tuple | undefined;
+    const spy = jest.spyOn(seam, 'readRawAfter').mockImplementation(async (...args) => {
+      if (++reads === sweepAt) {
+        // Two changes the consumer has not seen arrive; the sweep reclaims the first of them.
+        await insertRow(pg, 2);
+        await insertRow(pg, 3);
+        const [, r2] = await outboxRows();
+        swept = r2;
+        await backdate([r1.id, r2.id]);
+        await gc();
+      }
+      return read(...args);
+    });
+    try {
+      await expect(feed.getChanges(cursorOf(r1), waitMs, 100)).rejects.toBeInstanceOf(StaleCursorError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await mark()).toEqual(swept); // the sweep really ran, past the consumer's cursor
     expect(warnSpy).not.toHaveBeenCalled();
   });
 });

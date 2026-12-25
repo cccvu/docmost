@@ -184,8 +184,7 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
         settleProjection: async () => ({ status: 'confirmed' as const }),
       } as never,
       {
-        invalidateSpaceRestrictionCache: async (spaceId: string) => void invalidations.push(spaceId),
-        // #1172: the post-commit tree refetch (recorded with the invalidations: a preview must leave neither).
+        // #1172: the post-commit tree refetch (a preview must leave none).
         emitToSpaceExceptUsers: async (spaceId: string) => void invalidations.push(`refetch:${spaceId}`),
       } as never,
     );
@@ -296,7 +295,7 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
       expect(results.map((r) => r.effect.restrictedBefore).sort()).toEqual([false, true]);
       expect(results[0].version).toBe(results[1].version);
       expect((await pg`select 1 from page_access where page_id = ${P}`).length).toBe(1);
-      expect(invalidations).toEqual([SPACE, `refetch:${SPACE}`]); // once each, for the write that committed
+      expect(invalidations).toEqual([`refetch:${SPACE}`]); // once, for the write that committed
     });
 
     it('a write is all-or-nothing: a failure after page_access is written leaves no restriction and no outbox row', async () => {

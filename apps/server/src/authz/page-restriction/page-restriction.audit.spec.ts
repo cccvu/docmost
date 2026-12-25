@@ -50,7 +50,7 @@ function make(opts: {
   /** The audit sink; `null` = none injected (the collab app). A recording sink by default. */
   audit?: Sink | null;
   /** #1172: the socket.io plane (its tree-refetch emit); none by default. */
-  ws?: { invalidateSpaceRestrictionCache: jest.Mock; emitToSpaceExceptUsers: jest.Mock };
+  ws?: { emitToSpaceExceptUsers: jest.Mock };
 }) {
   let reads = 0;
   // #797 INV-4: on a page that stays restricted, the admin actor holds a writer grant of its own (unless the world
@@ -477,7 +477,6 @@ describe('#1172: the space tree refetch event follows each of the five writes, a
     const seen: string[][] = [];
     let spyRef: { tx: string[] } | undefined;
     const ws = {
-      invalidateSpaceRestrictionCache: jest.fn(async () => undefined),
       emitToSpaceExceptUsers: jest.fn(async () => void seen.push([...spyRef!.tx])),
     };
     const built = make({ ...world, ws });
@@ -493,7 +492,7 @@ describe('#1172: the space tree refetch event follows each of the five writes, a
     ['a self-grant refusal', {}, (s: PageRestrictionService) => s.addPermission(addDto({ userIds: [ADMIN_ID] }), admin)],
     ['an unrestrict exposing a sub-page', { darkChild: true }, (s: PageRestrictionService) => s.unrestrict(PAGE_ID, admin)],
   ])('none for %s', async (_n, world, op) => {
-    const ws = { invalidateSpaceRestrictionCache: jest.fn(async () => undefined), emitToSpaceExceptUsers: jest.fn(async () => undefined) };
+    const ws = { emitToSpaceExceptUsers: jest.fn(async () => undefined) };
     const { service } = make({ ...world, ws });
     await op(service).catch(() => undefined);
     expect(ws.emitToSpaceExceptUsers).not.toHaveBeenCalled();

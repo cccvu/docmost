@@ -94,8 +94,8 @@ function makeService(opts: {
   lineage?: 'open' | 'restricted' | 'incomplete';
   /** The native repo's page-edit answer (A3 in native mode). */
   nativeEdit?: { hasAnyRestriction: boolean; canAccess: boolean; canEdit: boolean };
-  /** The socket.io WsService (#501 restriction-cache invalidation); omitted by default. */
-  ws?: { invalidateSpaceRestrictionCache: jest.Mock; emitToSpaceExceptUsers?: jest.Mock };
+  /** The socket.io WsService (#1172 tree refetch); omitted by default. */
+  ws?: { emitToSpaceExceptUsers?: jest.Mock };
 }) {
   const page =
     opts.page === undefined && !('page' in opts)
@@ -1078,30 +1078,6 @@ describe('PageRestrictionController (auth guard + delegation)', () => {
   });
 });
 
-describe('PageRestrictionService — socket.io restriction cache (#501)', () => {
-  // The notifications plane caches "does this space have any restriction" for 30 s and sends tree/comment
-  // events to the WHOLE space room while it says no. A space's first restriction must drop that entry.
-  it('invalidates the space restriction cache when a page becomes restricted', async () => {
-    const ws = { invalidateSpaceRestrictionCache: jest.fn(async () => undefined) };
-    const { service } = makeService({ role: 'admin', accessSeq: [undefined, { id: ACCESS_ID }], ws });
-    await service.restrict(PAGE_ID, userOf(ADMIN_ID));
-    expect(ws.invalidateSpaceRestrictionCache).toHaveBeenCalledWith(SPACE_ID);
-  });
-
-  it('does not touch the cache when the page was already restricted (nothing written)', async () => {
-    const ws = { invalidateSpaceRestrictionCache: jest.fn(async () => undefined) };
-    const { service } = makeService({ role: 'admin', accessSeq: [{ id: ACCESS_ID }], ws });
-    await service.restrict(PAGE_ID, userOf(ADMIN_ID));
-    expect(ws.invalidateSpaceRestrictionCache).not.toHaveBeenCalled();
-  });
-
-  it('a cache failure never fails the restrict (the entry just expires in 30 s)', async () => {
-    const ws = { invalidateSpaceRestrictionCache: jest.fn(async () => { throw new Error('redis down'); }) };
-    const { service } = makeService({ role: 'admin', accessSeq: [undefined, { id: ACCESS_ID }], ws });
-    await expect(service.restrict(PAGE_ID, userOf(ADMIN_ID))).resolves.toEqual(WRITTEN);
-  });
-});
-
 describe('PageRestrictionService — no write leaves a page visible to nobody (#1172)', () => {
   const admin = userOf(ADMIN_ID);
   const childProbe = (q: SpyQuery) => q.sql.includes('from "pages" as "c"');
@@ -1234,7 +1210,6 @@ describe('PageRestrictionService — no write leaves a page visible to nobody (#
     const wsWith = (spy: () => { tx: string[] }, emit?: jest.Mock) => {
       const seen: string[][] = [];
       const ws = {
-        invalidateSpaceRestrictionCache: jest.fn(async () => undefined),
         emitToSpaceExceptUsers:
           emit ??
           jest.fn(async () => {

@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { InjectKysely } from 'nestjs-kysely';
@@ -7,7 +7,7 @@ import { GroupRepo } from '@docmost/db/repos/group/group.repo';
 import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
 import { HttpAuthzClient } from './http-authz.client';
 import { authzUnavailable } from './authz-unavailable';
-import { lineageRestricted, readPageLineage } from '../service-bridge/page-lineage';
+import { lineageDenies } from '../service-bridge/page-lineage';
 import {
   assertCopyKeepsRestrictions,
   CopyRestrictionArgs,
@@ -36,8 +36,6 @@ const restrictedNoAccess = () => ({ hasAnyRestriction: true, canAccess: false, c
  */
 @Injectable()
 export class PdpPagePermissionRepo extends PagePermissionRepo implements CopyRestrictionGuard {
-  private readonly logger = new Logger(PdpPagePermissionRepo.name);
-
   constructor(
     // Its own name: the base class keeps its `db` private. Read only by the #524 lineage walk, which can only deny.
     @InjectKysely() private readonly lineageDb: KyselyDB,
@@ -93,27 +91,8 @@ export class PdpPagePermissionRepo extends PagePermissionRepo implements CopyRes
     // included, trashed ancestors included) may fall back. Anything else is restricted with no access, for everyone
     // — as a placed page in a restricted section already is (grants do not cascade). An unrestricted page keeps
     // upstream's behaviour, which the `/v1` restore and its read-back rely on.
-    if (!canAccess && !locked && (await this.lineageDenies(pageId))) return restrictedNoAccess();
+    if (!canAccess && !locked && (await lineageDenies(this.lineageDb, pageId))) return restrictedNoAccess();
     return { hasAnyRestriction: locked, canAccess, canEdit };
-  }
-
-  /** #524: may upstream NOT fall back to the space role for this page? True for a restricted lineage, one the walk
-   *  could not finish (a cycle, the depth bound, a parent it cannot read) or begin (no row), and a failed read. */
-  private async lineageDenies(pageId: string): Promise<boolean> {
-    try {
-      const lineage = await readPageLineage(this.lineageDb, pageId, { includeSelf: true });
-      if (lineage.chain.length > 0 && !lineage.complete) {
-        this.logger.warn(
-          `PAGE_LINEAGE_INCOMPLETE page=${pageId}: its ancestor walk stopped early (a cycle, the depth bound or an unreadable parent); denied (#524)`,
-        );
-      }
-      return lineageRestricted(lineage);
-    } catch (err) {
-      this.logger.error(
-        `PAGE_LINEAGE_READ_FAILED page=${pageId}: could not read its restriction lineage; denied (#524): ${(err as Error).message}`,
-      );
-      return true;
-    }
   }
 
   /** #573: refuse, inside the duplicate's own transaction, a copy that would drop a restriction (see the guard). */

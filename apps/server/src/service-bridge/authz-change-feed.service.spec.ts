@@ -72,7 +72,7 @@ describe('AuthzChangeFeedService (R2 commit-safe cursor)', () => {
     expect(await svc.head()).toBe('0.0');
   });
 
-  it('throws StaleCursorError when the cursor is at/below the gc high-water mark', async () => {
+  it('throws StaleCursorError when the cursor is below the gc high-water mark', async () => {
     const { svc } = feed(responder({ head: { xact_id: '100', id: '5' }, stale: true }));
     await expect(svc.getChanges('3.1', 0, 500)).rejects.toBeInstanceOf(StaleCursorError);
   });
