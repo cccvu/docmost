@@ -38,9 +38,9 @@
  * cases (a Notion export at the 10,000-page cap, and one of 49,998 archive entries — just under the extractor's
  * 50,000-entry cap — refused at the page cap (wiki-v2 issue 1035), the 1,000,001st
  * backlink pair, the flat 100k to-do list, a 4 MiB Markdown file, one tag with 700,000 attributes, a 16 MiB metadata
- * file; ~6 min). Inputs are built, and archives written to disk, before the measurement starts. One calibration
- * summary line is always printed; `IMPORT_LATENCY_REPORT=1` adds the per-case table; `IMPORT_LATENCY_ONLY=<regex>`
- * runs only the cases it names. From docmost/apps/server:
+ * file; ~6 min). Inputs are built, and archives written to disk, before the measurement starts. A heap line before the
+ * run and one calibration summary line after it are always printed; `IMPORT_LATENCY_REPORT=1` adds the per-case table;
+ * `IMPORT_LATENCY_ONLY=<regex>` runs only the cases it names. From docmost/apps/server:
  *   pnpm exec jest --config ../../../scripts/ci/docmost-server-jest.config.cjs src/editor-compat/import/import-main-thread-latency.spec.ts
  *
  * The import breaker (import-class child exits from 3 distinct principals per 10 min, then those principals are fenced:
@@ -122,10 +122,15 @@ const FIXED_FACTOR = 2.5;
 const SLICE_BUDGET_MS = 1_000;
 /** The budget's floor, and the detector cases' unscaled budget: 1 s / 2.5 = 400 ms. */
 const BASE_BUDGET_MS = SLICE_BUDGET_MS / FIXED_FACTOR;
+// K and MAX_HOST_FACTOR were calibrated on Node v22.23.5 (V8 12.4.254.21-node.57) and must be re-checked when Node or V8
+// is bumped: run this spec on a desktop and on a CI host and confirm the printed calibration line's worst stall/R stays
+// under K / 2 and its factor under MAX_HOST_FACTOR (#1391).
 /** At least twice the worst healthy maxStall / R seen (30.0 on a desktop, 32.8 on a shared CI host), so a healthy run stays under K / 2. */
 const K = 70;
 /** A host whose budget would exceed BASE_BUDGET_MS × this is outside the calibrated range and fails (seen: up to 3.6). */
 const MAX_HOST_FACTOR = 8;
+/** The main heap's growth over the concurrent run (its sampled peak minus the heap before it). */
+const HEAP_GROWTH_BOUND = 768 * 1024 * 1024;
 const REF_SAMPLE_INTERVAL_MS = 200;
 const MIN_REF_SAMPLES = 15;
 /**
@@ -553,6 +558,13 @@ function rawVerdict(maxDelayMs: number, s: StallReport, c: Calibration): string 
   return withGaps(`max raw loop delay ${maxDelayMs.toFixed(0)} ms ≥ ${RAW_WALL_BACKSTOP_MS} ms × factor ${c.factor.toFixed(2)} = ${c.backstopMs.toFixed(0)} ms (${describeCalibration(c)})`, s);
 }
 
+const mib = (bytes: number) => `${Math.round(bytes / 1048576)} MiB`;
+
+function heapVerdict(heapBefore: number, heapPeak: number): string {
+  if (heapPeak - heapBefore < HEAP_GROWTH_BOUND) return 'within heap bound';
+  return `main heap grew ${mib(heapPeak - heapBefore)} (${mib(heapBefore)} → sampled peak ${mib(heapPeak)}) ≥ bound ${mib(HEAP_GROWTH_BOUND)}; v8 heap_size_limit ${mib(v8.getHeapStatistics().heap_size_limit)}`;
+}
+
 function classify(err: unknown): { outcome: Expect | 'other'; detail: string } {
   if (err instanceof HarnessStop) return { outcome: 'stopped', detail: 'reached the page spill' };
   if (err instanceof ImportTaskFailure) return { outcome: 'failed_task', detail: err.message };
@@ -687,6 +699,11 @@ if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
 
 beforeAll(async () => {
   if (!STALL_MEASURABLE) return;
+  process.stdout.write(
+    `\nimport latency: heap used ${mib(process.memoryUsage().heapUsed)} of v8 heap_size_limit ${mib(v8.getHeapStatistics().heap_size_limit)}; ` +
+      'a jest worker that dies before the "import latency calibration" line ran out of memory (V8 heap, or the runner ' +
+      'killed it): that is not a latency verdict\n',
+  );
   for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
     jest.spyOn(Logger.prototype, level).mockImplementation((...args: unknown[]) => {
       logs.push(String(args[0]));
@@ -824,7 +841,7 @@ describeStalls('wiki-v2 issue 1032: imports of large or unusual input never hold
   it('over the whole run: max stall under the calibrated budget, and the main heap stays bounded', () => {
     expect(stallVerdict(overallStall, cal.budgetMs, cal)).toBe('within budget');
     expect(rawVerdict(overall.maxDelayMs, overallStall, cal)).toBe('within backstop');
-    expect(overall.heapPeak - overall.heapBefore).toBeLessThan(768 * 1024 * 1024);
+    expect(heapVerdict(overall.heapBefore, overall.heapPeak)).toBe('within heap bound');
   });
 
   it('the engine is still converting afterwards (same process, a fresh conversion succeeds)', async () => {

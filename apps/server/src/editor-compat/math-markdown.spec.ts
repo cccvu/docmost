@@ -3,12 +3,12 @@
  * (editor-ext `ccc/markdown/math-source.ts`), the inverse of the export's escaping, and the math nodes' `text` attribute
  * reads the element text. A block formula keeps its line breaks (`keepMathBlockSource`, `ccc/markdown/math-block-source.ts`).
  *
- * Its own file, not markdown-fidelity.spec.ts: that file's heap-measuring #699 row needs the worker's headroom.
+ * Its own file, like each markdown-fidelity-*.spec.ts area, so no single file holds a jest worker near its heap limit.
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
-import { createRequire } from 'node:module';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
+import { turndownJsdom } from './markdown-fixtures.testkit';
 
 type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string };
 
@@ -207,9 +207,7 @@ describe('the SPA serializer keeps a block formula\'s line breaks too (#1445)', 
   // The SPA passes `htmlToMarkdown` a string and has a `DOMParser`; the engine passes a node (`htmlToMarkdownReleasingDom`).
   const g = globalThis as { DOMParser?: unknown };
   beforeAll(() => {
-    const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
-    const fromTurndown = createRequire(fromEditorExt.resolve('@joplin/turndown/package.json'));
-    g.DOMParser = new (fromTurndown('jsdom').JSDOM)('').window.DOMParser;
+    g.DOMParser = new (turndownJsdom())('').window.DOMParser;
   });
   afterAll(() => {
     delete g.DOMParser;

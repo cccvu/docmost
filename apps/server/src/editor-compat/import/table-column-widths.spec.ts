@@ -247,8 +247,10 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
     const html = '<table><tbody><tr><td>'.repeat(LEVELS) + '<b></b>'.repeat(199_000) + '</td></tr></tbody></table>'.repeat(LEVELS);
     const $ = loadImportHtml(html); // reachable: within the element and depth caps
     expect(importHtmlBudget($)!.elements).toBeLessThanOrEqual(200_000);
-    // Normalization against a linear walk of the same DOM, the fastest of REPS each, on fresh input every pass (its only
-    // DOM change is colwidth): a relative bound holds under runner load, while a per-table or per-cell rescan is over 100×.
+    // Normalization against a linear walk of the same DOM, the fastest of REPS each: a relative bound holds under runner
+    // load, while a per-table or per-cell rescan is over 100×. Each round times a pass on fresh input (its only DOM change
+    // is colwidth) and then a second pass on the normalized result, where every first-row cell takes the colwidth skip
+    // (a zip page's second pass, #1305).
     const REPS = 5;
     type Pass = { stallMs: number; wallMs: number; gap?: LoopGap };
     const measure = (work: () => void): Pass => {
@@ -262,7 +264,8 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
       return { stallMs: maxStallMs, wallMs, gap };
     };
     const walks: Pass[] = [];
-    const norms: Pass[] = [];
+    const freshNorms: Pass[] = [];
+    const repeatNorms: Pass[] = [];
     for (let round = 0; round < REPS; round++) {
       let tables = 0;
       walks.push(
@@ -273,23 +276,28 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
       expect(tables).toBe(LEVELS);
       $('[colwidth]').removeAttr('colwidth');
       expect($('[colwidth]').length).toBe(0);
-      norms.push(measure(() => normalizeTableColumnWidths($, $.root())));
+      freshNorms.push(measure(() => normalizeTableColumnWidths($, $.root())));
       // each level's one first-row cell gets a colwidth
+      expect($('[colwidth]').length).toBe(LEVELS);
+      repeatNorms.push(measure(() => normalizeTableColumnWidths($, $.root())));
       expect($('[colwidth]').length).toBe(LEVELS);
     }
     const fastest = (passes: Pass[]) => passes.reduce((best, p) => (p.stallMs < best.stallMs ? p : best));
     const minWalk = fastest(walks);
-    const minNorm = fastest(norms);
-    const minNormWall = Math.min(...norms.map((p) => p.wallMs));
     // The walk is floored at 1 ms for the bound, so a walk that rounds to 0 ms does not demand a 0 ms normalization.
-    const ratio = minNorm.stallMs / Math.max(minWalk.stallMs, 1);
-    const ok = ratio < 10 && minNormWall < RAW_WALL_BACKSTOP_MS;
-    const details = [
-      `fastest normalization ${minNorm.stallMs.toFixed(1)} ms vs fastest walk ${minWalk.stallMs.toFixed(1)} ms: ratio ${ratio.toFixed(1)} (bound 10, walk floored at 1 ms); fastest normalization raw wall ${minNormWall.toFixed(1)} ms (backstop ${RAW_WALL_BACKSTOP_MS} ms)`,
-      `walk: ${minWalk.gap ? describeGap(minWalk.gap) : 'no gap recorded'}`,
-      `normalization: ${minNorm.gap ? describeGap(minNorm.gap) : 'no gap recorded'}`,
-    ].join('\n');
-    expect(ok ? 'within budget' : details).toBe('within budget');
+    const verdict = (label: string, norms: Pass[]): string => {
+      const minNorm = fastest(norms);
+      const minNormWall = Math.min(...norms.map((p) => p.wallMs));
+      const ratio = minNorm.stallMs / Math.max(minWalk.stallMs, 1);
+      if (ratio < 10 && minNormWall < RAW_WALL_BACKSTOP_MS) return 'within budget';
+      return [
+        `fastest ${label} ${minNorm.stallMs.toFixed(1)} ms vs fastest walk ${minWalk.stallMs.toFixed(1)} ms: ratio ${ratio.toFixed(1)} (bound 10, walk floored at 1 ms); fastest ${label} raw wall ${minNormWall.toFixed(1)} ms (backstop ${RAW_WALL_BACKSTOP_MS} ms)`,
+        `walk: ${minWalk.gap ? describeGap(minWalk.gap) : 'no gap recorded'}`,
+        `${label}: ${minNorm.gap ? describeGap(minNorm.gap) : 'no gap recorded'}`,
+      ].join('\n');
+    };
+    expect(verdict('normalization of fresh input', freshNorms)).toBe('within budget');
+    expect(verdict('normalization of normalized input', repeatNorms)).toBe('within budget');
     let cell = $('body').children('table');
     const firstCell = (table: typeof cell) => table.children('tbody').children('tr').first().children('td').first();
     expect(firstCell(cell).attr('colwidth')).toBe('150');

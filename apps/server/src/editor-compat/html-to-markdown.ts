@@ -23,13 +23,13 @@
 import { createRequire } from 'node:module';
 import { htmlToMarkdown } from '@docmost/editor-ext';
 
-type JsdomCtor = new (html: string) => {
-  window: { document: { getElementById(id: string): unknown }; close(): void };
-};
+/** jsdom's `JSDOM` constructor; its window is typed as the DOM library's global window, as jsdom's own types do. */
+export type JsdomCtor = new (html: string) => { window: Window & typeof globalThis };
 
 let JSDOM: JsdomCtor | null = null;
 
-function jsdom(): JsdomCtor {
+/** The jsdom that Turndown (through editor-ext) parses with; exported for the specs that build their own DOM. */
+export function turndownJsdom(): JsdomCtor {
   if (!JSDOM) {
     const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
     const fromTurndown = createRequire(fromEditorExt.resolve('@joplin/turndown/package.json'));
@@ -40,10 +40,10 @@ function jsdom(): JsdomCtor {
 
 /** `htmlToMarkdown(html)`, with the DOM it parses released when it returns. */
 export function htmlToMarkdownReleasingDom(html: string): string {
-  const Dom = jsdom();
+  const Dom = turndownJsdom();
   const dom = new Dom(`<x-turndown id="turndown-root">${html}</x-turndown>`);
   try {
-    const root = dom.window.document.getElementById('turndown-root') as { cloneNode: (deep?: boolean) => unknown };
+    const root = dom.window.document.getElementById('turndown-root')!;
     root.cloneNode = () => root; // no second DOM (above)
     // Turndown takes a DOM node as well as a string; editor-ext's signature names only the string.
     return htmlToMarkdown(root as unknown as string);
