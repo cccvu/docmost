@@ -29,7 +29,8 @@ type JsdomCtor = new (html: string) => {
 
 let JSDOM: JsdomCtor | null = null;
 
-function jsdom(): JsdomCtor {
+/** The jsdom that Turndown (through editor-ext) parses with; exported for the specs that build their own DOM. */
+export function turndownJsdom(): JsdomCtor {
   if (!JSDOM) {
     const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
     const fromTurndown = createRequire(fromEditorExt.resolve('@joplin/turndown/package.json'));
@@ -40,7 +41,7 @@ function jsdom(): JsdomCtor {
 
 /** `htmlToMarkdown(html)`, with the DOM it parses released when it returns. */
 export function htmlToMarkdownReleasingDom(html: string): string {
-  const Dom = jsdom();
+  const Dom = turndownJsdom();
   const dom = new Dom(`<x-turndown id="turndown-root">${html}</x-turndown>`);
   try {
     const root = dom.window.document.getElementById('turndown-root') as { cloneNode: (deep?: boolean) => unknown };

@@ -1,6 +1,6 @@
 /**
  * CCC #145 — Markdown round-trip fidelity: marks. Fork-owned.
- * Split from markdown-fidelity.spec.ts by area so no single file holds a jest worker near its heap limit; put new
+ * One area per file (markdown-fidelity-*.spec.ts), so no single file holds a jest worker near its heap limit; put new
  * specs in their own file.
  *
  * These pin, through the real server paths (`jsonToMarkdown`, `htmlToJson`), that:
@@ -10,22 +10,9 @@
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
 import { createRequire } from 'node:module';
-import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
+import { htmlToMarkdown } from '@docmost/editor-ext';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
-
-type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
-
-const text = (t: string, marks?: Json[]): Json => (marks ? { type: 'text', text: t, marks } : { type: 'text', text: t });
-const para = (...content: Json[]): Json => ({ type: 'paragraph', content });
-const doc = (...content: Json[]): Json => ({ type: 'doc', content });
-const md = (markdown: string): string => markdownToHtml(markdown) as string;
-
-/** Every node of a type in a ProseMirror JSON tree. */
-function findAll(node: Json, type: string, out: Json[] = []): Json[] {
-  if (node.type === type) out.push(node);
-  for (const child of node.content ?? []) findAll(child, type, out);
-  return out;
-}
+import { type Json, doc, findAll, md, para, text } from './markdown-fixtures.testkit';
 
 describe('==highlight== re-import (#145)', () => {
   it.each([

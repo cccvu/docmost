@@ -7,6 +7,7 @@ import { taskItemMarkdown } from '../../ccc/markdown/task-item'; // CCC #145
 import { summaryOf } from '../../ccc/markdown/turndown-node'; // CCC #145
 import { detailsContentMarkdown, detailsSummaryRule, summaryHtml } from '../../ccc/markdown/details'; // CCC #756, #1415
 import { installLiteralTextRules } from '../../ccc/markdown/literal-escape'; // CCC #756
+import { installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks'; // CCC #1502
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
@@ -28,6 +29,7 @@ export function htmlToMarkdown(html: string): string {
     emDelimiter: '*', // CCC #1502: CommonMark reads `*` inside a word as emphasis, never `_`, so intraword italics round-trip
   });
   installLiteralTextRules(turndownService); // CCC #756: literal `==` and `~` stay literal
+  installMarkEdgeBreakRules(turndownService); // CCC #1502: a break at a mark's edge is written outside its `*`
 
   turndownService.use([
     TurndownPluginGfm.tables,

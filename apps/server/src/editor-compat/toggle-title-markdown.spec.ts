@@ -9,37 +9,13 @@
  * Its own file, like each markdown-fidelity-*.spec.ts area, so no single file holds a jest worker near its heap limit.
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
-import { createRequire } from 'node:module';
-import { markdownToHtml } from '@docmost/editor-ext';
 import { isAllowedUri } from '@tiptap/extension-link';
 import { getSchema } from '@tiptap/core';
 import { htmlToJson, jsonToMarkdown, tiptapExtensions } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
+import { type Json, doc, findAll, marksOf, md, para, text, turndownJsdom } from './markdown-fixtures.testkit';
 
-type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
-
-const text = (t: string, marks?: Json[]): Json => (marks ? { type: 'text', text: t, marks } : { type: 'text', text: t });
-const para = (...content: Json[]): Json => ({ type: 'paragraph', content });
-const doc = (...content: Json[]): Json => ({ type: 'doc', content });
-const md = (markdown: string): string => markdownToHtml(markdown) as string;
-
-/** Every node of a type in a ProseMirror JSON tree. */
-function findAll(node: Json, type: string, out: Json[] = []): Json[] {
-  if (node.type === type) out.push(node);
-  for (const child of node.content ?? []) findAll(child, type, out);
-  return out;
-}
-const marksOf = (node: Json): string[] => findAll(node, 'text').flatMap((t) => (t.marks ?? []).map((m) => m.type));
 const plain = (page: Json): string => findAll(page, 'text').map((t) => t.text).join('');
-
-/** The jsdom that Turndown (through editor-ext) uses, as html-to-markdown.ts resolves it. */
-function turndownJsdom(): new (html: string) => {
-  window: { document: { getElementById(id: string): any; querySelectorAll(s: string): ArrayLike<unknown> }; close(): void };
-} {
-  const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
-  const fromTurndown = createRequire(fromEditorExt.resolve('@joplin/turndown/package.json'));
-  return fromTurndown('jsdom').JSDOM;
-}
 
 /** A page holding one toggle whose title is `title`. */
 const toggle = (...title: Json[]): Json =>

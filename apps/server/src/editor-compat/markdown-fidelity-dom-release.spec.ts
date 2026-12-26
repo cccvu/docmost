@@ -1,6 +1,6 @@
 /**
  * CCC #145 — Markdown round-trip fidelity: no DOM kept after a conversion. Fork-owned.
- * Split from markdown-fidelity.spec.ts by area so no single file holds a jest worker near its heap limit; put new
+ * One area per file (markdown-fidelity-*.spec.ts), so no single file holds a jest worker near its heap limit; put new
  * specs in their own file.
  *
  * The rules #145 touched (details, task items, the colgroup strip) keep #699: `htmlToMarkdownReleasingDom` keeps no
@@ -36,10 +36,12 @@ describe('the #145 rules keep #699 (no DOM kept after the conversion returns)', 
     const html = Array.from({ length: 900 }, (_, i) => block(i)).join('');
     // Ours runs several times so a small per-run retention adds up; the control runs once, because every run of it
     // keeps a whole DOM for the rest of the file. One unmeasured run first, so the converter's one-time lazy state
-    // (shared with the control) is not counted as a per-run retention.
+    // (shared with the control) is not counted as a per-run retention. It converts one block of each kind, not the
+    // page: a full-page warm-up would hide a converter that keeps its last DOM (the first measured run would release
+    // a warm-up DOM as large as the one the last measured run keeps, so the net would be zero).
     const OURS_RUNS = 4;
     const CONTROL_RUNS = 1;
-    htmlToMarkdownReleasingDom(html);
+    htmlToMarkdownReleasingDom(block(0) + block(1) + block(2));
 
     let before = heapAfterGc();
     for (let i = 0; i < OURS_RUNS; i++) htmlToMarkdownReleasingDom(html);
@@ -50,7 +52,7 @@ describe('the #145 rules keep #699 (no DOM kept after the conversion returns)', 
     const upstream = heapAfterGc() - before;
 
     expect(upstream).toBeGreaterThan(CONTROL_RUNS * html.length * 20); // the control really keeps a DOM (anti-vacuity)
-    // Per run, as when both ran the same count: one run of ours keeps under a tenth of what one control run keeps.
+    // Per run: one run of ours keeps under a tenth of what one control run keeps.
     expect(ours / OURS_RUNS).toBeLessThan(upstream / CONTROL_RUNS / 10);
   }, 120_000);
 });

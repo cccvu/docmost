@@ -1,6 +1,6 @@
 /**
  * CCC #145 — Markdown round-trip fidelity: tables. Fork-owned.
- * Split from markdown-fidelity.spec.ts by area so no single file holds a jest worker near its heap limit; put new
+ * One area per file (markdown-fidelity-*.spec.ts), so no single file holds a jest worker near its heap limit; put new
  * specs in their own file.
  *
  * Every Markdown reader goes through editor-ext `htmlToMarkdown`, and every Markdown writer through `markdownToHtml`.
@@ -10,33 +10,10 @@
  *
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
-import { createRequire } from 'node:module';
-import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
+import { htmlToMarkdown } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
-
-type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
-
-const text = (t: string, marks?: Json[]): Json => (marks ? { type: 'text', text: t, marks } : { type: 'text', text: t });
-const para = (...content: Json[]): Json => ({ type: 'paragraph', content });
-const doc = (...content: Json[]): Json => ({ type: 'doc', content });
-const md = (markdown: string): string => markdownToHtml(markdown) as string;
-
-/** Every node of a type in a ProseMirror JSON tree. */
-function findAll(node: Json, type: string, out: Json[] = []): Json[] {
-  if (node.type === type) out.push(node);
-  for (const child of node.content ?? []) findAll(child, type, out);
-  return out;
-}
-
-/** The jsdom that Turndown (through editor-ext) uses, as html-to-markdown.ts resolves it. */
-function turndownJsdom(): new (html: string) => {
-  window: { document: { getElementById(id: string): any; querySelectorAll(s: string): ArrayLike<unknown> }; close(): void };
-} {
-  const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
-  const fromTurndown = createRequire(fromEditorExt.resolve('@joplin/turndown/package.json'));
-  return fromTurndown('jsdom').JSDOM;
-}
+import { type Json, doc, findAll, md, para, text, turndownJsdom } from './markdown-fixtures.testkit';
 
 describe('colgroup — no phantom header row (#145)', () => {
   const cell = (type: 'tableHeader' | 'tableCell', t: string): Json => ({ type, content: [para(text(t))] });

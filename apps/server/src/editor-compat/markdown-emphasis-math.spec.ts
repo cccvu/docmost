@@ -9,12 +9,8 @@
 import { markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
+import { type Json, doc, findAll, para, text } from './markdown-fixtures.testkit';
 
-type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
-
-const text = (t: string, marks?: Json[]): Json => (marks ? { type: 'text', text: t, marks } : { type: 'text', text: t });
-const para = (...content: Json[]): Json => ({ type: 'paragraph', content });
-const doc = (...content: Json[]): Json => ({ type: 'doc', content });
 const italic: Json = { type: 'italic' };
 const bold: Json = { type: 'bold' };
 const link = (href: string): Json => ({ type: 'link', attrs: { href } });
@@ -22,11 +18,6 @@ const inline = (src: string): Json => ({ type: 'mathInline', attrs: { text: src 
 const block = (src: string): Json => ({ type: 'mathBlock', attrs: { text: src } });
 const cell = (type: string, ...content: Json[]): Json => ({ type, content: [para(...content)] });
 
-function findAll(node: Json, type: string, out: Json[] = []): Json[] {
-  if (node.type === type) out.push(node);
-  for (const child of node.content ?? []) findAll(child, type, out);
-  return out;
-}
 const read = (markdown: string): Json => htmlToJson(markdownToHtml(markdown) as string) as Json;
 const roundTrip = (page: Json): Json => read(jsonToMarkdown(page));
 
@@ -92,12 +83,78 @@ describe('italics survive a Markdown round trip (#1502)', () => {
     }
   });
 
+  // CommonMark closes `*` before a letter only after a non-punctuation character; `_` reads the same way.
+  it('known limitation: an italic run ending in punctuation inside a word reads back as literal text, stable after', () => {
+    let current = doc(para(text('x'), text('b.', [italic]), text('c')));
+    expect(jsonToMarkdown(current)).toBe('x*b.*c');
+    for (let pass = 0; pass < 2; pass++) {
+      current = roundTrip(current);
+      expect(runs(current)).toEqual(['"x*b.*c"[]']);
+    }
+  });
+
+  // A `*` inside a bare URL closes the italic around the link (the editor's own shape, the link outside the italic,
+  // is written as a link label and keeps the href: 'an italic link then text' above).
+  it('known limitation: an italic bare link whose URL holds a * keeps only the URL up to that *', () => {
+    const markdown = htmlToMarkdownReleasingDom('<p><em><a href="https://x.org/a*b">https://x.org/a*b</a></em></p>');
+    expect(markdown).toBe('*https://x.org/a*b*');
+    expect(runs(read(markdown))).toEqual(['"https://x.org/a"[italic,link=https://x.org/a]', '"b*"[]']);
+  });
+
   it.each<[string, string[]]>([
     ['a _x_ b', ['"a "[]', '"x"[italic]', '" b"[]']],
     ['***x***', ['"x"[bold,italic]']],
     ['___x___', ['"x"[bold,italic]']],
   ])('legacy Markdown %j still reads as italic', (markdown, expected) => {
     expect(runs(read(markdown))).toEqual(expected);
+  });
+});
+
+describe('a hard break at the edge of an italic or bold run keeps the block structure (#1502)', () => {
+  /** Every node type but text, in document order: the block structure and each hard break. */
+  const shape = (node: Json): string[] =>
+    node.type === 'text' ? [] : [node.type, ...(node.content ?? []).flatMap((child) => shape(child))];
+  const withoutBreaks = (page: Json): string[] => shape(page).filter((type) => type !== 'hardBreak');
+
+  // Typing never puts a mark on a break, but pasted or imported HTML and HTML writes do.
+  it.each<[string, string]>([
+    ['italic starting a paragraph', '<p><em><br>b</em></p>'],
+    ['bold italic starting a paragraph', '<p><strong><em><br>b</em></strong></p>'],
+    ['bold starting a paragraph', '<p><strong><br>b</strong></p>'],
+    ['italic starting with a break, after a break', '<p>a<br><em><br>b</em></p>'],
+    ['italic starting with two breaks', '<p>a<em><br><br>b</em></p>'],
+    ['italic starting with a break, inside a word', '<p>x<em><br>b</em>y</p>'],
+    ['italic ending with a break, before a break', '<p><em>a<br></em><br>c</p>'],
+    ['bold italic ending a paragraph with a break', '<p><strong><em>a<br></em></strong></p>'],
+    ['italic holding only a break', '<p>a<em><br></em>b</p>'],
+    ['italic starting with a break in a list item', '<ul><li><p><em><br>b</em></p></li></ul>'],
+    ['italic starting with a break in a blockquote', '<blockquote><p><em><br>b</em></p></blockquote>'],
+  ])('%s: no bullet item or rule appears, and every run and mark survives', (_name, html) => {
+    const page = htmlToJson(html) as Json;
+    let current = roundTrip(page);
+    expect(shape(current)).toEqual(shape(page)); // every break too, on the first pass
+    expect(runs(current)).toEqual(runs(page));
+    // A paragraph whose first node is a break loses that break on the next export (Turndown trims the line), so the
+    // second pass compares the blocks and runs only.
+    current = roundTrip(current);
+    expect(withoutBreaks(current)).toEqual(withoutBreaks(page));
+    expect(runs(current)).toEqual(runs(page));
+  });
+
+  it.each<[string, string, string]>([
+    ['a leading break', '<p><em><br>b</em></p>', '<br>*b*'],
+    ['a trailing break', '<p><em>a<br></em>c</p>', '*a*<br>c'],
+    ['bold italic with a leading break', '<p><strong><em><br>b</em></strong></p>', '<br>***b***'],
+  ])('an italic run with %s is written with the break outside its delimiters', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+  });
+
+  it('in a table cell the moved break becomes a space, as every cell break does', () => {
+    const markdown = htmlToMarkdownReleasingDom(
+      '<table><tbody><tr><th><p>h</p></th></tr><tr><td><p>n<em><br>i</em></p></td></tr></tbody></table>',
+    );
+    expect(markdown.split('\n')[2]).toBe('| n *i* |');
+    expect(runs(read(markdown))).toEqual(['"h"[]', '"n "[]', '"i"[italic]']);
   });
 });
 
@@ -134,6 +191,7 @@ describe('math in the escaped dialect reads back as written (#1533, #1534)', () 
     for (let pass = 0; pass < 3; pass++) {
       current = roundTrip(current);
       expect(current).toMatchObject(page);
+      expect(runs(current)).toEqual(runs(page)); // and no text run gained a mark
     }
   });
 

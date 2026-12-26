@@ -701,7 +701,8 @@ beforeAll(async () => {
   if (!STALL_MEASURABLE) return;
   process.stdout.write(
     `\nimport latency: heap used ${mib(process.memoryUsage().heapUsed)} of v8 heap_size_limit ${mib(v8.getHeapStatistics().heap_size_limit)}; ` +
-      'a jest worker that dies before the "import latency calibration" line ran out of heap: that is not a latency verdict\n',
+      'a jest worker that dies before the "import latency calibration" line ran out of memory (V8 heap, or the runner ' +
+      'killed it): that is not a latency verdict\n',
   );
   for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
     jest.spyOn(Logger.prototype, level).mockImplementation((...args: unknown[]) => {
