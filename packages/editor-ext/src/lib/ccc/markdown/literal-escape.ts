@@ -27,6 +27,8 @@
  * A toggle title is not Markdown at all: `summaryHtml` (details.ts) writes it as inline HTML.
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
+import { outsideEdgeBreaks } from "./mark-edge-breaks";
+import { headingMarkdown } from "./paragraph-markdown";
 
 interface LinkRule {
   filter(node: Element, options: unknown): boolean;
@@ -34,10 +36,15 @@ interface LinkRule {
   replacement(content: string, node: Element, options: unknown, previousNode?: unknown): string;
 }
 
+interface HeadingRule {
+  filter: string[];
+  replacement(content: string, node: Element, options: unknown): string;
+}
+
 interface EscapingTurndown {
   escape(text: string): string;
-  addRule?(key: string, rule: LinkRule): unknown;
-  options?: { rules?: { inlineLink?: LinkRule } };
+  addRule?(key: string, rule: LinkRule | HeadingRule): unknown;
+  options?: { rules?: { inlineLink?: LinkRule; heading?: HeadingRule } };
 }
 
 /** Escapes every `~` that is not already escaped. Linear: one pass. */
@@ -128,7 +135,24 @@ function keepsHref(node: Element): boolean {
 }
 
 /**
- * Turndown's own link rule with two changes, in one rule (Turndown uses only the newest matching rule):
+ * The link as the stock rule reads it, so that nothing it writes outside the label holds a raw backtick, which marked,
+ * and the tag escape's code-span model (paragraph-markdown.ts), would pair with a later code span (CCC #1582): a
+ * backtick in the href is written `%60`, as marked writes it on read-back anyway, and one in the title `` \` ``, with
+ * the title's backslashes doubled so each backtick stays escaped. The stock rule reads only `getAttribute` and `title`.
+ */
+function withoutRawBackticks(node: Element): Element {
+  const href = node.getAttribute("href") ?? "";
+  const title = node.getAttribute("title") ?? "";
+  if (!href.includes("`") && !title.includes("`")) return node;
+  const safeHref = href.replace(/`/g, "%60");
+  const safeTitle = title === href ? safeHref : title.includes("`") ? title.replace(/[\\`]/g, "\\$&") : title;
+  const read = (name: string): string | null =>
+    name === "href" ? safeHref : name === "title" ? safeTitle : node.getAttribute(name);
+  return { getAttribute: read, title: safeTitle } as unknown as Element;
+}
+
+/**
+ * Turndown's own link rule with four changes, in one rule (Turndown uses only the newest matching rule):
  *  - `inLabel()` is true while a link's label is converted, so its text gets the full escape. A link enters in
  *    `escapeContent` (called before its children) and leaves in `replacement` (right after) only if it entered; a link
  *    whose href is dropped never enters. Only a label the stock rule writes bare (as the href itself) stays unescaped,
@@ -136,6 +160,11 @@ function keepsHref(node: Element): boolean {
  *  - A bare `http(s)` output equal to the trimmed href is written `<url>` when text follows directly, so the next read
  *    does not take that text into the URL, or when it holds a `*`, which would otherwise close an enclosing italic or
  *    bold run (`*https://x.org/a*b*`); other bare output is the text of a dropped href and never becomes `<…>`.
+ *  - CCC #1581: a hard break at either edge of the label is written outside the link as `<br>` (the stock rule trims
+ *    it away); a label holding only breaks is written as those breaks.
+ *  - CCC #1582: the href and title are written with no raw backtick (`withoutRawBackticks`), so a URL label holding one
+ *    is never written bare or as `<url>` but as `[label](href)`, its label escaped: it reads back with the same text
+ *    and href as before. A dropped href's label is always escaped.
  * The state is per call, so per Turndown service.
  */
 export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRule; inLabel(): boolean } {
@@ -152,25 +181,28 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
     return (
       node.getAttribute("href") === text &&
       Array.from(node.childNodes).every((c) => c.nodeType === TEXT_NODE) &&
-      inlineLink.replacement(text, node, options) === text.trim()
+      inlineLink.replacement(text, withoutRawBackticks(node), options) === text.trim()
     );
   };
   const rule: LinkRule = {
     filter: (node, opts) => inlineLink.filter(node, opts),
     escapeContent: (node) => {
-      if (!keepsHref(node)) return inlineLink.escapeContent ? inlineLink.escapeContent(node) : true;
+      if (!keepsHref(node)) return true;
       open.add(node);
       return !writtenBare(node);
     },
     replacement: (content, node, opts, previousNode) => {
       open.delete(node);
-      const out = inlineLink.replacement(content, node, opts, previousNode);
-      const bare =
-        HTTP_URL.test(out) &&
-        out === node.getAttribute("href")?.trim() &&
-        ANGLE_AUTOLINK.test(out) &&
-        (out.includes("*") || gluesToNext(node));
-      return bare ? `<${out}>` : out;
+      const br = (opts as { br: string }).br;
+      return outsideEdgeBreaks(content, br, (inner) => {
+        const out = inlineLink.replacement(inner, withoutRawBackticks(node), opts, previousNode);
+        const bare =
+          HTTP_URL.test(out) &&
+          out === node.getAttribute("href")?.trim() &&
+          ANGLE_AUTOLINK.test(out) &&
+          (out.includes("*") || gluesToNext(node));
+        return bare ? `<${out}>` : out;
+      });
     },
   };
   return { rule, inLabel: () => open.size > 0 };
@@ -178,7 +210,9 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
 
 /**
  * Installs the literal-text rules: wraps the service's text escape with the two literal escapes above (outside bare
- * URLs, or everywhere inside a link label), and installs `linkRule` ahead of the stock link rule.
+ * URLs, or everywhere inside a link label), installs `linkRule` ahead of the stock link rule, and wraps the stock
+ * heading rule so tag-like text split by a break in a heading stays text (`headingMarkdown`, CCC #1582). A rule added
+ * here goes ahead of every stock rule, and no plugin adds a heading rule.
  */
 export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
@@ -187,4 +221,12 @@ export function installLiteralTextRules(service: EscapingTurndown): void {
   const literal = (piece: string) => escapeTildes(escapeHighlightOpeners(piece));
   service.escape = (text: string) => (links?.inLabel() ? literal(base(text)) : escapeOutsideUrls(base(text), literal));
   if (links) service.addRule!("cccInlineLink", links.rule);
+  const heading = service.options?.rules?.heading;
+  if (heading && service.addRule) {
+    service.addRule("cccHeading", {
+      filter: heading.filter,
+      replacement: (content, node, options) =>
+        heading.replacement(headingMarkdown(content, node as HTMLElement), node, options),
+    });
+  }
 }

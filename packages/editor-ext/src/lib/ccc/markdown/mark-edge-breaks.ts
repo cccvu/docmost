@@ -1,6 +1,8 @@
 /**
- * CCC #1502, #1573 — a hard break at the edge of an italic, bold, strike or highlight run, or of a paragraph, and every
- * hard break in a heading, is written as inline `<br>`. Fork-owned; installed in markdown/utils/turndown.utils.ts.
+ * CCC #1502, #1573, #1581 — a hard break at the edge of an italic, bold, strike or highlight run, of a link label
+ * (`outsideEdgeBreaks`, used by `linkRule` in literal-escape.ts) or of a paragraph, and every hard break in a heading,
+ * is written as inline `<br>`. Fork-owned; installed in markdown/utils/turndown.utils.ts. Tag-like text a break splits
+ * is escaped afterwards, per paragraph and heading (paragraph-markdown.ts, CCC #1582).
  *
  * Turndown writes a `<br>` as two spaces and a newline and wraps a mark's content as it is, so a run that starts with a
  * break leaves its opening delimiter alone at the end of a line (`*  \nb*`), and one that ends with a break puts its
@@ -70,11 +72,20 @@ function edgeBreaks(content: string, br: string): { lead: number; inner: string;
   return { lead, inner: content.slice(start, end), trail };
 }
 
+/**
+ * `write(inner)` with the breaks at either edge of `content` written outside it as `<br>`; only breaks: the breaks.
+ * Content with no edge break is passed to `write` as it is, blank or not (an empty link label stays `[](…)`).
+ */
+export function outsideEdgeBreaks(content: string, br: string, write: (inner: string) => string): string {
+  const { lead, inner, trail } = edgeBreaks(content, br);
+  if (lead + trail === 0) return write(content);
+  if (!inner.trim()) return "<br>".repeat(lead + trail);
+  return "<br>".repeat(lead) + write(inner) + "<br>".repeat(trail);
+}
+
 /** `delimiter + content + delimiter`, with the breaks at either edge written outside as `<br>`; only breaks: the breaks. */
 export function wrapMarkContent(content: string, delimiter: string, br: string): string {
-  const { lead, inner, trail } = edgeBreaks(content, br);
-  if (!inner.trim()) return "<br>".repeat(lead + trail);
-  return "<br>".repeat(lead) + delimiter + inner + delimiter + "<br>".repeat(trail);
+  return outsideEdgeBreaks(content, br, (inner) => (inner.trim() ? delimiter + inner + delimiter : ""));
 }
 
 /** A paragraph's content with its edge breaks written as `<br>`; empty when it holds only breaks. */
