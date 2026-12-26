@@ -3,7 +3,7 @@
  * (editor-ext `ccc/markdown/math-source.ts`), the inverse of the export's escaping, and the math nodes' `text` attribute
  * reads the element text. A block formula keeps its line breaks (`keepMathBlockSource`, `ccc/markdown/math-block-source.ts`).
  *
- * Its own file, not markdown-fidelity.spec.ts: that file's heap-measuring #699 row needs the worker's headroom.
+ * Its own file, like each markdown-fidelity-*.spec.ts area, so no single file holds a jest worker near its heap limit.
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
 import { createRequire } from 'node:module';

@@ -2,7 +2,7 @@
  * A link label's Markdown export: label text keeps a literal `~` and `==` over a Markdown round trip, and a link written
  * bare stays unescaped. Fork-owned; the rule is `linkRule` (editor-ext `ccc/markdown/literal-escape.ts`).
  *
- * Its own file, not markdown-fidelity.spec.ts: that file's heap-measuring #699 row needs the worker's headroom.
+ * Its own file, like each markdown-fidelity-*.spec.ts area, so no single file holds a jest worker near its heap limit.
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';

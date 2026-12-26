@@ -4,7 +4,7 @@
  * A quadratic reader (every unclosed opener rescanning to the end of the paragraph) holds the one shared conversion
  * worker past its 7 s deadline on ~120 KB of Markdown. Timed against references measured in the same run, with
  * interleaved best-of samples, so a slowdown on a loaded runner cannot fail it and a quadratic reader cannot pass it.
- * Its own file, so its large inputs do not add to markdown-fidelity.spec.ts's worker heap.
+ * Its own file, so its large inputs do not add to another spec file's worker heap.
  */
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
