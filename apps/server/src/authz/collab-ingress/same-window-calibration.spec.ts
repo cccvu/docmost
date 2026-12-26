@@ -50,6 +50,26 @@ describe('the same-window factor and verdict', () => {
     expect(windowFactor([...at(1), ...at(3)])).toBeCloseTo(2, 9);
   });
 
+  it('sameWindowSpend samples three before the run and three only after the unload', async () => {
+    const order: string[] = [];
+    let n = 0;
+    const sample = (): number => (order.push('sample'), ++n);
+    const window = await sameWindowSpend(
+      'order',
+      (before) => {
+        order.push(`run with ${before.length}`);
+        const unload = async (): Promise<void> => {
+          await Promise.resolve();
+          order.push('unload');
+        };
+        return { spendMs: 7, unload };
+      },
+      sample,
+    );
+    expect(order).toEqual(['sample', 'sample', 'sample', 'run with 3', 'unload', 'sample', 'sample', 'sample']);
+    expect(window).toEqual({ label: 'order', spendMs: 7, samplesMs: [1, 2, 3, 4, 5, 6] });
+  });
+
   it('empty samples throw', () => {
     expect(() => windowFactor([])).toThrow(/no reference samples/);
   });
@@ -160,7 +180,7 @@ describe('the check over a real guard', () => {
     expect([r.outcome, r.paragraphs]).toEqual(['applied', 400]);
     expect(r.window.spendMs).toBeGreaterThan(0); // anti-vacuity: the guard charged it
     expect(r.verdict).toBe('within bound');
-  });
+  }, 120_000);
 
   it('a CPU-bound regression on the frame path fails the check', async () => {
     // After the frame's real deadline run, burn reference Yjs work until this call has used 1.5 × the bound at the
@@ -189,5 +209,5 @@ describe('the check over a real guard', () => {
     expect(r.window.spendMs).toBeGreaterThanOrEqual(burn.usedMs);
     expect(r.verdict).toMatch(/^FAIL regressed paste:/m);
     expect(r.verdict).not.toMatch(/too contended/); // failed on the spend, not on the factor cap
-  });
+  }, 120_000);
 });

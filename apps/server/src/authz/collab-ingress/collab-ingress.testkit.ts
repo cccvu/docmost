@@ -114,8 +114,6 @@ export interface SpendWindow {
   samplesMs: readonly number[];
 }
 
-const referenceSamples = (): number[] => [referenceSampleMs(), referenceSampleMs(), referenceSampleMs()];
-
 /**
  * #816: measure one CPU spend in its own window: three reference samples immediately before `run` (passed to it), and
  * three after the session it measured is unloaded, so a session's retained heap never slows its own reference and so
@@ -124,11 +122,12 @@ const referenceSamples = (): number[] => [referenceSampleMs(), referenceSampleMs
 export async function sameWindowSpend(
   label: string,
   run: (beforeMs: readonly number[]) => { spendMs: number; unload: () => void | Promise<void> },
+  sample: () => number = referenceSampleMs,
 ): Promise<SpendWindow> {
-  const before = referenceSamples();
+  const before = [sample(), sample(), sample()];
   const { spendMs, unload } = run(before);
   await unload();
-  return { label, spendMs, samplesMs: [...before, ...referenceSamples()] };
+  return { label, spendMs, samplesMs: [...before, sample(), sample(), sample()] };
 }
 
 /** The one formula `spendVerdict` checks and `windowSummary` prints: the window's factor and the spend scaled by it. */
