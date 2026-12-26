@@ -142,7 +142,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
       '<details open=""><summary data-type="detailsSummary">Outer <strong>b</strong></summary><div data-type="detailsContent"><p>one</p>' +
         '<details><summary data-type="detailsSummary">Inner</summary><div data-type="detailsContent"><p>deep <em>e</em></p><ul><li><p>x</p></li></ul></div></details>' +
         '<p>two</p></div></details>',
-      '<details>\n<summary>Outer <strong>b</strong></summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep _e_\n\n- x\n\n</details>\n\ntwo\n\n</details>',
+      '<details>\n<summary>Outer <strong>b</strong></summary>\n\none\n\n<details>\n<summary>Inner</summary>\n\ndeep *e*\n\n- x\n\n</details>\n\ntwo\n\n</details>',
     ],
     [
       // Not the editor's shape (direct text and block children, no detailsContent). The children are converted once,

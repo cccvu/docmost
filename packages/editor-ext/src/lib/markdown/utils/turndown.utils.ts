@@ -25,6 +25,7 @@ export function htmlToMarkdown(html: string): string {
     codeBlockStyle: 'fenced',
     hr: '---',
     bulletListMarker: '-',
+    emDelimiter: '*', // CCC #1502: CommonMark reads `*` inside a word as emphasis, never `_`, so intraword italics round-trip
   });
   installLiteralTextRules(turndownService); // CCC #756: literal `==` and `~` stay literal
 

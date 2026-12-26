@@ -69,7 +69,7 @@ describe('a link label keeps its ~ and == literal over a Markdown round trip (#1
     [
       'a label equal to its href with an element inside is escaped',
       '<p><a href="https://x.org/~a~b">https://x.org/~a~<em>b</em></a> end</p>',
-      '[https://x.org/\\~a\\~_b_](https://x.org/~a~b) end',
+      '[https://x.org/\\~a\\~*b*](https://x.org/~a~b) end',
     ],
     [
       'a label equal to its href, all in bold, is escaped',
