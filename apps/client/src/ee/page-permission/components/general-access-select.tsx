@@ -111,7 +111,7 @@ export function GeneralAccessSelect({
         {accessOptions.map((option) => (
           <Menu.Item
             key={option.value}
-            disabled={!!option.disabledReason}
+            disabled={busy || !!option.disabledReason} // CCC: no second pick while a change is in flight; each option reads "Saving…"
             onClick={() => !option.disabledReason && onChange(option.value)}
             leftSection={<option.icon size={16} stroke={1.5} />}
             rightSection={
@@ -122,7 +122,7 @@ export function GeneralAccessSelect({
             <div>
               <Text size="sm">{option.label}</Text>
               <Text size="xs" c="dimmed">
-                {option.disabledReason || option.description}
+                {busy ? t("Saving…") : option.disabledReason || option.description}
               </Text>
             </div>
           </Menu.Item>

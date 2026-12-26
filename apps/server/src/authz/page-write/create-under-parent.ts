@@ -155,15 +155,6 @@ export async function finishRestrictedCreate(created: RestrictedCreate): Promise
   return created.propagation;
 }
 
-/**
- * What a create answers as `permissions` for a page it created restricted while the PDP has not placed it: the
- * creator's writer grant was written with the page.
- */
-export const PENDING_CREATE_PERMISSIONS: Readonly<{ canEdit: true; hasRestriction: true }> = Object.freeze({
-  canEdit: true,
-  hasRestriction: true,
-});
-
 function recordRestrictedCreate(created: RestrictedCreate): void {
   try {
     const cls = ClsServiceManager.getClsService();

@@ -470,8 +470,10 @@ d('PageRestrictionGuardInstaller on real Postgres, through the real upstream wri
 
   // wiki-v2 #1083: a move-to-space re-parents the pages the mover cannot see (the orphan pass, a parent-only write that
   // g2 judges) and moves the rest (space writes that g1 judges). The orphan pass runs after EVERY space write, so a
-  // refused move always answers g1's code — never g2's "restrict the page itself first", which points at a page the
-  // mover cannot see. Allowed moves end the same in either order (the equivalence cases below).
+  // refused move answers g1's code — never g2's "restrict the page itself first", which points at a page the mover
+  // cannot see. One exception, at the depth bound: a moved page exactly LIFECYCLE_MAX_DEPTH below the re-rooted root
+  // leaves the orphan's g2 walk one step short, so g2 still answers (refused either way). Allowed moves end the same
+  // in either order (the equivalence cases below).
   describe('#1083: g1 decides a move-to-space before the orphan pass, so one move has one refusal code', () => {
     /** Every row (incl. position and trash stamp), every restriction, and the outbox: a refusal changes none of it. */
     const snapshot = async () =>

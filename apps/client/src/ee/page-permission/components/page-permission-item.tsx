@@ -31,6 +31,7 @@ type PagePermissionItemProps = {
   onRemove: (memberId: string, type: "user" | "group") => void;
   disabled?: boolean;
   email?: string; // remote mode: the real address, when the platform returned one
+  busy?: boolean; // CCC: an access change is in flight; the trigger stays enabled so it keeps focus
 };
 
 export function PagePermissionItem({
@@ -39,6 +40,7 @@ export function PagePermissionItem({
   onRemove,
   disabled,
   email,
+  busy,
 }: PagePermissionItemProps) {
   const { t } = useTranslation();
   const currentUser = useAtomValue(userAtom);
@@ -108,6 +110,7 @@ export function PagePermissionItem({
                 .map((role) => (
                 <Menu.Item
                   key={role.value}
+                  disabled={busy} // CCC: no second change while one is in flight
                   onClick={() => onRoleChange(member.id, member.type, role.value)}
                   rightSection={
                     role.value === member.role ? <IconCheck size={16} /> : null
@@ -116,7 +119,7 @@ export function PagePermissionItem({
                   <div>
                     <Text size="sm">{t(role.label)}</Text>
                     <Text size="xs" c="dimmed">
-                      {t(role.description)}
+                      {busy ? t("Saving…") : t(role.description) /* CCC */}
                     </Text>
                   </div>
                 </Menu.Item>
@@ -124,6 +127,7 @@ export function PagePermissionItem({
               <Menu.Divider />
               <Menu.Item
                 color="red"
+                disabled={busy} // CCC
                 onClick={() => onRemove(member.id, member.type)}
               >
                 {t("Remove access")}
