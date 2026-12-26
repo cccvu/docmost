@@ -7,7 +7,8 @@ import { taskItemMarkdown } from '../../ccc/markdown/task-item'; // CCC #145
 import { summaryOf } from '../../ccc/markdown/turndown-node'; // CCC #145
 import { detailsContentMarkdown, detailsSummaryRule, summaryHtml } from '../../ccc/markdown/details'; // CCC #756, #1415
 import { installLiteralTextRules } from '../../ccc/markdown/literal-escape'; // CCC #756
-import { blockEdgeBreaks, installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks'; // CCC #1502, #1573
+import { installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks'; // CCC #1502, #1573
+import { paragraphMarkdown } from '../../ccc/markdown/paragraph-markdown'; // CCC #1573, #1582
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
@@ -56,7 +57,7 @@ function listParagraph(turndownService: _TurndownService) {
   turndownService.addRule('paragraph', {
     filter: ['p'],
     replacement: (content: string, node: HTMLInputElement, options: any) => {
-      content = blockEdgeBreaks(content, options.br); // CCC #1573: a break at the paragraph's edge is written as <br>
+      content = paragraphMarkdown(content, node, options.br); // CCC #1573, #1582
       if (node.parentElement?.nodeName === 'LI') {
         return content;
       }
