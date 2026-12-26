@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as ts from 'typescript';
-import { PENDING_CREATE_PERMISSIONS } from './create-under-parent';
+import { PENDING_CREATE_PERMISSIONS } from './pending-create-response';
 
 /**
  * SOURCE PIN — the tail of upstream's `PageController.create` that `RestrictedCreateInterceptor` stands in for.
@@ -10,24 +10,16 @@ import { PENDING_CREATE_PERMISSIONS } from './create-under-parent';
  * so it relies on the handler (unedited upstream code) running, right after `this.pageService.create(…)`:
  *   1. the view check, `validateCanViewWithPermissions(page, user)`, destructured to `{ canEdit, hasRestriction }`, with
  *      nothing in between that could throw a 403 of its own (the interceptor would mask it);
- *   2. `const permissions = { canEdit, hasRestriction }`, then the `page.created` audit row, with the payload the
- *      interceptor writes in its place (a 403 skips it);
+ *   2. `const permissions = { canEdit, hasRestriction }`, then the `page.created` audit row, its argument the same
+ *      literal `pageCreatedAudit` returns (the interceptor writes that row in its place; a 403 skips it);
  *   3. every return after that answering `{ ...page, …, permissions }` (what `pendingCreateBody` mirrors).
  * An upstream bump that changes any of this reds here: re-read the handler, re-sync the interceptor, then this pin.
  * The anti-vacuity block runs the same checker over mutated copies and requires each to go red.
  */
 const CONTROLLER = join(__dirname, '..', '..', 'core', 'page', 'page.controller.ts');
+const BUILDER = join(__dirname, 'pending-create-response.ts');
 
 const squash = (s: string) => s.replace(/\s+/g, '').replace(/,([}\])])/g, '$1');
-
-/** The audit payload `RestrictedCreateInterceptor.auditCreated` writes (with `created.pageId` / `created.spaceId`). */
-const AUDIT_PAYLOAD = squash(`{
-  event: AuditEvent.PAGE_CREATED,
-  resourceType: AuditResource.PAGE,
-  resourceId: page.id,
-  spaceId: page.spaceId,
-  changes: { after: { title: getPageTitle(page.title), spaceId: page.spaceId } },
-}`);
 
 function findMethod(file: ts.SourceFile, cls: string, name: string): ts.MethodDeclaration | undefined {
   let found: ts.MethodDeclaration | undefined;
@@ -51,8 +43,26 @@ function collect<T extends ts.Node>(root: ts.Node, pick: (n: ts.Node) => n is T)
   return out;
 }
 
-/** Every violation of the interceptor's assumptions in `PageController.create` of `text` (empty = still holds). */
-export function createTailViolations(text: string): string[] {
+/** The object literal `pageCreatedAudit` returns in `text`, squashed (undefined when absent). */
+export function builderAuditLiteral(text: string): string | undefined {
+  const file = ts.createSourceFile('pending-create-response.ts', text, ts.ScriptTarget.Latest, true);
+  const fn = file.statements.find(
+    (st): st is ts.FunctionDeclaration => ts.isFunctionDeclaration(st) && st.name?.text === 'pageCreatedAudit',
+  );
+  const ret = fn?.body?.statements.length === 1 ? fn.body.statements[0] : undefined;
+  if (!ret || !ts.isReturnStatement(ret) || !ret.expression) return undefined;
+  let obj: ts.Expression = ret.expression;
+  while (ts.isParenthesizedExpression(obj)) obj = obj.expression;
+  return ts.isObjectLiteralExpression(obj) && obj.properties.length > 0 ? squash(obj.getText(file)) : undefined;
+}
+
+/**
+ * Every violation of the interceptor's assumptions in `PageController.create` of `text`, against the audit builder in
+ * `builderText` (empty = still holds).
+ */
+export function createTailViolations(text: string, builderText: string): string[] {
+  const auditPayload = builderAuditLiteral(builderText);
+  if (!auditPayload) return ['pageCreatedAudit no longer returns one object literal: re-sync this pin'];
   const file = ts.createSourceFile('page.controller.ts', text, ts.ScriptTarget.Latest, true);
   const method = findMethod(file, 'PageController', 'create');
   if (!method?.body) return ['PageController.create not found: upstream renamed or moved it; re-sync RestrictedCreateInterceptor'];
@@ -82,9 +92,9 @@ export function createTailViolations(text: string): string[] {
     !ts.isCallExpression(auditCall) ||
     squash(auditCall.expression.getText(file)) !== 'this.auditService.log' ||
     auditCall.arguments.length !== 1 ||
-    squash(auditCall.arguments[0].getText(file)) !== AUDIT_PAYLOAD
+    squash(auditCall.arguments[0].getText(file)) !== auditPayload
   ) {
-    out.push('the statement after `permissions` is not the `page.created` audit row the interceptor writes in its place');
+    out.push('the statement after `permissions` is not the `page.created` audit row `pageCreatedAudit` builds');
   }
 
   const tail = stmts.slice(create + 4);
@@ -108,9 +118,17 @@ export function createTailViolations(text: string): string[] {
 
 describe('RestrictedCreateInterceptor source pin — PageController.create runs view check → audit → { ...page, permissions }', () => {
   const source = readFileSync(CONTROLLER, 'utf8');
+  const builder = readFileSync(BUILDER, 'utf8');
 
   it('holds on the current upstream handler', () => {
-    expect(createTailViolations(source)).toEqual([]);
+    expect(createTailViolations(source, builder)).toEqual([]);
+  });
+
+  it('compares two real literals: the builder returns the page.created row', () => {
+    const literal = builderAuditLiteral(builder);
+    expect(literal).toContain('event:AuditEvent.PAGE_CREATED');
+    expect(literal).toContain('resourceId:page.id');
+    expect(literal).toContain('changes:{after:{title:getPageTitle(page.title)');
   });
 
   it('the pending body carries exactly the keys the handler destructures from the view check', () => {
@@ -154,7 +172,17 @@ describe('RestrictedCreateInterceptor source pin — PageController.create runs 
     ])('%s', (_name, mutate) => {
       const mutated = inCreate(source, mutate);
       expect(mutated).not.toBe(source);
-      expect(createTailViolations(mutated).length).toBeGreaterThan(0);
+      expect(createTailViolations(mutated, builder).length).toBeGreaterThan(0);
+    });
+
+    it.each<[string, (b: string) => string]>([
+      ['a builder key changed', (b) => b.replace('resourceId: page.id,', 'resourceId: page.spaceId,')],
+      ['a builder field dropped', (b) => b.replace('        spaceId: page.spaceId,\n      },', '      },')],
+      ['the builder renamed', (b) => b.replace('function pageCreatedAudit(', 'function auditPageCreated(')],
+    ])('%s', (_name, mutate) => {
+      const mutated = mutate(builder);
+      expect(mutated).not.toBe(builder);
+      expect(createTailViolations(source, mutated).length).toBeGreaterThan(0);
     });
   });
 });

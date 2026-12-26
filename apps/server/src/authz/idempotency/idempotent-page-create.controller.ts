@@ -26,20 +26,18 @@ import { PageAccessService } from '../../core/page/page-access/page-access.servi
 import SpaceAbilityFactory from '../../core/casl/abilities/space-ability.factory';
 import { SpaceCaslAction, SpaceCaslSubject } from '../../core/casl/interfaces/space-ability.type';
 import { CreatePageDto } from '../../core/page/dto/create-page.dto';
-import { AuditEvent, AuditResource } from '../../common/events/audit-events';
 import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.service';
-import { getPageTitle } from '../../common/helpers';
 import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { OpSemaphore } from '../page-write/op-semaphore';
 import { toEngineBusy } from '../page-write/conditional-page-ops.controller';
 import {
   finishRestrictedCreate,
-  PENDING_CREATE_PERMISSIONS,
   Propagation,
   settleOpenCreate,
   settleRestrictedCreate,
   takeRestrictedCreate,
 } from '../page-write/create-under-parent';
+import { pageCreatedAudit, PENDING_CREATE_PERMISSIONS } from '../page-write/pending-create-response';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, relayRemainingMs, viewCheckReserveMs } from '../live-access/relay-budget';
 import {
@@ -241,18 +239,7 @@ export class IdempotentPageCreateController {
     if (replayed) {
       this.logger.log(`IDEMPOTENT_CREATE_REPLAYED page=${page.id}: returned the page this key created; nothing re-run`);
     } else {
-      this.auditService.log({
-        event: AuditEvent.PAGE_CREATED,
-        resourceType: AuditResource.PAGE,
-        resourceId: page.id,
-        spaceId: page.spaceId,
-        changes: {
-          after: {
-            title: getPageTitle(page.title),
-            spaceId: page.spaceId,
-          },
-        },
-      });
+      this.auditService.log(pageCreatedAudit(page));
     }
 
     // #716: no echo. The native create converts the new page back to the request's `format` on the event loop (~1 s

@@ -11,28 +11,16 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { FastifyReply } from 'fastify';
 import { Observable, catchError, from, map, mergeMap, of, throwError } from 'rxjs';
-import { AuditEvent, AuditResource } from '../../common/events/audit-events';
-import { getPageTitle } from '../../common/helpers';
 import { TransformHttpResponseInterceptor } from '../../common/interceptors/http-response.interceptor';
 import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.service';
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, relayRemainingMs } from '../live-access/relay-budget';
-import {
-  PENDING_CREATE_PERMISSIONS,
-  Propagation,
-  RestrictedCreate,
-  settleOpenCreate,
-  takeRestrictedCreate,
-} from './create-under-parent';
+import { Propagation, RestrictedCreate, settleOpenCreate, takeRestrictedCreate } from './create-under-parent';
+import { pageCreatedAudit, pendingCreateBody } from './pending-create-response';
 
 /** The native route this answers for. */
 export const RESTRICTED_CREATE_ROUTE = 'PageController.create';
-
-/** What the native create answers for a page it created restricted while the PDP has not placed it yet. */
-export function pendingCreateBody(created: RestrictedCreate): Record<string, unknown> {
-  return { ...(created.row as Record<string, unknown>), permissions: { ...PENDING_CREATE_PERMISSIONS } };
-}
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (ADR 0059 §1b: a create never answers 403 for a page it
@@ -113,13 +101,7 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
     const row = created.row as { title?: string | null };
     try {
       void Promise.resolve(
-        this.auditSink?.log({
-          event: AuditEvent.PAGE_CREATED,
-          resourceType: AuditResource.PAGE,
-          resourceId: created.pageId,
-          spaceId: created.spaceId,
-          changes: { after: { title: getPageTitle(row.title), spaceId: created.spaceId } },
-        }),
+        this.auditSink?.log(pageCreatedAudit({ id: created.pageId, spaceId: created.spaceId, title: row.title })),
       ).catch(() => undefined);
     } catch {
       // A broken sink never changes the answer: the page is committed.

@@ -23,12 +23,12 @@ import { HttpAuthzClient } from '../http-authz.client';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, viewCheckReserveMs } from '../live-access/relay-budget';
 import { CreateEffects } from './create-effects';
-import { pendingCreateBody, RESTRICTED_CREATE_ROUTE, RestrictedCreateInterceptor } from './restricted-create.interceptor';
+import { RESTRICTED_CREATE_ROUTE, RestrictedCreateInterceptor } from './restricted-create.interceptor';
+import { PENDING_CREATE_PERMISSIONS, pendingCreateBody } from './pending-create-response';
 import { RestrictedCreateModule } from './restricted-create.module';
 import {
   bindCreateEffectsPort,
   finishRestrictedCreate,
-  PENDING_CREATE_PERMISSIONS,
   RESTRICTED_CREATE_CLS_KEY,
   RestrictedCreate,
   takeRestrictedCreate,
