@@ -6,6 +6,7 @@ import {
   processCpuMs,
   REFERENCE_YJS_GRAVITON2_MS,
   referenceSampleMs,
+  sameWindowSpend,
   spendVerdict,
   syncFrame,
   windowFactor,
@@ -45,12 +46,20 @@ describe('the same-window factor and verdict', () => {
     expect(windowFactor([...at(2, 5), 50 * REF])).toBeCloseTo(2, 9);
   });
 
+  it('an even count takes the mean of the two middle samples', () => {
+    expect(windowFactor([...at(1), ...at(3)])).toBeCloseTo(2, 9);
+  });
+
   it('empty samples throw', () => {
     expect(() => windowFactor([])).toThrow(/no reference samples/);
   });
 
   it('a scaled spend under the bound is within bound', () => {
     expect(spendVerdict([{ label: 'quiet', spendMs: BOUND - 1, samplesMs: at(0.2) }], BOUND)).toBe('within bound');
+  });
+
+  it('a scaled spend exactly at the bound fails (the bound is strict)', () => {
+    expect(spendVerdict([{ label: 'at bound', spendMs: BOUND, samplesMs: at(0.2) }], BOUND)).toMatch(/^FAIL at bound:/m);
   });
 
   it('a spend over the bound fails with a table naming its window', () => {
@@ -80,13 +89,13 @@ describe('the same-window factor and verdict', () => {
 
 /**
  * One editor's 400-paragraph paste through a real enforcing guard on the CPU clock (as honest-concurrency.spec.ts
- * builds it), bracketed by three reference samples before and three after.
+ * builds it), measured in its own window by the same `sameWindowSpend` honest-concurrency.spec.ts uses.
  */
 describe('the check over a real guard', () => {
   type Live = Y.Doc & { name: string; getConnections: () => unknown[] };
   const USER = 'editor';
 
-  function pasteWindow(label: string, runWithDeadline: DeadlineRunner, beforeSend?: (samplesMs: readonly number[]) => void) {
+  async function pasteWindow(label: string, runWithDeadline: DeadlineRunner, beforeSend?: (samplesMs: readonly number[]) => void) {
     const live = new Y.Doc() as Live;
     live.name = DOC_NAME;
     live.getConnections = () => [];
@@ -119,23 +128,26 @@ describe('the check over a real guard', () => {
     const update = Y.encodeStateAsUpdate(editor, Y.encodeStateVector(live));
     const conn = { readOnly: false, webSocket: { close: () => undefined }, context: { user: { id: USER } } };
 
-    const before = [referenceSampleMs(), referenceSampleMs(), referenceSampleMs()];
-    beforeSend?.(before);
     let outcome = 'applied';
-    let lowest = BURST;
-    try {
-      guard.check({ connection: conn, document: live, update: syncFrame(update), context: conn.context });
-      lowest = Math.min(lowest, guard.cpuBalance(USER));
-      Y.applyUpdate(live, update, { source: 'connection', connection: conn }); // live's apply is charged too
-      lowest = Math.min(lowest, guard.cpuBalance(USER));
-    } catch (err: any) {
-      outcome = `${err?.code} ${err?.reason}${lines.length ? ` [${lines[lines.length - 1]}]` : ''}`;
-    }
-    const after = [referenceSampleMs(), referenceSampleMs(), referenceSampleMs()];
-    const paragraphs = live.getXmlFragment('default').length;
-    live.destroy(); // the guard drops its shadow and replay log
-    editor.destroy();
-    const window: SpendWindow = { label, spendMs: BURST - lowest, samplesMs: [...before, ...after] };
+    let paragraphs = 0;
+    const window: SpendWindow = await sameWindowSpend(label, (before) => {
+      beforeSend?.(before);
+      let lowest = BURST;
+      try {
+        guard.check({ connection: conn, document: live, update: syncFrame(update), context: conn.context });
+        lowest = Math.min(lowest, guard.cpuBalance(USER));
+        Y.applyUpdate(live, update, { source: 'connection', connection: conn }); // live's apply is charged too
+        lowest = Math.min(lowest, guard.cpuBalance(USER));
+      } catch (err: any) {
+        outcome = `${err?.code} ${err?.reason}${lines.length ? ` [${lines[lines.length - 1]}]` : ''}`;
+      }
+      paragraphs = live.getXmlFragment('default').length;
+      const unload = () => {
+        live.destroy(); // the guard drops its shadow and replay log
+        editor.destroy();
+      };
+      return { spendMs: BURST - lowest, unload };
+    });
     const verdict = spendVerdict([window], BOUND);
     if (process.env.CONFLICT_SCAN_TALLY) {
       console.log(JSON.stringify({ label, outcome, spendMs: window.spendMs, factor: windowFactor(window.samplesMs), samplesMs: window.samplesMs, verdict }));
@@ -143,16 +155,17 @@ describe('the check over a real guard', () => {
     return { outcome, paragraphs, window, verdict };
   }
 
-  it('clean: one paste is within bound', () => {
-    const r = pasteWindow('clean paste', cpuTimeDeadline());
+  it('clean: one paste is within bound', async () => {
+    const r = await pasteWindow('clean paste', cpuTimeDeadline());
     expect([r.outcome, r.paragraphs]).toEqual(['applied', 400]);
     expect(r.window.spendMs).toBeGreaterThan(0); // anti-vacuity: the guard charged it
     expect(r.verdict).toBe('within bound');
   });
 
-  it('a CPU-bound regression on the frame path fails the check', () => {
-    // After the frame's real deadline run, burn reference Yjs work until this call has used 1.2 × the bound at the
-    // window's factor. Keyed on the frame deadline: on a fresh guard the first deadline call is the shadow rebuild.
+  it('a CPU-bound regression on the frame path fails the check', async () => {
+    // After the frame's real deadline run, burn reference Yjs work until this call has used 1.5 × the bound at the
+    // factor of the samples before it (the margin covers a slower after-half raising the window's factor). Keyed on the
+    // frame deadline: on a fresh guard the first deadline call is the shadow rebuild.
     const inner = cpuTimeDeadline();
     const burn = { targetMs: Infinity, fired: 0, usedMs: 0 };
     const regressed: DeadlineRunner = <T>(fn: () => T, ms: number): T => {
@@ -168,11 +181,13 @@ describe('the check over a real guard', () => {
       burn.usedMs = processCpuMs() - started;
       return result;
     };
-    const r = pasteWindow('regressed paste', regressed, (before) => (burn.targetMs = 1.2 * BOUND * windowFactor(before)));
+    const r = await pasteWindow('regressed paste', regressed, (before) => (burn.targetMs = 1.5 * BOUND * windowFactor(before)));
     // The burn runs after the inner deadline decided, so the guard admits the frame and charges all of it: only the
-    // spend check can catch it (the burn stays under the burst at factor 1; on a slower runner the debt is still spend).
+    // spend check can catch it (the burn stays under the burst at factor 1; on a slower runner the debt is still spend,
+    // since debt refuses only the next frame).
     expect([r.outcome, r.paragraphs, burn.fired]).toEqual(['applied', 400, 1]);
     expect(r.window.spendMs).toBeGreaterThanOrEqual(burn.usedMs);
     expect(r.verdict).toMatch(/^FAIL regressed paste:/m);
+    expect(r.verdict).not.toMatch(/too contended/); // failed on the spend, not on the factor cap
   });
 });

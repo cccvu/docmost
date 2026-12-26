@@ -114,6 +114,36 @@ export interface SpendWindow {
   samplesMs: readonly number[];
 }
 
+const referenceSamples = (): number[] => [referenceSampleMs(), referenceSampleMs(), referenceSampleMs()];
+
+/**
+ * #816: measure one CPU spend in its own window: three reference samples immediately before `run` (passed to it), and
+ * three after the session it measured is unloaded, so a session's retained heap never slows its own reference and so
+ * discounts its own spend.
+ */
+export async function sameWindowSpend(
+  label: string,
+  run: (beforeMs: readonly number[]) => { spendMs: number; unload: () => void | Promise<void> },
+): Promise<SpendWindow> {
+  const before = referenceSamples();
+  const { spendMs, unload } = run(before);
+  await unload();
+  return { label, spendMs, samplesMs: [...before, ...referenceSamples()] };
+}
+
+/** The one formula `spendVerdict` checks and `windowSummary` prints: the window's factor and the spend scaled by it. */
+function scaleWindow(w: SpendWindow): { factor: number; scaledMs: number } {
+  const factor = windowFactor(w.samplesMs);
+  return { factor, scaledMs: w.spendMs / factor };
+}
+
+/** One window's calibration evidence: raw spend, reference range, factor and scaled spend. */
+export function windowSummary(w: SpendWindow): string {
+  const { factor, scaledMs } = scaleWindow(w);
+  const ref = `${Math.min(...w.samplesMs).toFixed(1)}–${Math.max(...w.samplesMs).toFixed(1)} ms`;
+  return `raw ${w.spendMs.toFixed(1)} ms, reference ${ref}, factor ${factor.toFixed(2)}, scaled ${scaledMs.toFixed(1)} ms`;
+}
+
 /**
  * #816: whether each window's spend, scaled by its own window's factor, stays under `boundMs`. Returns exactly
  * 'within bound', or a table of every window with the failing rows marked. A window whose factor exceeds
@@ -122,18 +152,16 @@ export interface SpendWindow {
 export function spendVerdict(windows: readonly SpendWindow[], boundMs: number): string {
   if (windows.length === 0) throw new Error('spendVerdict: no windows');
   const rows = windows.map((w) => {
-    const factor = windowFactor(w.samplesMs);
-    const scaled = w.spendMs / factor;
+    const { factor, scaledMs } = scaleWindow(w);
     const contended = !(factor <= MAX_RUNNER_FACTOR);
-    return { w, factor, scaled, contended, failed: contended || !(scaled < boundMs) };
+    return { w, factor, contended, failed: contended || !(scaledMs < boundMs) };
   });
   if (!rows.some((r) => r.failed)) return 'within bound';
   return [
     `CPU spend check failed (bound ${boundMs} ms on the window-scaled spend, factor cap ${MAX_RUNNER_FACTOR}):`,
     ...rows.map(
       (r) =>
-        `${r.failed ? 'FAIL' : '  ok'} ${r.w.label}: raw ${r.w.spendMs.toFixed(1)} ms, factor ${r.factor.toFixed(2)}, ` +
-        `scaled ${r.scaled.toFixed(1)} ms vs bound ${boundMs} ms` +
+        `${r.failed ? 'FAIL' : '  ok'} ${r.w.label}: ${windowSummary(r.w)} vs bound ${boundMs} ms` +
         (r.contended ? `; runner too contended to measure (factor ${r.factor.toFixed(2)} > cap ${MAX_RUNNER_FACTOR})` : ''),
     ),
   ].join('\n');
