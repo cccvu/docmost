@@ -2,12 +2,14 @@
  * CCC #1445 — where Markdown math starts and how far an inline formula reaches. Fork-owned; used by the `start()` and
  * `tokenizer()` of markdown/utils/math-{inline,block}.marked.ts.
  *
- * Linear time: marked calls an extension's `start()` on the rest of the text once per text segment (inline) or per
- * paragraph (block), and its tokenizer at every token boundary, always with a suffix of the same string, and it calls
- * the tokenizer just before `start()` with that string plus one character. So the inline `start()` never runs the
- * formula regex (it returns the next candidate, kept for the run, and the tokenizer decides), the block search is an
- * `indexOf` that stops at the paragraph's end, and a failed inline formula marks the rest of its line as holding no
- * closer, so no later opener on that line scans it again. Same pattern as highlight.marked.ts.
+ * marked calls an extension's `start()` on the rest of the text once per text segment (inline) or per paragraph
+ * (block), and its tokenizer at every token boundary, always with a suffix of the same string, and it calls the
+ * tokenizer just before `start()` with that string plus one character. The inline reader is linear: `start()` never
+ * runs the formula regex (it returns the next candidate, kept for the run, and the tokenizer decides), and a failed
+ * formula marks the rest of its line as holding no closer, so no later opener on that line scans it again (same
+ * pattern as highlight.marked.ts). The block search is an `indexOf` that gives up at the first `$$` past the
+ * paragraph's end; with no `$$` ahead it scans to the end of the text, as upstream's did. Both read Markdown as the
+ * plain rules they replace (editor-compat `math-tokens.differential.spec.ts`).
  */
 import type { Token } from "marked";
 
