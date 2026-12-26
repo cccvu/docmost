@@ -30,7 +30,7 @@ def greet(name):
     return f"hello {name}"
 ```
 
-Inline math stays text: $a^2 + b^2$.
+Inline math stays text: $a^2 + b^2$ and $a&b<c$.
 
 ![Remote image](https://example.com/picture.png)
 

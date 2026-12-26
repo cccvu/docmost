@@ -37,9 +37,8 @@ export const MathInline = Node.create<MathInlineOption>({
     return {
       text: {
         default: "",
-        parseHTML: (element) => {
-          return element.innerHTML;
-        },
+        // CCC #1445: the source is the element text; innerHTML gave it entity-encoded (`&amp;`, `&lt;`, `&nbsp;`).
+        parseHTML: (element) => element.textContent ?? "",
       },
     };
   },

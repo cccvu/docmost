@@ -1,5 +1,5 @@
 /**
- * The `==highlight==` Markdown reader stays linear. Fork-owned.
+ * The `==highlight==` and math Markdown readers stay linear. Fork-owned.
  *
  * A quadratic reader (every unclosed opener rescanning to the end of the paragraph) holds the one shared conversion
  * worker past its 7 s deadline on ~120 KB of Markdown. Timed against references measured in the same run, with
@@ -11,7 +11,7 @@ import { markdownToHtml } from '@docmost/editor-ext';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
 
-describe('==highlight== reader stays linear', () => {
+describe('==highlight== and math readers stay linear', () => {
   // Two references, both anchored on stock marked:
   //  - the input against stock marked on the same input (marked has its own cost on code-span-heavy text) plus our
   //    reader on a benign input of the same length and shape (every highlight closes);
@@ -96,6 +96,19 @@ describe('==highlight== reader stays linear', () => {
     ['==a ', 120_000],
     ['a==b ', 100_000],
   ])('%j × %i stays linear', (unit, times) => {
+    expectLinear(measure(md, unit.repeat(times)));
+  }, 60_000);
+
+  // Math (#1445): unclosed inline openers (an escaped `\$` never closes one), escapes that split the text into many
+  // segments (each one a `start()` call), and escaped `$$`.
+  it.each([
+    ['$a\\$ ', 24_000],
+    [' $a\\', 30_000],
+    ['xa\\$ ', 24_000],
+    ['$$x\\', 20_000],
+    ['$a ', 40_000],
+    ['\\$$a\n', 40_000],
+  ])('math %j × %i stays linear', (unit, times) => {
     expectLinear(measure(md, unit.repeat(times)));
   }, 60_000);
 });

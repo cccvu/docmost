@@ -66,6 +66,8 @@ function realisticDoc(blocks: number, seed = 7): unknown {
   });
   const content: unknown[] = [];
   for (let i = 0; i < blocks; i++) {
+    // One line: the Node string path (no DOMParser) collapses a block formula's line breaks, the node path keeps them.
+    if (i % 50 === 25) content.push({ type: 'mathBlock', attrs: { text: String.raw`\frac{a}{b} + x^2` } });
     const r = rnd();
     if (r < 0.6) content.push(para());
     else if (r < 0.75) content.push({ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: text(4) }] });
@@ -91,7 +93,11 @@ describe('htmlToMarkdownReleasingDom (#699)', () => {
     }
   });
 
-  it('hands Turndown a root whose clone is itself, so the conversion never holds a second copy of the DOM', () => {
+  // Block math takes the `keepMathBlockSource` pre-pass, which clones the root before Turndown does.
+  it.each([
+    ['<p>a <strong>b</strong></p>', 'a **b**'],
+    ['<p>p</p><div data-type="mathBlock" data-katex="true">a + b % comment\n+ c</div>', 'p\n\n$$\na + b % comment\n+ c\n$$'],
+  ])('hands Turndown a root whose clone is itself, so the conversion never holds a second copy of the DOM: %j', (html, markdown) => {
     // The exact Turndown editor-ext loads (the helper resolves jsdom through the same path).
     const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
     const Turndown = fromEditorExt('@joplin/turndown') as { prototype: { turndown: (input: unknown) => string } };
@@ -112,7 +118,7 @@ describe('htmlToMarkdownReleasingDom (#699)', () => {
       return real.call(this, input);
     });
     try {
-      expect(htmlToMarkdownReleasingDom('<p>a <strong>b</strong></p>')).toBe(htmlToMarkdown('<p>a <strong>b</strong></p>'));
+      expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
     } finally {
       spy.mockRestore();
     }
