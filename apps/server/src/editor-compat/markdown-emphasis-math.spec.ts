@@ -94,12 +94,24 @@ describe('italics survive a Markdown round trip (#1502)', () => {
     }
   });
 
-  // A `*` inside a bare URL closes the italic around the link (the editor's own shape, the link outside the italic,
-  // is written as a link label and keeps the href: 'an italic link then text' above).
-  it('known limitation: an italic bare link whose URL holds a * keeps only the URL up to that *', () => {
-    const markdown = htmlToMarkdownReleasingDom('<p><em><a href="https://x.org/a*b">https://x.org/a*b</a></em></p>');
-    expect(markdown).toBe('*https://x.org/a*b*');
-    expect(runs(read(markdown))).toEqual(['"https://x.org/a"[italic,link=https://x.org/a]', '"b*"[]']);
+  // A `*` inside a bare URL would close the italic or bold around the link and cut the URL there, so a bare URL holding
+  // a `*` is written as a `<…>` autolink (the editor's own shape, the link outside the italic, is written as a link
+  // label: 'an italic link then text' above).
+  it.each<[string, string, string, string]>([
+    ['italic', '<p><em><a href="https://x.org/a*b">https://x.org/a*b</a></em></p>', '*<https://x.org/a*b>*', 'italic'],
+    ['italic between words', '<p>x <em><a href="https://x.org/a*b">https://x.org/a*b</a></em> y</p>', 'x *<https://x.org/a*b>* y', 'italic'],
+    ['bold', '<p><strong><a href="https://x.org/a*b">https://x.org/a*b</a></strong></p>', '**<https://x.org/a*b>**', 'bold'],
+  ])('%s: a bare link whose URL holds a * keeps its exact href and mark', (_name, html, markdown, mark) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+    expect(runs(read(markdown)).filter((run) => run.startsWith('"https'))).toEqual([`"https://x.org/a*b"[${mark},link=https://x.org/a*b]`]);
+  });
+
+  // Glued to a word, the closing `*` after the `>` cannot close (as 'an italic run ending in punctuation inside a word'
+  // above), so the italic reads back as literal `*`; the href stays exact.
+  it('known limitation: such an italic link glued to a word keeps its href but not its italic', () => {
+    const markdown = htmlToMarkdownReleasingDom('<p><em><a href="https://x.org/a*b">https://x.org/a*b</a></em>x</p>');
+    expect(markdown).toBe('*<https://x.org/a*b>*x');
+    expect(runs(read(markdown))).toEqual(['"*"[]', '"https://x.org/a*b"[link=https://x.org/a*b]', '"*x"[]']);
   });
 
   it.each<[string, string[]]>([

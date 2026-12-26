@@ -19,7 +19,8 @@
  *    strike, and every `~` outside a URL is escaped, so nothing can open one for it to close.
  *    When such a URL comes back as a link whose text is its href, Turndown writes it bare; if the text after it starts
  *    with a non-space character (a `~` its trim gave back is one), the next export would glue that text, escapes
- *    included, onto the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`.
+ *    included, onto the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`. It does
+ *    the same for a bare URL holding a `*`: inside an italic or bold run, that `*` would close the run and cut the URL.
  * Link LABEL text is not a bare URL: marked never autolinks inside a label, so label text is escaped in full, URL-shaped
  * or not (`linkRule` tracks the labels being converted). A link Turndown writes bare (an `http(s)` or `file` URL as its
  * own text) is written as its href, not its label, so its text stays unescaped, as the stock rule does.
@@ -133,7 +134,8 @@ function keepsHref(node: Element): boolean {
  *    whose href is dropped never enters. Only a label the stock rule writes bare (as the href itself) stays unescaped,
  *    so a `mailto:` or `www.` label equal to its href is escaped.
  *  - A bare `http(s)` output equal to the trimmed href is written `<url>` when text follows directly, so the next read
- *    does not take that text into the URL; other bare output is the text of a dropped href and never becomes `<…>`.
+ *    does not take that text into the URL, or when it holds a `*`, which would otherwise close an enclosing italic or
+ *    bold run (`*https://x.org/a*b*`); other bare output is the text of a dropped href and never becomes `<…>`.
  * The state is per call, so per Turndown service.
  */
 export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRule; inLabel(): boolean } {
@@ -164,7 +166,10 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
       open.delete(node);
       const out = inlineLink.replacement(content, node, opts, previousNode);
       const bare =
-        HTTP_URL.test(out) && out === node.getAttribute("href")?.trim() && ANGLE_AUTOLINK.test(out) && gluesToNext(node);
+        HTTP_URL.test(out) &&
+        out === node.getAttribute("href")?.trim() &&
+        ANGLE_AUTOLINK.test(out) &&
+        (out.includes("*") || gluesToNext(node));
       return bare ? `<${out}>` : out;
     },
   };
