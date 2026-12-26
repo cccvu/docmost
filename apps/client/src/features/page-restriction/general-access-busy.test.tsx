@@ -1,4 +1,4 @@
-// The access options are disabled while an access change is in flight; the trigger stays usable.
+// The access options are disabled and read "Saving…" while an access change is in flight; the trigger stays usable.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
@@ -54,6 +54,8 @@ describe.each([
     expect(menu.trigger.disabled).toBe(false);
     expect(menu.open.disabled).toBe(true);
     expect(menu.restricted.disabled).toBe(true);
+    expect(menu.open.textContent).toContain("Saving…");
+    expect(menu.restricted.textContent).toContain("Saving…");
     fireEvent.click(menu[pick]);
     expect(menu.onChange).not.toHaveBeenCalled();
   });
@@ -62,6 +64,7 @@ describe.each([
     const menu = await openMenu(value, false);
     expect(menu.open.disabled).toBe(false);
     expect(menu.restricted.disabled).toBe(false);
+    expect(screen.queryByText("Saving…")).toBeNull();
     fireEvent.click(menu[pick]);
     expect(menu.onChange).toHaveBeenCalledTimes(1);
     expect(menu.onChange).toHaveBeenCalledWith(pick);

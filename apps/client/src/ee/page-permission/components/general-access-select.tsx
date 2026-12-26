@@ -111,8 +111,8 @@ export function GeneralAccessSelect({
         {accessOptions.map((option) => (
           <Menu.Item
             key={option.value}
-            disabled={busy || !!option.disabledReason} // CCC: no second pick while a change is in flight
-            onClick={() => !busy && !option.disabledReason && onChange(option.value)}
+            disabled={busy || !!option.disabledReason} // CCC: no second pick while a change is in flight; each option reads "Saving…"
+            onClick={() => !option.disabledReason && onChange(option.value)}
             leftSection={<option.icon size={16} stroke={1.5} />}
             rightSection={
               // CCC: a page restricted only by its parent is neither open nor restricted on its own.
@@ -122,7 +122,7 @@ export function GeneralAccessSelect({
             <div>
               <Text size="sm">{option.label}</Text>
               <Text size="xs" c="dimmed">
-                {option.disabledReason || option.description}
+                {busy ? t("Saving…") : option.disabledReason || option.description}
               </Text>
             </div>
           </Menu.Item>
