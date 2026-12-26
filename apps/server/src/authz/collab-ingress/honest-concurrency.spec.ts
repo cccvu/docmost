@@ -12,9 +12,13 @@ import {
   processCpuMs,
   renderLikeABrowser,
   runnerSlowdown,
+  sameWindowSpend,
+  spendVerdict,
   step1Frame,
   SYNC,
   syncFrame,
+  windowSummary,
+  type SpendWindow,
 } from './collab-ingress.testkit';
 import { basePage, blocksOf, encodeStructs, rawUpdate, unguardedSteps, type RawStruct } from './conflict-scan.testkit';
 import { ClaimLedger, type OwnerClaim } from './relay-claims';
@@ -22,7 +26,7 @@ import { compactionRequest } from '../page-write/compaction-registry';
 import { PAGE_MAX_YDOC_BYTES } from '../page-write/page-size';
 import { C_MAX, E_MAX } from './doc-bounds';
 import { SocketLimitLog } from './socket-limit-log';
-import { replicaLogDistrust, replicaLogOf } from './exact-replica-registry';
+import { replicaLogDistrust, replicaLogOf, replicaLogTotal } from './exact-replica-registry';
 import { strictOrderDiff } from './order-parity';
 import { markRowCovered } from '../page-write/reconcile-store';
 import { COLLAB_REFUSAL_CODE, COLLAB_TRY_LATER_CODE, CollabUpdateGuard, pagesOn, UNRESOLVED_REASON, USER_COLLAB_CPU_BURST_MS } from './update-guard';
@@ -38,7 +42,12 @@ import { COLLAB_REFUSAL_CODE, COLLAB_TRY_LATER_CODE, CollabUpdateGuard, pagesOn,
  * on it: `cpuTimeDeadline`; a shared CI runner's waits for a core are not the work's cost, #567) while the wall clock
  * is simulated (200 ms per op, slower than people type in bursts, faster than they type on average), so the corpus
  * also shows how far an honest session stays from the debt: the lowest balance any user reached is asserted with a
- * wide margin (ADR 0036 §6).
+ * wide margin (ADR 0049 §6). Each session's spend is scaled by the reference measured in its own window (three samples
+ * just before it and three just after its unload, `sameWindowSpend`), and a window past MAX_RUNNER_FACTOR fails closed.
+ *
+ * Each session's documents are destroyed before the next starts: the guard's teardown on live's `destroy` drops its
+ * shadow, claims and probe timer and frees the replay log. A session left loaded keeps all of that reachable, and the
+ * garbage collection the growing heap then costs lands in the next session's CPU clock as spend.
  */
 const schema = serverSchema();
 const SEEDS = 8;
@@ -262,12 +271,29 @@ function runSeed(seed: number) {
   return h;
 }
 
+/**
+ * Unload a session: destroy its peers' documents and live (the guard's and the replay log's teardown), then yield one
+ * macrotask so the guard's pending flush (`setImmediate`) runs instead of holding the session's state.
+ */
+async function unload(h: ReturnType<typeof harness>, docs: Y.Doc[] = h.peers.map((p) => p.doc)): Promise<void> {
+  for (const d of docs) d.destroy();
+  h.live.destroy();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+const mib = (bytes: number): number => Math.round(bytes / 1048576);
+/** One line per spend check, printed on every run so CI logs carry each window's calibration. */
+const calibrationLine = (test: string, heapAtStart: number, windows: readonly SpendWindow[]): string =>
+  `${test} calibration: heapUsed at start ${mib(heapAtStart)} MiB, at end ${mib(process.memoryUsage().heapUsed)} MiB; ` +
+  windows.map((w) => `${w.label} ${windowSummary(w)}`).join('; ');
+
 describe('#816 honest concurrency never meets the CPU bounds', () => {
-  it(`${SEEDS} seeded sessions of 2–5 concurrent editors: every frame accepted, every peer converges`, () => {
+  it(`${SEEDS} seeded sessions of 2–5 concurrent editors: every frame accepted, every peer converges`, async () => {
+    const heapAtStart = process.memoryUsage().heapUsed;
+    const windows: SpendWindow[] = [];
     let lowest = Infinity;
     let unclear = 0;
-    for (let seed = 1; seed <= SEEDS; seed++) {
-      const h = runSeed(seed);
+    function checkSeed(seed: number, h: ReturnType<typeof runSeed>): void {
       seen.frames += h.results.frames;
       lowest = Math.min(lowest, h.results.lowestBalance);
       expect({ seed, refused: h.results.refused }).toEqual({ seed, refused: [] });
@@ -283,69 +309,88 @@ describe('#816 honest concurrency never meets the CPU bounds', () => {
       unclear += h.guard.unclearOf(h.live).length;
       expect(strictOrderDiff(replicaLogOf(h.live)!.rebuild({ gc: h.live.gc }), h.live)).toBeNull();
     }
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const logBytes = replicaLogTotal();
+      windows.push(
+        await sameWindowSpend(`seed ${seed}`, () => {
+          const h = runSeed(seed);
+          checkSeed(seed, h);
+          expect(replicaLogTotal()).toBeGreaterThan(logBytes); // anti-vacuity: the session held a replay log
+          return { spendMs: USER_COLLAB_CPU_BURST_MS - h.results.lowestBalance, unload: () => unload(h) };
+        }),
+      );
+      expect({ seed, replicaLogBytes: replicaLogTotal() <= logBytes }).toEqual({ seed, replicaLogBytes: true }); // the unload freed it
+    }
+    console.log(calibrationLine('#816 corpus', heapAtStart, windows));
     // anti-vacuity: the corpus really sent frames of every kind it claims
     if (process.env.CONFLICT_SCAN_TALLY) console.log(JSON.stringify({ ...seen, lowest, slowdown: runnerSlowdown(), unclear }));
-    // the CPU budget: no honest session came near the debt. The spend is real CPU time, scaled to a production-class core
-    // (#832: runnerSlowdown, 1 on a runner at least as fast as Graviton2), so a slower runner does not fail it.
+    // the CPU budget: no honest session came near the debt. Each session's spend is real CPU time, scaled to a
+    // production-class core by its own window's reference (#832: 1 on a runner at least as fast as Graviton2), so a
+    // slower runner does not fail it up to MAX_RUNNER_FACTOR, past which the window fails closed.
     expect(lowest).toBeLessThan(USER_COLLAB_CPU_BURST_MS); // anti-vacuity: the corpus was charged
-    expect((USER_COLLAB_CPU_BURST_MS - lowest) / runnerSlowdown()).toBeLessThan(USER_COLLAB_CPU_BURST_MS / 2);
+    expect(spendVerdict(windows, USER_COLLAB_CPU_BURST_MS / 2)).toBe('within bound');
     expect(seen.frames).toBeGreaterThan(SEEDS * 200);
     for (const n of Object.values(seen)) expect(n).toBeGreaterThan(0);
-  });
+  }, 600_000);
 
-  it('the worst honest cases: an offline run typed where another editor pasted, a Step2 carrying several offline sessions', () => {
-    const h = harness(4242);
-    const seedDoc = new Y.Doc();
-    seedDoc.transact(() => seedDoc.getXmlFragment('default').insert(0, Array.from({ length: 50 }, () => paragraph(h.r, 4))));
-    Y.applyUpdate(h.live, Y.encodeStateAsUpdate(seedDoc));
-    // B goes offline (a HIGHER client id than A, so each of its items walks past everything A inserted at the spot)
-    const a = h.mount('user-a');
-    const b = h.mount('user-b');
-    b.doc.clientID = a.doc.clientID + 1_000_000;
-    h.connect(b);
-    // A pastes 2000 paragraphs at paragraph 25 and sends it
-    a.doc.transact(() => a.doc.getXmlFragment('default').insert(25, Array.from({ length: 2000 }, () => paragraph(h.r, 6))));
-    expect(h.sendUpdate(a, Y.mergeUpdates(a.out.splice(0)))).toBe(true);
-    // meanwhile B, offline, typed 500 edits at that same spot; it reconnects with one Step2
-    for (let k = 0; k < 500; k++) {
-      const f = b.doc.getXmlFragment('default');
-      b.doc.transact(() => {
-        if (h.r() < 0.5) f.insert(25 + Math.floor(h.r() * 3), [paragraph(h.r, 2)]);
-        else {
-          const t = (f.get(25 + Math.floor(h.r() * 3)) as Y.XmlElement).get(0) as Y.XmlText;
-          t.insert(Math.floor(h.r() * (t.length + 1)), 'ab', h.r() < 0.3 ? { bold: {} } : undefined);
-        }
-      });
-    }
-    const offline = Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(h.live));
-    const steps = unguardedSteps(h.live, offline);
-    expect(steps).toBeGreaterThan(100_000); // the largest honest walk the step-0 bench found (176k): this corpus has it
-    expect(h.sendUpdate(b, offline, SYNC.Step2)).toBe(true);
-    // C reloads the page four times while offline: each mount a new client id over the last one's local copy, then
-    // one Step2 carries all of them (the current id is announced by its awareness, the others are new to the page)
-    let c = h.mount('user-c');
-    for (let session = 0; session < 4; session++) {
-      const next = new Y.Doc();
-      Y.applyUpdate(next, Y.encodeStateAsUpdate(c.doc), 'remote');
-      next.getXmlFragment('default').insert(0, [paragraph(h.r, 3)]);
-      c = { ...c, doc: next };
-    }
-    h.connect(c);
-    expect(Y.decodeStateVector(Y.encodeStateVector(c.doc)).size - Y.decodeStateVector(Y.encodeStateVector(seedDoc)).size).toBeGreaterThan(4);
-    expect(h.results.refused).toEqual([]);
-    expect(h.guard.suspectsOf(h.live)).toEqual([]);
-    if (process.env.CONFLICT_SCAN_TALLY) {
-      console.log(JSON.stringify({ worstLowest: h.results.lowestBalance, slowdown: runnerSlowdown(), unclear: h.guard.unclearOf(h.live) }));
-    }
-    // a 2000-paragraph paste, then a 176k-step Step2: never in debt. Real CPU clock: measured ~1,590 of 2,000 ms left on
-    // the dev box (~4.7x headroom), the spend scaled to a production-class core (#832: runnerSlowdown), so a slower
-    // runner does not fail it, and a costlier honest path on production-class CPU still does.
-    expect(h.results.lowestBalance).toBeLessThan(USER_COLLAB_CPU_BURST_MS); // anti-vacuity: it was charged
-    expect((USER_COLLAB_CPU_BURST_MS - h.results.lowestBalance) / runnerSlowdown()).toBeLessThan(USER_COLLAB_CPU_BURST_MS);
-    expect(contentOf(h.live)).toEqual(contentOf(c.doc));
-  });
+  it('the worst honest cases: an offline run typed where another editor pasted, a Step2 carrying several offline sessions', async () => {
+    const heapAtStart = process.memoryUsage().heapUsed;
+    const worst = await sameWindowSpend('worst', () => {
+      const h = harness(4242);
+      const seedDoc = new Y.Doc();
+      seedDoc.transact(() => seedDoc.getXmlFragment('default').insert(0, Array.from({ length: 50 }, () => paragraph(h.r, 4))));
+      Y.applyUpdate(h.live, Y.encodeStateAsUpdate(seedDoc));
+      // B goes offline (a HIGHER client id than A, so each of its items walks past everything A inserted at the spot)
+      const a = h.mount('user-a');
+      const b = h.mount('user-b');
+      b.doc.clientID = a.doc.clientID + 1_000_000;
+      h.connect(b);
+      // A pastes 2000 paragraphs at paragraph 25 and sends it
+      a.doc.transact(() => a.doc.getXmlFragment('default').insert(25, Array.from({ length: 2000 }, () => paragraph(h.r, 6))));
+      expect(h.sendUpdate(a, Y.mergeUpdates(a.out.splice(0)))).toBe(true);
+      // meanwhile B, offline, typed 500 edits at that same spot; it reconnects with one Step2
+      for (let k = 0; k < 500; k++) {
+        const f = b.doc.getXmlFragment('default');
+        b.doc.transact(() => {
+          if (h.r() < 0.5) f.insert(25 + Math.floor(h.r() * 3), [paragraph(h.r, 2)]);
+          else {
+            const t = (f.get(25 + Math.floor(h.r() * 3)) as Y.XmlElement).get(0) as Y.XmlText;
+            t.insert(Math.floor(h.r() * (t.length + 1)), 'ab', h.r() < 0.3 ? { bold: {} } : undefined);
+          }
+        });
+      }
+      const offline = Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(h.live));
+      const steps = unguardedSteps(h.live, offline);
+      expect(steps).toBeGreaterThan(100_000); // the largest honest walk the step-0 bench found (176k): this corpus has it
+      expect(h.sendUpdate(b, offline, SYNC.Step2)).toBe(true);
+      // C reloads the page four times while offline: each mount a new client id over the last one's local copy, then
+      // one Step2 carries all of them (the current id is announced by its awareness, the others are new to the page)
+      let c = h.mount('user-c');
+      for (let session = 0; session < 4; session++) {
+        const next = new Y.Doc();
+        Y.applyUpdate(next, Y.encodeStateAsUpdate(c.doc), 'remote');
+        next.getXmlFragment('default').insert(0, [paragraph(h.r, 3)]);
+        c = { ...c, doc: next };
+      }
+      h.connect(c);
+      expect(Y.decodeStateVector(Y.encodeStateVector(c.doc)).size - Y.decodeStateVector(Y.encodeStateVector(seedDoc)).size).toBeGreaterThan(4);
+      expect(h.results.refused).toEqual([]);
+      expect(h.guard.suspectsOf(h.live)).toEqual([]);
+      if (process.env.CONFLICT_SCAN_TALLY) {
+        console.log(JSON.stringify({ worstLowest: h.results.lowestBalance, slowdown: runnerSlowdown(), unclear: h.guard.unclearOf(h.live) }));
+      }
+      expect(h.results.lowestBalance).toBeLessThan(USER_COLLAB_CPU_BURST_MS); // anti-vacuity: it was charged
+      expect(contentOf(h.live)).toEqual(contentOf(c.doc));
+      return { spendMs: USER_COLLAB_CPU_BURST_MS - h.results.lowestBalance, unload: () => unload(h, [a.doc, b.doc, c.doc]) };
+    });
+    console.log(calibrationLine('#816 worst', heapAtStart, [worst]));
+    // a 2000-paragraph paste, then a 176k-step Step2: never in debt. Real CPU clock, the spend scaled to a
+    // production-class core by its own window's reference (#832), so a slower runner does not fail it up to
+    // MAX_RUNNER_FACTOR, and a costlier honest path on production-class CPU still does.
+    expect(spendVerdict([worst], USER_COLLAB_CPU_BURST_MS)).toBe('within bound');
+  }, 600_000);
 
-  it('anti-vacuity: in the same harness, one adversarial peer is refused conflict-scan', () => {
+  it('anti-vacuity: in the same harness, one adversarial peer is refused conflict-scan', async () => {
     const h = runSeed(SEEDS + 1);
     const t = texts(h.live.getXmlFragment('default')).find((x) => x.length >= 2)!;
     const first = (t as any)._start as Y.Item;
@@ -356,7 +401,8 @@ describe('#816 honest concurrency never meets the CPU bounds', () => {
     expect(h.sendUpdate(attacker, rawUpdate([{ client: 900_001, clock: 0, structs: Array.from({ length: 1100 }, at) }]))).toBe(true);
     expect(h.sendUpdate(attacker, rawUpdate([{ client: 900_002, clock: 0, structs: Array.from({ length: 1100 }, at) }]))).toBe(false);
     expect(h.results.refused).toEqual(['4422 ccc:collab-update-refused:conflict-scan']);
-  });
+    await unload(h, [...h.peers.map((p) => p.doc), attacker.doc]);
+  }, 600_000);
 });
 
 /**
