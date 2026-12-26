@@ -220,6 +220,7 @@ export function PagePermissionTab({
             removeAllDisabled={!!unrestrictReason}
             removeAllLoading={unrestrictMutation.isPending}
             removeAllDescribedBy={describedBy}
+            busy={busy} // CCC
           />
         </>
       )}

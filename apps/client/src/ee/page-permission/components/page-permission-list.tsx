@@ -21,6 +21,7 @@ type PagePermissionListProps = {
   removeAllDisabled?: boolean; // CCC #1172: the unrestrict would be refused
   removeAllLoading?: boolean; // CCC: the unrestrict is in flight
   removeAllDescribedBy?: string; // CCC: the id of the reason it is disabled
+  busy?: boolean; // CCC: an access change is in flight in the tab
 };
 
 export function PagePermissionList({
@@ -30,6 +31,7 @@ export function PagePermissionList({
   removeAllDisabled,
   removeAllLoading,
   removeAllDescribedBy,
+  busy,
 }: PagePermissionListProps) {
   const { t } = useTranslation();
   const currentUser = useAtomValue(userAtom);
@@ -184,6 +186,8 @@ export function PagePermissionList({
             onRemove={handleRemove}
             disabled={!canManage}
             email={member.type === "user" ? emails.get(member.id) : undefined}
+            // CCC: one access change at a time, the tab's or a member's own.
+            busy={busy || updateRoleMutation.isPending || removeMutation.isPending}
           />
         ))}
 
