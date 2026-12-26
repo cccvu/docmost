@@ -111,8 +111,8 @@ export function GeneralAccessSelect({
         {accessOptions.map((option) => (
           <Menu.Item
             key={option.value}
-            disabled={!!option.disabledReason}
-            onClick={() => !option.disabledReason && onChange(option.value)}
+            disabled={busy || !!option.disabledReason} // CCC: no second pick while a change is in flight
+            onClick={() => !busy && !option.disabledReason && onChange(option.value)}
             leftSection={<option.icon size={16} stroke={1.5} />}
             rightSection={
               // CCC: a page restricted only by its parent is neither open nor restricted on its own.

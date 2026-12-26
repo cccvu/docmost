@@ -222,6 +222,7 @@ async function reconcile(
     ),
   );
   clearTimeout(timeout);
+  if (abort.signal.aborted) console.warn("Timed out re-reading the page tree");
 
   const lists = new Map<string | null, SpaceTreeNode[]>();
   results.forEach((result, i) => {
