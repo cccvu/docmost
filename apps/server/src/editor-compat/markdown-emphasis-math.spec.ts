@@ -22,11 +22,12 @@ const read = (markdown: string): Json => htmlToJson(markdownToHtml(markdown) as 
 const roundTrip = (page: Json): Json => read(jsonToMarkdown(page));
 
 /** Each text run with its sorted mark types and any link href: what a reader sees of the inline formatting. */
-const runs = (page: Json): string[] =>
-  findAll(page, 'text').map((t) => {
-    const marks = (t.marks ?? []).map((m) => (m.type === 'link' ? `link=${m.attrs!.href as string}` : m.type)).sort();
-    return `${JSON.stringify(t.text)}[${marks.join(',')}]`;
-  });
+const marksKey = (t: Json): string =>
+  (t.marks ?? [])
+    .map((m) => (m.type === 'link' ? `link=${m.attrs!.href as string}` : m.type))
+    .sort()
+    .join(',');
+const runs = (page: Json): string[] => findAll(page, 'text').map((t) => `${JSON.stringify(t.text)}[${marksKey(t)}]`);
 
 describe('italics survive a Markdown round trip (#1502)', () => {
   const task = (...content: Json[]): Json => ({ type: 'taskItem', attrs: { checked: false }, content });
@@ -126,7 +127,6 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     ['italic starting with a break, inside a word', '<p>x<em><br>b</em>y</p>'],
     ['italic ending with a break, before a break', '<p><em>a<br></em><br>c</p>'],
     ['bold italic ending a paragraph with a break', '<p><strong><em>a<br></em></strong></p>'],
-    ['italic holding only a break', '<p>a<em><br></em>b</p>'],
     ['italic starting with a break in a list item', '<ul><li><p><em><br>b</em></p></li></ul>'],
     ['italic starting with a break in a blockquote', '<blockquote><p><em><br>b</em></p></blockquote>'],
   ])('%s: no bullet item or rule appears, and every run and mark survives', (_name, html) => {
@@ -147,6 +147,36 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     ['bold italic with a leading break', '<p><strong><em><br>b</em></strong></p>', '<br>***b***'],
   ])('an italic run with %s is written with the break outside its delimiters', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+  });
+
+  // As the stock rules drop a run with no text: a lone `<br>` starting a line would open a raw HTML block, so the rest
+  // of the paragraph would read back as unparsed text.
+  it.each<[string, string]>([
+    ['an italic holding only a break, mid-paragraph', '<p>a<em><br></em>b</p>'],
+    ['an italic holding only a break, then a break', '<p><em><br></em><br>y*z and <strong>b</strong></p>'],
+    ['a bold holding only a break, then a break, in a list item', '<ul><li><p><strong><br></strong><br>a*b <em>c</em></p></li></ul>'],
+  ])('%s is dropped, and the rest of the block keeps its text and marks', (_name, html) => {
+    // Adjacent text with the same marks joins once the break between them is gone.
+    const joined = (page: Json): string[] => {
+      const out: [string, string][] = [];
+      for (const t of findAll(page, 'text')) {
+        const last = out.at(-1);
+        if (last && last[1] === marksKey(t)) last[0] += t.text;
+        else out.push([t.text!, marksKey(t)]);
+      }
+      return out.map(([t, key]) => `${JSON.stringify(t)}[${key}]`);
+    };
+    const page = htmlToJson(html) as Json;
+    let current = page;
+    for (let pass = 0; pass < 2; pass++) {
+      current = roundTrip(current);
+      expect(withoutBreaks(current)).toEqual(withoutBreaks(page));
+      expect(joined(current)).toEqual(joined(page));
+    }
+  });
+
+  it('an italic inside inline code is written as the code text, with no delimiters', () => {
+    expect(htmlToMarkdownReleasingDom('<p><code>a<em>b</em></code></p>')).toBe('`ab`');
   });
 
   it('in a table cell the moved break becomes a space, as every cell break does', () => {

@@ -9,7 +9,8 @@
  * These rules write the run's leading and trailing breaks outside its delimiters as inline `<br>`, which adds no
  * newline: no delimiter starts or ends a line, and no break meets a sibling's break as a blank line. In a GFM table row
  * `collapseTableCellBreaks` turns that `<br>` into a space, as it does every cell break. The break itself reads back
- * without the mark (a break shows no italic or bold). A run that holds only breaks keeps them as `<br>`.
+ * without the mark (a break shows no italic or bold). A run that holds only breaks is dropped, as the stock rules drop
+ * one with no text: a `<br>` alone at the start of a line would open a raw HTML block that swallows the rest of it.
  *
  * The rules are Turndown's `emphasis` and `strong` (@joplin/turndown 4.0.82) with that one change. Linear.
  */
@@ -52,7 +53,7 @@ export function wrapMarkContent(content: string, delimiter: string, br: string):
     trail++;
   }
   const inner = content.slice(start, end);
-  if (!inner.trim()) return "<br>".repeat(lead + trail);
+  if (!inner.trim()) return "";
   return "<br>".repeat(lead) + delimiter + inner + delimiter + "<br>".repeat(trail);
 }
 
