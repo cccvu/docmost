@@ -119,7 +119,7 @@ export function PagePermissionItem({
                   <div>
                     <Text size="sm">{t(role.label)}</Text>
                     <Text size="xs" c="dimmed">
-                      {t(role.description)}
+                      {busy ? t("Saving…") : t(role.description) /* CCC */}
                     </Text>
                   </div>
                 </Menu.Item>

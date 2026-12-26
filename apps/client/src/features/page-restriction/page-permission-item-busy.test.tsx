@@ -1,5 +1,6 @@
-// A member's role menu (change role, Remove access) is disabled while an access change is in flight: one the tab
-// started (restrict/unrestrict) or a member's own role change or removal. The trigger stays usable.
+// A member's role menu (change role, Remove access) is disabled, and its roles read "Saving…", while an access change
+// is in flight: one the tab started (restrict/unrestrict) or a member's own role change or removal. The trigger stays
+// usable. The tab's "Add" is disabled while its restrict/unrestrict is in flight.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
@@ -31,6 +32,14 @@ vi.mock("@/features/user/atoms/current-user-atom", async () => {
 vi.mock("@/features/page/queries/page-query", () => ({ usePageQuery: () => ({ data: undefined }) }));
 vi.mock("@/features/search/queries/search-query.ts", () => ({
   useSearchSuggestionsQuery: () => ({ data: undefined, isLoading: false }),
+}));
+// A stand-in picker: one click selects a person, so "Add" is enabled only by the busy state under test.
+vi.mock("@/features/space/components/multi-member-select", () => ({
+  MultiMemberSelect: ({ onChange }: { onChange: (ids: string[]) => void }) => (
+    <button type="button" onClick={() => onChange(["user-u3"])}>
+      pick
+    </button>
+  ),
 }));
 // The barrel the list imports from also exports the modal and the Publish tab, which are not under test here.
 vi.mock("@/ee/page-permission/components/page-share-modal", () => ({ PageShareModal: () => null }));
@@ -116,6 +125,7 @@ describe("PagePermissionItem role menu", () => {
     const menu = await openMenu();
     expect(menu.canEdit.disabled).toBe(true);
     expect(menu.remove.disabled).toBe(true);
+    expect(menu.canEdit.textContent).toContain("Saving…");
     fireEvent.click(menu.canEdit);
     fireEvent.click(menu.remove);
     expect(calls.onRoleChange).not.toHaveBeenCalled();
@@ -127,6 +137,7 @@ describe("PagePermissionItem role menu", () => {
     let menu = await openMenu();
     expect(menu.canEdit.disabled).toBe(false);
     expect(menu.remove.disabled).toBe(false);
+    expect(menu.canEdit.textContent).not.toContain("Saving…");
     fireEvent.click(menu.canEdit);
     expect(calls.onRoleChange).toHaveBeenCalledWith("u2", "user", "writer");
     menu = await openMenu();
@@ -151,9 +162,15 @@ describe("PagePermissionTab passes its busy state to the member list", () => {
     );
     expect((await openMenu()).remove.disabled).toBe(false);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "pick" }));
+    const add = screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
     fireEvent.click(await screen.findByRole("button", { name: "Remove all" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open to everyone" }));
     await waitFor(() => expect(svc.unrestrictPage).toHaveBeenCalledTimes(1));
+    expect(add.disabled).toBe(true);
+    fireEvent.click(add);
+    expect(svc.addPagePermission).not.toHaveBeenCalled();
     const menu = await openMenu();
     expect(menu.canEdit.disabled).toBe(true);
     expect(menu.remove.disabled).toBe(true);
@@ -175,6 +192,19 @@ describe("PagePermissionList passes busy to each member", () => {
     expect(menu.canEdit.disabled).toBe(false);
     fireEvent.click(menu.canEdit);
     await waitFor(() => expect(svc.updatePagePermissionRole).toHaveBeenCalledTimes(1));
+    menu = await openMenu();
+    expect(menu.canEdit.disabled).toBe(true);
+    expect(menu.remove.disabled).toBe(true);
+  });
+
+  it("while a member's own removal is in flight, and not before", async () => {
+    svc.removePagePermission.mockReturnValue(new Promise(() => {}));
+    wrap(<PagePermissionList pageId={PAGE} canManage />);
+    let menu = await openMenu();
+    expect(menu.remove.disabled).toBe(false);
+    fireEvent.click(menu.remove);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(svc.removePagePermission).toHaveBeenCalledTimes(1));
     menu = await openMenu();
     expect(menu.canEdit.disabled).toBe(true);
     expect(menu.remove.disabled).toBe(true);

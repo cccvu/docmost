@@ -205,7 +205,7 @@ export function PagePermissionTab({
               />
               <Button
                 onClick={handleAddMembers}
-                disabled={memberIds.length === 0}
+                disabled={memberIds.length === 0 || busy} // CCC: no grant while a restrict/unrestrict is in flight
                 loading={addPermissionMutation.isPending}
               >
                 {t("Add")}

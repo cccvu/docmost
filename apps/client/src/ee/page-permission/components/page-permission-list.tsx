@@ -186,7 +186,7 @@ export function PagePermissionList({
             onRemove={handleRemove}
             disabled={!canManage}
             email={member.type === "user" ? emails.get(member.id) : undefined}
-            // CCC: one access change at a time, the tab's or a member's own.
+            // CCC: disabled while the tab's restrict/unrestrict or this list's own role change or removal is pending.
             busy={busy || updateRoleMutation.isPending || removeMutation.isPending}
           />
         ))}
