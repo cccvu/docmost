@@ -1,4 +1,4 @@
-import { PayloadTooLargeException } from '@nestjs/common';
+import { BadRequestException, PayloadTooLargeException } from '@nestjs/common';
 import * as fs from 'fs-extra';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -299,6 +299,25 @@ describe('AttachmentService — #308 oversize upload fails closed (413), never t
 
     expect(storage.uploadedKeys[0]).toMatch(/^ws-1\/files\/att-1\/tmp-[0-9a-f-]+$/);
     expect(tmpKeys(storage.objects)).toEqual([]);
+  });
+
+  it.each([
+    ['another attachment folder', 'ws-1/files/att-2/diagram.pdf'],
+    ['another workspace', 'ws-2/files/att-1/diagram.pdf'],
+    ['a non-file folder', 'ws-1/avatars/att-1/diagram.pdf'],
+    ['a sibling id sharing the prefix', 'ws-1/files/att-10/diagram.pdf'],
+  ])('on OVERWRITE, a row whose filePath sits in %s is refused before any upload or copy', async (_label, filePath) => {
+    const storage = memoryStorage();
+    const repo = overwriteRepo();
+    repo.findById.mockResolvedValue({ ...existingPdfAttachment(), filePath });
+    const service = makeService(storage, repo, { add: jest.fn() });
+
+    await expect(overwrite(service, multipartFile(Buffer.from('new')))).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(storage.uploadedKeys).toEqual([]);
+    expect(storage.copy).not.toHaveBeenCalled();
+    expect(storage.objects.get(EXISTING_PATH)).toEqual(ORIGINAL);
+    expect(repo.updateAttachment).not.toHaveBeenCalled();
   });
 
   it('on OVERWRITE against the real local driver, a truncated re-save keeps the file and a complete one replaces it', async () => {

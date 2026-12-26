@@ -74,7 +74,12 @@ export class AttachmentService {
       if (
         existingAttachment.pageId !== pageId ||
         existingAttachment.fileExt !== preparedFile.fileExtension ||
-        existingAttachment.workspaceId !== workspaceId
+        existingAttachment.workspaceId !== workspaceId ||
+        // CCC #1462: the overwrite copies onto the row's filePath, so it must sit in this
+        // attachment's own folder (every page-attachment writer stores it there).
+        !existingAttachment.filePath?.startsWith(
+          `${getAttachmentFolderPath(AttachmentType.File, workspaceId)}/${existingAttachment.id}/`,
+        )
       ) {
         throw new BadRequestException('File attachment does not match');
       }
