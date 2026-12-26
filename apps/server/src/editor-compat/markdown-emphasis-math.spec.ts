@@ -1,7 +1,8 @@
 /**
  * Italics and math keep their shape over a Markdown round trip: the export writes emphasis with `*` (CCC #1502), which
  * CommonMark also reads inside a word, and legacy `_x_` Markdown still reads as italic; math keeps the escaped export
- * format with the reader as its exact inverse (CCC #1533, #1534), including `$` and `$$` in prose mid-paragraph.
+ * format with the reader as its exact inverse (CCC #1533, #1534), including `$` and `$$` in prose mid-paragraph; a hard
+ * break at the edge of a mark or a block, or in a heading, keeps the block structure and the break (CCC #1502, #1573).
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area, so no single spec file holds a jest worker near its heap limit.
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
@@ -143,14 +144,12 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     ['italic starting with a break in a blockquote', '<blockquote><p><em><br>b</em></p></blockquote>'],
   ])('%s: no bullet item or rule appears, and every run and mark survives', (_name, html) => {
     const page = htmlToJson(html) as Json;
-    let current = roundTrip(page);
-    expect(shape(current)).toEqual(shape(page)); // every break too, on the first pass
-    expect(runs(current)).toEqual(runs(page));
-    // A paragraph whose first node is a break loses that break on the next export (Turndown trims the line), so the
-    // second pass compares the blocks and runs only.
-    current = roundTrip(current);
-    expect(withoutBreaks(current)).toEqual(withoutBreaks(page));
-    expect(runs(current)).toEqual(runs(page));
+    let current = page;
+    for (let pass = 0; pass < 2; pass++) {
+      current = roundTrip(current);
+      expect(shape(current)).toEqual(shape(page)); // every break too
+      expect(runs(current)).toEqual(runs(page));
+    }
   });
 
   it.each<[string, string, string]>([
@@ -161,8 +160,8 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
-  // As the stock rules drop a run with no text: a lone `<br>` starting a line would open a raw HTML block, so the rest
-  // of the paragraph would read back as unparsed text.
+  // A lone `<br>` starting a line would open a raw HTML block, so the rest of the paragraph would read back as unparsed
+  // text.
   it.each<[string, string]>([
     ['an italic holding only a break, mid-paragraph', '<p>a<em><br></em>b</p>'],
     ['an italic holding only a break, then a break', '<p><em><br></em><br>y*z and <strong>b</strong></p>'],
@@ -197,6 +196,63 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     );
     expect(markdown.split('\n')[2]).toBe('| n *i* |');
     expect(runs(read(markdown))).toEqual(['"h"[]', '"n "[]', '"i"[italic]']);
+  });
+});
+
+describe('a hard break at the start or end of a block survives a Markdown round trip (#1573)', () => {
+  const shape = (node: Json): string[] =>
+    node.type === 'text' ? [] : [node.type, ...(node.content ?? []).flatMap((child) => shape(child))];
+  const taskItem = (p: string): string =>
+    `<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"></label><div>${p}</div></li></ul>`;
+
+  it.each<[string, string]>([
+    ['the start of a paragraph', '<p>x</p><p><br>b</p><p>y</p>'],
+    ['the end of a paragraph', '<p>x</p><p>a<br></p><p>y</p>'],
+    ['both ends of a paragraph', '<p><br>a<br></p>'],
+    ['two at the start and the end of a paragraph', '<p><br><br>a<br><br></p>'],
+    ['the start of a heading', '<h2><br>b</h2><p>z</p>'],
+    ['the end of a heading', '<h2>a<br></h2><p>z</p>'],
+    ['the middle of a heading', '<h2>a<br>b</h2>'],
+    ['a heading holding only a break', '<p>x</p><h2><br></h2><p>z</p>'],
+    ['the start and end of list items', '<ul><li><p><br>b</p></li><li><p>a<br></p></li></ul>'],
+    ['the start of a task item', taskItem('<p><br>b</p>')],
+    ['the end of a blockquote paragraph', '<blockquote><p>a<br></p></blockquote>'],
+    ['the start of toggle content', '<details><summary>t</summary><div data-type="detailsContent"><p><br>b</p></div></details>'],
+    ['the edge of a paragraph and of an italic run', '<p><em><br>a<br></em></p>'],
+  ])('at %s: every block, break, run and mark survives two round trips', (_name, html) => {
+    const page = htmlToJson(html) as Json;
+    let current = page;
+    for (let pass = 0; pass < 2; pass++) {
+      current = roundTrip(current);
+      expect(shape(current)).toEqual(shape(page));
+      expect(runs(current)).toEqual(runs(page));
+    }
+  });
+
+  it.each<[string, string, string]>([
+    ['a paragraph starting with a break', '<p><br>b</p>', '<br>b'],
+    ['a paragraph ending with a break', '<p>a<br></p>', 'a<br>'],
+    ['a heading with a break in the middle', '<h2>a<br>b</h2>', '## a<br>b'],
+    ['a list item starting with a break', '<ul><li><p><br>b</p></li></ul>', '- <br>b'],
+  ])('%s writes the break as inline <br>', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+  });
+
+  // A `<br>` alone on a line would open a raw HTML block; an empty paragraph has no Markdown form either.
+  it('a paragraph holding only breaks is dropped, as an empty one is', () => {
+    expect(htmlToMarkdownReleasingDom('<p>x</p><p><br><br></p><p>y</p>')).toBe('x\n\ny');
+  });
+
+  it('a break in the middle of a paragraph is still written as two spaces and a newline', () => {
+    expect(htmlToMarkdownReleasingDom('<p>a<br>b</p>')).toBe('a  \nb');
+  });
+
+  it('in a table cell an edge break becomes a space the cell trims, as every cell break does', () => {
+    const markdown = htmlToMarkdownReleasingDom(
+      '<table><tbody><tr><th><p>h</p></th></tr><tr><td><p><br>b</p></td></tr></tbody></table>',
+    );
+    expect(markdown.split('\n')[2]).toBe('|  b |');
+    expect(runs(read(markdown))).toEqual(['"h"[]', '"b"[]']);
   });
 });
 
