@@ -2,9 +2,8 @@
  * CCC #1581, #1582 — hard breaks next to link labels and tag-like text over a Markdown round trip. Fork-owned.
  *
  * A hard break at the start or end of a link label survives the export. In a paragraph or a heading, tag-like text split
- * by a hard break, and a paragraph line that would open an HTML block, read back as text; a `<` inside a code span or
- * where a bare URL ends is left as written. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the
- * built editor-ext.
+ * by a hard break, and a paragraph line that would open an HTML block, read back as text; a `<` inside a code span is
+ * left as written. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
