@@ -3,6 +3,7 @@ import { calloutExtension } from "./callout.marked";
 import { mathBlockExtension } from "./math-block.marked";
 import { mathInlineExtension } from "./math-inline.marked";
 import { highlightExtension } from "../../ccc/markdown/highlight.marked"; // CCC #145
+import { blockStartBounds } from "../../ccc/markdown/block-starts"; // CCC #1551
 
 marked.use({
   renderer: {
@@ -29,7 +30,8 @@ marked.use({
       const checkedAttr = isChecked
         ? 'data-checked="true"'
         : 'data-checked="false"';
-      return `<li data-type="taskItem" ${checkedAttr}>${text}</li>\n`;
+      // CCC #1550: TaskItem reads its content from the first <div>, so a block's own <div> must not be first
+      return `<li data-type="taskItem" ${checkedAttr}><div>${text}</div></li>\n`;
     },
   },
 });
@@ -37,6 +39,7 @@ marked.use({
 marked.use({
   extensions: [calloutExtension, mathBlockExtension, mathInlineExtension, highlightExtension], // CCC #145: ==highlight==
 });
+marked.use(blockStartBounds); // CCC #1551: a block cut never rescans the paragraph ahead of it
 
 marked.setOptions({ breaks: true });
 

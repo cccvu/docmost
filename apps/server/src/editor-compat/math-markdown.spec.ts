@@ -8,9 +8,10 @@
  */
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
+import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { turndownJsdom } from './markdown-fixtures.testkit';
 
-type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string };
+type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
 
 const text = (t: string): Json => ({ type: 'text', text: t });
 const para = (...content: Json[]): Json => ({ type: 'paragraph', content });
@@ -231,6 +232,118 @@ describe('a block formula is written trimmed, with no raw tag (#1445)', () => {
   });
 });
 
+describe('inline math against a non-space character keeps its node over a Markdown round trip (#1554)', () => {
+  // The reader opens a formula only at a token boundary or after an ASCII space and never closes one before a digit,
+  // so the export writes an empty HTML comment there, which the import drops.
+  const bold = [{ type: 'bold' }];
+  const boldInline = (src: string): Json => ({ ...inline(src), marks: bold });
+  const hardBreak: Json = { type: 'hardBreak' };
+  const heading = (...content: Json[]): Json => ({ type: 'heading', attrs: { level: 2 }, content });
+  const ROWS: [string, Json, string][] = [
+    ['a letter before', doc(para(text('q'), inline('x'))), 'q<!---->$x$'],
+    ['a letter before, mid-paragraph', doc(para(text('see q'), inline('x'), text(' here'))), 'see q<!---->$x$ here'],
+    ['a digit before', doc(para(text('a 1'), inline('x'))), 'a 1<!---->$x$'],
+    ['a non-ASCII letter before', doc(para(text('a é'), inline('x'))), 'a é<!---->$x$'],
+    ['a no-break space before', doc(para(text('a\u00A0'), inline('x'))), 'a\u00A0<!---->$x$'],
+    ['an opening parenthesis before', doc(para(text('a ('), inline('x'), text(', '), inline('y'), text(')'))), 'a (<!---->$x$, $y$)'],
+    ['a slash before', doc(para(text('a/'), inline('b'))), 'a/<!---->$b$'],
+    ['inline code before', doc(para(text('a '), { ...text('q'), marks: [{ type: 'code' }] }, inline('x'))), 'a `q`<!---->$x$'],
+    ['a formula inside bold after a space', doc(para(text('q '), boldInline('x'), text(' z'))), 'q **$x$** z'],
+    ['two adjacent formulas', doc(para(inline('a'), inline('b'))), '$a$<!---->$b$'],
+    ['three adjacent formulas', doc(para(text('x '), inline('a'), inline('b'), inline('c'))), 'x $a$<!---->$b$<!---->$c$'],
+    ['a formula then a digit', doc(para(text('a '), inline('x'), text('5 b'))), 'a $x$<!---->5 b'],
+    ['a formula between a letter and a digit', doc(para(text('a q'), inline('x'), text('5'))), 'a q<!---->$x$<!---->5'],
+    ['a formula then $ (text $ is written \\$)', doc(para(text('a '), inline('x'), text('$'))), 'a $x$\\$'],
+    ['the start of a paragraph', doc(para(inline('x'), text(' y'))), '$x$ y'],
+    ['after a hard break', doc(para(text('a'), hardBreak, inline('x'))), 'a  \n$x$'],
+    ['after a space', doc(para(text('x '), inline('x'), text(' y'))), 'x $x$ y'],
+    ['a heading', doc(heading(text('q'), inline('x'), text('5'))), '## q<!---->$x$<!---->5'],
+    ['a list item', doc({ type: 'bulletList', content: [li(para(text('i'), inline('x')))] }), '- i<!---->$x$'],
+    [
+      'a table cell',
+      doc({
+        type: 'table',
+        content: [
+          { type: 'tableRow', content: [cell('tableHeader', text('h'))] },
+          { type: 'tableRow', content: [cell('tableCell', text('n'), inline('x'), text('5'))] },
+        ],
+      }),
+      '| h   |\n| --- |\n| n<!---->$x$<!---->5 |',
+    ],
+  ];
+  it.each(ROWS)('%s: written as expected, byte-identical over three round trips', (_name, page, markdown) => {
+    expect(jsonToMarkdown(page)).toBe(markdown);
+    let current = page;
+    for (let pass = 0; pass < 3; pass++) {
+      current = roundTrip(current);
+      expect(current).toMatchObject(page);
+      expect(jsonToMarkdown(current)).toBe(markdown);
+    }
+  });
+
+  // HTML the editor does not write itself (pasted or imported markup): an element that holds nothing is passed over,
+  // so the separator never lands at a line start, where `<!--` would open an HTML block and the formula read as text.
+  const m = (src: string): string => `<span data-type="mathInline" data-katex="true">${src}</span>`;
+  const HTML_ROWS: [string, string, string, number][] = [
+    ['an empty element starting a paragraph', `<p><span></span>${m('x')}</p>`, '$x$', 1],
+    ['an image with no src starting a paragraph', `<p><img>${m('x')}</p>`, '$x$', 1],
+    ['an empty element after a hard break', `<p>a<br><em></em>${m('x')}</p>`, 'a  \n$x$', 1],
+    ['an image starting a paragraph', `<p><img src="s.png">${m('x')}</p>`, '![](s.png)$x$', 1],
+    ['an image after a hard break', `<p>a<br><img src="s.png">${m('x')}</p>`, 'a  \n![](s.png)$x$', 1],
+    ['an empty link starting a paragraph', `<p><a href="u"></a>${m('x')}</p>`, '[](u)$x$', 1],
+    ['an empty element after a letter', `<p>q<span></span>${m('x')}</p>`, 'q<!---->$x$', 1],
+    ['an empty element then a digit', `<p>${m('x')}<span><em></em></span>5</p>`, '$x$<!---->5', 1],
+    ['an image with no src between formulas', `<p>${m('x')}<img>${m('y')}</p>`, '$x$<!---->$y$', 2],
+  ];
+  it.each(HTML_ROWS)('%s: written as expected, every formula reads back', (_name, html, markdown, formulas) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+    expect(findAll(htmlToJson(markdownToHtml(markdown) as string) as Json, 'mathInline')).toHaveLength(formulas);
+  });
+
+  // Turndown drops an empty text node before any rule runs; the walk passes over one too.
+  it('an empty text node starting a paragraph writes no separator', () => {
+    const dom = new (turndownJsdom())(`<x-turndown id="turndown-root"><p>${m('x')}</p></x-turndown>`);
+    try {
+      const root = dom.window.document.getElementById('turndown-root')!;
+      const p = root.firstChild!;
+      p.insertBefore(dom.window.document.createTextNode(''), p.firstChild);
+      root.cloneNode = () => root;
+      expect(htmlToMarkdown(root as unknown as string)).toBe('$x$');
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  // The paragraph rule writes a line-start `<!--` as `&lt;!--`, so either form there is a separator lost to text.
+  it('no exported line starts with the separator (it would open an HTML block)', () => {
+    const exports = [...ROWS.map(([, page]) => jsonToMarkdown(page)), ...HTML_ROWS.map(([, html]) => htmlToMarkdownReleasingDom(html))];
+    const lineStarts = exports.flatMap((markdown) => markdown.split('\n')).filter((line) => /^ {0,3}(?:<|&lt;)!--/.test(line));
+    expect(lineStarts).toEqual([]);
+    expect(exports.filter((markdown) => markdown.includes('<!---->')).length).toBeGreaterThan(10);
+  });
+
+  it.each([
+    ['costs $5 and $10', 'costs $5 and $10'],
+    ['see q$x$ here', 'see q$x$ here'],
+  ])('hand-written %j still reads as text', (markdown, read) => {
+    const page = htmlToJson(markdownToHtml(markdown) as string) as Json;
+    for (const current of [page, roundTrip(page)]) {
+      expect(findAll(current, 'mathInline')).toHaveLength(0);
+      expect(findAll(current, 'text').map((t) => t.text)).toEqual([read]);
+    }
+  });
+
+  // CommonMark opens `**` before punctuation only after a space or punctuation, so the bold is read as literal `**`.
+  it('known limitation: a formula inside bold right after a letter keeps its node but not its bold, stable after', () => {
+    let current = doc(para(text('q'), boldInline('x')));
+    expect(jsonToMarkdown(current)).toBe('q**<!---->$x$**');
+    for (let pass = 0; pass < 3; pass++) {
+      current = roundTrip(current);
+      expect(current).toMatchObject(doc(para(text('q**'), inline('x'), text('**'))));
+    }
+  });
+});
+
 describe('known limitations of Markdown math (#1445)', () => {
   it('known limitation: block math in a table cell loses its line breaks and reads back inline, stable after', () => {
     let current = doc({
@@ -246,17 +359,6 @@ describe('known limitations of Markdown math (#1445)', () => {
       expect(findAll(current, 'mathBlock')).toHaveLength(0);
       expect(source(current, 'mathInline')).toBe('$ a + b % comment + c $');
       expect(jsonToMarkdown(current)).toBe('| h   |\n| --- |\n| $\\$ a + b % comment + c \\$$ |');
-    }
-  });
-
-  // A closing `$` directly before a digit does not close a formula (the pandoc rule).
-  it('known limitation: an inline formula directly followed by a digit reads back as plain text', () => {
-    let current = doc(para(text('a '), inline('x'), text('5 b')));
-    expect(jsonToMarkdown(current)).toBe('a $x$5 b');
-    for (let pass = 0; pass < 3; pass++) {
-      current = roundTrip(current);
-      expect(findAll(current, 'mathInline')).toHaveLength(0);
-      expect(findAll(current, 'text').map((t) => t.text)).toEqual(['a $x$5 b']);
     }
   });
 

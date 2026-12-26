@@ -1,4 +1,5 @@
 import { Token, marked } from 'marked';
+import { calloutStart } from '../../ccc/markdown/block-starts';
 
 interface CalloutToken {
   type: 'callout';
@@ -10,8 +11,8 @@ interface CalloutToken {
 export const calloutExtension = {
   name: 'callout',
   level: 'block',
-  start(src: string) {
-    return src.match(/:::/)?.index ?? -1;
+  start(this: { lexer: object }, src: string) {
+    return calloutStart(this.lexer, src); // CCC #1551: only an opener cuts, linear, see ccc/markdown/block-starts.ts
   },
   tokenizer(src: string): CalloutToken | undefined {
     const rule = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
