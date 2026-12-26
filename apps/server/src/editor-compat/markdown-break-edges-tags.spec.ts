@@ -1,8 +1,10 @@
 /**
  * CCC #1581, #1582 — hard breaks next to link labels and tag-like text over a Markdown round trip. Fork-owned.
  *
- * A hard break at the start or end of a link label survives the export; tag-like text split by a hard break reads back as
- * text, never as raw HTML. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
+ * A hard break at the start or end of a link label survives the export. In a paragraph or a heading, tag-like text split
+ * by a hard break, and a paragraph line that would open an HTML block, read back as text; a `<` inside a code span or
+ * where a bare URL ends is left as written. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the
+ * built editor-ext.
  */
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
@@ -54,12 +56,20 @@ describe('a hard break at the edge of a link label survives a Markdown round tri
     ['a label starting with a break, after text', `<p>a${a('<br>b')}</p>`, 'a<br>[b](https://e.x)'],
     ['a label ending with a break', `<p>${a('b<br>')}c</p>`, '[b](https://e.x)<br>c'],
     ['a label holding only a break', `<p>a${a('<br>')}b</p>`, 'a<br>b'],
+    ['a label holding only two breaks', `<p>a${a('<br><br>')}b</p>`, 'a<br><br>b'],
+    ['a bare-URL label ending with a break', `<p>${a('https://e.x<br>')}c</p>`, '<https://e.x><br>c'],
+    ['a bold label ending with a break', `<p>a${a('<strong>b</strong><br>')}c</p>`, 'a[**b**](https://e.x)<br>c'],
+    ['a label starting with a break, then bold', `<p>a${a('<br><strong>b</strong>')}c</p>`, 'a<br>[**b**](https://e.x)c'],
   ])('%s is written with the break outside the link', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
-  it('a break in the middle of a label is written as before', () => {
-    expect(htmlToMarkdownReleasingDom(`<p>${a('a<br>b')}</p>`)).toBe('[a  <br>b](https://e.x)');
+  it.each<[string, string, string]>([
+    ['a break in the middle of a label', `<p>${a('a<br>b')}</p>`, '[a  <br>b](https://e.x)'],
+    ['an empty label', `<p>a${a('')}b</p>`, 'a[](https://e.x)b'],
+    ['a label holding only a space', `<p>a ${a(' ')}b</p>`, 'a [](https://e.x)b'],
+  ])('%s is written as before', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 });
 
@@ -86,8 +96,29 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     ['a block tag name starting a later line', '<p>a<br>&lt;div x</p>'],
     ['an unclosed comment, then a paragraph', '<p>&lt;!-- note</p><p>after</p>'],
     ['an unclosed <pre, then a paragraph', '<p>&lt;pre is cool</p><p>after</p>'],
+    [
+      'an autolink with a quote, then a break and a >',
+      '<p>See <a href="https://en.wikipedia.org/wiki/Hawai\'i">https://en.wikipedia.org/wiki/Hawai\'i</a>, it\'s nice<br>a &gt; b</p>',
+    ],
+    ['a tag after inline code, its quoted value holding an escaped backtick', '<p><code>c</code> &lt;img src="`<br>" onerror=alert(1)&gt;</p>'],
+    ['a tag whose quoted value holds inline code', '<p>&lt;img src="<code>c</code><br>" onerror=alert(1)&gt;</p>'],
+    ['a processing instruction holding inline code', '<p>a &lt;?p <code>c</code><br>?&gt; y</p>'],
+    ['a span whose quoted value holds inline code', '<p>&lt;span title="<code>c</code><br>"&gt; x</p>'],
+    ['a tag split by a break in a heading', '<h2>&lt;img src="<br>" onerror=alert(1)&gt;</h2>'],
+    ['a link tag split by a break in a heading', '<h2>&lt;a title="<br>" href="javascript:alert(1)"&gt;x</h2>'],
+    ['a comment split by a break in a heading', '<h3>&lt;!-- a<br>b --&gt;</h3>'],
+    ['a tag split by a break in a heading with inline code', '<h2><code>&lt;b</code> &lt;img src="<br>" onerror=alert(1)&gt;</h2>'],
   ])('%s: the text and every break come back', (_name, html) => {
     expectRoundTrip(html);
+  });
+
+  it.each<[string, string, string]>([
+    ['a tag in a paragraph', '<p>&lt;img src="<br>" onerror=alert(1)&gt;</p>', 'img'],
+    ['a tag holding inline code', '<p>&lt;img src="<code>c</code><br>" onerror=alert(1)&gt;</p>', 'img'],
+    ['a tag in a heading', '<h2>&lt;img src="<br>" onerror=alert(1)&gt;</h2>', 'img'],
+    ['a link tag in a heading', '<h2>&lt;a title="<br>" href="javascript:alert(1)"&gt;x</h2>', 'a'],
+  ])('%s reads back with no raw element', (_name, html, element) => {
+    expect(md(htmlToMarkdownReleasingDom(html))).not.toMatch(new RegExp(`<${element}\\s`));
   });
 
   // A table cell's break is written as a space.
@@ -102,27 +133,39 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
   });
 
   it.each<[string, string, string]>([
-    ['a heading', '<h2>&lt;span<br>title="x"&gt;</h2>', '## <span<br>title="x">'],
+    ['a heading with a name and a break', '<h2>&lt;span<br>title="x"&gt;</h2>', '## <span<br>title="x">'],
+    ['a heading with a break and no tag-like text', '<h2>a &lt; b<br>c &gt; d</h2>', '## a < b<br>c > d'],
+    ['a heading holding inline code', '<h2>a<code>&lt;b</code> c<br>d&gt;</h2>', '## a`<b` c<br>d>'],
+    [
+      'an autolink with a quote, then a break and a >',
+      "<p><a href=\"https://e.x/a'b\">https://e.x/a'b</a>, it's<br>a &gt; b</p>",
+      "<https://e.x/a'b>, it's  \na > b",
+    ],
     ['a < that opens nothing', '<p>a&lt;b<br>c</p>', 'a<b  \nc'],
     ['a pair Turndown already escapes', '<p>&lt;b&gt;</p>', '&lt;b&gt;'],
     ['an unclosed non-block tag on a later line', '<p>a<br>&lt;span x</p>', 'a  \n<span x'],
     ['a code span holding <span, then text', '<p><code>&lt;span</code><br>title="x"&gt;</p>', '`<span`  \ntitle="x">'],
     ['a code span holding <!--, then a closer', '<p><code>&lt;!--</code> a<br>b --&gt;</p>', '`<!--` a  \nb -->'],
     ['a < right after a bare URL', '<p>https://e.x&lt;b</p>', 'https://e.x<b'],
-    ['sup content starting with a break', '<p><sup><br>a</sup></p>', '<sup>  \na</sup>'],
     ['sup content with a break inside', '<p><sup>a<br>b</sup></p>', '<sup>a  \nb</sup>'],
   ])('%s is written as before', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
+
+  // The converter's own inline HTML: this pass leaves it as it was, including a known loss outside its scope.
+  it('pre-existing, unchanged: sup content starting with a break is written as <sup>, two spaces and a newline', () => {
+    expect(htmlToMarkdownReleasingDom('<p><sup><br>a</sup></p>')).toBe('<sup>  \na</sup>');
+  });
 });
 
 interface ParagraphMarkdownModule {
-  escapeTagsAcrossBreaks(content: string, hasInlineCode: boolean): string;
+  escapeTagsAcrossBreaks(content: string, hasInlineCode: boolean, heading?: boolean): string;
   paragraphMarkdown(content: string, node: HTMLElement, br: string): string;
+  headingMarkdown(content: string, node: HTMLElement): string;
   BLOCK_TAG_NAMES: readonly string[];
 }
 
-describe('the paragraph tag escape (CCC #1582)', () => {
+describe('the paragraph and heading tag escape (CCC #1582)', () => {
   let loaded: ParagraphMarkdownModule | undefined;
   let loadError: unknown;
   beforeAll(() => {
@@ -140,10 +183,15 @@ describe('the paragraph tag escape (CCC #1582)', () => {
   const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
   // jest's require (not fromEditorExt's) so jest transforms marked's ESM build; the path is the one editor-ext loads.
   const { Lexer } = require(fromEditorExt.resolve('marked')) as {
-    Lexer: { rules: { inline: Record<'gfm' | 'breaks', { tag: RegExp }>; block: { gfm: { html: RegExp } } } };
+    Lexer: {
+      rules: {
+        inline: Record<'gfm' | 'breaks', { tag: RegExp; code: RegExp; escape: RegExp }>;
+        block: { gfm: { html: RegExp } };
+      };
+    };
   };
 
-  // The escape follows marked's grammar by hand: a marked bump that changes either rule reds these pins.
+  // The escape follows marked's grammar by hand: a marked bump that changes one of these rules reds these pins.
   it("pins marked's inline tag rule", () => {
     const source =
       '^<!--(?:-?>|[\\s\\S]*?-->)|^<\\/[a-zA-Z][\\w:-]*\\s*>|^<[a-zA-Z][\\w-]*(?:\\s+[a-zA-Z:_][\\w.:-]*' +
@@ -151,6 +199,13 @@ describe('the paragraph tag escape (CCC #1582)', () => {
       '|^<![a-zA-Z]+\\s[\\s\\S]*?>|^<!\\[CDATA\\[[\\s\\S]*?\\]\\]>';
     expect(Lexer.rules.inline.gfm.tag.source).toBe(source);
     expect(Lexer.rules.inline.breaks.tag.source).toBe(source);
+  });
+
+  it("pins marked's code span and backslash escape rules (codeSpans pairs runs as they do)", () => {
+    for (const rules of [Lexer.rules.inline.gfm, Lexer.rules.inline.breaks]) {
+      expect(rules.code.source).toBe('^(`+)([^`]|[^`][\\s\\S]*?[^`])\\1(?!`)');
+      expect(rules.escape.source).toBe('^\\\\([!"#$%&\'()*+,\\-./:;<=>?@\\[\\]\\\\^_`{|}~])');
+    }
   });
 
   it("BLOCK_TAG_NAMES is the tag list of marked's block html rule", () => {
@@ -166,6 +221,8 @@ describe('the paragraph tag escape (CCC #1582)', () => {
     ['a tag with a <br> inside', 'a<x<br>/>', 'a&lt;x<br>/>'],
     ['a tag with a <br/> inside', 'a<x<br/>/>', 'a&lt;x<br/>/>'],
     ['a closing tag', 'a</span  \n>', 'a&lt;/span  \n>'],
+    ['a closing tag whose name holds a colon', 'a</x:y  \n>', 'a&lt;/x:y  \n>'],
+    ['a name holding digits, _ and -', 'a<x1_-y  \n>', 'a&lt;x1_-y  \n>'],
     ['a quoted value holding > before the break', 'a<a t=">"  \n>', 'a&lt;a t=">"  \n>'],
     ['a single-quoted value split by the break', "a<a t='x  \n>y'>", "a&lt;a t='x  \n>y'>"],
     ['only the inner of two candidates', 'a<b <c  \n>', 'a<b &lt;c  \n>'],
@@ -205,94 +262,188 @@ describe('the paragraph tag escape (CCC #1582)', () => {
     ['an already escaped &lt;', '&lt;span  \ntitle="x">'],
     ['a < right after a bare URL', 'https://e.x<b  \nc>'],
     ['a < right after a www. URL', 'www.e.x<b  \nc>'],
+    ['an autolink holding a quote, then a break and a >', "<https://e.x/a'b>, it's  \n>"],
+    ['a mailto autolink, then a break and a >', 'a <mailto:x@e.x> b  \n>'],
+    ['a name then a character no tag takes', 'a<x.y  \n> a<x:y  \n> a<x"  \n>'],
+    ['a closing tag name then /', 'a</x/  \n>'],
   ])('leaves %s unchanged', (_name, content) => {
     expect(mod().escapeTagsAcrossBreaks(content, false)).toBe(content);
   });
 
-  it('skips a candidate with a backtick later on its line, only in a paragraph with inline code', () => {
-    const content = '`<!--` a  \nb -->';
-    expect(mod().escapeTagsAcrossBreaks(content, true)).toBe(content);
-    expect(mod().escapeTagsAcrossBreaks(content, false)).toBe('`&lt;!--` a  \nb -->');
+  it.each<[string, string, string]>([
+    ['a < inside a code span', '`<!--` a  \nb -->', '`<!--` a  \nb -->'],
+    ['a < inside a code span that a backslash ends', '`a\\` <b  \n>`', '`a\\` &lt;b  \n>`'],
+    ['a < before a code span in a quoted value', '<img src="`c`  \n" x>', '&lt;img src="`c`  \n" x>'],
+    ['a < after a code span', '`c` <img src="\\`  \n" x>', '`c` &lt;img src="\\`  \n" x>'],
+    ['a processing instruction holding a code span', 'a <?p `c`  \n?> y', 'a &lt;?p `c`  \n?> y'],
+    ['a < after an escaped backtick, which opens nothing', '\\` <b  \n> `x`', '\\` &lt;b  \n> `x`'],
+    ['a < inside a span an escaped run opens one shorter', '\\``<b  \n>`', '\\``<b  \n>`'],
+    ['a < after a run with no closer of its length', '``a` <b  \n>', '``a` &lt;b  \n>'],
+    ['a < inside a span after a run with no closer', '``a` <b  \n>`', '``a` <b  \n>`'],
+    ['a < between two code spans', '`a` <b  \n> `c`', '`a` &lt;b  \n> `c`'],
+  ])('with inline code, %s', (_name, content, expected) => {
+    expect(mod().escapeTagsAcrossBreaks(content, true)).toBe(expected);
   });
 
-  it('paragraphMarkdown writes edge breaks as <br>, escapes split tags, and reads inline code from the node', () => {
+  it('without inline code, a < between backticks is scanned', () => {
+    expect(mod().escapeTagsAcrossBreaks('`<!--` a  \nb -->', false)).toBe('`&lt;!--` a  \nb -->');
+  });
+
+  it.each<[string, string, string]>([
+    ['a tag split by a <br> in a quoted value', '<img src="<br>" x>', '&lt;img src="<br>" x>'],
+    ['a comment split by a <br>', 'a<!-- b<br>c -->', 'a&lt;!-- b<br>c -->'],
+    ['a name followed by a <br>', '<span<br>title="x">', '<span<br>title="x">'],
+    ['a <br> outside quotes', 'a<b x<br>y>', 'a<b x<br>y>'],
+    ['a block tag at the start', '<div x<br>y', '<div x<br>y'],
+    ['a < inside a code span', '`<img src="`<br>" x>', '`<img src="`<br>" x>'],
+  ])('in a heading, %s', (_name, content, expected) => {
+    expect(mod().escapeTagsAcrossBreaks(content, true, true)).toBe(expected);
+  });
+
+  it('paragraphMarkdown and headingMarkdown escape split tags and read inline code from the node', () => {
     const Dom = turndownJsdom();
     const dom = new Dom('<p id="plain">x</p><p id="code"><code>x</code></p>');
     try {
       const node = (id: string): HTMLElement => dom.window.document.getElementById(id)!;
-      const { paragraphMarkdown } = mod();
+      const { paragraphMarkdown, headingMarkdown } = mod();
       expect(paragraphMarkdown('  \nb', node('plain'), '  ')).toBe('<br>b');
       expect(paragraphMarkdown('  \n', node('plain'), '  ')).toBe('');
       expect(paragraphMarkdown('<span  \ntitle="x">  \n', node('plain'), '  ')).toBe('&lt;span  \ntitle="x"><br>');
       expect(paragraphMarkdown('`<!--` a  \nb -->', node('code'), '  ')).toBe('`<!--` a  \nb -->');
       expect(paragraphMarkdown('`<!--` a  \nb -->', node('plain'), '  ')).toBe('`&lt;!--` a  \nb -->');
+      expect(headingMarkdown('<span<br>title="x">', node('plain'))).toBe('<span<br>title="x">');
+      expect(headingMarkdown('<img src="<br>" x>', node('plain'))).toBe('&lt;img src="<br>" x>');
+      expect(headingMarkdown('`<a title="`<br>"> `b`', node('code'))).toBe('`<a title="`<br>"> `b`');
+      expect(headingMarkdown('`<a title="`<br>"> `b`', node('plain'))).toBe('`&lt;a title="`<br>"> `b`');
     } finally {
       dom.window.close();
     }
   });
 
-  // Inputs shaped as Turndown writes a paragraph: each text piece escaped on its own (a same-line `<…>` pair included),
-  // then joined by breaks. The read-back must hold no element or comment that it lacks with every text `<` escaped.
-  // A piece that reads as raw HTML mid-line on its own is left out: no break splits it.
-  it('a randomized sweep reads no raw HTML back', () => {
+  // Inputs shaped as Turndown writes a paragraph or a heading: each text piece escaped on its own (a same-line `<…>`
+  // pair included), inline code as written, stray backtick runs (a link destination's) raw, lines joined by breaks. The
+  // read-back must hold no element or comment that it lacks with every text `<` escaped, and with no stray run its code
+  // spans must be the code written. A line that reads as raw HTML on its own is left out: no break splits it.
+  it.each<[string, boolean, boolean]>([
+    ['a paragraph', false, false],
+    ['a paragraph with inline code', false, true],
+    ['a heading', true, false],
+    ['a heading with inline code', true, true],
+  ])('a randomized sweep of %s reads no raw HTML back and keeps code as written', (_name, heading, withCode) => {
     const Turndown = fromEditorExt('@joplin/turndown') as new () => { escape(text: string): string };
     const turndown = new Turndown();
     const textNode = (s: string): string => turndown.escape(s).replace(/<(.+?)>/g, '&lt;$1&gt;');
 
-    const alphabet = ['<', '<', '<', '>', '>', 'a', 'a', '/', '!', '-', '?', '"', "'", '=', ' ', '\n', '<br>', '`'];
+    type Segment = { kind: 'text' | 'stray'; source: string } | { kind: 'code'; source: string; inner: string };
+    const alphabet = ['<', '<', '<', '>', '>', 'a', 'a', '/', '!', '-', '?', '"', "'", '=', ' ', '`', '\\'];
     const fragments = ['<!--', '-->', '<a ', '</a', '<?', '?>', '<!a', '<div'];
-    const tokens = [...alphabet, ...fragments];
-    let seed = 1582;
+    const codes: [string, string][] = [
+      ['`x<y`', 'x<y'],
+      ['`a`', 'a'],
+      ['`<a`', '<a'],
+      ['`<!--`', '<!--'],
+      ['`"`', '"'],
+      ['`>`', '>'],
+      ['``a`b``', 'a`b'],
+    ];
+    const breaks = ['\n', '<br>'];
+    let seed = heading ? 15821 : 1582;
     const random = (n: number): number => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
       return (seed >>> 16) % n;
     };
+    const prefix = heading ? '## ' : '';
+    const breakAs = (b: string): string => (heading || b === '<br>' ? '<br>' : '  \n');
 
     const Dom = turndownJsdom();
     const dom = new Dom('');
     try {
       const template = dom.window.document.createElement('template');
+      const parse = (markdown: string): DocumentFragment => {
+        template.innerHTML = md(prefix + markdown);
+        return template.content;
+      };
       const nodes = (markdown: string): Set<string> => {
-        template.innerHTML = md(markdown);
         const found = new Set<string>();
         const walk = (at: Node): void => {
           if (at.nodeType === 1) found.add(at.nodeName.toLowerCase());
           if (at.nodeType === 8) found.add('#comment');
           at.childNodes.forEach(walk);
         };
-        walk(template.content);
+        walk(parse(markdown));
         return found;
       };
+      const codeTexts = (markdown: string): string[] =>
+        Array.from(parse(markdown).querySelectorAll('code')).map((c) => c.textContent ?? '');
       const extra = (markdown: string, allowed: Set<string>): string[] =>
         [...nodes(markdown)].filter((n) => !allowed.has(n));
 
-      const escapedNode = (piece: string): string => textNode(piece).replace(/</g, '&lt;');
-      const rawOnItsOwn = (piece: string): boolean =>
-        extra(`x ${textNode(piece)}`, nodes(`x ${escapedNode(piece)}`)).length > 0;
+      const write = (line: Segment[], escapeText: boolean): string =>
+        line
+          .map((s) => (s.kind !== 'text' ? s.source : escapeText ? textNode(s.source).replace(/</g, '&lt;') : textNode(s.source)))
+          .join('');
+      const rawOnItsOwn = (line: Segment[]): boolean => extra(`x ${write(line, false)}`, nodes(`x ${write(line, true)}`)).length > 0;
 
       const failures: string[] = [];
       let rawUnescaped = 0;
-      for (let i = 0; i < 600; i++) {
-        let source = '';
-        for (let j = 2 + random(14); j > 0; j--) source += tokens[random(tokens.length)];
-        const parts = source.split(/(\n|<br>)/);
-        const pieces: string[] = [];
-        const breaks: string[] = [];
-        for (let p = 0; p < parts.length; p += 2) {
-          const piece = parts[p].trim().replace(/ +/g, ' ');
-          if (!piece || rawOnItsOwn(piece)) continue;
-          if (pieces.length) breaks.push(parts[p - 1] === '\n' ? '  \n' : '<br>');
-          pieces.push(piece);
+      let codeChecked = 0;
+      // A heading's break is `<br>`, which ends a tag outside quotes, so fewer inputs reach a split tag there.
+      for (let i = 0; i < (heading ? 3000 : 600); i++) {
+        const lines: Segment[][] = [[]];
+        const joins: string[] = [];
+        for (let j = 2 + random(14); j > 0; j--) {
+          const line = lines[lines.length - 1];
+          const pick = random(withCode ? 10 : 8);
+          if (pick === 0) {
+            joins.push(breakAs(breaks[random(2)]));
+            lines.push([]);
+          } else if (pick === 8) {
+            const [source, inner] = codes[random(codes.length)];
+            line.push({ kind: 'code', source, inner });
+          } else if (pick === 9 && random(4) === 0) {
+            line.push({ kind: 'stray', source: '`'.repeat(1 + random(2)) });
+          } else {
+            const token = random(3) === 0 ? fragments[random(fragments.length)] : alphabet[random(alphabet.length)];
+            const last = line[line.length - 1];
+            if (last?.kind === 'text') last.source += token;
+            else line.push({ kind: 'text', source: token });
+          }
         }
-        const join = (write: (piece: string) => string): string =>
-          pieces.map((piece, p) => (p ? breaks[p - 1] : '') + write(piece)).join('');
-        const content = join(textNode);
-        const allowed = nodes(join(escapedNode));
+        // Turndown collapses a text node's spaces and trims them at a break.
+        const kept: Segment[][] = [];
+        const keptJoins: string[] = [];
+        lines.forEach((line, l) => {
+          const segments = line
+            .map((s) => (s.kind === 'text' ? { ...s, source: s.source.replace(/ +/g, ' ') } : s))
+            .map((s, k, all) =>
+              s.kind !== 'text' ? s : { ...s, source: k === 0 ? s.source.trimStart() : k === all.length - 1 ? s.source.trimEnd() : s.source },
+            )
+            .filter((s) => s.source !== '');
+          if (!segments.length || rawOnItsOwn(segments)) return;
+          if (kept.length) keptJoins.push(joins[l - 1] ?? '<br>');
+          kept.push(segments);
+        });
+        const join = (escapeText: boolean): string =>
+          kept.map((line, l) => (l ? keptJoins[l - 1] : '') + write(line, escapeText)).join('');
+        const content = join(false);
+        const reference = join(true);
+        const allowed = nodes(reference);
         if (extra(content, allowed).length) rawUnescaped++;
-        const out = mod().escapeTagsAcrossBreaks(content, false);
-        if (extra(out, allowed).length) failures.push(`${JSON.stringify(content)} -> ${JSON.stringify(out)}`);
+        const out = mod().escapeTagsAcrossBreaks(content, withCode, heading);
+        if (extra(out, allowed).length) failures.push(`raw: ${JSON.stringify(content)} -> ${JSON.stringify(out)}`);
+        const written = kept.flat();
+        if (withCode && !written.some((s) => s.kind === 'stray')) {
+          const inners = written.flatMap((s) => (s.kind === 'code' ? [s.inner] : []));
+          if (JSON.stringify(codeTexts(reference)) === JSON.stringify(inners)) {
+            codeChecked++;
+            if (JSON.stringify(codeTexts(out)) !== JSON.stringify(inners)) {
+              failures.push(`code: ${JSON.stringify(content)} -> ${JSON.stringify(out)}`);
+            }
+          }
+        }
       }
       expect(rawUnescaped).toBeGreaterThan(20); // the sweep does reach the shapes it is for
+      if (withCode) expect(codeChecked).toBeGreaterThan(200);
       expect(failures.slice(0, 5)).toEqual([]);
     } finally {
       dom.window.close();
@@ -300,6 +451,8 @@ describe('the paragraph tag escape (CCC #1582)', () => {
   });
 
   const N = 200_000;
+  const distinctRuns = (count: number): string =>
+    Array.from({ length: count }, (_v, k) => `${'`'.repeat(k + 1)}<a\n`).join('');
   it.each<[string, string]>([
     ['repeated <a', '<a'.repeat(N * 2)],
     ['repeated <a and a space', '<a '.repeat(N)],
@@ -311,6 +464,10 @@ describe('the paragraph tag escape (CCC #1582)', () => {
     ['repeated <br>', '<br>'.repeat(N)],
     ['a long attribute run', `<a ${'x="1" '.repeat(N)}`],
     ['a long quoted run of breaks', `<a x="${'<br>'.repeat(N)}"`],
+    ['repeated quoted <br> in tags', '<a x="<br>" '.repeat(N / 2)],
+    ['repeated names before a <br>', '<abc<br>'.repeat(N / 2)],
+    ['one long tag name', `<${'a'.repeat(N * 2)}\n>`],
+    ['one long closing tag name', `</${'a:'.repeat(N)}\n>`],
     ['repeated unclosed <!--', 'a<!--\n'.repeat(N)],
     ['repeated <!-- with one closer', `${'<!-- '.repeat(N)}\n-->`],
     ['repeated <?', 'a<?\n'.repeat(N)],
@@ -318,14 +475,25 @@ describe('the paragraph tag escape (CCC #1582)', () => {
     ['repeated <!a', 'a<!a \n'.repeat(N)],
     ['repeated < and a backtick', `${'<a '.repeat(N)}\``],
     ['repeated <!-- and backticks', '<!--`\n-->'.repeat(N / 2)],
+    ['repeated code spans holding <a', '`<a`<a\n'.repeat(N / 2)],
+    ['alternating backtick runs of 1 and 2', '`<a``<a\n'.repeat(N / 2)],
+    ['repeated escaped backticks', '\\`<a \n'.repeat(N / 2)],
+    ['backtick runs of distinct lengths', distinctRuns(600)],
+    ['backtick runs of distinct lengths, then their closers', distinctRuns(400) + distinctRuns(400)],
     ['repeated bare URLs before <', 'https://e.x<b '.repeat(N / 2)],
     ['one long bare URL run', `${'https://a.'.repeat(N / 2)}<b\n>`],
     ['repeated backslashes before <', `${'\\'.repeat(N)}<a\n`.repeat(3)],
+    ['repeated backslashes before a backtick', `${'\\'.repeat(N)}\`<a\n`.repeat(3)],
   ])('%s runs in under 1 s', (_name, content) => {
     const { escapeTagsAcrossBreaks } = mod();
-    for (const hasInlineCode of [false, true]) {
+    for (const [hasInlineCode, heading] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ]) {
       const start = performance.now();
-      escapeTagsAcrossBreaks(content, hasInlineCode);
+      escapeTagsAcrossBreaks(content, hasInlineCode, heading);
       expect(performance.now() - start).toBeLessThan(1000);
     }
   });

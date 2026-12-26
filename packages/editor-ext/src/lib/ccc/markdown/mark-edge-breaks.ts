@@ -1,6 +1,8 @@
 /**
- * CCC #1502, #1573 — a hard break at the edge of an italic, bold, strike or highlight run, or of a paragraph, and every
- * hard break in a heading, is written as inline `<br>`. Fork-owned; installed in markdown/utils/turndown.utils.ts.
+ * CCC #1502, #1573, #1581 — a hard break at the edge of an italic, bold, strike or highlight run, of a link label
+ * (`outsideEdgeBreaks`, used by `linkRule` in literal-escape.ts) or of a paragraph, and every hard break in a heading,
+ * is written as inline `<br>`. Fork-owned; installed in markdown/utils/turndown.utils.ts. Tag-like text a break splits
+ * is escaped afterwards, per paragraph and heading (paragraph-markdown.ts, CCC #1582).
  *
  * Turndown writes a `<br>` as two spaces and a newline and wraps a mark's content as it is, so a run that starts with a
  * break leaves its opening delimiter alone at the end of a line (`*  \nb*`), and one that ends with a break puts its
@@ -72,7 +74,7 @@ function edgeBreaks(content: string, br: string): { lead: number; inner: string;
 
 /**
  * `write(inner)` with the breaks at either edge of `content` written outside it as `<br>`; only breaks: the breaks.
- * Content with no edge break is passed to `write` as it is.
+ * Content with no edge break is passed to `write` as it is, blank or not (an empty link label stays `[](…)`).
  */
 export function outsideEdgeBreaks(content: string, br: string, write: (inner: string) => string): string {
   const { lead, inner, trail } = edgeBreaks(content, br);

@@ -28,6 +28,8 @@
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
 import { outsideEdgeBreaks } from "./mark-edge-breaks";
+import { URL_AT, URL_START } from "./marked-url";
+import { headingMarkdown } from "./paragraph-markdown";
 
 interface LinkRule {
   filter(node: Element, options: unknown): boolean;
@@ -35,10 +37,15 @@ interface LinkRule {
   replacement(content: string, node: Element, options: unknown, previousNode?: unknown): string;
 }
 
+interface HeadingRule {
+  filter: string[];
+  replacement(content: string, node: Element, options: unknown): string;
+}
+
 interface EscapingTurndown {
   escape(text: string): string;
-  addRule?(key: string, rule: LinkRule): unknown;
-  options?: { rules?: { inlineLink?: LinkRule } };
+  addRule?(key: string, rule: LinkRule | HeadingRule): unknown;
+  options?: { rules?: { inlineLink?: LinkRule; heading?: HeadingRule } };
 }
 
 /** Escapes every `~` that is not already escaped. Linear: one pass. */
@@ -54,12 +61,7 @@ export function escapeTildes(text: string): string {
   return out;
 }
 
-/**
- * marked 17's GFM `url` rule (its start, then the whole match from there), before the trailing-punctuation trim. A hand
- * copy: the editor-compat markdown-fidelity-literals spec pins marked's rule and checks the two agree.
- */
-export const URL_START = /(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\./g;
-export const URL_AT = /(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/y;
+export { URL_AT, URL_START };
 
 /**
  * Applies `escape` to the text between bare URLs and keeps each URL verbatim. Both escapes look only backwards, and a
@@ -184,7 +186,9 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
 
 /**
  * Installs the literal-text rules: wraps the service's text escape with the two literal escapes above (outside bare
- * URLs, or everywhere inside a link label), and installs `linkRule` ahead of the stock link rule.
+ * URLs, or everywhere inside a link label), installs `linkRule` ahead of the stock link rule, and wraps the stock
+ * heading rule so tag-like text split by a break in a heading stays text (`headingMarkdown`, CCC #1582). A rule added
+ * here goes ahead of every stock rule, and no plugin adds a heading rule.
  */
 export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
@@ -193,4 +197,12 @@ export function installLiteralTextRules(service: EscapingTurndown): void {
   const literal = (piece: string) => escapeTildes(escapeHighlightOpeners(piece));
   service.escape = (text: string) => (links?.inLabel() ? literal(base(text)) : escapeOutsideUrls(base(text), literal));
   if (links) service.addRule!("cccInlineLink", links.rule);
+  const heading = service.options?.rules?.heading;
+  if (heading && service.addRule) {
+    service.addRule("cccHeading", {
+      filter: heading.filter,
+      replacement: (content, node, options) =>
+        heading.replacement(headingMarkdown(content, node as HTMLElement), node, options),
+    });
+  }
 }
