@@ -160,7 +160,7 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     const joined = (page: Json): string[] => {
       const out: [string, string][] = [];
       for (const t of findAll(page, 'text')) {
-        const last = out.at(-1);
+        const last = out[out.length - 1] as [string, string] | undefined;
         if (last && last[1] === marksKey(t)) last[0] += t.text;
         else out.push([t.text!, marksKey(t)]);
       }
