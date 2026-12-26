@@ -3,11 +3,12 @@ import {
   LocalStorageConfig,
   StorageOption,
 } from '../interfaces';
-import { dirname, resolve, sep } from 'path';
+import { dirname, join, resolve, sep } from 'path';
 import * as fs from 'fs-extra';
 import { Readable } from 'stream';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
+import { randomUUID } from 'node:crypto';
 
 export class LocalDriver implements StorageDriver {
   private readonly config: LocalStorageConfig;
@@ -55,7 +56,16 @@ export class LocalDriver implements StorageDriver {
       const toFullPath = this._fullPath(toFilePath);
 
       if (await this.exists(fromFilePath)) {
-        await fs.copy(fromFullPath, toFullPath);
+        // CCC #1462: copy to a sibling temp file and rename over the destination,
+        // so a failed copy leaves an existing destination intact.
+        const tmpPath = join(dirname(toFullPath), `.copy-${randomUUID()}`);
+        try {
+          await fs.copy(fromFullPath, tmpPath);
+          await fs.rename(tmpPath, toFullPath);
+        } catch (err) {
+          await fs.remove(tmpPath).catch(() => {});
+          throw err;
+        }
       }
     } catch (err) {
       throw new Error(`Failed to copy file: ${(err as Error).message}`);
