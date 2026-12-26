@@ -36,15 +36,22 @@ export const processCpuMs = (): number => {
  * #827: the production deadlines (doc-bounds.ts) are sized on Graviton2, the production class. A CI runner slower than
  * that would fail honest work the production host admits, so a spec asserting honest work fits them scales the bound
  * by how much slower than Graviton2 this runner runs Yjs, never below 1: on a runner at least as fast as production the
- * bound is the production value, unchanged. Measured once per jest worker on a fixed reference (the sizing bench's
- * `sweep.SE` S=40k/E=2k select-all: a plain apply of the delete of a 2,000-paragraph, 40k-struct page), in this
- * worker's main-thread CPU time, the median of three. Its Graviton2 cost, measured by the bench on c6g.large (Node
- * 22.23.5), is REFERENCE_YJS_GRAVITON2_MS; the x86 dev box measures about 28 ms, so there the factor is 1.
+ * bound is the production value, unchanged. The reference is the sizing bench's `sweep.SE` S=40k/E=2k select-all (a
+ * plain apply of the delete of a 2,000-paragraph, 40k-struct page) in this worker's main-thread CPU time. Its Graviton2
+ * cost, measured by the bench on c6g.large (Node 22.23.5), is REFERENCE_YJS_GRAVITON2_MS; the x86 dev box measures
+ * about 28 ms, so there the factor is 1. `runnerSlowdown` is the median of three samples, taken once per spec file.
  */
 export const REFERENCE_YJS_GRAVITON2_MS = 128.1;
-let slowdown: number | undefined;
-export function runnerSlowdown(): number {
-  if (slowdown !== undefined) return slowdown;
+
+/**
+ * A CPU-spend check whose window's reference median runs past this many times Graviton2 fails closed: the runner was
+ * too contended (or its heap too loaded) to tell an honest spend from a regression, so the check never scales past it.
+ */
+export const MAX_RUNNER_FACTOR = 4;
+
+let reference: { state: Uint8Array; del: Uint8Array } | undefined;
+function referenceUpdates(): { state: Uint8Array; del: Uint8Array } {
+  if (reference) return reference;
   const base = new Y.Doc();
   base.clientID = 1;
   base.transact(() => {
@@ -66,19 +73,70 @@ export function runnerSlowdown(): number {
   editor.on('update', (u: Uint8Array) => (del = u));
   const fragment = editor.getXmlFragment('default');
   fragment.delete(0, fragment.length);
-  const runs: number[] = [];
-  for (let i = 0; i < 3; i++) {
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, state);
-    doc.on('update', (u: Uint8Array) => u.length);
-    const started = processCpuMs();
-    Y.applyUpdate(doc, del!);
-    runs.push(processCpuMs() - started);
-    doc.destroy();
-  }
-  runs.sort((a, b) => a - b);
-  slowdown = Math.max(1, runs[1] / REFERENCE_YJS_GRAVITON2_MS);
+  base.destroy();
+  editor.destroy();
+  reference = { state, del: del! };
+  return reference;
+}
+
+/** One timed apply of the reference delete on a fresh document, in main-thread CPU ms (`processCpuMs`). */
+export function referenceSampleMs(): number {
+  const { state, del } = referenceUpdates();
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  doc.on('update', (u: Uint8Array) => u.length);
+  const started = processCpuMs();
+  Y.applyUpdate(doc, del);
+  const ms = processCpuMs() - started;
+  doc.destroy();
+  return ms;
+}
+
+/** How much slower than Graviton2 these reference samples ran: their median over REFERENCE_YJS_GRAVITON2_MS, never below 1. */
+export function windowFactor(samples: readonly number[]): number {
+  if (samples.length === 0) throw new Error('windowFactor: no reference samples');
+  const sorted = [...samples].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return Math.max(1, median / REFERENCE_YJS_GRAVITON2_MS);
+}
+
+let slowdown: number | undefined;
+export function runnerSlowdown(): number {
+  slowdown ??= windowFactor([referenceSampleMs(), referenceSampleMs(), referenceSampleMs()]);
   return slowdown;
+}
+
+/** A measured CPU spend and the reference samples taken immediately before and after it, in the same window. */
+export interface SpendWindow {
+  label: string;
+  spendMs: number;
+  samplesMs: readonly number[];
+}
+
+/**
+ * #816: whether each window's spend, scaled by its own window's factor, stays under `boundMs`. Returns exactly
+ * 'within bound', or a table of every window with the failing rows marked. A window whose factor exceeds
+ * MAX_RUNNER_FACTOR fails: the runner was too contended to measure, never a reason to scale further.
+ */
+export function spendVerdict(windows: readonly SpendWindow[], boundMs: number): string {
+  if (windows.length === 0) throw new Error('spendVerdict: no windows');
+  const rows = windows.map((w) => {
+    const factor = windowFactor(w.samplesMs);
+    const scaled = w.spendMs / factor;
+    const contended = !(factor <= MAX_RUNNER_FACTOR);
+    return { w, factor, scaled, contended, failed: contended || !(scaled < boundMs) };
+  });
+  if (!rows.some((r) => r.failed)) return 'within bound';
+  return [
+    `CPU spend check failed (bound ${boundMs} ms on the window-scaled spend, factor cap ${MAX_RUNNER_FACTOR}):`,
+    ...rows.map(
+      (r) =>
+        `${r.failed ? 'FAIL' : '  ok'} ${r.w.label}: raw ${r.w.spendMs.toFixed(1)} ms, factor ${r.factor.toFixed(2)}, ` +
+        `scaled ${r.scaled.toFixed(1)} ms vs bound ${boundMs} ms` +
+        (r.contended ? `; runner too contended to measure (factor ${r.factor.toFixed(2)} > cap ${MAX_RUNNER_FACTOR})` : ''),
+    ),
+  ].join('\n');
 }
 
 /**

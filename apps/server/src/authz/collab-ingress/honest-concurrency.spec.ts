@@ -10,11 +10,15 @@ import {
   cpuTimeDeadline,
   DOC_NAME,
   processCpuMs,
+  referenceSampleMs,
   renderLikeABrowser,
   runnerSlowdown,
+  spendVerdict,
   step1Frame,
   SYNC,
   syncFrame,
+  windowFactor,
+  type SpendWindow,
 } from './collab-ingress.testkit';
 import { basePage, blocksOf, encodeStructs, rawUpdate, unguardedSteps, type RawStruct } from './conflict-scan.testkit';
 import { ClaimLedger, type OwnerClaim } from './relay-claims';
@@ -38,7 +42,12 @@ import { COLLAB_REFUSAL_CODE, COLLAB_TRY_LATER_CODE, CollabUpdateGuard, pagesOn,
  * on it: `cpuTimeDeadline`; a shared CI runner's waits for a core are not the work's cost, #567) while the wall clock
  * is simulated (200 ms per op, slower than people type in bursts, faster than they type on average), so the corpus
  * also shows how far an honest session stays from the debt: the lowest balance any user reached is asserted with a
- * wide margin (ADR 0036 §6).
+ * wide margin (ADR 0036 §6). Each session's spend is scaled by the reference measured in its own window (three samples
+ * just before it and three just after, `spendVerdict`), and a window past MAX_RUNNER_FACTOR fails closed.
+ *
+ * Each session's documents are destroyed before the next starts: the guard's teardown on live's `destroy` drops its
+ * shadow, claims and probe timer and frees the replay log. A session left loaded keeps all of that reachable, and the
+ * garbage collection the growing heap then costs lands in the next session's CPU clock as spend.
  */
 const schema = serverSchema();
 const SEEDS = 8;
@@ -262,12 +271,37 @@ function runSeed(seed: number) {
   return h;
 }
 
+/** Unload a session: destroy its peers' documents and live (the guard's and the replay log's teardown), then yield. */
+async function unload(h: ReturnType<typeof harness>, docs: Y.Doc[] = h.peers.map((p) => p.doc)): Promise<void> {
+  for (const d of docs) d.destroy();
+  h.live.destroy();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+const referenceSamples = (n = 3): number[] => Array.from({ length: n }, referenceSampleMs);
+const mib = (bytes: number): number => Math.round(bytes / 1048576);
+/** One line per spend check, printed on every run so CI logs carry each window's calibration. */
+const calibrationLine = (test: string, heapAtStart: number, windows: readonly SpendWindow[]): string =>
+  `${test} calibration: heapUsed at start ${mib(heapAtStart)} MiB; ` +
+  windows
+    .map((w) => {
+      const factor = windowFactor(w.samplesMs);
+      const ref = `${Math.min(...w.samplesMs).toFixed(1)}–${Math.max(...w.samplesMs).toFixed(1)} ms`;
+      return `${w.label} raw ${w.spendMs.toFixed(1)} ms, reference ${ref}, factor ${factor.toFixed(2)}, scaled ${(w.spendMs / factor).toFixed(1)} ms`;
+    })
+    .join('; ');
+
 describe('#816 honest concurrency never meets the CPU bounds', () => {
-  it(`${SEEDS} seeded sessions of 2–5 concurrent editors: every frame accepted, every peer converges`, () => {
+  it(`${SEEDS} seeded sessions of 2–5 concurrent editors: every frame accepted, every peer converges`, async () => {
+    const heapAtStart = process.memoryUsage().heapUsed;
+    const windows: SpendWindow[] = [];
     let lowest = Infinity;
     let unclear = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
+      const before = referenceSamples();
       const h = runSeed(seed);
+      const after = referenceSamples();
+      windows.push({ label: `seed ${seed}`, spendMs: USER_COLLAB_CPU_BURST_MS - h.results.lowestBalance, samplesMs: [...before, ...after] });
       seen.frames += h.results.frames;
       lowest = Math.min(lowest, h.results.lowestBalance);
       expect({ seed, refused: h.results.refused }).toEqual({ seed, refused: [] });
@@ -282,18 +316,23 @@ describe('#816 honest concurrency never meets the CPU bounds', () => {
       // suspect, at most once per episode (exact-shadow.spec.ts pins that bound). Counted for the tally, not asserted.
       unclear += h.guard.unclearOf(h.live).length;
       expect(strictOrderDiff(replicaLogOf(h.live)!.rebuild({ gc: h.live.gc }), h.live)).toBeNull();
+      await unload(h);
     }
+    console.log(calibrationLine('#816 corpus', heapAtStart, windows));
     // anti-vacuity: the corpus really sent frames of every kind it claims
     if (process.env.CONFLICT_SCAN_TALLY) console.log(JSON.stringify({ ...seen, lowest, slowdown: runnerSlowdown(), unclear }));
-    // the CPU budget: no honest session came near the debt. The spend is real CPU time, scaled to a production-class core
-    // (#832: runnerSlowdown, 1 on a runner at least as fast as Graviton2), so a slower runner does not fail it.
+    // the CPU budget: no honest session came near the debt. Each session's spend is real CPU time, scaled to a
+    // production-class core by its own window's reference (#832: 1 on a runner at least as fast as Graviton2), so a
+    // slower runner does not fail it.
     expect(lowest).toBeLessThan(USER_COLLAB_CPU_BURST_MS); // anti-vacuity: the corpus was charged
-    expect((USER_COLLAB_CPU_BURST_MS - lowest) / runnerSlowdown()).toBeLessThan(USER_COLLAB_CPU_BURST_MS / 2);
+    expect(spendVerdict(windows, USER_COLLAB_CPU_BURST_MS / 2)).toBe('within bound');
     expect(seen.frames).toBeGreaterThan(SEEDS * 200);
     for (const n of Object.values(seen)) expect(n).toBeGreaterThan(0);
-  });
+  }, 600_000);
 
-  it('the worst honest cases: an offline run typed where another editor pasted, a Step2 carrying several offline sessions', () => {
+  it('the worst honest cases: an offline run typed where another editor pasted, a Step2 carrying several offline sessions', async () => {
+    const heapAtStart = process.memoryUsage().heapUsed;
+    const before = referenceSamples();
     const h = harness(4242);
     const seedDoc = new Y.Doc();
     seedDoc.transact(() => seedDoc.getXmlFragment('default').insert(0, Array.from({ length: 50 }, () => paragraph(h.r, 4))));
@@ -331,21 +370,24 @@ describe('#816 honest concurrency never meets the CPU bounds', () => {
       c = { ...c, doc: next };
     }
     h.connect(c);
+    const windows: SpendWindow[] = [{ label: 'worst', spendMs: USER_COLLAB_CPU_BURST_MS - h.results.lowestBalance, samplesMs: [...before, ...referenceSamples()] }];
+    console.log(calibrationLine('#816 worst', heapAtStart, windows));
     expect(Y.decodeStateVector(Y.encodeStateVector(c.doc)).size - Y.decodeStateVector(Y.encodeStateVector(seedDoc)).size).toBeGreaterThan(4);
     expect(h.results.refused).toEqual([]);
     expect(h.guard.suspectsOf(h.live)).toEqual([]);
     if (process.env.CONFLICT_SCAN_TALLY) {
       console.log(JSON.stringify({ worstLowest: h.results.lowestBalance, slowdown: runnerSlowdown(), unclear: h.guard.unclearOf(h.live) }));
     }
-    // a 2000-paragraph paste, then a 176k-step Step2: never in debt. Real CPU clock: measured ~1,590 of 2,000 ms left on
-    // the dev box (~4.7x headroom), the spend scaled to a production-class core (#832: runnerSlowdown), so a slower
-    // runner does not fail it, and a costlier honest path on production-class CPU still does.
+    // a 2000-paragraph paste, then a 176k-step Step2: never in debt. Real CPU clock: measured ~1,850 of 2,000 ms left on
+    // the dev box (~13x headroom), the spend scaled to a production-class core by its own window's reference (#832),
+    // so a slower runner does not fail it, and a costlier honest path on production-class CPU still does.
     expect(h.results.lowestBalance).toBeLessThan(USER_COLLAB_CPU_BURST_MS); // anti-vacuity: it was charged
-    expect((USER_COLLAB_CPU_BURST_MS - h.results.lowestBalance) / runnerSlowdown()).toBeLessThan(USER_COLLAB_CPU_BURST_MS);
+    expect(spendVerdict(windows, USER_COLLAB_CPU_BURST_MS)).toBe('within bound');
     expect(contentOf(h.live)).toEqual(contentOf(c.doc));
-  });
+    await unload(h, [a.doc, b.doc, c.doc]);
+  }, 600_000);
 
-  it('anti-vacuity: in the same harness, one adversarial peer is refused conflict-scan', () => {
+  it('anti-vacuity: in the same harness, one adversarial peer is refused conflict-scan', async () => {
     const h = runSeed(SEEDS + 1);
     const t = texts(h.live.getXmlFragment('default')).find((x) => x.length >= 2)!;
     const first = (t as any)._start as Y.Item;
@@ -356,7 +398,8 @@ describe('#816 honest concurrency never meets the CPU bounds', () => {
     expect(h.sendUpdate(attacker, rawUpdate([{ client: 900_001, clock: 0, structs: Array.from({ length: 1100 }, at) }]))).toBe(true);
     expect(h.sendUpdate(attacker, rawUpdate([{ client: 900_002, clock: 0, structs: Array.from({ length: 1100 }, at) }]))).toBe(false);
     expect(h.results.refused).toEqual(['4422 ccc:collab-update-refused:conflict-scan']);
-  });
+    await unload(h, [...h.peers.map((p) => p.doc), attacker.doc]);
+  }, 600_000);
 });
 
 /**
