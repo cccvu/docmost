@@ -70,11 +70,20 @@ function edgeBreaks(content: string, br: string): { lead: number; inner: string;
   return { lead, inner: content.slice(start, end), trail };
 }
 
+/**
+ * `write(inner)` with the breaks at either edge of `content` written outside it as `<br>`; only breaks: the breaks.
+ * Content with no edge break is passed to `write` as it is.
+ */
+export function outsideEdgeBreaks(content: string, br: string, write: (inner: string) => string): string {
+  const { lead, inner, trail } = edgeBreaks(content, br);
+  if (lead + trail === 0) return write(content);
+  if (!inner.trim()) return "<br>".repeat(lead + trail);
+  return "<br>".repeat(lead) + write(inner) + "<br>".repeat(trail);
+}
+
 /** `delimiter + content + delimiter`, with the breaks at either edge written outside as `<br>`; only breaks: the breaks. */
 export function wrapMarkContent(content: string, delimiter: string, br: string): string {
-  const { lead, inner, trail } = edgeBreaks(content, br);
-  if (!inner.trim()) return "<br>".repeat(lead + trail);
-  return "<br>".repeat(lead) + delimiter + inner + delimiter + "<br>".repeat(trail);
+  return outsideEdgeBreaks(content, br, (inner) => (inner.trim() ? delimiter + inner + delimiter : ""));
 }
 
 /** A paragraph's content with its edge breaks written as `<br>`; empty when it holds only breaks. */

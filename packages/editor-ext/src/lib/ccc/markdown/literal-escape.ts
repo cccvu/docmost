@@ -27,6 +27,7 @@
  * A toggle title is not Markdown at all: `summaryHtml` (details.ts) writes it as inline HTML.
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
+import { outsideEdgeBreaks } from "./mark-edge-breaks";
 
 interface LinkRule {
   filter(node: Element, options: unknown): boolean;
@@ -128,7 +129,7 @@ function keepsHref(node: Element): boolean {
 }
 
 /**
- * Turndown's own link rule with two changes, in one rule (Turndown uses only the newest matching rule):
+ * Turndown's own link rule with three changes, in one rule (Turndown uses only the newest matching rule):
  *  - `inLabel()` is true while a link's label is converted, so its text gets the full escape. A link enters in
  *    `escapeContent` (called before its children) and leaves in `replacement` (right after) only if it entered; a link
  *    whose href is dropped never enters. Only a label the stock rule writes bare (as the href itself) stays unescaped,
@@ -136,6 +137,8 @@ function keepsHref(node: Element): boolean {
  *  - A bare `http(s)` output equal to the trimmed href is written `<url>` when text follows directly, so the next read
  *    does not take that text into the URL, or when it holds a `*`, which would otherwise close an enclosing italic or
  *    bold run (`*https://x.org/a*b*`); other bare output is the text of a dropped href and never becomes `<…>`.
+ *  - CCC #1581: a hard break at either edge of the label is written outside the link as `<br>` (the stock rule trims
+ *    it away); a label holding only breaks is written as those breaks.
  * The state is per call, so per Turndown service.
  */
 export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRule; inLabel(): boolean } {
@@ -164,13 +167,16 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
     },
     replacement: (content, node, opts, previousNode) => {
       open.delete(node);
-      const out = inlineLink.replacement(content, node, opts, previousNode);
-      const bare =
-        HTTP_URL.test(out) &&
-        out === node.getAttribute("href")?.trim() &&
-        ANGLE_AUTOLINK.test(out) &&
-        (out.includes("*") || gluesToNext(node));
-      return bare ? `<${out}>` : out;
+      const br = (opts as { br: string }).br;
+      return outsideEdgeBreaks(content, br, (inner) => {
+        const out = inlineLink.replacement(inner, node, opts, previousNode);
+        const bare =
+          HTTP_URL.test(out) &&
+          out === node.getAttribute("href")?.trim() &&
+          ANGLE_AUTOLINK.test(out) &&
+          (out.includes("*") || gluesToNext(node));
+        return bare ? `<${out}>` : out;
+      });
     },
   };
   return { rule, inLabel: () => open.size > 0 };
