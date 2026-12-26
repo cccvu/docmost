@@ -166,7 +166,7 @@ describe('a toggle title exports as inline HTML built from an allowlist (#1415)'
     const ALLOWED = new Set(['STRONG', 'EM', 'S', 'CODE', 'MARK', 'SUB', 'SUP', 'BR', 'A']);
     const JSDOM = turndownJsdom();
     const expectOnly = (markdown: string, tags: string[], title: string) => {
-      const dom = new JSDOM(md(markdown)) as unknown as { window: { document: Document; close(): void } };
+      const dom = new JSDOM(md(markdown));
       try {
         const document = dom.window.document;
         expect(document.querySelectorAll('details')).toHaveLength(1);

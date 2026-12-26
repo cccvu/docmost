@@ -190,6 +190,14 @@ describe('a hard break at the edge of a mark run keeps the block structure (#150
     expect(markdown.split('\n')[2]).toBe('| n *i* |');
     expect(runs(read(markdown))).toEqual(['"h"[]', '"n "[]', '"i"[italic]']);
   });
+
+  it('in a table cell a run holding only a break becomes a space, so the words stay apart', () => {
+    const markdown = htmlToMarkdownReleasingDom(
+      '<table><tbody><tr><th><p>h</p></th></tr><tr><td><p>n<em><br></em>i</p></td></tr></tbody></table>',
+    );
+    expect(markdown.split('\n')[2]).toBe('| n i |');
+    expect(runs(read(markdown))).toEqual(['"h"[]', '"n i"[]']);
+  });
 });
 
 describe('a hard break at the start or end of a block survives a Markdown round trip (#1573)', () => {

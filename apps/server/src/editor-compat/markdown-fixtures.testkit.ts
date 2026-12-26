@@ -6,7 +6,7 @@
  * this tsconfig) adds several hundred MB to ts-jest's whole-server program in every worker.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
-import { turndownJsdom as resolveTurndownJsdom } from './html-to-markdown';
+export { turndownJsdom } from './html-to-markdown';
 
 export type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; text?: string; marks?: Json[] };
 
@@ -23,10 +23,3 @@ export function findAll(node: Json, type: string, out: Json[] = []): Json[] {
 }
 /** The mark types of every text node under `node`, in document order. */
 export const marksOf = (node: Json): string[] => findAll(node, 'text').flatMap((t) => (t.marks ?? []).map((m) => m.type));
-
-/** The jsdom that Turndown (through editor-ext) uses: the one `html-to-markdown.ts` resolves. */
-export function turndownJsdom(): new (html: string) => {
-  window: { document: { getElementById(id: string): any; querySelectorAll(s: string): ArrayLike<unknown> }; close(): void };
-} {
-  return resolveTurndownJsdom() as unknown as ReturnType<typeof turndownJsdom>;
-}

@@ -53,7 +53,7 @@ describe('colgroup — no phantom header row (#145)', () => {
     const dom = new JSDOM(`<div id="r">${jsonToHtml(headerTable)}</div>`);
     try {
       const root = dom.window.document.getElementById('r');
-      expect(htmlToMarkdown(root)).toBe(expected);
+      expect(htmlToMarkdown(root as unknown as string)).toBe(expected); // Turndown takes a node; the signature names a string
       expect(dom.window.document.querySelectorAll('colgroup')).toHaveLength(1);
     } finally {
       dom.window.close();

@@ -207,7 +207,7 @@ describe('the SPA serializer keeps a block formula\'s line breaks too (#1445)', 
   // The SPA passes `htmlToMarkdown` a string and has a `DOMParser`; the engine passes a node (`htmlToMarkdownReleasingDom`).
   const g = globalThis as { DOMParser?: unknown };
   beforeAll(() => {
-    g.DOMParser = (new (turndownJsdom())('').window as unknown as { DOMParser: unknown }).DOMParser;
+    g.DOMParser = new (turndownJsdom())('').window.DOMParser;
   });
   afterAll(() => {
     delete g.DOMParser;
