@@ -17,7 +17,7 @@ import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, relayRemainingMs } from '../live-access/relay-budget';
 import { Propagation, RestrictedCreate, settleOpenCreate, takeRestrictedCreate } from './create-under-parent';
-import { pageCreatedAudit, pendingCreateBody } from './pending-create-response';
+import { pageCreatedAudit, pendingCreateBody } from './create-response';
 
 /** The native route this answers for. */
 export const RESTRICTED_CREATE_ROUTE = 'PageController.create';

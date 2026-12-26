@@ -24,7 +24,7 @@ import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-heade
 import { armRelayDeadline, viewCheckReserveMs } from '../live-access/relay-budget';
 import { CreateEffects } from './create-effects';
 import { RESTRICTED_CREATE_ROUTE, RestrictedCreateInterceptor } from './restricted-create.interceptor';
-import { PENDING_CREATE_PERMISSIONS, pendingCreateBody } from './pending-create-response';
+import { PENDING_CREATE_PERMISSIONS, pendingCreateBody } from './create-response';
 import { RestrictedCreateModule } from './restricted-create.module';
 import {
   bindCreateEffectsPort,

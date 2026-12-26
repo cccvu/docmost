@@ -31,7 +31,7 @@ import {
   RESTRICTED_CREATE_CLS_KEY,
   RestrictedCreate,
 } from './create-under-parent';
-import { PENDING_CREATE_PERMISSIONS } from './pending-create-response';
+import { PENDING_CREATE_PERMISSIONS } from './create-response';
 import { RESTRICTED_CREATE_ROUTE } from './restricted-create.interceptor';
 import { RestrictedCreateModule } from './restricted-create.module';
 

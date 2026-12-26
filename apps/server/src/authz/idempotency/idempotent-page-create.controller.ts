@@ -37,7 +37,7 @@ import {
   settleRestrictedCreate,
   takeRestrictedCreate,
 } from '../page-write/create-under-parent';
-import { pageCreatedAudit, PENDING_CREATE_PERMISSIONS } from '../page-write/pending-create-response';
+import { pageCreatedAudit, PENDING_CREATE_PERMISSIONS } from '../page-write/create-response';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, relayRemainingMs, viewCheckReserveMs } from '../live-access/relay-budget';
 import {

@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as ts from 'typescript';
-import { PENDING_CREATE_PERMISSIONS } from './pending-create-response';
+import { PENDING_CREATE_PERMISSIONS } from './create-response';
 
 /**
  * SOURCE PIN — the tail of upstream's `PageController.create` that `RestrictedCreateInterceptor` stands in for.
@@ -17,7 +17,7 @@ import { PENDING_CREATE_PERMISSIONS } from './pending-create-response';
  * The anti-vacuity block runs the same checker over mutated copies and requires each to go red.
  */
 const CONTROLLER = join(__dirname, '..', '..', 'core', 'page', 'page.controller.ts');
-const BUILDER = join(__dirname, 'pending-create-response.ts');
+const BUILDER = join(__dirname, 'create-response.ts');
 
 const squash = (s: string) => s.replace(/\s+/g, '').replace(/,([}\])])/g, '$1');
 
@@ -45,7 +45,7 @@ function collect<T extends ts.Node>(root: ts.Node, pick: (n: ts.Node) => n is T)
 
 /** The object literal `pageCreatedAudit` returns in `text`, squashed (undefined when absent). */
 export function builderAuditLiteral(text: string): string | undefined {
-  const file = ts.createSourceFile('pending-create-response.ts', text, ts.ScriptTarget.Latest, true);
+  const file = ts.createSourceFile('create-response.ts', text, ts.ScriptTarget.Latest, true);
   const fn = file.statements.find(
     (st): st is ts.FunctionDeclaration => ts.isFunctionDeclaration(st) && st.name?.text === 'pageCreatedAudit',
   );
