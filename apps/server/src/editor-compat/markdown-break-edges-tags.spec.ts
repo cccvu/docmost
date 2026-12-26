@@ -27,13 +27,14 @@ const runs = (page: Json): string[] => findAll(page, 'text').map((t) => `${JSON.
 const shape = (node: Json): string[] =>
   node.type === 'text' ? [] : [node.type, ...(node.content ?? []).flatMap((child) => shape(child))];
 
-const expectRoundTrip = (html: string): void => {
-  const page = htmlToJson(html) as Json;
-  let current = page;
+/** Two round trips of `html` give `expected` (by default `html` itself): every block, break, run, mark and href. */
+const expectRoundTrip = (html: string, expected = html): void => {
+  const want = htmlToJson(expected) as Json;
+  let current = htmlToJson(html) as Json;
   for (let pass = 0; pass < 2; pass++) {
     current = roundTrip(current);
-    expect(shape(current)).toEqual(shape(page));
-    expect(runs(current)).toEqual(runs(page));
+    expect(shape(current)).toEqual(shape(want));
+    expect(runs(current)).toEqual(runs(want));
   }
 };
 
@@ -112,11 +113,49 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     expectRoundTrip(html);
   });
 
+  // A backtick the converter writes outside code would pair with a later code span, so the split tag between them would
+  // count as code: a link writes none (its href as `%60`, which marked writes on read-back anyway).
+  const split = '&lt;img src="<br>" onerror=alert(1)&gt; <code>c</code>';
+  it.each<[string, string]>([
+    ['a relative href', `<p><a href="/a\`b">x</a> ${split}</p>`],
+    ['an https href', `<p><a href="https://e.x/a\`b">x</a> ${split}</p>`],
+    ['a title', `<p><a href="/x" title="t\`u">x</a> ${split}</p>`],
+    ['a title holding a backslash', `<p><a href="/x" title="t\\\`u">x</a> ${split}</p>`],
+    ['a URL label equal to its href', `<p><a href="https://e.x/a\`b">https://e.x/a\`b</a> ${split}</p>`],
+    ['a URL label with text right after it', `<p><a href="https://e.x/a\`b">https://e.x/a\`b</a>x ${split}</p>`],
+    ['a heading', `<h2><a href="/a\`b">x</a> ${split}</h2>`],
+    ['a link with no backtick, the tag right after it', '<p><a href="https://e.x">x</a>&lt;img src="<br>" onerror=alert(1)&gt;</p>'],
+    ['a URL link with text right after it', '<p><a href="https://e.x">https://e.x</a>&lt;img src="<br>" onerror=alert(1)&gt;</p>'],
+    ['a link with a URL label', '<p><a href="/y">https://e.x</a>&lt;img src="<br>" onerror=alert(1)&gt;</p>'],
+  ])('a split tag after a link with a backtick in %s reads back as text', (_name, html) => {
+    expectRoundTrip(html, html.replace(/(href="[^"]*)`/g, '$1%60'));
+    expect(md(htmlToMarkdownReleasingDom(html))).not.toMatch(/<img\s/);
+  });
+
+  it('an image is a block, so its src never shares a paragraph with a split tag and inline code', () => {
+    const page = htmlToJson(`<p>x <img src="/a\`b" title="t\`" alt="a\`"> ${split}</p>`) as Json;
+    expect(md(jsonToMarkdown(page))).not.toMatch(/<img\s[^>]*onerror/);
+  });
+
+  it.each<[string, string, string]>([
+    ['an href', '<p><a href="/a`b">x</a></p>', '[x](/a%60b)'],
+    ['an href and a title', '<p><a href="https://e.x/a`b" title="t`u">x</a> y</p>', '[x](https://e.x/a%60b "t\\`u") y'],
+    ['a title holding a backslash', '<p><a href="/x" title="t\\`u">x</a></p>', '[x](/x "t\\\\\\`u")'],
+    ['a title equal to its href', '<p><a href="/a`b" title="/a`b">x</a></p>', '[x](/a%60b)'],
+    ['a URL label equal to its href', '<p><a href="https://e.x/a`b">https://e.x/a`b</a></p>', '[https://e.x/a\\`b](https://e.x/a%60b)'],
+    ['a URL label with text right after it', '<p><a href="https://e.x/a`b">https://e.x/a`b</a>x</p>', '[https://e.x/a\\`b](https://e.x/a%60b)x'],
+    ['a dropped href, its label equal to it', '<p><a href="javascript:`x">javascript:`x</a> y</p>', 'javascript:\\`x y'],
+  ])('a link with a backtick in %s is written with no raw backtick', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+  });
+
   it.each<[string, string, string]>([
     ['a tag in a paragraph', '<p>&lt;img src="<br>" onerror=alert(1)&gt;</p>', 'img'],
     ['a tag holding inline code', '<p>&lt;img src="<code>c</code><br>" onerror=alert(1)&gt;</p>', 'img'],
     ['a tag in a heading', '<h2>&lt;img src="<br>" onerror=alert(1)&gt;</h2>', 'img'],
     ['a link tag in a heading', '<h2>&lt;a title="<br>" href="javascript:alert(1)"&gt;x</h2>', 'a'],
+    // The `&lt;` joins the URL (marked's url stops only at a space or `<`), so this one cannot round-trip exactly.
+    ['a tag right after a bare URL', '<p>https://e.x&lt;img src="<br>" onerror=alert(1)&gt;</p>', 'img'],
   ])('%s reads back with no raw element', (_name, html, element) => {
     expect(md(htmlToMarkdownReleasingDom(html))).not.toMatch(new RegExp(`<${element}\\s`));
   });
@@ -152,8 +191,8 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
-  // The converter's own inline HTML: this pass leaves it as it was, including a known loss outside its scope.
-  it('pre-existing, unchanged: sup content starting with a break is written as <sup>, two spaces and a newline', () => {
+  // The converter's own inline HTML: this pass leaves it as it was.
+  it('known loss, CCC #1592: sup content starting with a break is written as <sup>, two spaces and a newline', () => {
     expect(htmlToMarkdownReleasingDom('<p><sup><br>a</sup></p>')).toBe('<sup>  \na</sup>');
   });
 });
@@ -233,6 +272,10 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
     ['CDATA', 'a<![CDATA[x  \n]]>', 'a&lt;![CDATA[x  \n]]>'],
     ['a < after an even run of backslashes', '\\\\<b  \n>', '\\\\&lt;b  \n>'],
     ['a < after a bare URL and a space', 'https://e.x <b  \nc>', 'https://e.x &lt;b  \nc>'],
+    ['a < right after a bare URL', 'https://e.x<b  \nc>', 'https://e.x&lt;b  \nc>'],
+    ['a < right after a www. URL', 'www.e.x<b  \nc>', 'www.e.x&lt;b  \nc>'],
+    ['a < right after a link', '[x](https://e.x)<b  \nc>', '[x](https://e.x)&lt;b  \nc>'],
+    ['a < right after an autolink', '<https://e.x><b  \nc>', '<https://e.x>&lt;b  \nc>'],
     ['a block tag at the content start', '<div\nordinary', '&lt;div\nordinary'],
     ['a block tag on a later line', 'a  \n<div x', 'a  \n&lt;div x'],
     ['a closing block tag', '</div>', '&lt;/div>'],
@@ -260,8 +303,6 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
     ['a < after an odd run of backslashes', '\\<b  \n>'],
     ['a < before a space or digit', 'a < b  \n> 1<2  \n>'],
     ['an already escaped &lt;', '&lt;span  \ntitle="x">'],
-    ['a < right after a bare URL', 'https://e.x<b  \nc>'],
-    ['a < right after a www. URL', 'www.e.x<b  \nc>'],
     ['an autolink holding a quote, then a break and a >', "<https://e.x/a'b>, it's  \n>"],
     ['a mailto autolink, then a break and a >', 'a <mailto:x@e.x> b  \n>'],
     ['a name then a character no tag takes', 'a<x.y  \n> a<x:y  \n> a<x"  \n>'],
@@ -321,20 +362,29 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
   });
 
   // Inputs shaped as Turndown writes a paragraph or a heading: each text piece escaped on its own (a same-line `<…>`
-  // pair included), inline code as written, stray backtick runs (a link destination's) raw, lines joined by breaks. The
-  // read-back must hold no element or comment that it lacks with every text `<` escaped, and with no stray run its code
+  // pair included), inline code as written, links with a backtick in their href or title as the converter writes them,
+  // stray backtick runs raw (no writer emits one; they exercise the pairing), lines joined by breaks. The read-back must
+  // hold no more of any element or comment than it does with every text `<` escaped, and with no stray run its code
   // spans must be the code written. A line that reads as raw HTML on its own is left out: no break splits it.
-  it.each<[string, boolean, boolean]>([
-    ['a paragraph', false, false],
-    ['a paragraph with inline code', false, true],
-    ['a heading', true, false],
-    ['a heading with inline code', true, true],
-  ])('a randomized sweep of %s reads no raw HTML back and keeps code as written', (_name, heading, withCode) => {
+  it.each<[string, boolean, boolean, boolean]>([
+    ['a paragraph', false, false, false],
+    ['a paragraph with inline code', false, true, false],
+    ['a paragraph with inline code after a link with backticks', false, true, true],
+    ['a heading', true, false, false],
+    ['a heading with inline code', true, true, false],
+    ['a heading with inline code after a link with backticks', true, true, true],
+  ])('a randomized sweep of %s reads no raw HTML back and keeps code as written', (_name, heading, withCode, withLinks) => {
     const Turndown = fromEditorExt('@joplin/turndown') as new () => { escape(text: string): string };
     const turndown = new Turndown();
     const textNode = (s: string): string => turndown.escape(s).replace(/<(.+?)>/g, '&lt;$1&gt;');
 
-    type Segment = { kind: 'text' | 'stray'; source: string } | { kind: 'code'; source: string; inner: string };
+    type Segment = { kind: 'text' | 'stray' | 'link'; source: string } | { kind: 'code'; source: string; inner: string };
+    const links = [
+      '<a href="/a`b">x</a>',
+      '<a href="https://e.x/a`b" title="t`u">x</a>',
+      '<a href="https://e.x/a`b">https://e.x/a`b</a>',
+      '<a href="/x" title="t\\`u">x</a>',
+    ].map((html) => htmlToMarkdownReleasingDom(`<p>${html}</p>`));
     const alphabet = ['<', '<', '<', '>', '>', 'a', 'a', '/', '!', '-', '?', '"', "'", '=', ' ', '`', '\\'];
     const fragments = ['<!--', '-->', '<a ', '</a', '<?', '?>', '<!a', '<div'];
     const codes: [string, string][] = [
@@ -363,11 +413,14 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
         template.innerHTML = md(prefix + markdown);
         return template.content;
       };
-      const nodes = (markdown: string): Set<string> => {
-        const found = new Set<string>();
+      const nodes = (markdown: string): Map<string, number> => {
+        const found = new Map<string, number>();
+        const add = (name: string): void => {
+          found.set(name, (found.get(name) ?? 0) + 1);
+        };
         const walk = (at: Node): void => {
-          if (at.nodeType === 1) found.add(at.nodeName.toLowerCase());
-          if (at.nodeType === 8) found.add('#comment');
+          if (at.nodeType === 1) add(at.nodeName.toLowerCase());
+          if (at.nodeType === 8) add('#comment');
           at.childNodes.forEach(walk);
         };
         walk(parse(markdown));
@@ -375,8 +428,8 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
       };
       const codeTexts = (markdown: string): string[] =>
         Array.from(parse(markdown).querySelectorAll('code')).map((c) => c.textContent ?? '');
-      const extra = (markdown: string, allowed: Set<string>): string[] =>
-        [...nodes(markdown)].filter((n) => !allowed.has(n));
+      const extra = (markdown: string, allowed: Map<string, number>): string[] =>
+        [...nodes(markdown)].filter(([name, count]) => count > (allowed.get(name) ?? 0)).map(([name]) => name);
 
       const write = (line: Segment[], escapeText: boolean): string =>
         line
@@ -387,9 +440,10 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
       const failures: string[] = [];
       let rawUnescaped = 0;
       let codeChecked = 0;
-      // A heading's break is `<br>`, which ends a tag outside quotes, so fewer inputs reach a split tag there.
-      for (let i = 0; i < (heading ? 3000 : 600); i++) {
-        const lines: Segment[][] = [[]];
+      // A heading's break is `<br>`, which ends a tag outside quotes, so fewer inputs reach a split tag there; a link
+      // takes a share of the inputs too.
+      for (let i = 0; i < (heading ? 3000 : withLinks ? 1200 : 600); i++) {
+        const lines: Segment[][] = [withLinks ? [{ kind: 'link', source: links[random(links.length)] }] : []];
         const joins: string[] = [];
         for (let j = 2 + random(14); j > 0; j--) {
           const line = lines[lines.length - 1];
@@ -400,6 +454,8 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
           } else if (pick === 8) {
             const [source, inner] = codes[random(codes.length)];
             line.push({ kind: 'code', source, inner });
+          } else if (pick === 9 && withLinks && random(2) === 0) {
+            line.push({ kind: 'link', source: links[random(links.length)] });
           } else if (pick === 9 && random(4) === 0) {
             line.push({ kind: 'stray', source: '`'.repeat(1 + random(2)) });
           } else {

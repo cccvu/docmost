@@ -7,10 +7,9 @@
  * Turndown escapes a `<…>` pair only inside one text node, so text split by a hard break (`<span` + break +
  * `title="x">`) is written as a tag marked reads back as inline HTML; and at a paragraph line start `<div`, `<pre`,
  * `<!--` and the like open an HTML block even with no `>`, taking in the text after it. `escapeTagsAcrossBreaks` writes
- * such a `<` as `&lt;`, which reads back as `<`. It leaves alone a `<` where a bare URL ends and a `<` inside a code
- * span, and tag-like text that no hard break splits.
+ * such a `<` as `&lt;`, which reads back as `<`. It leaves alone a `<` inside a code span, and tag-like text that no
+ * hard break splits.
  */
-import { URL_AT, URL_START } from "./marked-url";
 import { blockEdgeBreaks } from "./mark-edge-breaks";
 
 /**
@@ -60,21 +59,6 @@ function unescapedAt(text: string, at: number): boolean {
   let k = at;
   while (k > 0 && text[k - 1] === "\\") k--;
   return (at - k) % 2 === 0;
-}
-
-/** The positions of a `<` where a bare URL (marked's `url` match, `URL_AT`) ends; an `&lt;` there would join the URL. */
-function bareUrlEnds(text: string): Set<number> {
-  const ends = new Set<number>();
-  URL_START.lastIndex = 0;
-  for (let start = URL_START.exec(text); start !== null; start = URL_START.exec(text)) {
-    URL_AT.lastIndex = start.index;
-    const url = URL_AT.exec(text);
-    if (url === null) continue;
-    const end = start.index + url[0].length;
-    if (text[end] === "<") ends.add(end);
-    URL_START.lastIndex = end;
-  }
-  return ends;
 }
 
 const NONE = -1;
@@ -136,9 +120,10 @@ const ENDS = -1;
 const SPACE = /\s/;
 
 /**
- * One character of a tag scan, over-approximating marked's tag. A `<` this pass rewrites is the source character `&`
- * to marked, which its tag takes only as unquoted value text; a raw `<`, an unquoted backtick, or a backslash-escaped
- * `<` anywhere else ends the tag. In a paragraph a raw `<br>` or `<br/>` is not a `<` here but a break read as a space
+ * One character of a tag scan, over-approximating marked's tag. Inside a quoted value every character is value text.
+ * Outside quotes, a `<` this pass rewrites is the source character `&` to marked, which its tag takes as unquoted value
+ * text after `=` and nowhere else, so it ends the tag between attributes; any other `<` (backslash-escaped or not) and
+ * a backtick end the tag. In a paragraph a raw `<br>` or `<br/>` is not a `<` here but a break read as a space
  * (`breakStep`): a table cell writes it as one.
  */
 function step(state: number, ch: string, rewritten: boolean): number {
@@ -171,16 +156,16 @@ const HISTORY = 6;
  *     over-approximated toward escaping, whose closer exists with a hard break (`\n`, `<br>`, `<br/>`) before it. A tag
  *     closes at the first `>` outside a `"…"` or `'…'` value (`step`).
  * A paragraph reads a raw `<br>` or `<br/>` in a tag as a space (a table cell writes it as one); a heading keeps it, so
- * there it is a `<` that ends a tag outside quotes. Left alone: a `<` where a bare URL ends and, when the content has
- * inline code, a `<` inside a code span (`codeSpans`), on the premise that the code elements read back as written and
- * a `<` this pass rewrites opens nothing. A `<` before a code span is scanned as usual. Linear: one right-to-left pass
- * keeps the next closer, break and name end, and the outcome of a tag scan from the next position in each state, so a
- * tag sees which `<` after it this pass rewrites.
+ * there it is a `<` that ends a tag outside quotes. Left alone, when the content has inline code: a `<` inside a code
+ * span (`codeSpans`), on the premise that the code elements read back as written (no writer puts a raw backtick
+ * outside code) and a `<` this pass rewrites opens nothing. A `<` before a code span is scanned as usual. A `<` right
+ * after a bare URL is rewritten too: the `&lt;` joins the URL, but left raw it opens the tag. Linear: one right-to-left
+ * pass keeps the next closer, break and name end, and the outcome of a tag scan from the next position in each state,
+ * so a tag sees which `<` after it this pass rewrites.
  */
 export function escapeTagsAcrossBreaks(content: string, hasInlineCode: boolean, heading = false): string {
   if (!content.includes("<")) return content;
   const n = content.length;
-  const urlEnds = bareUrlEnds(content);
   const inCode = hasInlineCode ? codeSpans(content) : null;
   const brLengthAt = (q: number): number =>
     content.startsWith("<br>", q) ? 4 : content.startsWith("<br/>", q) ? 5 : 0;
@@ -213,7 +198,7 @@ export function escapeTagsAcrossBreaks(content: string, hasInlineCode: boolean, 
     let rewrite = false;
     if (ch === "<" && inCode?.[p] !== 1) {
       if (!heading && opensHtmlBlock(content, p)) rewrite = true;
-      else if (unescapedAt(content, p) && !urlEnds.has(p)) {
+      else if (unescapedAt(content, p)) {
         const next = content[p + 1] ?? "";
         let closer = NONE;
         if (content.startsWith("<!--", p)) {

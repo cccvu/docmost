@@ -28,7 +28,6 @@
  */
 import { escapeHighlightOpeners } from "./highlight.marked";
 import { outsideEdgeBreaks } from "./mark-edge-breaks";
-import { URL_AT, URL_START } from "./marked-url";
 import { headingMarkdown } from "./paragraph-markdown";
 
 interface LinkRule {
@@ -61,7 +60,12 @@ export function escapeTildes(text: string): string {
   return out;
 }
 
-export { URL_AT, URL_START };
+/**
+ * marked 17's GFM `url` rule (its start, then the whole match from there), before the trailing-punctuation trim. A hand
+ * copy: the editor-compat markdown-fidelity-literals spec pins marked's rule and checks the two agree.
+ */
+export const URL_START = /(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\./g;
+export const URL_AT = /(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/y;
 
 /**
  * Applies `escape` to the text between bare URLs and keeps each URL verbatim. Both escapes look only backwards, and a
@@ -131,7 +135,24 @@ function keepsHref(node: Element): boolean {
 }
 
 /**
- * Turndown's own link rule with three changes, in one rule (Turndown uses only the newest matching rule):
+ * The link as the stock rule reads it, so that nothing it writes outside the label holds a raw backtick, which marked,
+ * and the tag escape's code-span model (paragraph-markdown.ts), would pair with a later code span (CCC #1582): a
+ * backtick in the href is written `%60`, as marked writes it on read-back anyway, and one in the title `` \` ``, with
+ * the title's backslashes doubled so each backtick stays escaped. The stock rule reads only `getAttribute` and `title`.
+ */
+function withoutRawBackticks(node: Element): Element {
+  const href = node.getAttribute("href") ?? "";
+  const title = node.getAttribute("title") ?? "";
+  if (!href.includes("`") && !title.includes("`")) return node;
+  const safeHref = href.replace(/`/g, "%60");
+  const safeTitle = title === href ? safeHref : title.includes("`") ? title.replace(/[\\`]/g, "\\$&") : title;
+  const read = (name: string): string | null =>
+    name === "href" ? safeHref : name === "title" ? safeTitle : node.getAttribute(name);
+  return { getAttribute: read, title: safeTitle } as unknown as Element;
+}
+
+/**
+ * Turndown's own link rule with four changes, in one rule (Turndown uses only the newest matching rule):
  *  - `inLabel()` is true while a link's label is converted, so its text gets the full escape. A link enters in
  *    `escapeContent` (called before its children) and leaves in `replacement` (right after) only if it entered; a link
  *    whose href is dropped never enters. Only a label the stock rule writes bare (as the href itself) stays unescaped,
@@ -141,6 +162,9 @@ function keepsHref(node: Element): boolean {
  *    bold run (`*https://x.org/a*b*`); other bare output is the text of a dropped href and never becomes `<…>`.
  *  - CCC #1581: a hard break at either edge of the label is written outside the link as `<br>` (the stock rule trims
  *    it away); a label holding only breaks is written as those breaks.
+ *  - CCC #1582: the href and title are written with no raw backtick (`withoutRawBackticks`), so a URL label holding one
+ *    is never written bare or as `<url>` but as `[label](href)`, its label escaped: it reads back with the same text
+ *    and href as before. A dropped href's label is always escaped.
  * The state is per call, so per Turndown service.
  */
 export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRule; inLabel(): boolean } {
@@ -157,13 +181,13 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
     return (
       node.getAttribute("href") === text &&
       Array.from(node.childNodes).every((c) => c.nodeType === TEXT_NODE) &&
-      inlineLink.replacement(text, node, options) === text.trim()
+      inlineLink.replacement(text, withoutRawBackticks(node), options) === text.trim()
     );
   };
   const rule: LinkRule = {
     filter: (node, opts) => inlineLink.filter(node, opts),
     escapeContent: (node) => {
-      if (!keepsHref(node)) return inlineLink.escapeContent ? inlineLink.escapeContent(node) : true;
+      if (!keepsHref(node)) return true;
       open.add(node);
       return !writtenBare(node);
     },
@@ -171,7 +195,7 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
       open.delete(node);
       const br = (opts as { br: string }).br;
       return outsideEdgeBreaks(content, br, (inner) => {
-        const out = inlineLink.replacement(inner, node, opts, previousNode);
+        const out = inlineLink.replacement(inner, withoutRawBackticks(node), opts, previousNode);
         const bare =
           HTTP_URL.test(out) &&
           out === node.getAttribute("href")?.trim() &&

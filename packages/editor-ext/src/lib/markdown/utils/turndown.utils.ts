@@ -29,7 +29,7 @@ export function htmlToMarkdown(html: string): string {
     bulletListMarker: '-',
     emDelimiter: '*', // CCC #1502: CommonMark reads `*` inside a word as emphasis, never `_`, so intraword italics round-trip
   });
-  installLiteralTextRules(turndownService); // CCC #756: literal `==` and `~` stay literal
+  installLiteralTextRules(turndownService); // CCC #756, #1582: literal `==` and `~` stay literal; heading tag escape
 
   turndownService.use([
     TurndownPluginGfm.tables,
