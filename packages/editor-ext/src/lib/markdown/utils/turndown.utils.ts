@@ -29,7 +29,6 @@ export function htmlToMarkdown(html: string): string {
     emDelimiter: '*', // CCC #1502: CommonMark reads `*` inside a word as emphasis, never `_`, so intraword italics round-trip
   });
   installLiteralTextRules(turndownService); // CCC #756: literal `==` and `~` stay literal
-  installMarkEdgeBreakRules(turndownService); // CCC #1502, #1573: a mark-edge break goes outside its `*`; heading breaks are <br>
 
   turndownService.use([
     TurndownPluginGfm.tables,
@@ -46,6 +45,7 @@ export function htmlToMarkdown(html: string): string {
     image,
     video,
   ]);
+  installMarkEdgeBreakRules(turndownService); // CCC #1502, #1573: edge breaks go outside a mark, heading breaks are <br>; after use(): the strike rule wins
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
   // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs); it may
   // return a DOM node, so it stays the last step before turndown()

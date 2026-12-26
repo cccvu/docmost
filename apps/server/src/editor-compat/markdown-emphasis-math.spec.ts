@@ -107,6 +107,14 @@ describe('italics survive a Markdown round trip (#1502)', () => {
     expect(runs(read(markdown)).filter((run) => run.startsWith('"https'))).toEqual([`"https://x.org/a*b"[${mark},link=https://x.org/a*b]`]);
   });
 
+  it.each<[string, string, string, string[]]>([
+    ['a bare link holding a * is an autolink', '<p><a href="https://x.org/a*b">https://x.org/a*b</a></p>', '<https://x.org/a*b>', ['"https://x.org/a*b"[link=https://x.org/a*b]']],
+    ['a link whose label alone holds a * stays a label', '<p><a href="https://x.org/ab">https://x.org/a*b</a></p>', '[https://x.org/a\\*b](https://x.org/ab)', ['"https://x.org/a*b"[link=https://x.org/ab]']],
+  ])('outside a mark, %s and keeps its exact href', (_name, html, markdown, expected) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+    expect(runs(read(markdown))).toEqual(expected);
+  });
+
   // Glued to a word, the closing `*` after the `>` cannot close (as 'an italic run ending in punctuation inside a word'
   // above), so the italic reads back as literal `*`; the href stays exact.
   it('known limitation: such an italic link glued to a word keeps its href but not its italic', () => {
@@ -124,11 +132,10 @@ describe('italics survive a Markdown round trip (#1502)', () => {
   });
 });
 
-describe('a hard break at the edge of an italic or bold run keeps the block structure (#1502)', () => {
+describe('a hard break at the edge of a mark run keeps the block structure (#1502, #1573)', () => {
   /** Every node type but text, in document order: the block structure and each hard break. */
   const shape = (node: Json): string[] =>
     node.type === 'text' ? [] : [node.type, ...(node.content ?? []).flatMap((child) => shape(child))];
-  const withoutBreaks = (page: Json): string[] => shape(page).filter((type) => type !== 'hardBreak');
 
   // Typing never puts a mark on a break, but pasted or imported HTML and HTML writes do.
   it.each<[string, string]>([
@@ -142,6 +149,15 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     ['bold italic ending a paragraph with a break', '<p><strong><em>a<br></em></strong></p>'],
     ['italic starting with a break in a list item', '<ul><li><p><em><br>b</em></p></li></ul>'],
     ['italic starting with a break in a blockquote', '<blockquote><p><em><br>b</em></p></blockquote>'],
+    ['highlight ending with a break', '<p>x <mark>a<br></mark></p><p>y</p>'],
+    ['highlight starting with a break', '<p><mark><br>a</mark> b</p>'],
+    ['strike ending with a break', '<p><s>a<br></s></p>'],
+    ['strike starting with a break, after text', '<p>x<s><br>a</s></p>'],
+    // A run holding only breaks is written as those breaks, so the words around it stay apart.
+    ['an italic holding only a break, mid-paragraph', '<p>a<em><br></em>b</p>'],
+    ['an italic holding only a break, between breaks', '<p>x<br><em><br></em><br>y*z</p>'],
+    ['an italic holding only a break, then a break', '<p><em><br></em><br>y*z and <strong>b</strong></p>'],
+    ['a bold holding only a break, then a break, in a list item', '<ul><li><p><strong><br></strong><br>a*b <em>c</em></p></li></ul>'],
   ])('%s: no bullet item or rule appears, and every run and mark survives', (_name, html) => {
     const page = htmlToJson(html) as Json;
     let current = page;
@@ -156,34 +172,11 @@ describe('a hard break at the edge of an italic or bold run keeps the block stru
     ['a leading break', '<p><em><br>b</em></p>', '<br>*b*'],
     ['a trailing break', '<p><em>a<br></em>c</p>', '*a*<br>c'],
     ['bold italic with a leading break', '<p><strong><em><br>b</em></strong></p>', '<br>***b***'],
-  ])('an italic run with %s is written with the break outside its delimiters', (_name, html, markdown) => {
+    ['a trailing break, in a highlight', '<p>x <mark>a<br></mark></p>', 'x ==a==<br>'],
+    ['a leading break, in a strike', '<p><s><br>a</s></p>', '<br>~~a~~'],
+    ['only a break', '<p>a<em><br></em>b</p>', 'a<br>b'],
+  ])('a mark run with %s is written with the break outside its delimiters', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
-  });
-
-  // A lone `<br>` starting a line would open a raw HTML block, so the rest of the paragraph would read back as unparsed
-  // text.
-  it.each<[string, string]>([
-    ['an italic holding only a break, mid-paragraph', '<p>a<em><br></em>b</p>'],
-    ['an italic holding only a break, then a break', '<p><em><br></em><br>y*z and <strong>b</strong></p>'],
-    ['a bold holding only a break, then a break, in a list item', '<ul><li><p><strong><br></strong><br>a*b <em>c</em></p></li></ul>'],
-  ])('%s is dropped, and the rest of the block keeps its text and marks', (_name, html) => {
-    // Adjacent text with the same marks joins once the break between them is gone.
-    const joined = (page: Json): string[] => {
-      const out: [string, string][] = [];
-      for (const t of findAll(page, 'text')) {
-        const last = out[out.length - 1] as [string, string] | undefined;
-        if (last && last[1] === marksKey(t)) last[0] += t.text;
-        else out.push([t.text!, marksKey(t)]);
-      }
-      return out.map(([t, key]) => `${JSON.stringify(t)}[${key}]`);
-    };
-    const page = htmlToJson(html) as Json;
-    let current = page;
-    for (let pass = 0; pass < 2; pass++) {
-      current = roundTrip(current);
-      expect(withoutBreaks(current)).toEqual(withoutBreaks(page));
-      expect(joined(current)).toEqual(joined(page));
-    }
   });
 
   it('an italic inside inline code is written as the code text, with no delimiters', () => {
@@ -213,6 +206,8 @@ describe('a hard break at the start or end of a block survives a Markdown round 
     ['the start of a heading', '<h2><br>b</h2><p>z</p>'],
     ['the end of a heading', '<h2>a<br></h2><p>z</p>'],
     ['the middle of a heading', '<h2>a<br>b</h2>'],
+    ['the middle of an italic run in a heading', '<h2><em>a<br>b</em></h2><p>z</p>'],
+    ['two in the middle of a paragraph', '<p>a<br><br>b</p>'],
     ['a heading holding only a break', '<p>x</p><h2><br></h2><p>z</p>'],
     ['the start and end of list items', '<ul><li><p><br>b</p></li><li><p>a<br></p></li></ul>'],
     ['the start of a task item', taskItem('<p><br>b</p>')],
@@ -234,6 +229,7 @@ describe('a hard break at the start or end of a block survives a Markdown round 
     ['a paragraph ending with a break', '<p>a<br></p>', 'a<br>'],
     ['a heading with a break in the middle', '<h2>a<br>b</h2>', '## a<br>b'],
     ['a list item starting with a break', '<ul><li><p><br>b</p></li></ul>', '- <br>b'],
+    ['an italic run in a heading with a break in the middle', '<h2><em>a<br>b</em></h2>', '## *a<br>b*'],
   ])('%s writes the break as inline <br>', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
@@ -243,8 +239,19 @@ describe('a hard break at the start or end of a block survives a Markdown round 
     expect(htmlToMarkdownReleasingDom('<p>x</p><p><br><br></p><p>y</p>')).toBe('x\n\ny');
   });
 
-  it('a break in the middle of a paragraph is still written as two spaces and a newline', () => {
-    expect(htmlToMarkdownReleasingDom('<p>a<br>b</p>')).toBe('a  \nb');
+  it.each<[string, string, string]>([
+    ['one break', '<p>a<br>b</p>', 'a  \nb'],
+    ['two breaks', '<p>a<br><br>b</p>', 'a  \n<br/>b'],
+  ])('in the middle of a paragraph, %s is still written as Turndown writes it', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+  });
+
+  // Inline code holds no break: its text is joined, in a heading too (the code check runs before the heading one).
+  it.each<[string, string, string]>([
+    ['a paragraph', '<p><code>a<br>b</code></p>', '`ab`'],
+    ['a heading', '<h2><code>a<br>b</code></h2>', '## `ab`'],
+  ])('a break inside inline code in %s is dropped from the code text', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
   it('in a table cell an edge break becomes a space the cell trims, as every cell break does', () => {
