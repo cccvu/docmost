@@ -364,7 +364,7 @@ describe('service-bridge.openapi.json 2xx response bodies match the fork return 
     PageLifecycleTarget: keysOf<LifecycleTarget>({ parentPageId: true, exists: true, spaceId: true, deletedAt: true, restrictedLineageIds: true, lineageComplete: true, isSelfOrDescendant: true, nextPosition: true }),
     TrashedPage: keysOf<TrashedPageRow>({ id: true, title: true, icon: true, parentPageId: true, deletedAt: true, deletedBy: true }),
     // #545 page authz state.
-    PageAuthzState: keysOf<PageAuthzState>({ pageId: true, exists: true, spaceId: true, parentPageId: true, restricted: true, lineageRestricted: true, lineageComplete: true }),
+    PageAuthzState: keysOf<PageAuthzState>({ pageId: true, exists: true, spaceId: true, parentPageId: true, restricted: true, lineageRestricted: true, lineageComplete: true, agentOptInUserIds: true }),
     PageAuthzStateResponse: keysOf<PageAuthzStateResult>({ pages: true, nextAfter: true }),
     // #615 knowledge reads.
     PageAncestors: keysOf<PageAncestors>({ ancestorIds: true, complete: true }),

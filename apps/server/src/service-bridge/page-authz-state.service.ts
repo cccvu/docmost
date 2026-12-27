@@ -24,6 +24,12 @@ export interface PageAuthzState {
   lineageRestricted: boolean;
   /** The walk reached a root within the bound (no cycle, no unreadable parent). */
   lineageComplete: boolean;
+  /**
+   * #1180: the Docmost users who let their own AI agent reach this page, sorted; `[]` unless the page itself is
+   * restricted (the opt-ins hang off its `page_access` row). Deleted accounts are left out. The platform projects it
+   * as `page#agent_optin`, which `agent_reach = agent_optin & view` keeps inert for anyone who cannot view the page.
+   */
+  agentOptInUserIds: string[];
 }
 
 export interface PageAuthzStateResult {
@@ -67,6 +73,7 @@ interface Row {
   restricted: boolean;
   lineageRestricted: boolean;
   lineageComplete: boolean;
+  agentOptInUserIds: string[] | null;
 }
 
 /**
@@ -112,7 +119,12 @@ export class PageAuthzStateService {
              p.parent_page_id,
              exists (select 1 from page_access pa where pa.page_id = s.id) as restricted,
              coalesce(w.any_restricted, false) or not coalesce(w.complete, false) as lineage_restricted,
-             coalesce(w.complete, false) as lineage_complete
+             coalesce(w.complete, false) as lineage_complete,
+             (select array_agg(o.user_id::text order by o.user_id)
+                from page_access pa
+                join ccc_page_agent_optin o on o.page_access_id = pa.id
+                join users u on u.id = o.user_id
+               where pa.page_id = s.id and u.deleted_at is null) as agent_opt_in_user_ids
       from starts s
       left join pages p on p.id = s.id
       left join walk w on w.start_id = s.id
@@ -128,6 +140,7 @@ export class PageAuthzStateService {
         restricted: r.restricted,
         lineageRestricted: r.lineageRestricted,
         lineageComplete: r.lineageComplete,
+        agentOptInUserIds: r.pageExists && r.restricted ? (r.agentOptInUserIds ?? []) : [],
       }),
     );
     const nextAfter = mode.kind !== 'ids' && pages.length === mode.limit ? pages[pages.length - 1].pageId : null;

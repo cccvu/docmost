@@ -4,6 +4,7 @@ import { BadRequestException } from '@nestjs/common';
 import { PageAuthzState, PageAuthzStateService } from './page-authz-state.service';
 import { LIFECYCLE_MAX_DEPTH, lineageRestricted, readPageLineage } from './page-lineage';
 import { CYCLE_GUARD_MAX_DEPTH } from './page-cycle-guard.installer';
+import { installAgentAccessTables } from '../authz/page-agent-access/agent-access.installer';
 import {
   requirePg,
   uuid,
@@ -57,6 +58,9 @@ d('PageAuthzStateService on real Postgres', () => {
     appPg = mkReadModelPg(SCHEMA, 4);
     db = mkReadModelDb(appPg);
     await createReadModelTables(pg);
+    // #1180: the opt-in side table `agentOptInUserIds` reads, and the users it joins.
+    await pg`create table users (id uuid primary key, deleted_at timestamptz)`;
+    await installAgentAccessTables(db);
     svc = new PageAuthzStateService(db as never);
   });
 
@@ -87,11 +91,11 @@ d('PageAuthzStateService on real Postgres', () => {
       const s = byId(pages);
       expect(s[uuid(1)]).toEqual({
         pageId: uuid(1), exists: true, spaceId: SPACE, parentPageId: null,
-        restricted: true, lineageRestricted: true, lineageComplete: true,
+        restricted: true, lineageRestricted: true, lineageComplete: true, agentOptInUserIds: [],
       });
       expect(s[uuid(3)]).toEqual({
         pageId: uuid(3), exists: true, spaceId: SPACE, parentPageId: uuid(2),
-        restricted: false, lineageRestricted: true, lineageComplete: true,
+        restricted: false, lineageRestricted: true, lineageComplete: true, agentOptInUserIds: [],
       });
       expect(s[uuid(4)]).toMatchObject({ restricted: false, lineageRestricted: false, lineageComplete: true });
     });
@@ -109,7 +113,7 @@ d('PageAuthzStateService on real Postgres', () => {
       expect(pages).toEqual([
         {
           pageId: uuid(9), exists: false, spaceId: null, parentPageId: null,
-          restricted: false, lineageRestricted: true, lineageComplete: false,
+          restricted: false, lineageRestricted: true, lineageComplete: false, agentOptInUserIds: [],
         },
       ]);
     });
