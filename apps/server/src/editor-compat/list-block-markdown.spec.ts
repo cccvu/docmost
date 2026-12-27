@@ -1,0 +1,228 @@
+/**
+ * CCC #1550: a block inside an ordered-list item or a task item survives a Markdown round trip. Fork-owned.
+ *
+ * A continuation line of a list item must be indented to the marker's content column (`1. ` is 3, `10. ` is 4), and
+ * TaskItem reads its content from the first `<div>`, so the reader wraps a task item's content in one of its own.
+ *
+ * Its own file, like each markdown-fidelity-*.spec.ts area, so no single file holds a jest worker near its heap limit.
+ * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
+ */
+import {
+  htmlToJson,
+  jsonToMarkdown,
+} from '../collaboration/collaboration.util';
+import { type Json, doc, md, para, text } from './markdown-fixtures.testkit';
+
+const math = (src: string): Json => ({
+  type: 'mathBlock',
+  attrs: { text: src },
+});
+const callout = (...content: Json[]): Json => ({
+  type: 'callout',
+  attrs: { type: 'info' },
+  content,
+});
+const code = (src: string): Json => ({
+  type: 'codeBlock',
+  attrs: { language: 'js' },
+  content: [text(src)],
+});
+const quote = (...content: Json[]): Json => ({ type: 'blockquote', content });
+const li = (...content: Json[]): Json => ({ type: 'listItem', content });
+const bullet = (...items: Json[]): Json => ({
+  type: 'bulletList',
+  content: items,
+});
+const ordered = (start: number, ...items: Json[]): Json => ({
+  type: 'orderedList',
+  attrs: { start },
+  content: items,
+});
+const task = (checked: boolean, ...content: Json[]): Json => ({
+  type: 'taskItem',
+  attrs: { checked },
+  content,
+});
+const tasks = (...items: Json[]): Json => ({
+  type: 'taskList',
+  content: items,
+});
+const toggle = (title: string, ...content: Json[]): Json => ({
+  type: 'details',
+  content: [
+    { type: 'detailsSummary', content: [text(title)] },
+    { type: 'detailsContent', content },
+  ],
+});
+
+/** The page without what the reader adds on its own: block ids, the zero indent, a toggle's closed state. */
+function shape(node: Json): Json {
+  const attrs = Object.entries(node.attrs ?? {}).filter(
+    ([k, v]) => k !== 'id' && k !== 'indent' && k !== 'open' && v !== null,
+  );
+  return {
+    type: node.type,
+    ...(attrs.length ? { attrs: Object.fromEntries(attrs) } : {}),
+    ...(node.content ? { content: node.content.map(shape) } : {}),
+    ...(node.marks ? { marks: node.marks } : {}),
+    ...(node.text !== undefined ? { text: node.text } : {}),
+  };
+}
+const read = (markdown: string): Json =>
+  shape(htmlToJson(md(markdown)) as Json);
+
+/** The page exports as exactly `markdown`, which reads back as `back` (the page itself unless given). */
+function roundTrips(page: Json, markdown: string, back: Json = page): void {
+  expect(jsonToMarkdown(page)).toBe(markdown);
+  expect(read(markdown)).toEqual(shape(back));
+}
+
+/** A fenced block reads back with the newline that ends its last line. */
+const readCode = code('a\n  b\n');
+
+/** [name, the block, its Markdown lines at column 0, the block as read back] */
+const BLOCKS: [string, Json, string[], Json?][] = [
+  ['block math', math('x^2'), ['$$', 'x^2', '$$']],
+  [
+    'block math over several lines',
+    math('a % c\n  b\n\nd'),
+    ['$$', 'a % c', '  b', '', 'd', '$$'],
+  ],
+  ['a callout', callout(para(text('c'))), ['', ':::info', 'c', ':::']],
+  ['a code block', code('a\n  b'), ['', '```js', 'a', '  b', '```'], readCode],
+  ['a blockquote', quote(para(text('c'))), ['', '> c']],
+  ['a nested bullet list', bullet(li(para(text('c')))), ['- c']],
+  ['a nested ordered list', ordered(1, li(para(text('c')))), ['1. c']],
+  ['a nested task list', tasks(task(true, para(text('c')))), ['- [x] c']],
+];
+
+describe('a block inside an ordered-list item (#1550)', () => {
+  const indented = (lines: string[], width: number): string =>
+    lines.map((l) => ' '.repeat(width) + l).join('\n');
+
+  it.each(BLOCKS)(
+    'under marker `1. `, %s stays in the item',
+    (_name, block, lines, back = block) => {
+      roundTrips(
+        doc(ordered(1, li(para(text('t')), block))),
+        `1. t\n${indented(lines, 3)}`,
+        doc(ordered(1, li(para(text('t')), back))),
+      );
+    },
+  );
+
+  it.each(BLOCKS)(
+    'under marker `10. `, %s stays in the item',
+    (_name, block, lines, back = block) => {
+      roundTrips(
+        doc(ordered(9, li(para(text('a'))), li(para(text('t')), block))),
+        `9. a\n10. t\n${indented(lines, 4)}`,
+        doc(ordered(9, li(para(text('a'))), li(para(text('t')), back))),
+      );
+    },
+  );
+
+  it('the item after one that ends in a block stays in the list', () => {
+    const page = doc(
+      ordered(1, li(para(text('t')), math('x')), li(para(text('u')))),
+    );
+    roundTrips(page, '1. t\n   $$\n   x\n   $$\n   \n2. u');
+  });
+
+  it('a bullet item keeps the 2-space indent', () => {
+    roundTrips(
+      doc(bullet(li(para(text('t')), math('x')))),
+      '- t\n  $$\n  x\n  $$',
+    );
+  });
+});
+
+describe('a block inside a task item (#1550)', () => {
+  // [name, the block, the Markdown after the item's text, the block as read back]
+  const CASES: [string, Json, string, Json?][] = [
+    ['block math', math('x^2'), '\n\n  $$\n  x^2\n  $$'],
+    ['a callout', callout(para(text('c'))), '\n\n  :::info\n  c\n  :::'],
+    // Blocks holding a <div> deeper down.
+    [
+      'block math in a nested bullet list',
+      bullet(li(para(text('c')), math('x'))),
+      '\n  - c\n    $$\n    x\n    $$',
+    ],
+    [
+      'block math in a nested ordered list',
+      ordered(1, li(para(text('c')), math('x'))),
+      '\n  1. c\n     $$\n     x\n     $$',
+    ],
+    [
+      'a callout in a blockquote',
+      quote(callout(para(text('c')))),
+      '\n\n  > :::info\n  > c\n  > :::',
+    ],
+    [
+      'block math in a toggle',
+      toggle('s', math('x')),
+      '\n\n  <details>\n  <summary>s</summary>\n\n  $$\n  x\n  $$\n\n  </details>',
+    ],
+    // Blocks with no <div> of their own.
+    [
+      'a code block',
+      code('a\n  b'),
+      '\n\n  ```js\n  a\n    b\n  ```',
+      readCode,
+    ],
+    ['a blockquote', quote(para(text('c'))), '\n\n  > c'],
+  ];
+  const STATES = [
+    ['unchecked', false, '[ ]'],
+    ['checked', true, '[x]'],
+  ] as const;
+
+  it.each(CASES.flatMap((c) => STATES.map((s) => [c[0], s[0], c, s] as const)))(
+    'keeps the item text beside %s (%s)',
+    (_name, _state, [, block, rest, back = block], [, checked, box]) => {
+      roundTrips(
+        doc(tasks(task(checked, para(text('t')), block))),
+        `- ${box} t${rest}`,
+        doc(tasks(task(checked, para(text('t')), back))),
+      );
+    },
+  );
+
+  it.each([
+    ['block math', '$$\n  x\n  $$', math('x')],
+    ['a callout', ':::info\n  c\n  :::', callout(para(text('c')))],
+  ])(
+    'hand-written `- [ ] t` keeps its text beside %s',
+    (_name, source, block) => {
+      expect(read(`- [ ] t\n\n  ${source}`)).toEqual(
+        shape(doc(tasks(task(false, para(text('t')), block)))),
+      );
+    },
+  );
+
+  it('a raw <div> in a task item does not replace the item text', () => {
+    expect(read('- [ ] t\n\n  <div>d</div>')).toEqual(
+      shape(doc(tasks(task(false, para(text('t')), para(text('d')))))),
+    );
+  });
+
+  it('a nested task list keeps each item text and checked state', () => {
+    const page = doc(
+      tasks(
+        task(
+          false,
+          para(text('p')),
+          tasks(
+            task(true, para(text('c'))),
+            task(false, para(text('d')), math('x')),
+          ),
+        ),
+        task(true, para(text('q'))),
+      ),
+    );
+    roundTrips(
+      page,
+      '- [ ] p\n  - [x] c\n  - [ ] d\n\n    $$\n    x\n    $$\n- [x] q',
+    );
+  });
+});

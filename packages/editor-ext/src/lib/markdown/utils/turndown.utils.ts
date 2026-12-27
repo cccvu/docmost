@@ -10,6 +10,7 @@ import { installLiteralTextRules } from '../../ccc/markdown/literal-escape'; // 
 import { installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks'; // CCC #1502, #1573
 import { paragraphMarkdown } from '../../ccc/markdown/paragraph-markdown'; // CCC #1573, #1582
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
+import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // CCC #1554
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -79,8 +80,7 @@ function orderedListItem(turndownService: _TurndownService) {
 
       content = content
         .replace(/^\n+/, '')
-        .replace(/\n+$/, '\n')
-        .replace(/\n/gm, '\n  ');
+        .replace(/\n+$/, '\n');
 
       let prefix: string;
       if (parent.nodeName === 'OL') {
@@ -90,6 +90,7 @@ function orderedListItem(turndownService: _TurndownService) {
       } else {
         prefix = `${options.bulletListMarker} `;
       }
+      content = content.replace(/\n/gm, '\n' + ' '.repeat(prefix.length)); // CCC #1550: under the marker's content column
 
       return (
         prefix +
@@ -166,8 +167,8 @@ function mathInline(turndownService: _TurndownService) {
         node.getAttribute('data-type') === 'mathInline'
       );
     },
-    replacement: function (content: string) {
-      return `$${content}$`;
+    replacement: function (content: string, node: HTMLElement) {
+      return mathInlineMarkdown(content, node); // CCC #1554: a token boundary where the reader needs one
     },
   });
 }

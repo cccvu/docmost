@@ -1,0 +1,162 @@
+/**
+ * Block math (`$$`) and callouts (`:::type`) cut a paragraph in linear time (CCC #1551). Fork-owned.
+ *
+ * marked reads the rest of the text again after every cut, so each block `start()` stops at the end of its paragraph
+ * and marked's setext-heading and table tokenizers are bounded (editor-ext `ccc/markdown/block-starts.ts`). Timed by
+ * `markdown-linearity.testkit.ts`; its own file, so its large inputs do not add to another spec file's worker heap.
+ */
+import { markdownToHtml } from '@docmost/editor-ext';
+import { expectLinear, measure } from './markdown-linearity.testkit';
+import { createRequire } from 'node:module';
+import { HTML_TAGS, scannedChars } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+
+const md = (markdown: string): string => markdownToHtml(markdown) as string;
+const BLOCK = (x: string) =>
+  `<div data-type="mathBlock" data-katex="true">${x}</div>`;
+const CALLOUT = (x: string) =>
+  `<div data-type="callout" data-callout-type="info"><p>${x}</p>\n</div>`;
+
+describe('block math and callout cuts stay linear', () => {
+  it.each([
+    // A block formula mid-paragraph: every cut re-read the rest of its line (table) and paragraph (setext heading).
+    ['a $$x$$ ', 24_000],
+    // Block formulas at line starts inside one long paragraph.
+    ['b\n$$\nx\n$$\n', 20_000],
+    // A bare `:::` cut the paragraph, and marked merged the rest back in.
+    ['a ::: ', 28_000],
+    // Callouts mid-paragraph.
+    ['a :::info x::: ', 20_000],
+    // Many paragraphs, each with a cut: every `start()` scanned to the end of the text.
+    ['p $ :::info x::: $ q\n\n', 24_000],
+    // Many paragraphs with no cut.
+    ['p :: $ q\n\n', 40_000],
+    // Paragraphs ended by a heading or a fence rather than a blank line.
+    ['p\n# h\n', 40_000],
+    ['p\n```\nc\n```\n', 20_000],
+    // Paragraphs ended by an HTML block or a thematic break (stock marked is itself quadratic on the second).
+    ['line one\nline two\n<!-- note -->\n', 20_000],
+    ['a\n***\n', 2_000],
+    // Setext headings back to back: the heading's scan stops at its underline.
+    ['p\n===\n', 20_000],
+    ['Section\n-------\nsome body text line\n', 20_000],
+    // A failed `$$` cut: no table starts at the text after it.
+    ['a $$$ ', 40_000],
+  ])(
+    '%j × %i stays linear',
+    (unit, times) => {
+      const input = unit.repeat(times);
+      // Deterministic: the scan's position passes over each character at most twice (lheading, then the shared
+      // start()). It does not count the regex's own lookahead work: the timing bounds that, and the long-line row below.
+      const before = scannedChars();
+      md(input);
+      const perChar = (scannedChars() - before) / input.length;
+      expect(perChar).toBeGreaterThan(0);
+      expect(perChar).toBeLessThanOrEqual(2);
+      expectLinear(measure(md, input));
+    },
+    60_000,
+  );
+
+  // One long line: a quantifier that could split a run two ways backtracks with the square of the line's length.
+  it('a long `~` run before a `$` on one line stays linear', () => {
+    expectLinear(measure(md, `a\n${'~'.repeat(80_000)}$\n`));
+  }, 60_000);
+});
+
+describe('where a block cut lands (CCC #1551)', () => {
+  it('a block formula in a list item under a paragraph is not a setext underline', () => {
+    expect(md('Item\n- $$x$$')).toBe(
+      `<p>Item</p>\n<ul>\n<li>${BLOCK('x')}</li>\n</ul>\n`,
+    );
+  });
+
+  it('a bare `:::` neither cuts the paragraph nor adds a line break', () => {
+    expect(md('a ::: b')).toBe('<p>a ::: b</p>\n');
+    expect(md('Title ::: x\n===')).toBe('<h1>Title ::: x</h1>\n');
+  });
+
+  it('a callout mid-paragraph still cuts it', () => {
+    expect(md('p :::info x::: q')).toBe(
+      `<p>p </p>\n${CALLOUT('x')}<p> q</p>\n`,
+    );
+  });
+
+  it('an escaped `$$` after a cut opens nothing', () => {
+    expect(md(String.raw`a $$x$$ b \$$ c`)).toBe(
+      `<p>a </p>\n${BLOCK('x')}<p> b $$ c</p>\n`,
+    );
+  });
+
+  it.each([
+    ['Title\n===', '<h1>Title</h1>\n'],
+    ['Title\nmore\n---', '<h2>Title<br>more</h2>\n'],
+    ['p $$x$$ q\n\nr\n===', `<p>p </p>\n${BLOCK('x')}<p> q</p>\n<h1>r</h1>\n`],
+  ])(
+    'a setext heading with no block opener reads as before: %j',
+    (markdown, html) => {
+      expect(md(markdown)).toBe(html);
+    },
+  );
+
+  it('a setext heading whose text holds a block opener is cut like a paragraph', () => {
+    expect(md('Title $$x$$\n===')).toBe(
+      `<p>Title </p>\n${BLOCK('x')}<p>===</p>\n`,
+    );
+    expect(md('Title :::info x::: y\n===')).toBe(
+      `<p>Title </p>\n${CALLOUT('x')}<h1>y</h1>\n`,
+    );
+  });
+
+  it('a table on the line after a block formula still reads', () => {
+    expect(md('a $$x$$\n| b | c |\n|---|---|\n| d | e |')).toBe(
+      `<p>a </p>\n${BLOCK('x')}<table>\n<thead>\n<tr>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead>\n` +
+        '<tbody><tr>\n<td>d</td>\n<td>e</td>\n</tr>\n</tbody></table>\n',
+    );
+  });
+
+  it.each([
+    ['tight', '- [ ] a $$x$$ b\n- [x] :::info y::: z'],
+    ['loose', '- [ ] a $$x$$ b\n\n- [x] :::info y::: z'],
+  ])(
+    'a %s task item holding a `$$` or a callout opener reads as before (a list item is not cut)',
+    (_, markdown) => {
+      const html = md(markdown);
+      expect(html.match(/data-type="taskItem"/g)).toHaveLength(2);
+      expect(html).toContain(
+        '<input disabled="" type="checkbox"> a <span data-type="mathInline" data-katex="true">$x</span>$ b',
+      );
+      expect(html).toContain(
+        '<input checked="" disabled="" type="checkbox"> :::info y::: z',
+      );
+      expect(html).not.toContain('data-type="mathBlock"');
+      expect(html).not.toContain('data-type="callout"');
+    },
+  );
+
+  it('a mid-line `$$` in a nested list leaves no state behind: the table after it reads', () => {
+    const html = md('- a\n  - b $$x$$ c\n\n| d | e |\n|---|---|\n| f | g |');
+    expect(html).toContain(
+      '</ul>\n<table>\n<thead>\n<tr>\n<th>d</th>\n<th>e</th>',
+    );
+    expect(html).toContain('<td>f</td>\n<td>g</td>');
+  });
+
+  it("a table at the start of a blockquote's lazy chunk still reads (it starts a line)", () => {
+    expect(md('> a\nc | d\n> |---|---|')).toBe(
+      '<blockquote>\n<p>a</p>\n<table>\n<thead>\n<tr>\n<th>c</th>\n<th>d</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n',
+    );
+  });
+
+  // The scan stops at an HTML block only where marked's own paragraph does: a marked bump that changes the list fails here.
+  it("the HTML block tags that end a paragraph are the installed marked's own", () => {
+    const { Lexer } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
+    const tags = /<\\\/\?\(\?:([^)]+)\)/.exec(Lexer.rules.block.normal.paragraph.source)?.[1];
+    expect(tags).toBe(HTML_TAGS);
+  });
+
+  it('no table starts right after a block formula on the same line', () => {
+    expect(md('p\nq $$x$$ b | c\n|---|---|')).toBe(
+      `<p>p<br>q </p>\n${BLOCK('x')}<p> b | c<br>|---|---|</p>\n`,
+    );
+  });
+});
