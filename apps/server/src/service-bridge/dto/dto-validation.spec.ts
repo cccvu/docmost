@@ -233,6 +233,16 @@ describe('service-bridge DTO validation (constraints are load-bearing)', () => {
       expect(await errCount(MintSessionDto, { externalId: UUID, authTime: -1 })).toBeGreaterThan(0);
       expect(await errCount(MintSessionDto, { externalId: UUID, freshUntil: true })).toBeGreaterThan(0);
     });
+
+    // #1180: the mint kind is one of two literals or absent (absent or null ⇒ no kind stored, which BrowserSessionGuard
+    // refuses).
+    it('kind: browser | relay, optional; anything else is a 400', async () => {
+      expect(await errCount(MintSessionDto, { externalId: UUID, kind: 'browser' })).toBe(0);
+      expect(await errCount(MintSessionDto, { externalId: UUID, kind: 'relay' })).toBe(0);
+      for (const bad of ['Browser', 'native', '', 1, true, ['browser']]) {
+        expect(await errCount(MintSessionDto, { externalId: UUID, kind: bad })).toBeGreaterThan(0);
+      }
+    });
   });
 
   /*

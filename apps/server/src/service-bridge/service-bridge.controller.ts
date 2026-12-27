@@ -91,7 +91,7 @@ export class ServiceBridgeController {
   ) {
     // #713: the step-up freshness is validated BEFORE anything is minted, so a 400 leaves no session behind.
     const freshness = mintFreshness(dto.authTime, dto.freshUntil);
-    const authToken = await this.service.mintSession(dto.externalId, dto.clientIp, freshness);
+    const authToken = await this.service.mintSession(dto.externalId, dto.clientIp, freshness, dto.kind);
     // Mirror AuthController.setAuthCookie so the caller can relay the Set-Cookie to the browser exactly as
     // native login sets it: over https `__Host-authToken` + Secure + host-only + Path=/ (#310), scoped to
     // the workspace's configured session lifetime. No legacy-cookie eviction here — the mint response is also

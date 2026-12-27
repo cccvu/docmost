@@ -68,6 +68,7 @@ import {
 import {
   AUTH_TIME_SKEW_SECONDS,
   MAX_FRESH_WINDOW_SECONDS,
+  SESSION_MINT_KINDS,
   mintFreshness,
 } from '../authz/step-up/session-freshness';
 import { SnapshotResult } from './authz-snapshot.service';
@@ -210,9 +211,15 @@ describe('service-bridge.openapi.json is the canonical inbound contract (provide
   // OWN keys (`Record<keyof MintSessionDto, true>`: a DTO-side rename fails to compile, a document-side one fails the
   // comparison), the relational window rules are pinned to the constants `mintFreshness` enforces, and the example
   // exercises every optional field within the DTO's bounds.
-  it('#330/#713: MintSessionRequest declares exactly the DTO keys, the freshness window, and an example exercising them', () => {
+  it('#330/#713/#1180: MintSessionRequest declares exactly the DTO keys, the freshness window, the mint kind, and an example exercising them', () => {
     const schema = SPEC.components.schemas.MintSessionRequest;
-    const dtoKeys: Record<keyof MintSessionDto, true> = { externalId: true, clientIp: true, authTime: true, freshUntil: true };
+    const dtoKeys: Record<keyof MintSessionDto, true> = {
+      externalId: true,
+      clientIp: true,
+      authTime: true,
+      freshUntil: true,
+      kind: true,
+    };
     expect(schema.additionalProperties).toBe(false);
     expect(Object.keys(schema.properties).sort()).toEqual(Object.keys(dtoKeys).sort());
     expect(schema.required).toEqual(['externalId']); // everything else is optional
@@ -220,6 +227,7 @@ describe('service-bridge.openapi.json is the canonical inbound contract (provide
     for (const k of ['authTime', 'freshUntil']) {
       expect(schema.properties[k]).toMatchObject({ type: 'integer', minimum: 0 }); // MintSessionDto @IsInt @Min(0)
     }
+    expect(schema.properties.kind).toMatchObject({ type: 'string', enum: [...SESSION_MINT_KINDS] }); // @IsIn (#1180)
     expect(schema['x-maxFreshWindowSeconds']).toBe(MAX_FRESH_WINDOW_SECONDS);
     expect(schema['x-authTimeSkewSeconds']).toBe(AUTH_TIME_SKEW_SECONDS);
     const example = (SPEC.paths['/api/service/session'] as any).post.requestBody.content[
