@@ -21,7 +21,7 @@ import {
   type LoopGap,
 } from './main-thread-stall.testkit';
 import { COLLAB_LIMITS } from '../../authz/collab-ingress/content-rules';
-import { CELL_SPAN_LIMITS, parseCellSpan } from '../../../../../packages/editor-ext/src/lib/ccc/table/safe-spans';
+import { CELL_SPAN_LIMITS, parseCellSpan } from '@docmost/editor-ext/dist/lib/ccc/table/safe-spans';
 
 /**
  * #1024: the import pre-pass derives `colwidth` from `colspan`, `<colgroup>` and cell widths before the content reaches

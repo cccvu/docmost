@@ -1,7 +1,7 @@
 import {
   embedProviders,
   getEmbedUrlAndProvider,
-} from '../../../../../packages/editor-ext/src/lib/embed-provider';
+} from '@docmost/editor-ext/dist/lib/embed-provider';
 
 /**
  * wiki-v2 issue 1032: the YouTube embed regex (packages/editor-ext lib/embed-provider.ts) is linear.

@@ -1,9 +1,9 @@
 import { performance } from 'node:perf_hooks';
-import { normalizeFontSize } from '../../../../packages/editor-ext/src/lib/ccc/typography/scale';
+import { normalizeFontSize } from '@docmost/editor-ext/dist/lib/ccc/typography/scale';
 import {
   stripColgroupString,
   stripTableColgroups,
-} from '../../../../packages/editor-ext/src/lib/ccc/markdown/strip-colgroup';
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/strip-colgroup';
 
 /**
  * CCC editor-compat test — NOT upstream Docmost code (#1307).
