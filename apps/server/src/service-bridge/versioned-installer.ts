@@ -105,8 +105,10 @@ export const isVersionCurrent = async (db: Kysely<any>, spec: VersionedInstallSp
   const res = await sql<{ current: boolean }>`
     with fp as (select ${fingerprintSql(spec)} as v)
     select coalesce(
-      (select bool_and(obj_description(to_regprocedure(f.sig), 'pg_proc') = ${spec.version} || ':' || fp.v)
-         from unnest(${spec.functions}::text[]) as f(sig), fp)
+      -- A tables-only install (no functions) is current on extraCurrent alone; a missing listed function stays NULL.
+      (cardinality(${spec.functions}::text[]) = 0
+        or (select bool_and(obj_description(to_regprocedure(f.sig), 'pg_proc') = ${spec.version} || ':' || fp.v)
+              from unnest(${spec.functions}::text[]) as f(sig), fp))
       and (
         select count(*) from unnest(
           ${spec.triggers.map((t) => t.table)}::text[], ${spec.triggers.map((t) => t.name)}::text[],
