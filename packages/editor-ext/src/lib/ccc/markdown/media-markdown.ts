@@ -22,12 +22,9 @@ interface AddsRules {
 /** A `&` that starts a character reference, marked's pattern. */
 const CHAR_REF_AMP = /&(?=(?:#\d{1,7}|#[Xx][0-9a-fA-F]{1,6}|\w+);)/g;
 
-/**
- * A link label or alt on one line, escaped in full. marked unescapes `\[` and `\]` there before it reads the content, so
- * a `](` would form a nested link or image: its `(` is escaped too.
- */
+/** A link label or alt on one line, escaped in full. */
 const labelText = (text: string): string =>
-  escapeLabel(text.replace(/[\r\n]+/g, ' ')).replace(/\\\]\(/g, '\\]\\(');
+  escapeLabel(text.replace(/[\r\n]+/g, ' '));
 
 /**
  * An image's alt. Unlike a link label, marked joins the alt's unescaped text and keeps a reference's `&` raw in the

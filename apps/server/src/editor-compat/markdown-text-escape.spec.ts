@@ -86,6 +86,17 @@ describe('tag-like text reads back as text, whatever splits it (CCC #1588)', () 
   });
 });
 
+describe('link syntax in a link label stays text (CCC #1594)', () => {
+  it.each<[string, string]>([
+    ['a link', '<p><a href="https://e.x">[b](c)</a></p>'],
+    ['an image', '<p><a href="https://e.x">![b](c)</a></p>'],
+    ['a link, in italic in a heading', '<h2><a href="https://e.x"><em>a [b](c) d</em></a></h2>'],
+    ['a formula holding link syntax', `<p><a href="https://e.x">${m('[a](b)')}</a></p>`],
+  ])('%s: the text, href and formula come back', (_name, html) => {
+    expectRoundTrip(html);
+  });
+});
+
 describe('literal character references read back as written (CCC #1589)', () => {
   const REFS = '&amp;copy; &amp;#169; &amp;#xA9; &amp;notit; &amp;lt;b&amp;gt; a&amp;b &amp;';
   it.each<[string, string]>([

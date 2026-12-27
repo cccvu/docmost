@@ -159,12 +159,19 @@ function escapeEscapedText(escaped: string): string {
 }
 
 /**
- * Text where marked never autolinks, escaped in full: Turndown's escape, the literal escapes and `escapeMarkup`. Used for
- * a link label, and for math (math-inline-source.ts, math-block-source.ts), whose reader undoes a backslash before ASCII
- * punctuation and `&lt;`/`&gt;`.
+ * `escapeLabel` after Turndown's escape. marked unescapes `\[` and `\]` in a label or alt before it reads the content,
+ * so a `](` would form a nested link or image there: its `(` is escaped too (CCC #1594).
+ */
+const escapeEscapedLabel = (escaped: string): string =>
+  escapeMarkup(literal(escaped)).replace(/\\\]\(/g, "\\]\\(");
+
+/**
+ * Text where marked never autolinks, escaped in full: Turndown's escape, the literal escapes, `escapeMarkup` and `](`.
+ * Used for a link label or image alt, and for math (math-inline-source.ts, math-block-source.ts), whose reader undoes a
+ * backslash before ASCII punctuation and `&lt;`/`&gt;`.
  */
 export function escapeLabel(text: string): string {
-  return escapeMarkup(literal(stockEscape(text)));
+  return escapeEscapedLabel(stockEscape(text));
 }
 
 /** In a title: `\`, `"`, a backtick, or a character reference's `&`. */
@@ -378,7 +385,7 @@ export function installLiteralTextRules(service: EscapingTurndown): void {
   const inlineLink = service.options?.rules?.inlineLink;
   const links = inlineLink && service.addRule ? linkRule(inlineLink, service.options) : undefined;
   service.escape = (text: string) =>
-    links?.inLabel() ? escapeMarkup(literal(base(text))) : escapeEscapedText(base(text));
+    links?.inLabel() ? escapeEscapedLabel(base(text)) : escapeEscapedText(base(text));
   if (links) service.addRule!("cccInlineLink", links.rule);
   service.addRule?.("cccUrlEnd", urlEndRule);
   const heading = service.options?.rules?.heading;

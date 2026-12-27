@@ -100,6 +100,7 @@ describe('an image reads back as written (CCC #1594)', () => {
     ['an image written inside it', '![b](c)'],
     ['highlight and strike markers', '==a== ~b~ ~~c~~'],
     ['highlight markers around a reference', '==&copy;=='],
+    ['formulas', '$a$ and $$b$$'],
     ['a tag', '<b>x</b> <!-- y -->'],
     ['emphasis', '*a* _b_'],
   ])('an alt holding %s, before inline code', (_name, alt) => {
@@ -179,16 +180,14 @@ describe('a video and an iframe read back as a link with the same label and sour
       'a` [b] &copy; <i> ==c== d\\',
       '/v.mp4',
     ],
+    [
+      'a label holding link syntax',
+      '<video src="/v.mp4" aria-label="a [b](c)"></video>',
+      'a [b](c)',
+      '/v.mp4',
+    ],
   ])('a video with %s, before inline code', (_name, html, text, href) => {
     expectStable(beforeCode(html), { links: [{ text, href }], code: ['c'] });
-  });
-
-  // One pass: the next export writes the read-back link with the link rule, not a media rule.
-  it('a video label holding link syntax reads back as that text, not as a link', () => {
-    const html = `<video${attrs({ src: '/v.mp4', 'aria-label': 'a [b](c)' })}></video>`;
-    expect(elements(htmlToMarkdownReleasingDom(html)).links).toEqual([
-      { text: 'a [b](c)', href: '/v.mp4' },
-    ]);
   });
 
   it.each<[string, string, string]>([
