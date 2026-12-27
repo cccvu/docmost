@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
-import { BLOCK_ELEMENTS } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-inline-source';
+import { BLOCK_ELEMENTS } from '@docmost/editor-ext/dist/lib/ccc/markdown/turndown-node';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { turndownJsdom } from './markdown-fixtures.testkit';
@@ -119,12 +119,12 @@ describe('math keeps its source over a Markdown round trip (#1445)', () => {
     },
   );
 
-  // A formula whose source holds the 4 characters `&lt;` is read as `<`: the export writes `<` the same way.
-  it('a literal &lt; in a formula reads back as < and is stable from the second pass', () => {
-    let current = doc(para(text('x '), inline('a&lt;b'), text(' y')));
+  // CCC #1589: a character reference's `&` is written `\&`, so a formula holding the 4 characters `&lt;` keeps them.
+  it.each(pages)('%s math holding a literal &lt; and &amp; is byte-identical over three round trips', (_kind, page, type) => {
+    let current = page('a&lt;b &amp; c&#60;d');
     for (let pass = 0; pass < 3; pass++) {
       current = roundTrip(current);
-      expect(source(current, 'mathInline')).toBe('a<b');
+      expect(source(current, type)).toBe('a&lt;b &amp; c&#60;d');
     }
   });
 });
@@ -354,13 +354,15 @@ describe('inline math against a non-space character keeps its node over a Markdo
     }
   });
 
-  // CommonMark opens `**` before punctuation only after a space or punctuation, so the bold is read as literal `**`.
-  it('known limitation: a formula inside bold right after a letter keeps its node but not its bold, stable after', () => {
-    let current = doc(para(text('q'), boldInline('x')));
-    expect(jsonToMarkdown(current)).toBe('q**<!---->$x$**');
+  // CommonMark opens `**` before punctuation only after a space or punctuation: a boundary before it opens (CCC #1603).
+  it('a formula inside bold right after a letter keeps its node and its bold, stable after', () => {
+    const page = doc(para(text('q'), boldInline('x')));
+    let current = page;
+    expect(jsonToMarkdown(current)).toBe('q<!---->**<!---->$x$**');
     for (let pass = 0; pass < 3; pass++) {
       current = roundTrip(current);
-      expect(current).toMatchObject(doc(para(text('q**'), inline('x'), text('**'))));
+      expect(current).toMatchObject(page);
+      expect(jsonToMarkdown(current)).toBe('q<!---->**<!---->$x$**');
     }
   });
 });

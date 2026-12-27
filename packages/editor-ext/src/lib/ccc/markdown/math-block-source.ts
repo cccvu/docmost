@@ -6,13 +6,15 @@
  * from `RootNode` in @joplin/turndown; it skips only `<pre>`, or `<code>` too with `preformattedCode`, which would change
  * every code span), so a formula's line breaks became spaces and a `%` comment took in the lines after it.
  * `keepMathBlockSource` copies each block formula's text into an attribute before Turndown sees the DOM, and
- * `mathBlockMarkdown` writes that text through the same steps Turndown applies to a text node.
+ * `mathBlockMarkdown` writes that text through `escapeLabel` (literal-escape.ts).
  *
  * Input forms as in strip-colgroup.ts: a DOM node (the engine) is cloned first, which the engine's root makes a no-op;
  * a string that holds a block formula is parsed the way Turndown parses it in a browser (the same wrapper), so the SPA
  * gets the same output. A string with no `DOMParser` (Node) is passed through: the engine always passes a node.
  * The result may be a DOM node for a string too, so its type admits only `turndown()`: it is the last step before it.
  */
+
+import { escapeLabel } from "./literal-escape";
 
 const SOURCE = "data-ccc-math-source";
 
@@ -49,12 +51,13 @@ export function keepMathBlockSource(input: string | TurndownRoot): string | Turn
 }
 
 /**
- * The formula's Markdown: its kept text, trimmed, then Turndown's text steps (`process` in @joplin/turndown: the
- * service's `escape`, then `<…>` as `&lt;…&gt;`, here also across a line break, so no raw tag is written).
- * `content` (Turndown's own, whitespace collapsed) when nothing was kept.
+ * The formula's Markdown: its kept text, trimmed, escaped as label text (`escapeLabel`, CCC #1589: Turndown's escape,
+ * then every `<` and each `>` Turndown's pair step would close as `&lt;`/`&gt;`, across a line break too, and a character
+ * reference's `&` as `\&`), so no raw tag is written and the reader gives the source back. `content` (Turndown's own,
+ * whitespace collapsed, escaped as text) when nothing was kept.
  */
-export function mathBlockMarkdown(content: string, node: ElementLike, service: { escape(text: string): string }): string {
+export function mathBlockMarkdown(content: string, node: ElementLike): string {
   const source = node.getAttribute(SOURCE);
   if (source === null) return content;
-  return service.escape(source.trim()).replace(/<([\s\S]+?)>/g, "&lt;$1&gt;");
+  return escapeLabel(source.trim());
 }

@@ -20,18 +20,24 @@
  * a break anywhere in it would end the heading: every break in a heading (outside code) is written as `<br>`, and a
  * heading that holds only breaks keeps them.
  *
+ * CCC #1592 — a sup/sub run's edge breaks go outside its tag the same way: a line holding only `<sup>` opens an HTML
+ * block, which reads the break back as whitespace.
+ *
+ * CCC #1603 — a delimiter the reader would refuse (CommonMark flanking: `q**(a)**`; the `==` reader: `q==a==`) gets an
+ * empty `<!---->` outside it, as a formula's `$` does (math-inline-source.ts): a token the import drops. The outer
+ * character comes from the leaf walker, which stops at a parent mark or sup/sub; a flanking space, a break or a block
+ * edge needs none. A leaf's raw character stands in for its written one, which at most adds a harmless boundary.
+ *
  * The mark rules are Turndown's `emphasis`, `strong` and `highlight` (@joplin/turndown 4.0.82) and the GFM plugin's
- * `strikethrough` with that one change, and the break rule is its `lineBreak` with the heading case added; installed
- * after the plugins so the strike rule wins. Linear.
+ * `strikethrough` with those changes, the sup/sub rules its `superscript` and `subscript`, and the break rule its
+ * `lineBreak` with the heading case added; installed after the plugins so the strike rule wins. Linear.
  */
+import { type TurndownDomNode, adjacentLeaf, isMathInline } from "./turndown-node";
 
-interface MarkNode {
-  isCode?: boolean;
-  nodeName?: string;
-  parentNode?: MarkNode | null;
-  /** Set by Turndown on each node it has entered. */
-  isBlock?: boolean;
-}
+type MarkNode = TurndownDomNode & {
+  /** Set by Turndown on each node it has entered: the whitespace it writes outside the node's replacement. */
+  flankingWhitespace?: { leading: string; trailing: string };
+};
 
 interface MarkOptions {
   br: string;
@@ -51,8 +57,8 @@ interface MarkRuleTurndown {
 
 /**
  * The breaks at either edge of `content` and the text between them. A break in Turndown's output is `br + "\n"`, or
- * `<br/>` for a break right after another one; a nested mark's moved break is `<br>` (Turndown writes text `<` as
- * `&lt;`, so no text matches).
+ * `<br/>` for a break right after another one; a nested mark's or sup/sub's moved break is `<br>`. No text matches:
+ * the text escape writes every text `<` as `&lt;` (literal-escape.ts), and code content never reaches these rules.
  */
 function edgeBreaks(content: string, br: string): { lead: number; inner: string; trail: number } {
   const breaks = [`${br}\n`, "<br/>", "<br>"];
@@ -74,18 +80,112 @@ function edgeBreaks(content: string, br: string): { lead: number; inner: string;
 
 /**
  * `write(inner)` with the breaks at either edge of `content` written outside it as `<br>`; only breaks: the breaks.
- * Content with no edge break is passed to `write` as it is, blank or not (an empty link label stays `[](…)`).
+ * Content with no edge break is passed to `write` as it is, blank or not (an empty link label stays `[](…)`). `write`
+ * also learns whether a break was moved out before and after `inner`.
  */
-export function outsideEdgeBreaks(content: string, br: string, write: (inner: string) => string): string {
+export function outsideEdgeBreaks(
+  content: string,
+  br: string,
+  write: (inner: string, breakBefore: boolean, breakAfter: boolean) => string,
+): string {
   const { lead, inner, trail } = edgeBreaks(content, br);
-  if (lead + trail === 0) return write(content);
+  if (lead + trail === 0) return write(content, false, false);
   if (!inner.trim()) return "<br>".repeat(lead + trail);
-  return "<br>".repeat(lead) + write(inner) + "<br>".repeat(trail);
+  return "<br>".repeat(lead) + write(inner, lead > 0, trail > 0) + "<br>".repeat(trail);
 }
 
-/** `delimiter + content + delimiter`, with the breaks at either edge written outside as `<br>`; only breaks: the breaks. */
-export function wrapMarkContent(content: string, delimiter: string, br: string): string {
-  return outsideEdgeBreaks(content, br, (inner) => (inner.trim() ? delimiter + inner + delimiter : ""));
+const SEPARATOR = "<!---->";
+/** @internal marked's (GFM) `punctuation`: what `*`, `**` and `~~` open after before punctuation; a spec pins it. */
+export const OPENS_AFTER = /^(?![*_])[\s\p{P}\p{S}]/u;
+/** @internal The punctuation marked's GFM `*` and `~~` delimiter rules test beside a delimiter; a spec pins it. */
+export const DELIMITER_PUNCT = /^(?!~)[\p{P}\p{S}]/u;
+/** @internal A character marked's GFM `*` closer rule takes as no punctuation or space (`~` included); a spec pins it. */
+export const STAR_WORD = /^(?:[^\s\p{P}\p{S}]|~)/u;
+/** @internal The same for the `~~` closer rule (`~` excluded); a spec pins it. */
+export const STRIKE_WORD = /^[^\s\p{P}\p{S}]/u;
+/** @internal What the `==` reader (highlight.marked.ts) will not open after or close before; a spec pins it. */
+export const HIGHLIGHT_WORD = /^[\p{L}\p{N}_=]/u;
+
+/**
+ * @internal Whether the reader refuses `delimiter` as an opener after `before` with `first` the first character inside
+ * it, and a boundary between `before` and the delimiter makes it open. `before` is "" at a token edge; both readers
+ * look at its last UTF-16 unit only (an emoji's low surrogate is no punctuation). A `~` before `~~` makes a run of 3.
+ */
+export function boundaryBefore(delimiter: string, before: string, first: string): boolean {
+  const unit = before.slice(-1);
+  if (!unit) return false;
+  if (delimiter === "==") return HIGHLIGHT_WORD.test(unit);
+  if (delimiter === "~~" && unit === "~") return true;
+  return !OPENS_AFTER.test(unit) && DELIMITER_PUNCT.test(first);
+}
+
+/** @internal The closer's mirror of `boundaryBefore`: `last` is the last character inside, `after` the one after. */
+export function boundaryAfter(delimiter: string, last: string, after: string): boolean {
+  if (!after) return false;
+  if (delimiter === "==") return HIGHLIGHT_WORD.test(after);
+  if (delimiter === "~~" && after.startsWith("~")) return true;
+  return DELIMITER_PUNCT.test(last) && (delimiter === "~~" ? STRIKE_WORD : STAR_WORD).test(after);
+}
+
+const TEXT_NODE = 3;
+const WRITES_EDGE = new Set(["EM", "I", "STRONG", "B", "DEL", "S", "STRIKE", "MARK", "SUP", "SUB"]);
+const writesEdge = (node: TurndownDomNode): boolean => WRITES_EDGE.has(node.nodeName);
+
+/** The raw character next to `node` in its block (`$` for a formula): "" at a block edge, a break or a parent's edge. */
+function neighbour(node: MarkNode, forward: boolean): string {
+  const leaf = adjacentLeaf(node, forward, { stopAt: writesEdge });
+  if (!leaf) return "";
+  if (isMathInline(leaf)) return "$";
+  if (leaf.nodeType !== TEXT_NODE) return "";
+  const text = leaf.nodeValue ?? "";
+  return forward ? codePointAt(text, 0) : text.slice(-1);
+}
+
+const codePointAt = (s: string, i: number): string => {
+  const cp = s.codePointAt(i);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+};
+const codePointBefore = (s: string, end: number): string => {
+  if (end <= 0) return "";
+  const low = s.charCodeAt(end - 1);
+  return end >= 2 && low >= 0xdc00 && low <= 0xdfff ? s.slice(end - 2, end) : s.slice(end - 1, end);
+};
+
+/**
+ * The character inside a delimiter run at `inner`'s start or end: a nested `*` delimiter joins the run of a `*` one, so
+ * it is passed over.
+ */
+function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
+  const join = delimiter[0] === "*" ? "*" : "";
+  let start = 0;
+  let end = inner.length;
+  if (join) {
+    while (start < end && inner[start] === join) start++;
+    while (end > start && inner[end - 1] === join) end--;
+  }
+  if (start >= end) return "";
+  return atStart ? codePointAt(inner, start) : codePointBefore(inner, end);
+}
+
+/**
+ * `delimiter + content + delimiter`, with the breaks at either edge written outside as `<br>`; only breaks: the breaks.
+ * Given the mark's `node`, a delimiter the reader would refuse there gets a `<!---->` boundary outside it (CCC #1603).
+ */
+export function wrapMarkContent(content: string, delimiter: string, br: string, node?: MarkNode): string {
+  return outsideEdgeBreaks(content, br, (inner, breakBefore, breakAfter) => {
+    if (!inner.trim()) return "";
+    const open =
+      node &&
+      !breakBefore &&
+      !node.flankingWhitespace?.leading &&
+      boundaryBefore(delimiter, neighbour(node, false), innerEdge(inner, delimiter, true));
+    const close =
+      node &&
+      !breakAfter &&
+      !node.flankingWhitespace?.trailing &&
+      boundaryAfter(delimiter, innerEdge(inner, delimiter, false), neighbour(node, true));
+    return (open ? SEPARATOR : "") + delimiter + inner + delimiter + (close ? SEPARATOR : "");
+  });
 }
 
 /** A paragraph's content with its edge breaks written as `<br>`; empty when it holds only breaks. */
@@ -109,21 +209,32 @@ export function installMarkEdgeBreakRules(service: MarkRuleTurndown): void {
   service.addRule("cccEmphasis", {
     filter: ["em", "i"],
     replacement: (content, node, options) =>
-      node.isCode ? (content.trim() ? content : "") : wrapMarkContent(content, options.emDelimiter, options.br),
+      node.isCode ? (content.trim() ? content : "") : wrapMarkContent(content, options.emDelimiter, options.br, node),
   });
   service.addRule("cccStrong", {
     filter: ["strong", "b"],
     replacement: (content, node, options) =>
-      node.isCode ? (content.trim() ? content : "") : wrapMarkContent(content, options.strongDelimiter, options.br),
+      node.isCode ? (content.trim() ? content : "") : wrapMarkContent(content, options.strongDelimiter, options.br, node),
   });
   service.addRule("cccStrike", {
     filter: ["del", "s", "strike"],
-    replacement: (content, node, options) => (node.isCode ? `~~${content}~~` : wrapMarkContent(content, "~~", options.br)),
+    replacement: (content, node, options) =>
+      node.isCode ? `~~${content}~~` : wrapMarkContent(content, "~~", options.br, node),
   });
   service.addRule("cccHighlight", {
     filter: ["mark"],
-    replacement: (content, node, options) => (node.isCode ? `==${content}==` : wrapMarkContent(content, "==", options.br)),
+    replacement: (content, node, options) =>
+      node.isCode ? `==${content}==` : wrapMarkContent(content, "==", options.br, node),
   });
+  for (const tag of ["sup", "sub"]) {
+    service.addRule(tag === "sup" ? "cccSup" : "cccSub", {
+      filter: [tag],
+      replacement: (content, node, options) =>
+        node.isCode
+          ? `<${tag}>${content}</${tag}>`
+          : outsideEdgeBreaks(content, options.br, (inner) => `<${tag}>${inner}</${tag}>`),
+    });
+  }
   service.addRule("cccLineBreak", {
     filter: ["br"],
     replacement: (_content, node, options, previousNode) => {

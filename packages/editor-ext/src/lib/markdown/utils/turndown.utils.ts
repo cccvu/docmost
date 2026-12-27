@@ -11,6 +11,8 @@ import { installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks';
 import { paragraphMarkdown } from '../../ccc/markdown/paragraph-markdown'; // CCC #1573, #1582
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // CCC #1554
+import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591
+import { installMediaRules } from '../../ccc/markdown/media-markdown'; // CCC #1594
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -30,7 +32,7 @@ export function htmlToMarkdown(html: string): string {
     bulletListMarker: '-',
     emDelimiter: '*', // CCC #1502: CommonMark reads `*` inside a word as emphasis, never `_`, so intraword italics round-trip
   });
-  installLiteralTextRules(turndownService); // CCC #756, #1582: literal `==` and `~` stay literal; heading tag escape
+  installLiteralTextRules(turndownService); // CCC #756, #1582, #1588, #1589: text (`==`, `~`, `<`, `&`) stays literal; link, URL-end and heading rules
 
   turndownService.use([
     TurndownPluginGfm.tables,
@@ -48,10 +50,11 @@ export function htmlToMarkdown(html: string): string {
     video,
   ]);
   installMarkEdgeBreakRules(turndownService); // CCC #1502, #1573: edge breaks go outside a mark, heading breaks are <br>; after use(): the strike rule wins
+  installMediaRules(turndownService); // CCC #1594: media alt, label, source and title read back as written; after use(): these rules win
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
   // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs); it may
   // return a DOM node, so it stays the last step before turndown()
-  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(stripTableColgroups(html))));
+  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(endGluedUrls(stripTableColgroups(html))))); // CCC #1587, #1591: a bare URL glued to `<` or code is ended
 }
 
 function listParagraph(turndownService: _TurndownService) {
@@ -167,10 +170,11 @@ function mathInline(turndownService: _TurndownService) {
         node.getAttribute('data-type') === 'mathInline'
       );
     },
+    escapeContent: () => false, // CCC #1589: mathInlineMarkdown escapes the formula as label text
     replacement: function (content: string, node: HTMLElement) {
       return mathInlineMarkdown(content, node); // CCC #1554: a token boundary where the reader needs one
     },
-  });
+  } as _TurndownService.Rule); // CCC #1589: the stock Rule type omits escapeContent
 }
 
 function mathBlock(turndownService: _TurndownService) {
@@ -182,7 +186,7 @@ function mathBlock(turndownService: _TurndownService) {
       );
     },
     replacement: function (content: string, node: HTMLElement) {
-      return `\n$$\n${mathBlockMarkdown(content, node, turndownService)}\n$$\n`; // CCC #1445
+      return `\n$$\n${mathBlockMarkdown(content, node)}\n$$\n`; // CCC #1445
     },
   });
 }

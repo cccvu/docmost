@@ -153,7 +153,7 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     ['a tag holding inline code', '<p>&lt;img src="<code>c</code><br>" onerror=alert(1)&gt;</p>', 'img'],
     ['a tag in a heading', '<h2>&lt;img src="<br>" onerror=alert(1)&gt;</h2>', 'img'],
     ['a link tag in a heading', '<h2>&lt;a title="<br>" href="javascript:alert(1)"&gt;x</h2>', 'a'],
-    // The `&lt;` joins the URL (marked's url stops only at a space or `<`), so this one cannot round-trip exactly.
+    // The URL is ended before the `&lt;` (CCC #1587), which would otherwise join it.
     ['a tag right after a bare URL', '<p>https://e.x&lt;img src="<br>" onerror=alert(1)&gt;</p>', 'img'],
   ])('%s reads back with no raw element', (_name, html, element) => {
     expect(md(htmlToMarkdownReleasingDom(html))).not.toMatch(new RegExp(`<${element}\\s`));
@@ -170,29 +170,36 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     expect(runs(read(markdown))).toEqual(['"h"[]', `${JSON.stringify('<span title="x">')}[]`]);
   });
 
+  // CCC #1588: every text `<` is written `&lt;`, split by a break or not; a `>` is written as before.
   it.each<[string, string, string]>([
-    ['a heading with a name and a break', '<h2>&lt;span<br>title="x"&gt;</h2>', '## <span<br>title="x">'],
-    ['a heading with a break and no tag-like text', '<h2>a &lt; b<br>c &gt; d</h2>', '## a < b<br>c > d'],
+    ['a heading with a name and a break', '<h2>&lt;span<br>title="x"&gt;</h2>', '## &lt;span<br>title="x">'],
+    ['a heading with a break and no tag-like text', '<h2>a &lt; b<br>c &gt; d</h2>', '## a &lt; b<br>c > d'],
+    ['a < that opens nothing', '<p>a&lt;b<br>c</p>', 'a&lt;b  \nc'],
+    ['an unclosed non-block tag on a later line', '<p>a<br>&lt;span x</p>', 'a  \n&lt;span x'],
+    ['a < right after a bare URL (CCC #1587: the URL ends before it)', '<p>https://e.x&lt;b</p>', '<https://e.x>&lt;b'],
+  ])('%s is written with its text < as &lt;', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+  });
+
+  it.each<[string, string, string]>([
     ['a heading holding inline code', '<h2>a<code>&lt;b</code> c<br>d&gt;</h2>', '## a`<b` c<br>d>'],
     [
       'an autolink with a quote, then a break and a >',
       "<p><a href=\"https://e.x/a'b\">https://e.x/a'b</a>, it's<br>a &gt; b</p>",
       "<https://e.x/a'b>, it's  \na > b",
     ],
-    ['a < that opens nothing', '<p>a&lt;b<br>c</p>', 'a<b  \nc'],
     ['a pair Turndown already escapes', '<p>&lt;b&gt;</p>', '&lt;b&gt;'],
-    ['an unclosed non-block tag on a later line', '<p>a<br>&lt;span x</p>', 'a  \n<span x'],
     ['a code span holding <span, then text', '<p><code>&lt;span</code><br>title="x"&gt;</p>', '`<span`  \ntitle="x">'],
     ['a code span holding <!--, then a closer', '<p><code>&lt;!--</code> a<br>b --&gt;</p>', '`<!--` a  \nb -->'],
-    ['a < right after a bare URL', '<p>https://e.x&lt;b</p>', 'https://e.x<b'],
     ['sup content with a break inside', '<p><sup>a<br>b</sup></p>', '<sup>a  \nb</sup>'],
   ])('%s is written as before', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
-  // The converter's own inline HTML: this pass leaves it as it was.
-  it('known loss, CCC #1592: sup content starting with a break is written as <sup>, two spaces and a newline', () => {
-    expect(htmlToMarkdownReleasingDom('<p><sup><br>a</sup></p>')).toBe('<sup>  \na</sup>');
+  // CCC #1592: a leading break goes outside the converter's own inline HTML, so no line holds only an open tag.
+  it('sup content starting with a break is written with the break before <sup>', () => {
+    expect(htmlToMarkdownReleasingDom('<p><sup><br>a</sup></p>')).toBe('<br><sup>a</sup>');
+    expectRoundTrip('<p><sup><br>a</sup></p>');
   });
 });
 
