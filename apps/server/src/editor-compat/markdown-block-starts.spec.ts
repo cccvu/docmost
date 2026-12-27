@@ -7,7 +7,8 @@
  */
 import { markdownToHtml } from '@docmost/editor-ext';
 import { expectLinear, measure } from './markdown-linearity.testkit';
-import { scannedChars } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { createRequire } from 'node:module';
+import { HTML_TAGS, scannedChars } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
 const BLOCK = (x: string) =>
@@ -144,6 +145,13 @@ describe('where a block cut lands (CCC #1551)', () => {
     expect(md('> a\nc | d\n> |---|---|')).toBe(
       '<blockquote>\n<p>a</p>\n<table>\n<thead>\n<tr>\n<th>c</th>\n<th>d</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n',
     );
+  });
+
+  // The scan stops at an HTML block only where marked's own paragraph does: a marked bump that changes the list fails here.
+  it("the HTML block tags that end a paragraph are the installed marked's own", () => {
+    const { Lexer } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
+    const tags = /<\\\/\?\(\?:([^)]+)\)/.exec(Lexer.rules.block.normal.paragraph.source)?.[1];
+    expect(tags).toBe(HTML_TAGS);
   });
 
   it('no table starts right after a block formula on the same line', () => {

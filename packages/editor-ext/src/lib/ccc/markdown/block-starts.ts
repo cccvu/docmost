@@ -17,8 +17,9 @@ import type { MarkedExtension, Token } from 'marked';
 const BACKSLASH = 92;
 const NEWLINE = 10;
 
-// marked 17's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule, `_tag`).
-const HTML_TAGS =
+/** @internal marked 17's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule); a spec
+ * pins it to the installed marked. */
+export const HTML_TAGS =
   'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|' +
   'fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|' +
   'menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|' +

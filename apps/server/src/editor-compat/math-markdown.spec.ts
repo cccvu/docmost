@@ -6,7 +6,10 @@
  * Its own file, like each markdown-fidelity-*.spec.ts area, so no single file holds a jest worker near its heap limit.
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
+import { BLOCK_ELEMENTS } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-inline-source';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { turndownJsdom } from './markdown-fixtures.testkit';
@@ -309,6 +312,13 @@ describe('inline math against a non-space character keeps its node over a Markdo
 
   it('an empty formula the editor inserted is passed over (CCC #1554)', () => {
     expect(jsonToMarkdown(doc(para(text('ab'), inline(''), inline('x'))))).toBe('ab<!---->$x$');
+  });
+
+  // The walk names a following block by Turndown's own list: a Turndown bump that changes it fails here.
+  it("the block elements the walk names are the installed Turndown's own", () => {
+    const source = readFileSync(createRequire(require.resolve('@docmost/editor-ext')).resolve('@joplin/turndown'), 'utf8');
+    const list = /var blockElements = \[([^\]]+)\]/.exec(source)?.[1].match(/'[A-Z0-9]+'/g)?.map((name) => name.slice(1, -1));
+    expect([...BLOCK_ELEMENTS]).toEqual(list);
   });
 
   // Turndown drops an empty text node before any rule runs; the walk passes over one too.

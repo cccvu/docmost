@@ -29,8 +29,9 @@ interface TurndownDomNode {
 const SEPARATOR = '<!---->';
 const TEXT_NODE = 3;
 
-// Turndown's own block element list (its `isBlock`), for a node it has not reached yet.
-const BLOCK_ELEMENTS = new Set(
+/** @internal Turndown's own block element list (its `isBlock`), for a node it has not reached yet; a spec pins it to
+ * the installed Turndown. */
+export const BLOCK_ELEMENTS = new Set(
   (
     'ADDRESS ARTICLE ASIDE AUDIO BLOCKQUOTE BODY CANVAS CENTER DD DIR DIV DL DT FIELDSET FIGCAPTION FIGURE FOOTER ' +
     'FORM FRAMESET H1 H2 H3 H4 H5 H6 HEADER HGROUP HR HTML ISINDEX LI MAIN MENU NAV NOFRAMES NOSCRIPT OL OUTPUT P ' +
