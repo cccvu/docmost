@@ -656,8 +656,13 @@ export class PageRestrictionService {
       if (dto.userIds?.length) {
         await this.pagePermissionRepo.deletePagePermissionsByUserIds(before.accessId, dto.userIds, trx);
         // #1180: removing a person's direct grant takes their agent opt-in with it, in this transaction (remote only:
-        // the table exists only there). Losing access any other way keeps the opt-in, inert (`agent_reach` needs view).
-        if (this.mode === 'remote') await deleteAgentOptIns(trx, before.accessId, dto.userIds);
+        // the table exists only there). Only a grant row that existed: its delete is the change the feed carries, so a
+        // named person with no grant row (a group or binding viewer) keeps the opt-in. Losing access any other way keeps
+        // it too, inert (`agent_reach` needs view).
+        if (this.mode === 'remote') {
+          const granted = new Set(before.grants.flatMap((g) => (g.userId ? [g.userId] : [])));
+          await deleteAgentOptIns(trx, before.accessId, dto.userIds.filter((id) => granted.has(id)));
+        }
       }
       if (dto.groupIds?.length) {
         await this.pagePermissionRepo.deletePagePermissionsByGroupIds(before.accessId, dto.groupIds, trx);

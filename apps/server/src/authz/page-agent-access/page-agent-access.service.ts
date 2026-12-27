@@ -47,7 +47,7 @@ export interface AgentOptInView {
   avatarUrl: string | null;
 }
 
-/** Whether the request changed anything (an applied write writes its outbox row and its audit row). */
+/** A widening write's settle verdict: `confirmed` or `pending` once applied, undefined when it changed nothing. */
 export type Propagation = 'confirmed' | 'pending' | undefined;
 
 const READ_UNAVAILABLE = 'authorization is unavailable; the agent access could not be read — retry';

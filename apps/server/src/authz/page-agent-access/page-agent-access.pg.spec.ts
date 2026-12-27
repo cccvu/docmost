@@ -310,6 +310,20 @@ d('per-page agent access on real Postgres (#1180)', () => {
       expect(await optIns()).toEqual([ANA]);
     });
 
+    it('a PDP outage refuses set, clear and the list with a 503 (never the 403 refusal) and writes nothing', async () => {
+      await restrict();
+      await svc.enableAgentAccess(P, user(ANA));
+      pdp = null;
+      const rows = await rowsOf(async () => {
+        await expect(svc.setAgentVeto(P, user(ADMIN))).rejects.toMatchObject({ status: 503 });
+        await expect(svc.clearAgentVeto(P, user(ADMIN))).rejects.toMatchObject({ status: 503 });
+        await expect(svc.listOptIns({ pageId: P }, user(ADMIN))).rejects.toMatchObject({ status: 503 });
+      });
+      expect(rows).toEqual([]);
+      expect(await vetoRows()).toBe(0);
+      expect(await optIns()).toEqual([ANA]);
+    });
+
     it('set and clear need space#administer (403), and set needs a restricted page (400)', async () => {
       await restrict();
       pdp = { 'administer:space': false };
@@ -332,6 +346,13 @@ d('per-page agent access on real Postgres (#1180)', () => {
       await svc.enableAgentAccess(P, user(BEN));
       await acl.removePermission({ pageId: P, userIds: [ANA] }, user(ADMIN));
       expect(await optIns()).toEqual([BEN]);
+    });
+
+    it('remove-permission naming a viewer with NO grant row keeps their opt-in (nothing changed, nothing signalled)', async () => {
+      await restrict();
+      await svc.enableAgentAccess(P, user(CY)); // CY views through a group or binding: no page_permissions row
+      expect(await rowsOf(() => acl.removePermission({ pageId: P, userIds: [CY] }, user(ADMIN)))).toEqual([]);
+      expect(await optIns()).toEqual([CY]);
     });
 
     it('a re-role (update) and a re-add (add deletes and re-inserts the grant) keep the opt-in', async () => {
