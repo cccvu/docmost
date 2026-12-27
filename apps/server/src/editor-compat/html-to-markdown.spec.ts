@@ -82,6 +82,13 @@ function realisticDoc(blocks: number, seed = 7): unknown {
 }
 
 describe('htmlToMarkdownReleasingDom (#699)', () => {
+  // The upstream controls' unclosed windows stay alive until the event loop turns: release them between tests, so
+  // one test's controls never count against the next test's heap.
+  afterEach(async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    gc();
+  });
+
   it.each(Object.entries(SNIPPETS))('same Markdown as htmlToMarkdown: %s', (_name, html) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(htmlToMarkdown(html));
   });

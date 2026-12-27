@@ -1,9 +1,9 @@
 import { createRequire } from 'node:module';
-import { calloutExtension } from '../../../../packages/editor-ext/src/lib/markdown/utils/callout.marked';
-import { mathBlockExtension } from '../../../../packages/editor-ext/src/lib/markdown/utils/math-block.marked';
-import { mathInlineExtension } from '../../../../packages/editor-ext/src/lib/markdown/utils/math-inline.marked';
-import { highlightExtension } from '../../../../packages/editor-ext/src/lib/ccc/markdown/highlight.marked';
-import { inlineMathRegex } from '../../../../packages/editor-ext/src/lib/ccc/markdown/math-tokens';
+import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/callout.marked';
+import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-block.marked';
+import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
+import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
+import { inlineMathRegex } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-tokens';
 
 /**
  * CCC editor-compat test — NOT upstream Docmost code (#1445).
