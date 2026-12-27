@@ -246,7 +246,7 @@ describe('wiki-v2 issue 1032: FileTaskProcessor (seam §331)', () => {
   });
 
   // wiki-v2 issue 1094: at concurrency 2 a free slot of THIS worker fetches the stalled job and emits `failed` while
-  // process() is still running it (bullmq 5.79 worker.js getUnrecoverableErrorMessage / moveStalledJobsToWait)
+  // process() is still running it (bullmq 6.7 worker.js getUnrecoverableErrorMessage / moveStalledJobsToWait)
   describe('wiki-v2 issue 1094: a stall reported while this process still runs the import', () => {
     /** A run that waits until the test ends it. */
     function heldRun() {
@@ -547,8 +547,7 @@ describe('wiki-v2 issue 1094: FileTaskProcessor never holds the collab drain beh
       name: 'file-task',
       whenCurrentJobsFinished: jest.fn(() => jobsDone),
       lockManager: { close: jest.fn(async () => undefined) },
-      blockingConnection: { close: jest.fn(async () => undefined) },
-      connection: { close: jest.fn(async () => undefined) },
+      backend: { close: jest.fn(async () => undefined) },
     });
     EventEmitter.call(worker);
     const p = new FileTaskProcessor({} as any, {} as any, {} as any, {} as any, {} as any);
@@ -562,7 +561,9 @@ describe('wiki-v2 issue 1094: FileTaskProcessor never holds the collab drain beh
     await waiting;
     expect(done).toBe(true);
     expect((worker as any).whenCurrentJobsFinished).toHaveBeenCalledTimes(1);
-    expect((worker as any).connection.close).toHaveBeenCalledTimes(1);
+    expect((worker as any).lockManager.close).toHaveBeenCalledTimes(1);
+    expect((worker as any).backend.close).toHaveBeenCalledTimes(1);
+    expect((worker as any).backend.close).toHaveBeenCalledWith(false);
     expect(worker.closed).toBe(true);
   });
 
