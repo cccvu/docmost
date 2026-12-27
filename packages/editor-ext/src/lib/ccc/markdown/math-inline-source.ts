@@ -19,8 +19,9 @@ interface TurndownDomNode {
   nextSibling: TurndownDomNode | null;
   firstChild: TurndownDomNode | null;
   lastChild: TurndownDomNode | null;
+  textContent: string | null;
   getAttribute?(name: string): string | null;
-  /** Set by Turndown on each node it has entered. */
+  /** Set by Turndown on each node it has reached: not yet on a following sibling. */
   isBlock?: boolean;
   isCode?: boolean;
 }
@@ -28,14 +29,28 @@ interface TurndownDomNode {
 const SEPARATOR = '<!---->';
 const TEXT_NODE = 3;
 
+// Turndown's own block element list (its `isBlock`), for a node it has not reached yet.
+const BLOCK_ELEMENTS = new Set(
+  (
+    'ADDRESS ARTICLE ASIDE AUDIO BLOCKQUOTE BODY CANVAS CENTER DD DIR DIV DL DT FIELDSET FIGCAPTION FIGURE FOOTER ' +
+    'FORM FRAMESET H1 H2 H3 H4 H5 H6 HEADER HGROUP HR HTML ISINDEX LI MAIN MENU NAV NOFRAMES NOSCRIPT OL OUTPUT P ' +
+    'PRE SECTION TABLE TBODY TD TFOOT TH THEAD TR UL'
+  ).split(' '),
+);
+const isBlockNode = (node: TurndownDomNode): boolean =>
+  node.isBlock ?? BLOCK_ELEMENTS.has(node.nodeName);
+
 const isMathInline = (node: TurndownDomNode): boolean =>
   node.nodeName === 'SPAN' && node.getAttribute?.('data-type') === 'mathInline';
+/** A formula Turndown writes: a blank one (no text but whitespace) writes nothing. */
+const isWrittenFormula = (node: TurndownDomNode): boolean =>
+  isMathInline(node) && /\S/.test(node.textContent ?? '');
 
 /**
  * The leaf next to `node` in its block, in document order (a formula is one leaf), through any inline parents; null
- * at the block's edge. Only non-empty text, a hard break and a formula count: an element that holds nothing writes
- * nothing or a whole token (an image, a link), which ends where the next token starts, so the walk goes past it and a
- * separator is never written at a line start.
+ * at the block's edge. Only non-empty text, a hard break and a written formula count: an element that holds nothing
+ * writes nothing or a whole token (an image, a link), which ends where the next token starts, so the walk goes past it
+ * and a separator is never written at a line start.
  */
 function adjacentLeaf(
   node: TurndownDomNode,
@@ -51,7 +66,7 @@ function adjacentLeaf(
       at = at.parentNode;
       sibling = forward ? at.nextSibling : at.previousSibling;
     }
-    if (sibling.isBlock) return null;
+    if (isBlockNode(sibling)) return null;
     at = sibling;
     for (
       let child = forward ? at.firstChild : at.lastChild;
@@ -63,7 +78,7 @@ function adjacentLeaf(
     if (
       (at.nodeType === TEXT_NODE && at.nodeValue) ||
       at.nodeName === 'BR' ||
-      isMathInline(at)
+      isWrittenFormula(at)
     )
       return at;
   }

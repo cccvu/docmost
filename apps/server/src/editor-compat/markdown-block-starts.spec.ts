@@ -32,11 +32,20 @@ describe('block math and callout cuts stay linear', () => {
     // Paragraphs ended by a heading or a fence rather than a blank line.
     ['p\n# h\n', 40_000],
     ['p\n```\nc\n```\n', 20_000],
+    // Paragraphs ended by an HTML block or a thematic break (stock marked is itself quadratic on the second).
+    ['line one\nline two\n<!-- note -->\n', 20_000],
+    ['a\n***\n', 2_000],
+    // Setext headings back to back: the heading's scan stops at its underline.
+    ['p\n===\n', 20_000],
+    ['Section\n-------\nsome body text line\n', 20_000],
+    // A failed `$$` cut: no table starts at the text after it.
+    ['a $$$ ', 40_000],
   ])(
     '%j × %i stays linear',
     (unit, times) => {
       const input = unit.repeat(times);
-      // Deterministic: the fork's scanner passes over each character at most twice (lheading, then the shared start()).
+      // Deterministic: the scan's position passes over each character at most twice (lheading, then the shared
+      // start()). It does not count the regex's own lookahead work: the timing bounds that, and the long-line row below.
       const before = scannedChars();
       md(input);
       const perChar = (scannedChars() - before) / input.length;
@@ -46,6 +55,11 @@ describe('block math and callout cuts stay linear', () => {
     },
     60_000,
   );
+
+  // One long line: a quantifier that could split a run two ways backtracks with the square of the line's length.
+  it('a long `~` run before a `$` on one line stays linear', () => {
+    expectLinear(measure(md, `a\n${'~'.repeat(80_000)}$\n`));
+  }, 60_000);
 });
 
 describe('where a block cut lands (CCC #1551)', () => {

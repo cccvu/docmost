@@ -294,10 +294,21 @@ describe('inline math against a non-space character keeps its node over a Markdo
     ['an empty element after a letter', `<p>q<span></span>${m('x')}</p>`, 'q<!---->$x$', 1],
     ['an empty element then a digit', `<p>${m('x')}<span><em></em></span>5</p>`, '$x$<!---->5', 1],
     ['an image with no src between formulas', `<p>${m('x')}<img>${m('y')}</p>`, '$x$<!---->$y$', 2],
+    // A formula with no text writes nothing, so it is passed over like an empty element.
+    ['an empty formula after a letter', `<p>ab${m('')}${m('x')}</p>`, 'ab<!---->$x$', 1],
+    ['an empty formula before a digit', `<p>a ${m('x')}${m('')}5</p>`, 'a $x$<!---->5', 1],
+    // A following block is not yet marked by Turndown: the walk stops at it by name.
+    ['a formula before a nested list item that starts with a digit', `<ul><li>a ${m('x')}<ul><li>5 b</li></ul></li></ul>`, '- a $x$\n  - 5 b', 1],
+    // Code is written as it is: no separator inside it.
+    ['a formula inside inline code', `<p><code>a${m('x')}5</code></p>`, '`a$x$5`', 0],
   ];
   it.each(HTML_ROWS)('%s: written as expected, every formula reads back', (_name, html, markdown, formulas) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
     expect(findAll(htmlToJson(markdownToHtml(markdown) as string) as Json, 'mathInline')).toHaveLength(formulas);
+  });
+
+  it('an empty formula the editor inserted is passed over (CCC #1554)', () => {
+    expect(jsonToMarkdown(doc(para(text('ab'), inline(''), inline('x'))))).toBe('ab<!---->$x$');
   });
 
   // Turndown drops an empty text node before any rule runs; the walk passes over one too.

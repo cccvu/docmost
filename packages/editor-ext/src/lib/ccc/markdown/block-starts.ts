@@ -1,7 +1,7 @@
 /**
  * CCC #1551 — where block math (`$$`) or a callout (`:::type`) may cut a paragraph, read in linear time. Fork-owned;
- * used by the `start()` and `tokenizer()` of markdown/utils/{math-block,callout}.marked.ts, and `blockStartBounds` is
- * registered in markdown/utils/marked.utils.ts.
+ * used by the `start()`s of markdown/utils/{math-block,callout}.marked.ts and the math-block `tokenizer()`, and
+ * `blockStartBounds` is registered in markdown/utils/marked.utils.ts.
  *
  * marked clips a paragraph at the first block `start()` index and reads the rest again from the cut, so every bound
  * here keeps a cut from rescanning the text ahead of it:
@@ -17,13 +17,34 @@ import type { MarkedExtension, Token } from 'marked';
 const BACKSLASH = 92;
 const NEWLINE = 10;
 
+// marked 17's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule, `_tag`).
+const HTML_TAGS =
+  'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|' +
+  'fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|' +
+  'menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|' +
+  'tr|track|ul';
 /**
- * A candidate, or a line break before a line that ends every marked paragraph and setext heading and is then read as
- * something else: a blank line, an ATX heading, a blockquote, a list item with text on its first line, or a fence line
- * holding no `$` or `:` (a cut on the fence line itself would clip it into plain text).
+ * Lines that end every marked paragraph and setext heading and are then read as something else: a blank line, a
+ * thematic break, an ATX heading, a blockquote, a list item with text on its first line, an HTML block opener, or a
+ * fence line holding no `$` or `:` (a cut on the fence line itself would clip it into plain text). Each is marked's
+ * own paragraph interrupt or a narrower one, so stopping there never hides a cut marked would make.
  */
-const SCAN =
-  /\$\$|:::(?=[a-zA-Z0-9]+\s)|\n(?= *\n| {0,3}(?:#{1,6}(?:\s|$)|>|(?:[*+-]|1[.)]) +\S|(?:`{3,}(?=[^`\n]*\n)|~{3,})[^\n$:]*\n))/g;
+const PARAGRAPH_END = [
+  String.raw` *\n`,
+  String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n|$)`,
+  String.raw` {0,3}(?:#{1,6}(?:\s|$)|>|(?:[*+-]|1[.)]) +\S)`,
+  // `~{3,}(?!~)`: the run is matched whole, as `[^\n$:]*` could also take its tail and backtrack quadratically.
+  String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*\n)|~{3,}(?!~))[^\n$:]*\n`,
+  String.raw`<\/?(?:${HTML_TAGS})(?: +|\n|\/?>)|<(?:script|pre|style|textarea|!--)`,
+].join('|');
+const CANDIDATE = String.raw`\$\$|:::(?=[a-zA-Z0-9]+\s)`;
+/** A candidate, or a line break before a paragraph end. */
+const SCAN = new RegExp(String.raw`${CANDIDATE}|\n(?=${PARAGRAPH_END})`, 'g');
+/** As `SCAN`, and also a line break before a setext underline, which ends a setext heading's text. */
+const SETEXT_SCAN = new RegExp(
+  String.raw`${CANDIDATE}|\n(?=${PARAGRAPH_END}| {0,3}(?:=+|-+) *(?:\n|$))`,
+  'g',
+);
 
 type Kind = 'math' | 'callout';
 interface Candidate {
@@ -31,7 +52,10 @@ interface Candidate {
   kind: Kind;
 }
 
-/** Characters the scan has passed over since load (tests assert it grows linearly with the input). */
+/**
+ * @internal Test-only: how far the scan's position has moved since load. It counts the characters passed over, not the
+ * regex's own lookahead work, so a spec bounds that separately with a timed row.
+ */
 let scanned = 0;
 export const scannedChars = (): number => scanned;
 
@@ -44,9 +68,10 @@ function nextCandidate(
   src: string,
   from: number,
   before: number | undefined,
+  scan: RegExp = SCAN,
 ): Candidate | undefined {
-  SCAN.lastIndex = from;
-  for (let m = SCAN.exec(src); m; m = SCAN.exec(src)) {
+  scan.lastIndex = from;
+  for (let m = scan.exec(src); m; m = scan.exec(src)) {
     const i = m.index;
     scanned += i + 1 - from;
     if (m[0] === '\n') return undefined;
@@ -55,7 +80,7 @@ function nextCandidate(
     while (run < i && src.charCodeAt(i - run - 1) === BACKSLASH) run++;
     if (run === i && before === BACKSLASH) run++;
     if (run % 2 === 0) return { at: i, kind: 'math' };
-    SCAN.lastIndex = from = i + 1;
+    scan.lastIndex = from = i + 1;
   }
   scanned += src.length - from;
   return undefined;
@@ -109,12 +134,12 @@ export const calloutStart = (lexer: object, src: string): number =>
 /**
  * marked's setext-heading and table tokenizers, bounded (returning `false` falls back to marked's own). A setext
  * heading is read only up to the start of the line holding the next candidate: a candidate on its first line makes it
- * a paragraph, cut like one. No table starts mid-line.
+ * a paragraph, cut like one; an underline or a paragraph end first leaves it to marked. No table starts mid-line.
  */
 export const blockStartBounds: MarkedExtension = {
   tokenizer: {
     lheading(src) {
-      const found = nextCandidate(src, 1, undefined);
+      const found = nextCandidate(src, 1, undefined, SETEXT_SCAN);
       if (found === undefined) return false;
       const lineStart = src.lastIndexOf('\n', found.at) + 1;
       return lineStart === 0
