@@ -8,6 +8,7 @@ import {
   CHAR_REF_BODY,
   encodeHref,
   escapeLabel,
+  escapeParenListMarker,
   escapeLinkTitle,
   safeDestination,
   stockHref,
@@ -42,11 +43,11 @@ const imageDestination = (src: string): string => safeDestination(encodeHref(src
 
 /**
  * A video's or iframe's `[label](source)`, the source as the link rule writes an href; a source it drops (empty or
- * `javascript:`) leaves the label as plain text, as a link's does.
+ * `javascript:`) leaves the label as plain text, as a link's does, where a leading `1)` could start a list.
  */
 const mediaLink = (label: string, src: string): string => {
   const href = stockHref(src);
-  return href ? `[${labelText(label)}](${safeDestination(href)})` : labelText(label);
+  return href ? `[${labelText(label)}](${safeDestination(href)})` : escapeParenListMarker(labelText(label));
 };
 
 export function installMediaRules(service: AddsRules): void {

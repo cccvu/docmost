@@ -142,7 +142,7 @@ const literal = (piece: string): string => escapeTildes(escapeHighlightOpeners(p
  * A text node that starts like an ordered list marker with `)` (`1) a`) gets its `)` escaped, as Turndown's own escape
  * does for `1. a`: a node start can be a line start, where marked would read a list item.
  */
-const escapeParenListMarker = (escaped: string): string => escaped.replace(/^(\d+)\)(?=[ \t]|$)/, "$1\\)");
+export const escapeParenListMarker = (escaped: string): string => escaped.replace(/^(\d+)\)(?=[ \t]|$)/, "$1\\)");
 
 /**
  * Text after Turndown's escape: the literal escapes outside bare URLs, then `escapeMarkup` over the whole node (a pair

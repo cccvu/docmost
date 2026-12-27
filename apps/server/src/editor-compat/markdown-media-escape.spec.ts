@@ -233,9 +233,16 @@ describe('a video or iframe source the link rule drops leaves its label as text 
       '<iframe src="JavaScript:alert(1)"></iframe>',
       'JavaScript:alert(1)',
     ],
+    ['a video with no src', '<video aria-label="v"></video>', 'v'],
+    [
+      'a label that starts like a list marker',
+      '<video src="javascript:x" aria-label="1) x"></video>',
+      '1\\) x',
+    ],
   ])('%s', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
     expect(elements(markdown).links).toEqual([]);
+    expect(elements(markdown).other).toEqual([]);
   });
 });
 
