@@ -98,6 +98,8 @@ describe('PlatformAuditClient (fire-and-forget forwarder)', () => {
     it('gives up on a sink that accepts and never answers, and warns AUDIT_FORWARD_FAILED transport', async () => {
       const server: Server = createServer(() => undefined); // never responds
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { fetch: savedFetch } = global;
+      const savedUrl = process.env.PLATFORM_AUTHZ_URL;
       try {
         process.env.PLATFORM_AUTHZ_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
         process.env.PLATFORM_AUDIT_FORWARD_TIMEOUT_MS = '100';
@@ -108,6 +110,8 @@ describe('PlatformAuditClient (fire-and-forget forwarder)', () => {
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn.mock.calls[0][0]).toContain('AUDIT_FORWARD_FAILED transport');
       } finally {
+        global.fetch = savedFetch;
+        process.env.PLATFORM_AUTHZ_URL = savedUrl;
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }

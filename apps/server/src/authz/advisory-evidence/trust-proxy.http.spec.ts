@@ -1,16 +1,6 @@
 /**
- * What `trustProxy: true` means on the fastify the fork runs, over a real socket, with main.ts's adapter options, its
- * `fastify-ip` + `request.ip` → `raw.ip` wiring, and the trusted request.ip hook (authz/trusted-ip/) as Nest installs it.
- *
- * `true` is "trust every hop", so Fastify's `request.host`, `hostname`, `protocol`, `port` and `ips` all follow
- * client-supplied X-Forwarded-* headers. That is only safe while no fork code reads them: the fork's consumers read the
- * raw `Host` header instead (origin check, DomainMiddleware's cloud branch, share SEO, the collab adapter). The scan
- * below pins that. `request.port` follows a port in X-Forwarded-Host on fastify 5.12; nothing reads it.
- *
- * The handler-time `request.ip` (and `raw.ip`) is the platform's trusted-proxy walk (`collab-ingress/client-address.ts`),
- * never a header a client chooses: EdgeTrustModule fetches the trust from a stand-in platform, and the stock
- * `ThrottlerGuard` (what the native auth controller uses) and the `@Public` throttler's fallback key on it. The control
- * app, without the hook, shows what `fastify-ip` alone hands handlers.
+ * `trustProxy: true` and the trusted request.ip hook over a real socket, wired as main.ts does; the hook's contract is
+ * authz/trusted-ip/trusted-request-ip.ts.
  */
 import { Controller, Get, Req, UseGuards } from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
@@ -268,6 +258,8 @@ describe('handler-time request.ip is the trusted-proxy walk (production provider
   });
 });
 
+// `trustProxy: true` trusts every hop, so these getters follow client-supplied X-Forwarded-* headers (`request.port`
+// follows a port in X-Forwarded-Host on fastify 5.12). Fork code reads the raw `Host` header instead.
 describe('no fork code reads the X-Forwarded-* derived Fastify getters', () => {
   const files = (dir: string): string[] =>
     readdirSync(dir).flatMap((name) => {
