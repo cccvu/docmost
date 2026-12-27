@@ -166,7 +166,11 @@ describe('export page mentions: the user, and an acting service account too', ()
     expect(calls).toEqual([
       { subject: { provider: 'docmost', externalId: USER }, ids: [HOST] },
       { subject: { provider: 'docmost', externalId: USER }, ids: [OPEN, USER_ONLY, HIDDEN] },
-      { subject: { principalId: SA, subjectType: 'service' }, ids: [OPEN, USER_ONLY] },
+      {
+        // #1180: the service leg names the person it acts for.
+        subject: { principalId: SA, subjectType: 'service', onBehalfOf: { provider: 'docmost', externalId: USER } },
+        ids: [OPEN, USER_ONLY],
+      },
     ]);
     expect(pageQueries).toEqual([[OPEN]]);
     expect(req[ACTING_SERVICE_APPLIED]).toBe(SA);

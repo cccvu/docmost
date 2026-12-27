@@ -228,7 +228,7 @@ export class RemoteTrashService {
     }
     if (
       serviceSubjectId !== undefined &&
-      this.verdict(await decideAll(this.authz, serviceSubject(serviceSubjectId), 'edit', 'page', live), 'service', live.length)
+      this.verdict(await decideAll(this.authz, serviceSubject(serviceSubjectId, user), 'edit', 'page', live), 'service', live.length)
     ) {
       throw new TrashDenied();
     }

@@ -14,9 +14,17 @@ import { Injectable, Logger } from '@nestjs/common';
 export type AuthzSubject =
   // A platform principal. `subjectType: 'service'` names a SERVICE ACCOUNT (the platform resolves it to its
   // `service_account` subject, never a user); absent or 'user' is a user principal. The fork sends the service
-  // form only for the service leg of an on-behalf-of search (#615); every user decision uses the external ref.
-  | { principalId: string; subjectType?: 'user' | 'service' }
+  // form only for the service leg of a delegated request (#615, #670); every user decision uses the external ref.
+  | { principalId: string; subjectType?: 'user' }
+  // #1180: the service leg names the person it acts for; the answer never exceeds what that person may do.
+  | { principalId: string; subjectType: 'service'; onBehalfOf?: AuthzOnBehalfOf }
   | { provider: string; externalId: string };
+
+/** The person a delegated service account acts for: the fork's own user, by external ref (#1180). */
+export interface AuthzOnBehalfOf {
+  provider: 'docmost';
+  externalId: string;
+}
 
 export interface AuthzCheckItem {
   permission: string;

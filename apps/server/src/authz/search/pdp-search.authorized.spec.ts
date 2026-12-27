@@ -279,7 +279,7 @@ describe('PdpSearchService.searchAuthorized — the on-behalf-of SERVICE leg (se
       expect.any(Array),
     );
     expect(pdp.tryFilterResources).toHaveBeenCalledWith(
-      { principalId: SA, subjectType: 'service' },
+      { principalId: SA, subjectType: 'service', onBehalfOf: { provider: 'docmost', externalId: USER } }, // #1180
       'view',
       'page',
       expect.any(Array),

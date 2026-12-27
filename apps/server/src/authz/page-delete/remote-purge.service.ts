@@ -177,7 +177,7 @@ export class RemotePurgeService {
         const sortedIds = [...ids].sort();
         await this.requirePurgeRights(humanSubject(user), spaceIds, sortedIds, 'human');
         if (serviceSubjectId !== undefined) {
-          await this.requirePurgeRights(serviceSubject(serviceSubjectId), spaceIds, sortedIds, 'service');
+          await this.requirePurgeRights(serviceSubject(serviceSubjectId, user), spaceIds, sortedIds, 'service');
         }
 
         const deletedIds = await this.pageService.forceDelete(page.id, workspaceId, trx);

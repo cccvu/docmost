@@ -436,7 +436,11 @@ describe('RemoteRestoreService — the delegated service account only narrows', 
     const t = build();
     await expect(t.service.restore(USER, 'page-a', WS, SA)).resolves.toMatchObject({ outcome: 'applied' });
     expect(t.calls.filter((c) => c.startsWith('decide:'))).toEqual(['decide:human:page-a,page-b', 'decide:sa:page-a,page-b']);
-    expect(t.authz.tryCheckBulk.mock.calls[1][0]).toEqual({ principalId: SA, subjectType: 'service' });
+    expect(t.authz.tryCheckBulk.mock.calls[1][0]).toEqual({
+      principalId: SA,
+      subjectType: 'service',
+      onBehalfOf: { provider: 'docmost', externalId: 'user-1' }, // #1180: the person it acts for
+    });
   });
 
   it('the service account cannot edit one batch page → fenced, then 403; nothing restored', async () => {

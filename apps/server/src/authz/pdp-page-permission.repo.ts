@@ -119,14 +119,20 @@ export class PdpPagePermissionRepo extends PagePermissionRepo implements CopyRes
   }
 
   /**
-   * The subset of `pageIds` a delegated SERVICE ACCOUNT may view (`authz/page-export/mention-targets.ts`): the second
-   * leg of an on-behalf-of request, intersected with the user's answer by the caller. The platform resolves
-   * `subjectType: 'service'` to its `service_account` subject, so an unknown id has no relations and sees nothing. A PDP
-   * that could not answer is a 503 (`authzUnavailable`), never an empty or partial list.
+   * The subset of `pageIds` a delegated SERVICE ACCOUNT acting for `userId` may view
+   * (`authz/page-export/mention-targets.ts`): the second leg of an on-behalf-of request, intersected with the user's
+   * answer by the caller. The platform resolves `subjectType: 'service'` to its `service_account` subject and decides
+   * it with the person (`onBehalfOf`, #1180), so an unknown id has no relations and sees nothing. A PDP that could not
+   * answer is a 503 (`authzUnavailable`), never an empty or partial list.
    */
-  async filterAccessiblePageIdsForService(pageIds: string[], principalId: string): Promise<string[]> {
+  async filterAccessiblePageIdsForService(pageIds: string[], principalId: string, userId: string): Promise<string[]> {
     if (pageIds.length === 0) return [];
-    const ids = await this.authz.tryFilterResources({ principalId, subjectType: 'service' }, 'view', 'page', pageIds);
+    const ids = await this.authz.tryFilterResources(
+      { principalId, subjectType: 'service', onBehalfOf: this.subject(userId) },
+      'view',
+      'page',
+      pageIds,
+    );
     if (ids === null) throw authzUnavailable();
     return ids;
   }

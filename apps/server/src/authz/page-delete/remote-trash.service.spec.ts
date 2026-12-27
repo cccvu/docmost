@@ -421,7 +421,11 @@ describe('RemoteTrashService — the delegated service account only narrows (#67
       'decide:human:page-a,page-b,page-c',
       'decide:sa:page-a,page-b,page-c',
     ]);
-    expect(t.authz.tryCheckBulk.mock.calls[1][0]).toEqual({ principalId: SA, subjectType: 'service' });
+    expect(t.authz.tryCheckBulk.mock.calls[1][0]).toEqual({
+      principalId: SA,
+      subjectType: 'service',
+      onBehalfOf: { provider: 'docmost', externalId: 'user-1' }, // #1180: the person it acts for
+    });
   });
 
   it('the service account cannot edit one sub-page (#634: a page-bound account does not reach a child) → fenced, then 403', async () => {

@@ -230,7 +230,7 @@ export class RemoteRestoreService {
     }
     if (
       serviceSubjectId !== undefined &&
-      this.verdict(await decideAll(this.authz, serviceSubject(serviceSubjectId), 'edit', 'page', batch), 'service', batch.length)
+      this.verdict(await decideAll(this.authz, serviceSubject(serviceSubjectId, user), 'edit', 'page', batch), 'service', batch.length)
     ) {
       throw new RestoreDenied();
     }
