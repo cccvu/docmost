@@ -197,9 +197,10 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
-  // The converter's own inline HTML: this pass leaves it as it was.
-  it('known loss, CCC #1592: sup content starting with a break is written as <sup>, two spaces and a newline', () => {
-    expect(htmlToMarkdownReleasingDom('<p><sup><br>a</sup></p>')).toBe('<sup>  \na</sup>');
+  // CCC #1592: a leading break goes outside the converter's own inline HTML, so no line holds only an open tag.
+  it('sup content starting with a break is written with the break before <sup>', () => {
+    expect(htmlToMarkdownReleasingDom('<p><sup><br>a</sup></p>')).toBe('<br><sup>a</sup>');
+    expectRoundTrip('<p><sup><br>a</sup></p>');
   });
 });
 

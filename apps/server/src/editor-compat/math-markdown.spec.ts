@@ -354,13 +354,15 @@ describe('inline math against a non-space character keeps its node over a Markdo
     }
   });
 
-  // CommonMark opens `**` before punctuation only after a space or punctuation, so the bold is read as literal `**`.
-  it('known limitation: a formula inside bold right after a letter keeps its node but not its bold, stable after', () => {
-    let current = doc(para(text('q'), boldInline('x')));
-    expect(jsonToMarkdown(current)).toBe('q**<!---->$x$**');
+  // CommonMark opens `**` before punctuation only after a space or punctuation: a boundary before it opens (CCC #1603).
+  it('a formula inside bold right after a letter keeps its node and its bold, stable after', () => {
+    const page = doc(para(text('q'), boldInline('x')));
+    let current = page;
+    expect(jsonToMarkdown(current)).toBe('q<!---->**<!---->$x$**');
     for (let pass = 0; pass < 3; pass++) {
       current = roundTrip(current);
-      expect(current).toMatchObject(doc(para(text('q**'), inline('x'), text('**'))));
+      expect(current).toMatchObject(page);
+      expect(jsonToMarkdown(current)).toBe('q<!---->**<!---->$x$**');
     }
   });
 });

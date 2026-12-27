@@ -85,13 +85,13 @@ describe('italics survive a Markdown round trip (#1502)', () => {
     }
   });
 
-  // CommonMark closes `*` before a letter only after a non-punctuation character; `_` reads the same way.
-  it('known limitation: an italic run ending in punctuation inside a word reads back as literal text, stable after', () => {
+  // CommonMark closes `*` before a letter only after a non-punctuation character: an empty `<!---->` ends it (CCC #1603).
+  it('an italic run ending in punctuation inside a word keeps its italic, stable after', () => {
     let current = doc(para(text('x'), text('b.', [italic]), text('c')));
-    expect(jsonToMarkdown(current)).toBe('x*b.*c');
+    expect(jsonToMarkdown(current)).toBe('x*b.*<!---->c');
     for (let pass = 0; pass < 2; pass++) {
       current = roundTrip(current);
-      expect(runs(current)).toEqual(['"x*b.*c"[]']);
+      expect(runs(current)).toEqual(['"x"[]', '"b."[italic]', '"c"[]']);
     }
   });
 
@@ -115,12 +115,12 @@ describe('italics survive a Markdown round trip (#1502)', () => {
     expect(runs(read(markdown))).toEqual(expected);
   });
 
-  // Glued to a word, the closing `*` after the `>` cannot close (as 'an italic run ending in punctuation inside a word'
-  // above), so the italic reads back as literal `*`; the href stays exact.
-  it('known limitation: such an italic link glued to a word keeps its href but not its italic', () => {
+  // Glued to a word, the closing `*` after the `>` closes only before a boundary (as 'an italic run ending in
+  // punctuation inside a word' above, CCC #1603); the href stays exact.
+  it('such an italic link glued to a word keeps its href and its italic', () => {
     const markdown = htmlToMarkdownReleasingDom('<p><em><a href="https://x.org/a*b">https://x.org/a*b</a></em>x</p>');
-    expect(markdown).toBe('*<https://x.org/a*b>*x');
-    expect(runs(read(markdown))).toEqual(['"*"[]', '"https://x.org/a*b"[link=https://x.org/a*b]', '"*x"[]']);
+    expect(markdown).toBe('*<https://x.org/a*b>*<!---->x');
+    expect(runs(read(markdown))).toEqual(['"https://x.org/a*b"[italic,link=https://x.org/a*b]', '"x"[]']);
   });
 
   it.each<[string, string[]]>([
