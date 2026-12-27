@@ -10,7 +10,8 @@ import {
   Post,
   type ExecutionContext,
 } from '@nestjs/common';
-import { APP_INTERCEPTOR, Reflector } from '@nestjs/core';
+import * as net from 'net';
+import { APP_FILTER, APP_INTERCEPTOR, Reflector } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import { ClsModule } from 'nestjs-cls';
@@ -28,15 +29,22 @@ import { PENDING_CREATE_PERMISSIONS, pendingCreateBody } from './create-response
 import { RestrictedCreateModule } from './restricted-create.module';
 import {
   bindCreateEffectsPort,
+  COMMITTED_CREATE_CLS_KEY,
+  CommittedCreate,
   finishRestrictedCreate,
+  noteCommittedCreate,
   RESTRICTED_CREATE_CLS_KEY,
   RestrictedCreate,
+  takeCommittedCreate,
   takeRestrictedCreate,
 } from './create-under-parent';
+import { authzUnavailable } from '../authz-unavailable';
+import { PdpPagePermissionRepo } from '../pdp-page-permission.repo';
+import { RetryAfterFilter, UNKEYED_CREATE_OUTCOME_UNKNOWN_MESSAGE } from '../request-controls/retry-after.filter';
 
 /**
- * #625/#1172 — the native create's answer for a page it created restricted (`create-under-parent.ts`). NOT upstream
- * Docmost code. The after-commit effects bound as that function's port: `create-effects.spec.ts`. Real Postgres:
+ * #625/#1172 — the native create's answer for a page it created restricted (`create-under-parent.ts`), and for any
+ * page it committed whose view check the PDP could not answer (a 503 after the commit). NOT upstream Docmost code. The after-commit effects bound as that function's port: `create-effects.spec.ts`. Real Postgres:
  * `create-under-parent.restricted.pg.spec.ts`.
  */
 
@@ -49,6 +57,7 @@ const created = (propagation?: 'confirmed' | 'pending'): RestrictedCreate => ({
   row: ROW,
   propagation,
 });
+const committed = (): CommittedCreate => ({ pageId: ROW.id, spaceId: ROW.spaceId, row: ROW });
 
 const ctx = (
   route: string,
@@ -77,6 +86,8 @@ const run = async (opts: {
   mode?: 'remote' | 'native';
   route?: string;
   record?: RestrictedCreate;
+  /** The create committed in its own transaction (`noteCommittedCreate`, from `PageService.create`). */
+  committed?: CommittedCreate;
   outcome: { body: unknown } | { error: unknown };
 }) => {
   const reply = { header: jest.fn(), sent: false };
@@ -85,16 +96,19 @@ const run = async (opts: {
   (interceptor as unknown as { logger: { warn: jest.Mock } }).logger = { warn: jest.fn() };
   const handled = jest.fn(() => {
     if (opts.record) ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, opts.record);
+    if (opts.committed) ClsServiceManager.getClsService().set(COMMITTED_CREATE_CLS_KEY, opts.committed);
     return 'error' in opts.outcome ? throwError(() => (opts.outcome as { error: unknown }).error) : of(opts.outcome.body);
   });
   const result = await ClsServiceManager.getClsService().run(async () => {
     try {
-      return { out: await lastValueFrom(interceptor.intercept(ctx(opts.route ?? RESTRICTED_CREATE_ROUTE, reply), { handle: handled })) };
+      const out = await lastValueFrom(interceptor.intercept(ctx(opts.route ?? RESTRICTED_CREATE_ROUTE, reply), { handle: handled }));
+      return { out, left: takeCommittedCreate() };
     } catch (err) {
-      return { err };
+      return { err, left: takeCommittedCreate() };
     }
   });
-  return { ...result, reply, audit, handled };
+  const warned = (interceptor as unknown as { logger: { warn: jest.Mock } }).logger.warn.mock.calls.map((c) => String(c[0]));
+  return { ...result, reply, audit, handled, warned };
 };
 
 describe('RestrictedCreateInterceptor (#625/#1172)', () => {
@@ -254,6 +268,73 @@ describe('RestrictedCreateInterceptor (#625/#1172)', () => {
     expect(r.audit.log).not.toHaveBeenCalled();
   });
 
+  describe('a committed create whose view check the PDP could not answer (a 503 after the commit)', () => {
+    const PAGE_CREATED = {
+      event: 'page.created',
+      resourceType: 'page',
+      resourceId: ROW.id,
+      spaceId: ROW.spaceId,
+      changes: { after: { title: 'Child', spaceId: ROW.spaceId } },
+    };
+
+    it('→ 200 with the committed row and the pending permissions, enveloped, pending, the page.created audit, one line', async () => {
+      const r = await run({ committed: committed(), outcome: { error: authzUnavailable() } });
+      expect(r.err).toBeUndefined();
+      expect(r.out).toEqual({ data: { ...ROW, permissions: { canEdit: true, hasRestriction: true } }, success: true, status: 200 });
+      expect(r.reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, 'pending');
+      expect(r.audit.log).toHaveBeenCalledTimes(1);
+      expect(r.audit.log).toHaveBeenCalledWith(PAGE_CREATED);
+      expect(r.warned).toEqual([expect.stringMatching(/^CREATE_VIEW_UNDECIDED_ANSWERED_PENDING route=native pageId=page-new: /)]);
+      expect(r.left).toBeUndefined(); // consumed
+    });
+
+    it('a restricted create (settled or pending) whose view check is undecided answers the same', async () => {
+      for (const p of ['confirmed', 'pending'] as const) {
+        const r = await run({ record: created(p), committed: committed(), outcome: { error: authzUnavailable() } });
+        expect(r.out).toMatchObject({ data: pendingCreateBody(committed()), success: true });
+        expect(r.reply.header).toHaveBeenCalledWith(AUTHZ_PROPAGATION_HEADER, 'pending');
+        expect(r.audit.log).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('the pending restricted 403 keeps its own path (and line) when a commit is recorded too', async () => {
+      const r = await run({ record: created('pending'), committed: committed(), outcome: { error: new ForbiddenException() } });
+      expect(r.out).toMatchObject({ data: pendingCreateBody(created('pending')), success: true });
+      expect(r.warned).toEqual([expect.stringMatching(/^RESTRICTED_CREATE_ANSWERED_PENDING /)]);
+      expect(r.audit.log).toHaveBeenCalledTimes(1);
+      expect(r.left).toBeUndefined();
+    });
+
+    it.each([
+      ['no commit recorded (a 503 before the create: nothing changed)', undefined, authzUnavailable()],
+      ['a 403 after the commit (a real deny is not undecided)', committed(), new ForbiddenException()],
+      ['a 404 after the commit', committed(), new NotFoundException()],
+      ['a non-HTTP error after the commit', committed(), new Error('boom')],
+    ])('never masks %s', async (_name, commit, error) => {
+      const r = await run({ committed: commit, outcome: { error } });
+      expect(r.err).toBe(error);
+      expect(r.reply.header).not.toHaveBeenCalled();
+      expect(r.audit.log).not.toHaveBeenCalled();
+      expect(r.left).toBeUndefined();
+    });
+
+    it('native mode, other routes: the 503 passes through', async () => {
+      const error = authzUnavailable();
+      expect((await run({ mode: 'native', committed: committed(), outcome: { error } })).err).toBe(error);
+      for (const route of ['PageController.update', 'IdempotentPageCreateController.create']) {
+        const r = await run({ route, committed: committed(), outcome: { error } });
+        expect(r.err).toBe(error);
+        expect(r.reply.header).not.toHaveBeenCalled();
+      }
+    });
+
+    it('a successful create consumes the record (nothing left for a later error in the request)', async () => {
+      const r = await run({ committed: committed(), outcome: { body: { id: ROW.id } } });
+      expect(r.out).toEqual({ id: ROW.id });
+      expect(r.left).toBeUndefined();
+    });
+  });
+
   it('does not touch another route, even with a pending record and a 403', async () => {
     const error = new ForbiddenException();
     for (const route of ['PageController.update', 'IdempotentPageCreateController.create', 'OtherController.create']) {
@@ -378,18 +459,53 @@ describe('takeRestrictedCreate', () => {
   });
 });
 
+describe('noteCommittedCreate / takeCommittedCreate', () => {
+  afterEach(() => bindCreateEffectsPort(undefined));
+  const bind = (mode: 'remote' | 'native') =>
+    bindCreateEffectsPort({ mode, settleRestricted: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined });
+
+  it('remote: records the committed row once per request; nothing outside a request, never throws', async () => {
+    bind('remote');
+    expect(() => noteCommittedCreate(ROW)).not.toThrow();
+    expect(takeCommittedCreate()).toBeUndefined();
+    await ClsServiceManager.getClsService().run(async () => {
+      noteCommittedCreate(ROW);
+      expect(takeCommittedCreate()).toEqual(committed());
+      expect(takeCommittedCreate()).toBeUndefined();
+    });
+  });
+
+  it('native: records nothing', async () => {
+    bind('native');
+    await ClsServiceManager.getClsService().run(async () => {
+      noteCommittedCreate(ROW);
+      expect(takeCommittedCreate()).toBeUndefined();
+    });
+  });
+});
+
 /**
  * Through the real Nest/Fastify pipeline, with the CLS middleware and the global response envelope as main.ts mounts
- * them: the pending answer is a 200 in the usual `{ data, success, status }` envelope with the header, and a 403 that
- * no restricted create in the request explains is still a 403.
+ * them, and the CCC `RetryAfterFilter`: the pending answer is a 200 in the usual `{ data, success, status }` envelope
+ * with the header; a 403 that no restricted create in the request explains is still a 403, and a 503 with no commit
+ * recorded is still the route's outcome-unknown 503.
  */
 describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
   @Controller('pages')
   class PageController {
     @HttpCode(HttpStatus.OK)
     @Post('create')
-    create(@Body() body: { record?: 'pending' | 'confirmed'; open?: boolean }) {
+    async create(@Body() body: { record?: 'pending' | 'confirmed'; open?: boolean; undecided?: 'committed' | 'before' }) {
       if (body?.open) return { id: 'open-page' };
+      if (body?.undecided) {
+        // The real view-check failure: the PDP repo over the real client, whose platform refuses the connection.
+        if (body.undecided === 'committed') noteCommittedCreate(ROW);
+        await new PdpPagePermissionRepo({} as never, {} as never, {} as never, new HttpAuthzClient()).canUserEditPage(
+          ROW.creatorId,
+          ROW.id,
+        );
+        return { unreachable: true };
+      }
       if (body?.record) ClsServiceManager.getClsService().set(RESTRICTED_CREATE_CLS_KEY, created(body.record));
       throw new ForbiddenException();
     }
@@ -400,13 +516,21 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
     providers: [
       { provide: AUTHZ_MODE, useValue: 'remote' },
       { provide: APP_INTERCEPTOR, useClass: RestrictedCreateInterceptor },
+      { provide: APP_FILTER, useClass: RetryAfterFilter },
     ],
   })
   class ChildModule {}
 
   let app: NestFastifyApplication;
+  const savedUrl = process.env.PLATFORM_AUTHZ_URL;
 
   beforeAll(async () => {
+    // A port nothing listens on: the PDP call is a refused connection → `tryCheckBulk` null → `authzUnavailable`.
+    const probe = net.createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+    const { port } = probe.address() as net.AddressInfo;
+    await new Promise<void>((r) => probe.close(() => r()));
+    process.env.PLATFORM_AUTHZ_URL = `http://127.0.0.1:${port}`;
     const moduleRef = await Test.createTestingModule({
       imports: [ClsModule.forRoot({ global: true, middleware: { mount: true } }), ChildModule],
     }).compile();
@@ -417,7 +541,11 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
     await app.getHttpAdapter().getInstance().ready();
   });
 
-  afterAll(async () => await app?.close());
+  afterAll(async () => {
+    if (savedUrl === undefined) delete process.env.PLATFORM_AUTHZ_URL;
+    else process.env.PLATFORM_AUTHZ_URL = savedUrl;
+    await app?.close();
+  });
 
   it('a pending restricted create → 200, the envelope, Authz-Propagation: pending', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/pages/create', payload: { record: 'pending' } });
@@ -461,5 +589,35 @@ describe('RestrictedCreateInterceptor in the HTTP pipeline', () => {
       expect(res.statusCode).toBe(403);
       expect(res.headers['authz-propagation']).toBeUndefined();
     }
+  });
+
+  describe('the view check the PDP cannot answer (unreachable platform)', () => {
+    const quiet = () => jest.spyOn(HttpAuthzClient.prototype as never, 'logFailure' as never).mockImplementation((() => undefined) as never);
+    beforeEach(() =>
+      bindCreateEffectsPort({ mode: 'remote', settleRestricted: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined }),
+    );
+    afterEach(() => {
+      bindCreateEffectsPort(undefined);
+      jest.restoreAllMocks();
+    });
+
+    it('after the commit → 200, the envelope, the committed row with the pending permissions, Authz-Propagation: pending', async () => {
+      const logged = quiet();
+      const res = await app.inject({ method: 'POST', url: '/api/pages/create', payload: { undecided: 'committed' } });
+      expect(logged).toHaveBeenCalled(); // the PDP was really asked, and really failed
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['authz-propagation']).toBe('pending');
+      expect(res.headers['retry-after']).toBeUndefined();
+      expect(res.json()).toEqual({ data: { ...ROW, permissions: { canEdit: true, hasRestriction: true } }, success: true, status: 200 });
+    });
+
+    it('no commit recorded → still the 503 (outcome unknown on this route: no Retry-After), no header', async () => {
+      quiet();
+      const res = await app.inject({ method: 'POST', url: '/api/pages/create', payload: { undecided: 'before' } });
+      expect(res.statusCode).toBe(503);
+      expect(res.headers['authz-propagation']).toBeUndefined();
+      expect(res.headers['retry-after']).toBeUndefined();
+      expect(res.json()).toMatchObject({ message: UNKEYED_CREATE_OUTCOME_UNKNOWN_MESSAGE });
+    });
   });
 });

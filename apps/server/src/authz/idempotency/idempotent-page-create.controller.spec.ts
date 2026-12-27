@@ -1,4 +1,12 @@
-import { ForbiddenException, HttpException, NotFoundException, RequestMethod, ValidationPipe } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpException,
+  Logger,
+  NotFoundException,
+  RequestMethod,
+  ServiceUnavailableException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { GUARDS_METADATA, HTTP_CODE_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -14,6 +22,7 @@ import { RemoteOnlyGuard } from '../mode/remote-only.guard';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { ClsServiceManager } from 'nestjs-cls';
 import { viewCheckReserveMs } from '../live-access/relay-budget';
+import { authzUnavailable } from '../authz-unavailable';
 import {
   bindCreateEffectsPort,
   Propagation,
@@ -56,6 +65,8 @@ const build = (opts: {
   canEditParent?: boolean;
   canCreateInSpace?: boolean;
   canView?: boolean;
+  /** What the post-commit view check throws instead of answering. */
+  viewThrows?: unknown;
   createThrows?: unknown;
   /** The post-commit `page_access` read finds a restriction on the page (#625/#1172). */
   restrictedNow?: boolean;
@@ -106,6 +117,7 @@ const build = (opts: {
     validateCanViewWithPermissions: jest.fn(async (page: { id: string }) => {
       calls.push(`validateCanView:${page.id}:${spy.tx.join('>')}`);
       if (opts.canView === false) throw new ForbiddenException();
+      if (opts.viewThrows) throw opts.viewThrows;
       return { canEdit: true, hasRestriction: false };
     }),
   };
@@ -778,5 +790,100 @@ describe('a keyed create under a restricted section', () => {
       NotFoundException,
     );
     expect(p.settleOpen).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A view check the PDP could not answer (`authzUnavailable`, the 503 `PdpPagePermissionRepo` throws when
+ * `tryCheckBulk` reports `null`) after a FRESH create committed: the page exists, so the answer is the committed row
+ * with the pending permissions and `Authz-Propagation: pending`, audited, never the "nothing changed" 503. A replay
+ * changed nothing: its 503 stands. Real client and Postgres: idempotent-page-create.pg.spec.ts.
+ */
+describe('a view check the PDP cannot answer after the commit', () => {
+  const inRequest = <T>(fn: () => Promise<T>) => ClsServiceManager.getClsService().run(fn);
+  const reply = () => ({ header: jest.fn(), sent: false });
+  const settles = (settleOpen: Propagation | undefined, settleRestricted: Propagation = 'confirmed') =>
+    bindCreateEffectsPort({
+      mode: 'remote',
+      settleRestricted: async () => settleRestricted,
+      audit: () => undefined,
+      settleOpen: async () => settleOpen,
+    });
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+  const lines = () => warn.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('CREATE_VIEW_UNDECIDED'));
+
+  it('fresh: 200 with the pending permissions, Authz-Propagation: pending over a confirmed settle, audited, logged', async () => {
+    settles('confirmed');
+    const t = build({ viewThrows: authzUnavailable() });
+    const r = reply();
+    const res = await inRequest(() => t.controller.create(body(), USER, WS, r as never));
+    expect(res).toEqual({ ...PAGE, permissions: { canEdit: true, hasRestriction: true }, replayed: false });
+    expect(r.header.mock.calls).toEqual([
+      ['Authz-Propagation', 'confirmed'],
+      ['Authz-Propagation', 'pending'],
+    ]);
+    expect(t.calls.slice(t.calls.indexOf('complete:page-new'))).toEqual([
+      'complete:page-new',
+      'validateCanView:page-new:begin>commit',
+      'audit:page.created:begin>commit',
+    ]);
+    expect(lines()).toEqual([expect.stringMatching(/^CREATE_VIEW_UNDECIDED_ANSWERED_PENDING route=keyed pageId=page-new: /)]);
+  });
+
+  it('fresh with no settle header (awaitPropagation: false): the header is pending, not absent', async () => {
+    settles('confirmed');
+    const t = build({ viewThrows: authzUnavailable() });
+    const r = reply();
+    const res = await inRequest(() => t.controller.create(body({ awaitPropagation: false }), USER, WS, r as never));
+    expect(res).toMatchObject({ permissions: { canEdit: true, hasRestriction: true }, replayed: false });
+    expect(r.header.mock.calls).toEqual([['Authz-Propagation', 'pending']]);
+  });
+
+  it('a coded 503 is undecided too (any 503 there follows the commit)', async () => {
+    settles(undefined);
+    const t = build({ viewThrows: new ServiceUnavailableException({ message: 'busy', code: 'engine_busy' }) });
+    const res = await inRequest(() => t.controller.create(body(), USER, WS, reply() as never));
+    expect(res).toMatchObject({ permissions: { canEdit: true, hasRestriction: true } });
+    expect(t.auditService.log).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['an open page', false],
+    ['a restricted page the settle confirmed (not the own-pending replay)', true],
+  ])('replay of %s: the 503 passes through unchanged, no audit, no pending header', async (_name, restrictedNow) => {
+    settles('confirmed');
+    const err = authzUnavailable();
+    const t = build({
+      reservation: { outcome: 'replay', resourceId: 'page-old' },
+      viewThrows: err,
+      restrictedNow,
+      aclRow: { creatorId: 'user-1', ownWriter: true },
+    });
+    const r = reply();
+    await expect(inRequest(() => t.controller.create(body(), USER, WS, r as never))).rejects.toBe(err);
+    expect(t.auditService.log).not.toHaveBeenCalled();
+    expect(r.header).not.toHaveBeenCalledWith('Authz-Propagation', 'pending');
+    expect(lines()).toEqual([]);
+  });
+
+  it('fresh + a 403 view check: still the 403 (a real deny is never answered pending), no audit', async () => {
+    settles('confirmed');
+    const t = build({ canView: false });
+    await expect(inRequest(() => t.controller.create(body(), USER, WS, reply() as never))).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(t.auditService.log).not.toHaveBeenCalled();
+    expect(lines()).toEqual([]);
+  });
+
+  it('fresh + any other error in the view check passes through', async () => {
+    settles(undefined);
+    const err = new Error('boom');
+    const t = build({ viewThrows: err });
+    await expect(inRequest(() => t.controller.create(body(), USER, WS, reply() as never))).rejects.toBe(err);
   });
 });

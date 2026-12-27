@@ -28,10 +28,12 @@ import { ConversionBudgetExhaustedException } from '../../editor-compat/content-
  * filter.
  *
  * One exception (wiki-v2#716): the native UNKEYED page create (`POST /api/pages/create`). Its route reads the PDP
- * again AFTER the insert commits (`validateCanViewWithPermissions`), so an uncoded 503 there does not mean nothing was
- * created, and a retry can make a duplicate. That 503 keeps its status but carries NO `Retry-After` and says the page
- * may have been created — the twin of the platform's `/v1` unkeyed-create answer (`withoutRetryAfter`). A CODED 503 on
- * that route (`engine_busy`: no conversion slot was free) is refused before any insert, so it keeps the default.
+ * again AFTER the insert commits (`validateCanViewWithPermissions`); `RestrictedCreateInterceptor` answers a 503 there
+ * 200 pending when the create recorded its commit, so an uncoded 503 that still reaches this filter is a backstop:
+ * most likely refused before the insert, but this filter cannot tell, and a retry could make a duplicate. That 503
+ * keeps its status but carries NO `Retry-After` and says the page may have been created — the twin of the platform's
+ * `/v1` unkeyed-create answer (`withoutRetryAfter`). A CODED 503 on that route (`engine_busy`: no conversion slot was
+ * free) is refused before any insert, so it keeps the default.
  *
  * A filter, not an interceptor, so that it also sees a 503 thrown by a guard or by an interceptor registered outside
  * AuthzModule's. HTTP only: in any other context the exception is re-thrown, which is what Nest does there without a

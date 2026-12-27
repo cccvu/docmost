@@ -4,7 +4,8 @@ import { HttpException, Logger } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
-import { bindCreateEffectsPort } from './create-under-parent';
+import { ClsServiceManager } from 'nestjs-cls';
+import { bindCreateEffectsPort, takeCommittedCreate } from './create-under-parent';
 
 // PageService imports the collab gateway, whose lib0/hocuspocus ESM graph jest cannot load; create never touches it.
 jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGateway: class {} }));
@@ -20,6 +21,8 @@ jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGat
  *   - a caller transaction (the keyed create) takes the same lock inside that transaction;
  *   - a parent held past the create's own lock bound → 503 `engine_busy`, nothing inserted, one `PAGE_CREATE_BUSY` line;
  *   - the creator-watcher job is queued only after the page is committed (visible from another connection);
+ *   - remote mode: a create in its own transaction records the committed row for its route (seam #121,
+ *     `noteCommittedCreate`); one in a caller's transaction, or in native mode, records nothing;
  *   - the same rule for `PageService.duplicatePage` in the same space: the copy goes under the original's parent, so
  *     that parent is read `FOR SHARE` in the copy's transaction too (writer first → wait, then 404, nothing copied;
  *     held past the bound → 503 `engine_busy`, one `PAGE_COPY_BUSY` line).
@@ -284,6 +287,36 @@ d('PageService.create under a parent that another transaction holds', () => {
       { job: 'add-page-watchers', visible: true },
       { job: 'add-page-watchers', visible: true },
     ]);
+  });
+
+  describe('the committed-create record (seam #121)', () => {
+    const bind = (mode: 'remote' | 'native') =>
+      bindCreateEffectsPort({ mode, settleRestricted: async () => 'pending', audit: () => undefined, settleOpen: async () => undefined });
+    afterEach(() => bind('native'));
+    /** A root create (no parent lock, so no restricted-section tables) inside a request scope: what it recorded. */
+    const rootCreate = (withTrx: boolean) =>
+      ClsServiceManager.getClsService().run(async () => {
+        const create = (trx?: never) => pageService.create(ALICE, WS, { spaceId: S1, title: 'Root' } as never, trx);
+        const page = withTrx ? await db.transaction().execute((trx) => create(trx as never)) : await create();
+        return { page, recorded: takeCommittedCreate() };
+      });
+
+    it('remote, own transaction: the committed row is recorded for the route', async () => {
+      bind('remote');
+      const { page, recorded } = await rootCreate(false);
+      expect(recorded).toEqual({ pageId: page.id, spaceId: S1, row: page });
+      expect(await pg`select 1 from pages where id = ${page.id}`).toHaveLength(1);
+    });
+
+    it("remote, a caller's transaction (the keyed create): nothing recorded (the caller answers after its own commit)", async () => {
+      bind('remote');
+      expect((await rootCreate(true)).recorded).toBeUndefined();
+    });
+
+    it('native mode: nothing recorded', async () => {
+      bind('native');
+      expect((await rootCreate(false)).recorded).toBeUndefined();
+    });
   });
 
   describe('duplicatePage in the same space (the copy goes under the original\'s parent)', () => {

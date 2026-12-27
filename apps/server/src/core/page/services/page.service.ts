@@ -60,10 +60,12 @@ import { applyWithinPageCap, assertPageCanGrow } from '../../../authz/page-write
 import { CollabQuiescedException } from '../../../authz/collab-ingress/collab-quiesce'; // CCC seam #121 (wiki-v2 #919)
 // CCC #781 (UPSTREAM_MODIFICATIONS #121): content the collab editor would delete or crash on is refused, 400/422.
 import { assertCollabSafeContent } from '../../../authz/collab-ingress/content-rules';
-// CCC seam #121: a create (and a same-space duplicate) under a parent locks the parent row in its transaction.
+// CCC seam #121: a create (and a same-space duplicate) under a parent locks the parent row in its transaction; a
+// create in its own transaction notes its commit for the route's answer.
 import {
   insertUnderLockedParent,
   lockParentForInsert,
+  noteCommittedCreate,
 } from '../../../authz/page-write/create-under-parent';
 import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
@@ -192,6 +194,7 @@ export class PageService {
         trx,
       );
     } else {
+      noteCommittedCreate(page); // CCC seam #121 (wiki-v2 #1485): committed; the route's view check may still fail
       this.generalQueue
         .add(QueueJob.ADD_PAGE_WATCHERS, {
           userIds: [userId],

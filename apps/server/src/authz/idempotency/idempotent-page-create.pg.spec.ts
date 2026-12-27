@@ -1,3 +1,4 @@
+import * as net from 'net';
 import * as postgres from 'postgres';
 import { Kysely } from 'kysely';
 import { ForbiddenException, HttpException, Logger } from '@nestjs/common';
@@ -15,6 +16,9 @@ import { IdempotencyLedgerService, namespaceDigest, sha256hex, userPrincipal } f
 import { jsonToText } from '../../collaboration/collaboration.util';
 import { ClsServiceManager } from 'nestjs-cls';
 import { bindCreateEffectsPort } from '../page-write/create-under-parent';
+import { PageAccessService } from '../../core/page/page-access/page-access.service';
+import { PdpPagePermissionRepo } from '../pdp-page-permission.repo';
+import { HttpAuthzClient } from '../http-authz.client';
 
 /**
  * #616 `POST /api/pages/idempotent-create` on real Postgres, through the REAL upstream create path (PageService /
@@ -31,7 +35,9 @@ import { bindCreateEffectsPort } from '../page-write/create-under-parent';
  *     `IDEMPOTENT_CREATE_BUSY` (never `PAGE_CREATE_BUSY`, which is the unkeyed create's);
  *   - content is parsed before the transaction and stored exactly as the native create stores it;
  *   - #1172: the replay of the caller's own restricted create while the settle is pending answers as the first time
- *     did (`pending`, no view check); once their own writer grant is gone, the replay is view-checked again.
+ *     did (`pending`, no view check); once their own writer grant is gone, the replay is view-checked again;
+ *   - a view check the PDP cannot answer (the real `PdpPagePermissionRepo` over the real `HttpAuthzClient`, whose
+ *     platform refuses the connection) after a fresh create commits → the page, pending; its replay → the 503.
  * Self-skips without AUTHZ_TEST_PG_URL; the `docmost-authz-pg` CI job provides Postgres.
  */
 const d = requirePg('idempotent page create');
@@ -50,6 +56,8 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
   let appPg: postgres.Sql;
   let db: Kysely<any>;
   let controller: IdempotentPageCreateController;
+  let pageRepo: PageRepo;
+  let pageService: PageService;
   /** Runs inside the create's transaction right after the page insert (the creator-watcher insert). */
   let inCreate: (() => Promise<void>) | null = null;
   const events: string[] = [];
@@ -130,9 +138,9 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
     await new IdempotencyLedgerInstaller(db as never, 'remote').install();
 
     const emitter = { emit: (name: string) => (events.push(name), true) };
-    const pageRepo = new PageRepo(db as never, {} as never, emitter as never);
+    pageRepo = new PageRepo(db as never, {} as never, emitter as never);
     const queue = { add: async () => undefined };
-    const pageService = new PageService(
+    pageService = new PageService(
       pageRepo,
       {} as never,
       {} as never,
@@ -332,6 +340,61 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
       select content, text_content as "textContent" from pages where id = ${h.id}`;
     expect(html.content.type).toBe('doc');
     expect(html.textContent).toContain('hello html');
+  });
+
+  describe('the view check after the commit, when the PDP cannot answer (real repo + client, platform unreachable)', () => {
+    let realController: IdempotentPageCreateController;
+    const savedUrl = process.env.PLATFORM_AUTHZ_URL;
+    beforeAll(async () => {
+      // A port nothing listens on: every PDP call is a refused connection, `tryCheckBulk` → null → `authzUnavailable`.
+      const probe = net.createServer();
+      await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+      const { port } = probe.address() as net.AddressInfo;
+      await new Promise<void>((r) => probe.close(() => r()));
+      process.env.PLATFORM_AUTHZ_URL = `http://127.0.0.1:${port}`;
+      const repo = new PdpPagePermissionRepo(db as never, {} as never, {} as never, new HttpAuthzClient());
+      const allow = { can: () => true, cannot: () => false };
+      realController = new IdempotentPageCreateController(
+        db as never,
+        pageRepo,
+        pageService,
+        new PageAccessService(repo, { createForUser: async () => allow } as never, {} as never),
+        { createForUser: async () => allow } as never,
+        { log: (p: { event: string }) => audits.push(p.event) } as never,
+        new IdempotencyLedgerService(),
+      );
+    });
+    afterAll(() => {
+      if (savedUrl === undefined) delete process.env.PLATFORM_AUTHZ_URL;
+      else process.env.PLATFORM_AUTHZ_URL = savedUrl;
+    });
+    const keyed = () => {
+      const reply = { header: jest.fn(), sent: false };
+      return ClsServiceManager.getClsService()
+        .run(() => realController.create(body(), user(ALICE), WORKSPACE, reply as never))
+        .then((r) => ({ r: r as { id: string; replayed: boolean; permissions: unknown }, reply }));
+    };
+
+    it('a fresh create → the committed page, pending permissions, Authz-Propagation: pending, audited; the replay → 503', async () => {
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      try {
+        const first = await keyed();
+        expect(first.r).toMatchObject({ replayed: false, title: 'Keyed page', permissions: { canEdit: true, hasRestriction: true } });
+        expect(first.reply.header).toHaveBeenCalledWith('Authz-Propagation', 'pending');
+        expect(await pages()).toEqual([{ id: first.r.id, title: 'Keyed page', creatorId: ALICE }]);
+        expect(await ledgerRows()).toEqual([{ resourceId: first.r.id }]);
+        expect(audits).toEqual(['page.created']);
+        // The PDP really was asked and really failed (the client logs the refused connection).
+        expect(error.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringMatching(/^authz \/authz\/check-bulk failed: /));
+
+        // The replay changed nothing: the PDP's 503 stands, nothing re-run.
+        expect(await outcome(keyed().then(({ r }) => r))).toBe('503:');
+        expect(await pages()).toHaveLength(1);
+        expect(audits).toEqual(['page.created']);
+      } finally {
+        error.mockRestore();
+      }
+    });
   });
 
   describe('#1172 a keyed create under a restricted section, replayed while the settle is still pending', () => {

@@ -6,12 +6,13 @@ import { PENDING_CREATE_PERMISSIONS } from './create-response';
 /**
  * SOURCE PIN — the tail of upstream's `PageController.create` that `RestrictedCreateInterceptor` stands in for.
  *
- * On a pending restricted create the interceptor turns the handler's 403 into the answer the handler would have given,
- * so it relies on the handler (unedited upstream code) running, right after `this.pageService.create(…)`:
+ * On a pending restricted create (the view check's 403), and on any create that recorded its commit (the view check's
+ * 503: the PDP could not answer), the interceptor turns the handler's error into the answer the handler would have
+ * given, so it relies on the handler (unedited upstream code) running, right after `this.pageService.create(…)`:
  *   1. the view check, `validateCanViewWithPermissions(page, user)`, destructured to `{ canEdit, hasRestriction }`, with
- *      nothing in between that could throw a 403 of its own (the interceptor would mask it);
+ *      nothing in between that could throw a 403 or 503 of its own (the interceptor would mask it);
  *   2. `const permissions = { canEdit, hasRestriction }`, then the `page.created` audit row, its argument the same
- *      literal `pageCreatedAudit` returns (the interceptor writes that row in its place; a 403 skips it);
+ *      literal `pageCreatedAudit` returns (the interceptor writes that row in its place; the error skips it);
  *   3. every return after that answering `{ ...page, …, permissions }` (what `pendingCreateBody` mirrors).
  * An upstream bump that changes any of this reds here: re-read the handler, re-sync the interceptor, then this pin.
  * The anti-vacuity block runs the same checker over mutated copies and requires each to go red.
