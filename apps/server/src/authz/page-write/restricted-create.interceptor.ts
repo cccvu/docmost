@@ -115,7 +115,7 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
     );
   }
 
-  /** The handler's own `page.created` row (same payload), which its 403 skipped. */
+  /** The handler's own `page.created` row (same payload), which its 403 or 503 skipped. */
   private auditCreated(created: CommittedCreate): void {
     const row = created.row as { title?: string | null };
     try {
