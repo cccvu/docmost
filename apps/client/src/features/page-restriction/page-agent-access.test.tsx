@@ -238,6 +238,8 @@ describe("a person without space administration", () => {
     ).toBe("true");
     expect(toggle.checked).toBe(false);
     expect(described(toggle)).toContain("not its sub-pages");
+    // One opt-in covers every AI connection the person has (ADR 0064 §6): the consent says so.
+    expect(described(toggle)).toContain("Every AI agent you have connected");
     expect(screen.getAllByRole("switch")).toHaveLength(1);
     expect(screen.queryByTestId("admin-body")).toBeNull();
     expect(document.querySelector(".mantine-Loader-root")).toBeNull();

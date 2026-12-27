@@ -1516,7 +1516,7 @@
   "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.": "You're verified, but we couldn't open your workspace session. Request a new sign-in link to try again.",
   "Your AI agent": "Your AI agent",
   "Let my AI agent use this page": "Let my AI agent use this page",
-  "Your connected AI agent can read this page, and edit it if you can, but never more than you can or than you allowed when you connected it. Includes its history, comments and attachments, not its sub-pages. It may take a moment to apply.": "Your connected AI agent can read this page, and edit it if you can, but never more than you can or than you allowed when you connected it. Includes its history, comments and attachments, not its sub-pages. It may take a moment to apply.",
+  "Every AI agent you have connected can read this page, and edit it if you can, but never more than you can or than you allowed when you connected it. Includes its history, comments and attachments, not its sub-pages. It may take a moment to apply.": "Every AI agent you have connected can read this page, and edit it if you can, but never more than you can or than you allowed when you connected it. Includes its history, comments and attachments, not its sub-pages. It may take a moment to apply.",
   "A space admin has turned off AI agent access for this page.": "A space admin has turned off AI agent access for this page.",
   "Couldn't load your AI agent setting.": "Couldn't load your AI agent setting.",
   "Turn off AI agent access": "Turn off AI agent access",

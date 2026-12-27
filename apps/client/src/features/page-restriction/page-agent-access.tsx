@@ -103,7 +103,7 @@ function OwnAgentSection({
           vetoed
             ? t("A space admin has turned off AI agent access for this page.")
             : t(
-                "Your connected AI agent can read this page, and edit it if you can, but never more than you can or than you allowed when you connected it. Includes its history, comments and attachments, not its sub-pages. It may take a moment to apply.",
+                "Every AI agent you have connected can read this page, and edit it if you can, but never more than you can or than you allowed when you connected it. Includes its history, comments and attachments, not its sub-pages. It may take a moment to apply.",
               )
         }
         checked={optedIn}

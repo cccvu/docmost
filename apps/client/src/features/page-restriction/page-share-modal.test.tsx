@@ -1,6 +1,7 @@
-// wiki-v2 #1172: the Share modal's Access tab is shown only in remote mode AND to a user who administers the space
-// (the server's own gate for these routes), decided when the modal opens; the only tabs are Access and Publish; a
-// failed permission-info read shows an error with Retry, never an endless spinner.
+// wiki-v2 #1172: the Share modal's Access tab body (the access list) is shown only in remote mode AND to a user who
+// administers the space (the server's own gate for these routes), decided when the modal opens; ticket 1180 also shows
+// the tab to a person whose own AI agent control applies. The only tabs are Access and Publish; a failed
+// permission-info read shows an error with Retry, never an endless spinner.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
