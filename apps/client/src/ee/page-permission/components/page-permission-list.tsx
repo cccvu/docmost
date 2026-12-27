@@ -94,6 +94,7 @@ export function PagePermissionList({
           {t(
             "Are you sure you want to remove this member's access to the page?",
           )}
+          {type === "user" && ` ${t("Their AI agent loses access too.")}`} {/* CCC #1180 */}
         </Text>
       ),
       centered: true,

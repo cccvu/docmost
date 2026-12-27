@@ -155,3 +155,41 @@ export function aclAdminOverridePayload(
     metadata,
   };
 }
+
+/** #1180: a person let their own AI agent reach a restricted page. Not upstream `AuditEvent`s, as above. */
+export const AGENT_ACCESS_ENABLED_EVENT = 'page.agent_access_enabled';
+/** #1180: a person withdrew their own AI agent from a restricted page. */
+export const AGENT_ACCESS_DISABLED_EVENT = 'page.agent_access_disabled';
+/** #1180: a space admin refused people's own AI agents on a restricted page; its opt-ins were deleted. */
+export const AGENT_VETO_SET_EVENT = 'page.agent_veto_set';
+/** #1180: a space admin allowed people to opt their AI agents in again (no opt-in comes back by itself). */
+export const AGENT_VETO_CLEARED_EVENT = 'page.agent_veto_cleared';
+
+export type AgentAccessAuditAction = 'enable' | 'disable' | 'veto_set' | 'veto_clear';
+
+const AGENT_ACCESS_EVENT: Readonly<Record<AgentAccessAuditAction, string>> = Object.freeze({
+  enable: AGENT_ACCESS_ENABLED_EVENT,
+  disable: AGENT_ACCESS_DISABLED_EVENT,
+  veto_set: AGENT_VETO_SET_EVENT,
+  veto_clear: AGENT_VETO_CLEARED_EVENT,
+});
+
+/**
+ * #1180: the one row an APPLIED agent access write emits. Ids only, like every row here; the actor is the session
+ * user the sink records. `optInsRemoved` (veto set only) is a count, never the people.
+ */
+export function agentAccessAuditPayload(
+  action: AgentAccessAuditAction,
+  page: Pick<Page, 'id' | 'spaceId'>,
+  optInsRemoved?: number,
+): AuditLogPayload {
+  const metadata: Record<string, unknown> = { surface: 'engine', operation: action };
+  if (optInsRemoved !== undefined) metadata.optInsRemoved = optInsRemoved;
+  return {
+    event: AGENT_ACCESS_EVENT[action] as string as AuditEventType,
+    resourceType: AuditResource.PAGE,
+    resourceId: page.id,
+    spaceId: page.spaceId,
+    metadata,
+  };
+}

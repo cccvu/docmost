@@ -43,4 +43,7 @@ export const NARROWING_ROUTES: ReadonlySet<string> = new Set([
   'ServiceSpaceController.removeMember',
   // wiki-v2 #797: leaving a group drops every grant the group carries (spaces, pages, role bindings naming it)
   'ServiceGroupController.removeMember',
+  // wiki-v2 #1180: a person's agent opt-out, and the admin veto (which deletes every opt-in on the page)
+  'PageAgentAccessController.disable',
+  'PageAgentVetoController.set',
 ]);

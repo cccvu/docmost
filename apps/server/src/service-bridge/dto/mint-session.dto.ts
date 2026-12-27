@@ -1,4 +1,5 @@
-import { IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import { SESSION_MINT_KINDS, SessionMintKind } from '../../authz/step-up/session-freshness';
 import { EXTERNAL_ID, externalIdMessage } from './external-id';
 
 /** CCC service-bridge — NOT upstream Docmost code. Input for `POST /api/service/session`. */
@@ -50,4 +51,12 @@ export class MintSessionDto {
   @IsInt()
   @Min(0)
   freshUntil?: number;
+
+  /**
+   * OPTIONAL (wiki-v2 #1180): `browser` for a session relayed to a person's browser, `relay` for one the integrator
+   * holds east-west. Stored as the row's `mintKind`; absent ⇒ none, which `BrowserSessionGuard` refuses (fail closed).
+   */
+  @IsOptional()
+  @IsIn(SESSION_MINT_KINDS)
+  kind?: SessionMintKind;
 }

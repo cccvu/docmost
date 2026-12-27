@@ -43,9 +43,10 @@ export function humanSubject(user: Pick<User, 'id'>): AuthzSubject {
 }
 
 /**
- * A delegated service account (#670): the platform resolves `subjectType: 'service'` to its `service_account`
- * subject, never a user. An unknown id has no relations, so every check is denied.
+ * A delegated service account (#670) acting for `user` (#1180): the platform resolves `subjectType: 'service'` to its
+ * `service_account` subject, never a user, and decides it for the person (`onBehalfOf`), never beyond what the person
+ * may do; the human leg is still decided first and on its own. An unknown id has no relations, so every check is denied.
  */
-export function serviceSubject(principalId: string): AuthzSubject {
-  return { principalId, subjectType: 'service' };
+export function serviceSubject(principalId: string, user: Pick<User, 'id'>): AuthzSubject {
+  return { principalId, subjectType: 'service', onBehalfOf: { provider: 'docmost', externalId: user.id } };
 }

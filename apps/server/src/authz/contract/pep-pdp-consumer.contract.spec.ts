@@ -2,7 +2,8 @@ import { readFileSync } from 'fs';
 import * as http from 'http';
 import type { AddressInfo } from 'net';
 import { join } from 'path';
-import { HttpAuthzClient } from '../http-authz.client';
+import { AuthzOnBehalfOf, HttpAuthzClient } from '../http-authz.client';
+import { serviceSubject } from '../page-delete/page-delete-decision';
 import { PlatformAuditClient } from '../audit/platform-audit.client';
 import { parseEdgeTrust, platformEdgeTrustFetch } from '../collab-ingress/client-trust';
 
@@ -179,6 +180,48 @@ describe('PEP↔PDP consumer contract — real clients over a loopback PDP (#13)
     expect(CONTRACT.filterSubjects.response).toHaveProperty('subjects');
     expect(Array.isArray(CONTRACT.filterSubjects.response.subjects)).toBe(true);
     expect(CONTRACT.filterSubjects.response.subjects[0]).toHaveProperty('externalId');
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // the delegated service leg's person (1.5.0, wiki-v2 #1180)
+  // ---------------------------------------------------------------------------------------------
+  describe('a service subject names the person it acts for (onBehalfOf, 1.5.0)', () => {
+    const SUBJECT = (OAS as any).components.schemas.Subject;
+    const USER_ID = '0198c2a1-0000-7000-8000-000000000001';
+    const SA = '0198c2a1-0000-7000-8000-0000000000sa';
+    const subject = serviceSubject(SA, { id: USER_ID });
+
+    it('the Subject schema declares onBehalfOf with exactly the keys the client sends', () => {
+      const keys: Record<keyof AuthzOnBehalfOf, true> = { provider: true, externalId: true };
+      const obo = SUBJECT.properties.onBehalfOf;
+      expect(obo.additionalProperties).toBe(false);
+      expect(Object.keys(obo.properties).sort()).toEqual(Object.keys(keys).sort());
+      expect(obo.required.sort()).toEqual(Object.keys(keys).sort());
+      expect(obo.properties.provider.enum).toEqual(['docmost']);
+      // Every key of the subject the fork builds is declared (the schema is closed).
+      expect(Object.keys(subject).filter((k) => !(k in SUBJECT.properties))).toEqual([]);
+    });
+
+    it('the delete legs send it to check-bulk verbatim: the service account, acting for the person', async () => {
+      expect(subject).toEqual({
+        principalId: SA,
+        subjectType: 'service',
+        onBehalfOf: { provider: 'docmost', externalId: USER_ID },
+      });
+      nextResponse = { status: 200, body: { results: [true] } };
+      expect(await authz.tryCheckBulk(subject, [{ permission: 'edit', resourceType: 'page', resourceId: 'p1' }])).toEqual([
+        true,
+      ]);
+      expectEnvelope('/authz/check-bulk');
+      expect(captured!.body.subject).toEqual(subject);
+    });
+
+    it('the search and export-mention legs send it to filter-resources verbatim', async () => {
+      nextResponse = { status: 200, body: { ids: ['p1'] } };
+      expect(await authz.tryFilterResources(subject, 'view', 'page', ['p1', 'p2'])).toEqual(['p1']);
+      expectEnvelope('/authz/filter-resources');
+      expect(captured!.body.subject).toEqual(subject);
+    });
   });
 
   // ---------------------------------------------------------------------------------------------

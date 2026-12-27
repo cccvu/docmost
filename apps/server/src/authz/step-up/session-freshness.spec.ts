@@ -14,7 +14,8 @@ import {
   isFreshAt,
   mintFreshness,
   parseSessionFreshness,
-  stampSessionFreshness,
+  parseSessionMintKind,
+  stampSessionMint,
 } from './session-freshness';
 
 /**
@@ -94,7 +95,26 @@ describe('isFreshAt — fail closed', () => {
   });
 });
 
-describe('stampSessionFreshness — writes exactly the named row of the named user', () => {
+describe('parseSessionMintKind — the stored mint kind (#1180), never throws', () => {
+  it.each(['browser', 'relay'] as const)('reads %s from an object and from a JSON string', (kind) => {
+    expect(parseSessionMintKind({ mintKind: kind, authTime: NOW })).toBe(kind);
+    expect(parseSessionMintKind(JSON.stringify({ mintKind: kind }))).toBe(kind);
+  });
+
+  it.each<[string, unknown]>([
+    ['null', null],
+    ['no kind', { authTime: NOW, freshUntil: NOW + 60 }],
+    ['an unknown kind', { mintKind: 'native' }],
+    ['a case variant', { mintKind: 'Browser' }],
+    ['a non-string kind', { mintKind: ['browser'] }],
+    ['garbage JSON', '{mintKind'],
+    ['an array', ['browser']],
+  ])('%s ⇒ undefined', (_label, metadata) => {
+    expect(parseSessionMintKind(metadata)).toBeUndefined();
+  });
+});
+
+describe('stampSessionMint — writes exactly the named row of the named user', () => {
   /** A Kysely with the fork's CamelCasePlugin over a driver that records each compiled query and answers `affected`. */
   function capturingDb(affected: bigint) {
     const queries: CompiledQuery[] = [];
@@ -124,7 +144,7 @@ describe('stampSessionFreshness — writes exactly the named row of the named us
   it('one UPDATE, scoped by session id AND user id, live rows only, merged into the jsonb', async () => {
     const { db, queries } = capturingDb(BigInt(1));
     await expect(
-      stampSessionFreshness(db as any, 'session-1', 'user-1', { authTime: NOW, freshUntil: NOW + 60 }),
+      stampSessionMint(db as any, 'session-1', 'user-1', { freshness: { authTime: NOW, freshUntil: NOW + 60 } }),
     ).resolves.toBe(true);
     expect(queries).toHaveLength(1);
     expect(queries[0].sql).toBe(
@@ -133,10 +153,36 @@ describe('stampSessionFreshness — writes exactly the named row of the named us
     expect(queries[0].parameters).toEqual([NOW, NOW + 60, 'session-1', 'user-1']);
   });
 
+  it('#1180: the mint kind is merged beside the pair in the same UPDATE, or alone', async () => {
+    const both = capturingDb(BigInt(1));
+    await expect(
+      stampSessionMint(both.db as any, 'session-1', 'user-1', {
+        freshness: { authTime: NOW, freshUntil: NOW + 60 },
+        kind: 'relay',
+      }),
+    ).resolves.toBe(true);
+    expect(both.queries).toHaveLength(1);
+    expect(both.queries[0].sql).toBe(
+      `update "user_sessions" set "metadata" = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('authTime', $1::bigint, 'freshUntil', $2::bigint, 'mintKind', $3::text) where "id" = $4 and "user_id" = $5 and "revoked_at" is null`,
+    );
+    expect(both.queries[0].parameters).toEqual([NOW, NOW + 60, 'relay', 'session-1', 'user-1']);
+
+    const kindOnly = capturingDb(BigInt(1));
+    await expect(stampSessionMint(kindOnly.db as any, 'session-1', 'user-1', { kind: 'browser' })).resolves.toBe(true);
+    expect(kindOnly.queries[0].sql).toContain(`jsonb_build_object('mintKind', $1::text)`);
+    expect(kindOnly.queries[0].parameters).toEqual(['browser', 'session-1', 'user-1']);
+  });
+
+  it('nothing to record ⇒ no query', async () => {
+    const { db, queries } = capturingDb(BigInt(0));
+    await expect(stampSessionMint(db as any, 'session-1', 'user-1', {})).resolves.toBe(true);
+    expect(queries).toHaveLength(0);
+  });
+
   it('reports a write that touched no row', async () => {
     const { db } = capturingDb(BigInt(0));
     await expect(
-      stampSessionFreshness(db as any, 'session-1', 'user-1', { authTime: NOW, freshUntil: NOW + 60 }),
+      stampSessionMint(db as any, 'session-1', 'user-1', { freshness: { authTime: NOW, freshUntil: NOW + 60 } }),
     ).resolves.toBe(false);
   });
 });

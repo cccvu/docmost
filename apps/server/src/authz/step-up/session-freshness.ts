@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { sql } from 'kysely';
+import { RawBuilder, sql } from 'kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 
 /**
@@ -14,6 +14,9 @@ import { KyselyDB } from '@docmost/db/types/kysely.types';
  *
  * Absent on the mint ⇒ the session is simply not fresh. `RemoteStepUpInterceptor` reads the request's own row and
  * refuses the admin-tier routes in `remote-step-up.table.ts` unless `now < freshUntil`.
+ *
+ * The mint's `kind` (#1180) is stored beside the pair as `mintKind`: `browser` for a session the platform relays to a
+ * person's browser, `relay` for one it holds east-west for an API or agent caller. `BrowserSessionGuard` reads it.
  */
 export interface SessionFreshness {
   /** Epoch seconds: when the human last authenticated to the platform. */
@@ -96,21 +99,57 @@ export function isFreshAt(freshness: SessionFreshness | undefined, nowSec: numbe
   return nowSec < freshness.freshUntil;
 }
 
+/** Who the integrator minted a session for (#1180): a person's browser, or its own east-west relay. */
+export type SessionMintKind = 'browser' | 'relay';
+
+export const SESSION_MINT_KINDS: readonly SessionMintKind[] = ['browser', 'relay'];
+
 /**
- * Record `freshness` on exactly the session row `sessionId` of `userId`, merged into its metadata. Returns whether one
- * row was written. Never touches another row of the same user: freshness is per session.
+ * The mint kind recorded on a `user_sessions.metadata` value, or `undefined` for anything else (no row metadata, no
+ * or an unknown `mintKind`). Accepts an object or a JSON string, like `parseSessionFreshness`. Never throws.
  */
-export async function stampSessionFreshness(
+export function parseSessionMintKind(metadata: unknown): SessionMintKind | undefined {
+  let value: unknown = metadata;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const kind = (value as Record<string, unknown>).mintKind;
+  return SESSION_MINT_KINDS.find((k) => k === kind);
+}
+
+/** What a mint records on its own session row; either part may be absent. */
+export interface SessionMintRecord {
+  readonly freshness?: SessionFreshness;
+  readonly kind?: SessionMintKind;
+}
+
+/**
+ * Record a mint's freshness and kind on exactly the session row `sessionId` of `userId`, merged into its metadata.
+ * Returns whether one row was written (`true` with nothing to record). Never touches another row of the same user:
+ * both are per session.
+ */
+export async function stampSessionMint(
   db: KyselyDB,
   sessionId: string,
   userId: string,
-  freshness: SessionFreshness,
+  record: SessionMintRecord,
 ): Promise<boolean> {
+  const fields: RawBuilder<unknown>[] = [];
+  if (record.freshness) {
+    fields.push(
+      sql`'authTime', ${record.freshness.authTime}::bigint, 'freshUntil', ${record.freshness.freshUntil}::bigint`,
+    );
+  }
+  if (record.kind) fields.push(sql`'mintKind', ${record.kind}::text`);
+  if (fields.length === 0) return true;
   const result = await db
     .updateTable('userSessions')
-    .set({
-      metadata: sql`coalesce(metadata, '{}'::jsonb) || jsonb_build_object('authTime', ${freshness.authTime}::bigint, 'freshUntil', ${freshness.freshUntil}::bigint)`,
-    })
+    .set({ metadata: sql`coalesce(metadata, '{}'::jsonb) || jsonb_build_object(${sql.join(fields)})` })
     .where('id', '=', sessionId)
     .where('userId', '=', userId)
     .where('revokedAt', 'is', null)

@@ -24,13 +24,13 @@ describe('ServiceBridgeController.mintSession — clientIp wiring (#330)', () =>
   it('forwards dto.clientIp to service.mintSession (dropping it would silently record NULL)', async () => {
     const { controller, service } = makeController();
     await controller.mintSession({ externalId: 'ext-1', clientIp: '203.0.113.7' } as any, res);
-    expect(service.mintSession).toHaveBeenCalledWith('ext-1', '203.0.113.7', undefined);
+    expect(service.mintSession).toHaveBeenCalledWith('ext-1', '203.0.113.7', undefined, undefined);
   });
 
   it('forwards undefined when clientIp is absent (old-platform build)', async () => {
     const { controller, service } = makeController();
     await controller.mintSession({ externalId: 'ext-1' } as any, res);
-    expect(service.mintSession).toHaveBeenCalledWith('ext-1', undefined, undefined);
+    expect(service.mintSession).toHaveBeenCalledWith('ext-1', undefined, undefined, undefined);
   });
 });
 
@@ -51,7 +51,14 @@ describe('ServiceBridgeController.mintSession — step-up freshness (#713)', () 
     const { controller, service } = makeController();
     const authTime = now() - 5;
     await controller.mintSession({ externalId: 'ext-1', authTime, freshUntil: authTime + 7200 } as any, res);
-    expect(service.mintSession).toHaveBeenCalledWith('ext-1', undefined, { authTime, freshUntil: authTime + 7200 });
+    expect(service.mintSession).toHaveBeenCalledWith('ext-1', undefined, { authTime, freshUntil: authTime + 7200 }, undefined);
+  });
+
+  it.each(['browser', 'relay'] as const)('#1180: forwards the mint kind %s beside the pair', async (kind) => {
+    const { controller, service } = makeController();
+    const authTime = now() - 5;
+    await controller.mintSession({ externalId: 'ext-1', authTime, freshUntil: authTime + 7200, kind } as any, res);
+    expect(service.mintSession).toHaveBeenCalledWith('ext-1', undefined, { authTime, freshUntil: authTime + 7200 }, kind);
   });
 
   it.each<[string, Record<string, number>]>([

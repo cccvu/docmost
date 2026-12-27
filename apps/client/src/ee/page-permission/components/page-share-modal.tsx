@@ -27,6 +27,9 @@ import {
   useShareModalCloseOnEscape,
   useShareModalTabs,
 } from "@/features/page-restriction/use-share-modal-gates";
+// CCC #1180: AI agent controls on the Access tab (fork-owned).
+import { PageAgentAccess, PageAgentVeto } from "@/features/page-restriction/page-agent-access";
+import { usePageAgentAccess } from "@/features/page-restriction/use-page-agent-access";
 
 type PageShareModalProps = {
   readOnly?: boolean;
@@ -40,9 +43,6 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
   const closeOnEscape = useShareModalCloseOnEscape(); // CCC
   const [workspace] = useAtom(workspaceAtom);
   const { data: space } = useSpaceQuery(spaceSlug);
-  const { hasPagePermissions, activeTab, setActiveTab } = useShareModalTabs(
-    space?.membership?.permissions,
-  ); // CCC
 
   const workspaceSharingDisabled = workspace?.settings?.sharing?.disabled === true;
   const spaceSharingDisabled = space?.settings?.sharing?.disabled === true;
@@ -53,6 +53,12 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
 
   const { data: share } = useShareForPageQuery(pageId);
   const isPubliclyShared = !!share;
+
+  const agentAccess = usePageAgentAccess(isRestricted ? pageId : undefined, opened); // CCC #1180
+  const { hasPagePermissions, hasAccessTab, activeTab, setActiveTab } = useShareModalTabs(
+    space?.membership?.permissions,
+    agentAccess.showTab,
+  ); // CCC
 
   const {
     data: restrictionInfo,
@@ -79,7 +85,8 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
         }
         variant="default"
         onClick={() => {
-          setActiveTab(isPubliclyShared ? "publish" : hasPagePermissions ? "access" : "publish");
+          // CCC #1180: a restricted page offers Access to anyone with an AI agent control; else it falls back.
+          setActiveTab(!isPubliclyShared && (hasPagePermissions || isRestricted) ? "access" : "publish");
           open();
         }}
       >
@@ -96,9 +103,9 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
       >
         <Tabs value={activeTab} color="dark" onChange={setActiveTab}>
           <Tabs.List mb="md">
-            {/* CCC hide-paid, #1172: the Access tab only where page restriction is served
-                (remote mode) and the user administers the space; otherwise hidden, never an upgrade message. */}
-            {hasPagePermissions && (
+            {/* CCC hide-paid, #1172/#1180: the Access tab only where page restriction is served (remote mode) and
+                the user administers the space or has an AI agent control; otherwise hidden, never an upgrade message. */}
+            {hasAccessTab && (
               <Tabs.Tab value="access">{t("Access")}</Tabs.Tab>
             )}
             <Tabs.Tab
@@ -113,33 +120,37 @@ export function PageShareModal({ readOnly }: PageShareModalProps) {
             </Tabs.Tab>
           </Tabs.List>
 
-          {hasPagePermissions && (
+          {hasAccessTab && (
             <Tabs.Panel value="access">
-              {/* CCC #1172: a failed read offers Retry, never an endless spinner or stale settings. */}
-              {restrictionError ? (
-                <Stack align="center" gap="xs" py="xl">
-                  <Text size="sm" c="dimmed" role="alert">
-                    {t("Couldn't load this page's access settings.")}
-                  </Text>
-                  <Button
-                    variant="default"
-                    size="xs"
-                    loading={restrictionFetching}
-                    onClick={() => refetchRestriction()}
-                  >
-                    {t("Retry")}
-                  </Button>
-                </Stack>
-              ) : !pageId || !restrictionInfo ? (
-                <Center py="xl">
-                  <Loader size="sm" />
-                </Center>
-              ) : (
-                <PagePermissionTab
-                  pageId={pageId}
-                  restrictionInfo={restrictionInfo}
-                />
-              )}
+              <PageAgentAccess access={agentAccess} />
+              {/* CCC #1180: the admin body and its reads never render or run for a non-admin. */}
+              {hasPagePermissions &&
+                /* CCC #1172: a failed read offers Retry, never an endless spinner or stale settings. */
+                (restrictionError ? (
+                  <Stack align="center" gap="xs" py="xl">
+                    <Text size="sm" c="dimmed" role="alert">
+                      {t("Couldn't load this page's access settings.")}
+                    </Text>
+                    <Button
+                      variant="default"
+                      size="xs"
+                      loading={restrictionFetching}
+                      onClick={() => refetchRestriction()}
+                    >
+                      {t("Retry")}
+                    </Button>
+                  </Stack>
+                ) : !pageId || !restrictionInfo ? (
+                  <Center py="xl">
+                    <Loader size="sm" />
+                  </Center>
+                ) : (
+                  <PagePermissionTab
+                    pageId={pageId}
+                    restrictionInfo={restrictionInfo}
+                  />
+                ))}
+              {hasPagePermissions && <PageAgentVeto access={agentAccess} />}
             </Tabs.Panel>
           )}
 

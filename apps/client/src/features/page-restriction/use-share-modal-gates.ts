@@ -27,16 +27,18 @@ export function useShareModalCloseOnEscape(): boolean {
 }
 
 /**
- * The Access tab shows only where page restriction is served (remote mode) and the user administers the space (the
- * server's gate for these routes). Recomputed every render, so it appears once the space query lands; the active tab
- * is derived from the user's pick, so a tab that disappears falls back to "publish".
+ * The Access tab's admin body shows only where page restriction is served (remote mode) and the user administers the
+ * space (the server's gate for these routes). The tab itself also shows for `agentTab`, the person's own AI agent
+ * control (#1180). Recomputed every render, so it appears once the queries land; the active tab is derived from the
+ * user's pick, so a tab that disappears falls back to "publish".
  */
-export function useShareModalTabs(spacePermissions: unknown) {
+export function useShareModalTabs(spacePermissions: unknown, agentTab = false) {
   const restrictionsAvailable = usePageRestrictionsAvailable();
   const spaceAbility = useSpaceAbility(spacePermissions);
   const hasPagePermissions =
     restrictionsAvailable && spaceAbility.can(SpaceCaslAction.Manage, SpaceCaslSubject.Settings);
   const [selectedTab, setActiveTab] = useState<string | null>("publish");
-  const activeTab = selectedTab === "access" && !hasPagePermissions ? "publish" : selectedTab;
-  return { hasPagePermissions, activeTab, setActiveTab };
+  const hasAccessTab = hasPagePermissions || agentTab;
+  const activeTab = selectedTab === "access" && !hasAccessTab ? "publish" : selectedTab;
+  return { hasPagePermissions, hasAccessTab, activeTab, setActiveTab };
 }

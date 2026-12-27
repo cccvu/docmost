@@ -29,7 +29,7 @@ export const ACTING_SERVICE_APPLIED_HEADER = 'x-ccc-acting-service-applied';
 export const ACTING_SERVICE_APPLIED = Symbol.for('ccc.actingServiceApplied');
 
 interface ServiceLeg {
-  filterAccessiblePageIdsForService(pageIds: string[], principalId: string): Promise<string[]>;
+  filterAccessiblePageIdsForService(pageIds: string[], principalId: string, userId: string): Promise<string[]>;
 }
 
 function hasServiceLeg(repo: PagePermissionRepo): repo is PagePermissionRepo & ServiceLeg {
@@ -65,7 +65,11 @@ export async function filterMentionTargets(
   // page cap and build deadline (wiki-v2 #1368).
   const userIds = await repo.filterAccessiblePageIds(opts);
   if (!req || actingServiceId === undefined) return userIds;
-  const both = await (repo as PagePermissionRepo & ServiceLeg).filterAccessiblePageIdsForService(userIds, actingServiceId);
+  const both = await (repo as PagePermissionRepo & ServiceLeg).filterAccessiblePageIdsForService(
+    userIds,
+    actingServiceId,
+    opts.userId,
+  );
   if (!Array.isArray(both)) throw new ServiceUnavailableException('the service account check gave no answer');
   const allowed = new Set(both);
   req[ACTING_SERVICE_APPLIED] = actingServiceId;

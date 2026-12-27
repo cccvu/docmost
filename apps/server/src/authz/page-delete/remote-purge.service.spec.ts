@@ -483,7 +483,11 @@ describe('RemotePurgeService — the delegated service account only narrows (#67
       `decide:sa:${SA}:space#administer:1`,
       `decide:sa:${SA}:page#edit:3`,
     ]);
-    expect(saCalls(t)[0][0]).toEqual({ principalId: SA, subjectType: 'service' });
+    expect(saCalls(t)[0][0]).toEqual({
+      principalId: SA,
+      subjectType: 'service',
+      onBehalfOf: { provider: 'docmost', externalId: 'user-1' }, // #1180: the person it acts for
+    });
     expect(t.pageService.forceDelete).toHaveBeenCalled();
   });
 

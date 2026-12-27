@@ -236,7 +236,7 @@ describe('RemoteStepUpInterceptor — what it never touches', () => {
   });
 
   it('the kinds partition the table', () => {
-    const all = (['purge', 'pageAcl', 'spaceSettings'] as const).flatMap((k) => [...stepUpRoutesOf(k)]);
+    const all = (['purge', 'pageAcl', 'spaceSettings', 'agentAccess'] as const).flatMap((k) => [...stepUpRoutesOf(k)]);
     expect(all.sort()).toEqual([...KEYS].sort());
   });
 });

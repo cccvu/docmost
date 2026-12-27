@@ -12,7 +12,9 @@
  *  - `purge`: a permanent delete removes the page and its whole subtree for good (trash stays ungated: it is
  *    reversible);
  *  - `pageAcl`: the five page-restriction writes; an unrestrict or a grant widens who can read a confidential page;
- *  - `spaceSettings`: the space update, which can turn public sharing back on.
+ *  - `spaceSettings`: the space update, which can turn public sharing back on;
+ *  - `agentAccess` (#1180): a person's agent opt-in and a space admin's veto clear, which widen who (whose AI agent)
+ *    can reach a restricted page. Their narrowing twins (opt-out, veto set) are deliberately not gated.
  *
  * Reads are never stepped up, here or on the platform: the space export is one, and the page/subtree export and
  * `/v1/pages/export` reach the same content ungated, so gating it alone would be cosmetic. The fitness spec records the
@@ -22,7 +24,7 @@
  * against the code that reaches its sink (`remote-step-up.fitness.spec.ts`). Native (standalone) mode gates nothing.
  */
 
-export type StepUpKind = 'purge' | 'pageAcl' | 'spaceSettings';
+export type StepUpKind = 'purge' | 'pageAcl' | 'spaceSettings' | 'agentAccess';
 
 export interface StepUpRoute {
   readonly kind: StepUpKind;
@@ -59,6 +61,8 @@ export const REMOTE_STEP_UP_ROUTES: ReadonlyMap<string, StepUpRoute> = new Map<s
   ['PageRestrictionController.removePermission', { kind: 'pageAcl', route: 'POST /api/pages/remove-permission' }],
   ['PageRestrictionController.updatePermission', { kind: 'pageAcl', route: 'POST /api/pages/update-permission' }],
   ['SpaceController.updateSpace', { kind: 'spaceSettings', route: 'POST /api/spaces/update' }],
+  ['PageAgentAccessController.enable', { kind: 'agentAccess', route: 'POST /api/pages/agent-access/enable' }],
+  ['PageAgentVetoController.clear', { kind: 'agentAccess', route: 'POST /api/pages/agent-veto/clear' }],
 ]);
 
 /** The `Controller.handler` keys of one kind. */

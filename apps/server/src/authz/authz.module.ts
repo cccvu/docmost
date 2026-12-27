@@ -3,6 +3,7 @@ import { HttpAuthzClient } from './http-authz.client';
 import { AuthzModeModule } from './mode/authz-mode.module';
 import { NativeRouteAuthzModule } from './native-routes/native-route-authz.module';
 import { PageRestrictionModule } from './page-restriction/page-restriction.module';
+import { PageAgentAccessModule } from './page-agent-access/page-agent-access.module';
 import { PublicDiscoveryModule } from './public-discovery/public-discovery.module';
 import { ServiceBridgeModule } from '../service-bridge/service-bridge.module';
 import { ShareLifecycleModule } from './share-lifecycle/share-lifecycle.module';
@@ -49,6 +50,7 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
     AuthzModeModule,
     NativeRouteAuthzModule, // #574: remote-mode breadcrumb redaction on a native route
     PageRestrictionModule,
+    PageAgentAccessModule, // #1180: per-page agent opt-in and veto (installer, routes) — remote only
     PublicDiscoveryModule,
     ServiceBridgeModule,
     ShareLifecycleModule, // #335: public-share expiry (installer, sweeper, API) — remote only

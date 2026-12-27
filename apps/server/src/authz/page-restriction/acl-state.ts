@@ -59,6 +59,7 @@ export async function readAclState(
   return { accessId: rows[0].accessId ?? null, restricted: true, grants };
 }
 
+/** Restriction and grants only: agent opt-ins and the veto (#1180) are not ACL inputs an `If-Match` compares. */
 export function aclVersionOf(pageId: string, state: Pick<AclState, 'restricted' | 'grants'>): string {
   return aclVersion({ pageId, restricted: state.restricted, entries: state.grants.map(aclEntry) });
 }

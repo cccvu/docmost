@@ -76,6 +76,7 @@ import { CYCLE_LOCK_CLASS } from '../../service-bridge/page-cycle-guard.installe
 import { UserRole } from '../../common/helpers/types/permission';
 import { afterNarrowingSettle } from '../live-access/after-narrowing-settle';
 import { lockPageAcl } from './acl-lock';
+import { deleteAgentOptIns } from '../page-agent-access/agent-access.sql';
 
 /** A1 (#486): the 403 body carries a machine-readable `code`, the same one rule M uses on the bridge. */
 const selfGrant = () =>
@@ -654,6 +655,14 @@ export class PageRestrictionService {
       if (!before.accessId) throw notRestricted();
       if (dto.userIds?.length) {
         await this.pagePermissionRepo.deletePagePermissionsByUserIds(before.accessId, dto.userIds, trx);
+        // #1180: removing a person's direct grant takes their agent opt-in with it, in this transaction (remote only:
+        // the table exists only there). Only a grant row that existed: its delete is the change the feed carries, so a
+        // named person with no grant row (a group or binding viewer) keeps the opt-in. Losing access any other way keeps
+        // it too, inert (`agent_reach` needs view).
+        if (this.mode === 'remote') {
+          const granted = new Set(before.grants.flatMap((g) => (g.userId ? [g.userId] : [])));
+          await deleteAgentOptIns(trx, before.accessId, dto.userIds.filter((id) => granted.has(id)));
+        }
       }
       if (dto.groupIds?.length) {
         await this.pagePermissionRepo.deletePagePermissionsByGroupIds(before.accessId, dto.groupIds, trx);

@@ -17,7 +17,7 @@ import {
 import { ProvisionUserDto } from './dto/provision-user.dto';
 import { isShadowEmail, shadowEmailFor } from './shadow-user';
 import { WorkspaceResolver } from './workspace-resolver';
-import { SessionFreshness, stampSessionFreshness } from '../authz/step-up/session-freshness';
+import { SessionFreshness, SessionMintKind, stampSessionMint } from '../authz/step-up/session-freshness';
 import { decode as decodeJwt } from 'jsonwebtoken';
 
 /**
@@ -185,7 +185,12 @@ export class ServiceBridgeService {
    * a row be tampered/mis-provisioned) outside the shadow namespace. Refusals are a uniform 403 (no
    * enumeration); the specific reason is logged, not returned.
    */
-  async mintSession(externalId: string, clientIp?: string, freshness?: SessionFreshness): Promise<string> {
+  async mintSession(
+    externalId: string,
+    clientIp?: string,
+    freshness?: SessionFreshness,
+    kind?: SessionMintKind,
+  ): Promise<string> {
     const workspaceId = await this.workspaces.resolveDefaultWorkspaceId();
     const email = shadowEmailFor(externalId);
     const user = await this.userRepo.findByEmail(email, workspaceId);
@@ -201,24 +206,29 @@ export class ServiceBridgeService {
     // the CLS audit context (session.service.ts).
     this.applyClientIp(clientIp);
     const authToken = await this.sessionService.createSessionAndToken(user);
-    if (freshness) await this.recordFreshness(authToken, user, freshness);
+    if (freshness || kind) await this.recordMint(authToken, user, freshness, kind);
     this.logger.log(
-      `minted session for shadow member ${user.id} ws=${workspaceId}${freshness ? ` freshUntil=${freshness.freshUntil}` : ''}`,
+      `minted session for shadow member ${user.id} ws=${workspaceId}${freshness ? ` freshUntil=${freshness.freshUntil}` : ''}${kind ? ` kind=${kind}` : ''}`,
     );
     return authToken;
   }
 
   /**
-   * #713: record the platform's step-up freshness on the row `createSessionAndToken` just inserted — named by the
-   * token's own `sessionId`, so exactly that row and never another session of the user. The token has not left this
-   * process yet, so nobody can use the row before it is stamped. If it cannot be stamped, the session is revoked and
-   * the mint fails: handing back a session the platform believes fresh but the fork reads as stale would loop the
-   * human through step-up forever.
+   * #713, #1180: record the platform's step-up freshness and the mint kind on the row `createSessionAndToken` just
+   * inserted — named by the token's own `sessionId`, so exactly that row and never another session of the user. The
+   * token has not left this process yet, so nobody can use the row before it is stamped. If it cannot be stamped, the
+   * session is revoked and the mint fails: handing back a session the platform believes fresh (or browser-minted) but
+   * the fork reads otherwise would loop the human through step-up forever.
    */
-  private async recordFreshness(authToken: string, user: User, freshness: SessionFreshness): Promise<void> {
+  private async recordMint(
+    authToken: string,
+    user: User,
+    freshness: SessionFreshness | undefined,
+    kind: SessionMintKind | undefined,
+  ): Promise<void> {
     const payload = decodeJwt(authToken, { json: true });
     const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : undefined;
-    const stamped = sessionId ? await stampSessionFreshness(this.db, sessionId, user.id, freshness) : false;
+    const stamped = sessionId ? await stampSessionMint(this.db, sessionId, user.id, { freshness, kind }) : false;
     if (stamped) return;
     if (sessionId) {
       await this.userSessionRepo.revokeById(sessionId, user.id, user.workspaceId).catch(() => undefined);

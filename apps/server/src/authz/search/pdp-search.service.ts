@@ -841,8 +841,8 @@ export class PdpSearchService extends SearchService {
    * The one filter-then-retrieve gate for pages. Keeps only the PDP-authorized ids of the rank-ordered candidate list
    * (`walkWindows`); the caller slices its own `[offset, offset+limit]` window over the returned ids.
    *
-   * With `serviceSubjectId` (#615, on-behalf-of) each window is gated for the user AND for that service account:
-   * an id is kept only when both may view it, so the collected set is service ∩ user and a row the service
+   * With `serviceSubjectId` (#615, on-behalf-of) each window is gated for the user AND for that service account acting
+   * for the user (`onBehalfOf`, #1180): an id is kept only when both may view it, so the collected set is service ∩ user and a row the service
    * account cannot see never takes a slot (the next authorized row fills it). The service leg only sees the
    * user-authorized ids of the window. A leg that cannot answer aborts the search (503) — never "nothing authorized"
    * followed by more windows (#696).
@@ -856,7 +856,11 @@ export class PdpSearchService extends SearchService {
       const userOk = await this.gate({ provider: 'docmost', externalId: opts.userId }, ids, deadline);
       return opts.serviceSubjectId
         ? this.gate(
-            { principalId: opts.serviceSubjectId, subjectType: 'service' },
+            {
+              principalId: opts.serviceSubjectId,
+              subjectType: 'service',
+              onBehalfOf: { provider: 'docmost', externalId: opts.userId },
+            },
             ids.filter((id) => userOk.has(id)),
             deadline,
           )
