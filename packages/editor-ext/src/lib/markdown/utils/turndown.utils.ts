@@ -11,6 +11,7 @@ import { installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks';
 import { paragraphMarkdown } from '../../ccc/markdown/paragraph-markdown'; // CCC #1573, #1582
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // CCC #1554
+import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -51,7 +52,7 @@ export function htmlToMarkdown(html: string): string {
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
   // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs); it may
   // return a DOM node, so it stays the last step before turndown()
-  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(stripTableColgroups(html))));
+  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(endGluedUrls(stripTableColgroups(html))))); // CCC #1587, #1591: a bare URL glued to `<` or code is ended
 }
 
 function listParagraph(turndownService: _TurndownService) {

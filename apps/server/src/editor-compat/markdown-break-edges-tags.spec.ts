@@ -177,7 +177,7 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     ['a heading with a break and no tag-like text', '<h2>a &lt; b<br>c &gt; d</h2>', '## a &lt; b<br>c > d'],
     ['a < that opens nothing', '<p>a&lt;b<br>c</p>', 'a&lt;b  \nc'],
     ['an unclosed non-block tag on a later line', '<p>a<br>&lt;span x</p>', 'a  \n&lt;span x'],
-    ['a < right after a bare URL', '<p>https://e.x&lt;b</p>', 'https://e.x&lt;b'],
+    ['a < right after a bare URL (CCC #1587: the URL ends before it)', '<p>https://e.x&lt;b</p>', '<https://e.x>&lt;b'],
   ])('%s is written with its text < as &lt;', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });

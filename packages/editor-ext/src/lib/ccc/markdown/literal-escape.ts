@@ -1,5 +1,5 @@
 /**
- * CCC #756, #1588, #1589, #1594 — text written so a Markdown read-back gives it back unchanged. Fork-owned; installed in
+ * CCC #756, #1587, #1588, #1589, #1591, #1594 — text written so a Markdown read-back gives it back unchanged. Fork-owned; installed in
  * markdown/utils/turndown.utils.ts.
  *
  * Turndown escapes Markdown syntax in each text node (`service.escape`, which this module wraps), then writes a `<…>`
@@ -24,6 +24,8 @@
  * a non-space character (a `~` its trim gave back is one), the next export would glue that text, escapes included, onto
  * the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`. It does the same for a bare URL
  * holding a `*`: inside an italic or bold run, that `*` would close the run and cut the URL.
+ * A bare URL in text glued to an escaped `<` or to inline code would take it in on read-back: the url-ends.ts pre-pass
+ * marks it, and `urlEndRule` ends it.
  * Link LABEL text is not a bare URL: marked never autolinks inside a label, so label text is escaped in full, URL-shaped
  * or not (`escapeLabel`; `linkRule` tracks the labels being converted). A link Turndown writes bare (an `http(s)` or
  * `file` URL as its own text) is written as its href, not its label, so its text stays unescaped, as the stock rule does.
@@ -176,16 +178,18 @@ export function escapeLinkTitle(title: string): string {
   return title.replace(TITLE_SPECIAL, (m) => (m === "&" ? "&amp;" : `\\${m}`));
 }
 
-/** In a destination: a backtick, `<`, or a character reference's `&`. */
-const DESTINATION_SPECIAL = new RegExp(`[\`<]|&(?=${CHAR_REF_BODY})`, "g");
+/** In a destination: a backtick, `<`, a backslash, or a character reference's `&`. */
+const DESTINATION_SPECIAL = new RegExp(`[\`<\\\\]|&(?=${CHAR_REF_BODY})`, "g");
+const DESTINATION_WRITTEN: Record<string, string> = { "`": "%60", "<": "%3C", "\\": "&#92;", "&": "&amp;" };
 
 /**
  * A link or image destination that reads back as the same href: a backtick as `%60` (marked writes it so on read-back
  * anyway, and a raw one would pair with a later code span), `<` as `%3C` (marked's `encodeURI` writes that too, and a
- * raw one could open an autolink or a tag), and a character reference's `&` as `&amp;`.
+ * raw one could open an autolink or a tag), a backslash as `&#92;` (a raw one escapes the next character, and `\\` or
+ * `%5C` reads back as `%5C`), and a character reference's `&` as `&amp;`.
  */
 export function safeDestination(href: string): string {
-  return href.replace(DESTINATION_SPECIAL, (m) => (m === "`" ? "%60" : m === "<" ? "%3C" : "&amp;"));
+  return href.replace(DESTINATION_SPECIAL, (m) => DESTINATION_WRITTEN[m]);
 }
 
 /** What marked reads as a `<…>` autolink: a scheme, then no space, control character, `<` or `>`. */
@@ -325,11 +329,49 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
   return { rule, inLabel: () => open.size > 0 };
 }
 
+/** The attribute `endGluedUrls` (url-ends.ts) marks a glued bare URL's span with. */
+export const URL_END = "data-ccc-url-end";
+
+/** A scheme a `<…>` autolink keeps as the bare URL does: a bare `www.` URL reads back with `http://` added. */
+const URL_SCHEME = /^(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\//;
+/**
+ * What marked's GFM trim (`_backpedal`) may give back to the text: a `(` or `)` (it keeps only balanced ones), or a
+ * final `?!.,:;*_'"~`. It trims a `&` only before a final `;`.
+ */
+const TRIMMABLE = /[()]|[?!.,:;*_'"~]$/;
+
+/** Whether `text` is one whole bare URL. */
+function isBareUrl(text: string): boolean {
+  URL_AT.lastIndex = 0;
+  return URL_AT.exec(text)?.[0].length === text.length;
+}
+
+/**
+ * CCC #1587, #1591 — a bare URL that `endGluedUrls` (url-ends.ts) found glued to an escaped `<` or to inline code,
+ * ended before it. It is written as a `<url>` autolink (its raw text, a character reference's `&` as `&amp;`) when
+ * marked reads that back with the bare URL's own extent and href; otherwise as the escaped URL followed by an empty
+ * comment `<!---->`, which ends it, adds no text and leaves marked's own trim as it was. Only a span whose one child is
+ * text holding one whole bare URL matches, so other input carrying the attribute is written as before.
+ */
+export const urlEndRule = {
+  filter: (node: Element): boolean =>
+    node.nodeName === "SPAN" &&
+    node.hasAttribute(URL_END) &&
+    node.childNodes.length === 1 &&
+    node.firstChild!.nodeType === TEXT_NODE &&
+    isBareUrl(node.firstChild!.nodeValue ?? ""),
+  replacement: (content: string, node: Element): string => {
+    const url = node.textContent ?? "";
+    const angle = URL_SCHEME.test(url) && ANGLE_AUTOLINK.test(url) && !url.includes("`") && !TRIMMABLE.test(url);
+    return angle ? `<${escapeMarkup(url, [0, url.length])}>` : `${content}<!---->`;
+  },
+};
+
 /**
  * Installs the literal-text rules: wraps the service's text escape (`escapeLabel`'s steps inside a link label, and
- * outside bare URLs elsewhere), installs `linkRule` ahead of the stock link rule, and the heading rule of
- * paragraph-markdown.ts (`headingRule`, CCC #1582). A rule added here goes ahead of every stock rule, and no plugin adds
- * a heading rule.
+ * outside bare URLs elsewhere), installs `linkRule` ahead of the stock link rule, `urlEndRule` (CCC #1587, #1591), and
+ * the heading rule of paragraph-markdown.ts (`headingRule`, CCC #1582). A rule added here goes ahead of every stock
+ * rule, and no plugin adds a heading rule or a rule for a plain `<span>`.
  */
 export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
@@ -338,6 +380,7 @@ export function installLiteralTextRules(service: EscapingTurndown): void {
   service.escape = (text: string) =>
     links?.inLabel() ? escapeMarkup(literal(base(text))) : escapeEscapedText(base(text));
   if (links) service.addRule!("cccInlineLink", links.rule);
+  service.addRule?.("cccUrlEnd", urlEndRule);
   const heading = service.options?.rules?.heading;
   if (heading && service.addRule) service.addRule("cccHeading", headingRule(heading));
 }
