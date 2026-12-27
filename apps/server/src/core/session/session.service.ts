@@ -10,6 +10,7 @@ import {
   AUDIT_CONTEXT_KEY,
 } from '../../common/middlewares/audit-context.middleware';
 import * as Bowser from 'bowser';
+import { isIP } from 'node:net';
 
 const MAX_SESSIONS_PER_USER = 25;
 const RETENTION_DAYS = 7;
@@ -38,7 +39,9 @@ export class SessionService {
 
   async createSessionAndToken(user: User): Promise<string> {
     const auditContext = this.cls.get<AuditContext>(AUDIT_CONTEXT_KEY);
-    const ipAddress = auditContext?.ipAddress ?? null;
+    // The column is `inet`: keep only what it parses (no zone id).
+    const rawIp = auditContext?.ipAddress ?? '';
+    const ipAddress = isIP(rawIp) && !rawIp.includes('%') ? rawIp : null;
     const userAgent = auditContext?.userAgent ?? null;
 
     const deviceName = this.parseDeviceName(userAgent);

@@ -42,6 +42,7 @@ async function build(order: Order, trust: () => EdgeTrust | null): Promise<Fasti
 function hookNames(app: FastifyInstance): string[] {
   const inst = app as unknown as Record<symbol, { onRequest?: Array<{ name?: string }> }>;
   const key = Object.getOwnPropertySymbols(inst).find((s) => String(s).toLowerCase().includes('hooks'));
+  expect(key).toBeDefined(); // a private Fastify symbol: an upgrade that renames it fails here
   return (inst[key!].onRequest ?? []).map((f) => f.name || '(anonymous)');
 }
 

@@ -57,7 +57,7 @@ export function appModuleImports(text: string): string[] {
   return names;
 }
 
-describe('AppModule installs the response-header seam', () => {
+describe("AppModule installs the fork's Fastify hook modules", () => {
   it('lists ResponseHeadersModule in its imports', () => {
     expect(appModuleImports(readFileSync(APP_MODULE, 'utf8'))).toContain(
       'ResponseHeadersModule',

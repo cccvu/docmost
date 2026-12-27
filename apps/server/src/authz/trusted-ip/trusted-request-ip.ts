@@ -9,6 +9,7 @@ import { CollabClientTrust } from '../collab-ingress/client-trust';
  * Handler-time `request.ip` (and `raw.ip`) is the trusted-proxy walk's address, never a header a client chooses. Unknown
  * trust or a refused walk gives the socket peer: normally the proxy (with `xffTrusted: false`, possibly the client), so a
  * shared value and no proof of an internal caller; per-client keys use `CollabClientTrust.keyFor`.
+ * An IPv6 `request.ip` is the full address (/128): `keyFor` groups IPv6 by /64, a key built from `request.ip` does not.
  * Middleware-time `raw.ip` stays Fastify's `trustProxy` value.
  */
 
