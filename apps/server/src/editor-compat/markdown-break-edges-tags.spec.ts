@@ -153,8 +153,7 @@ describe('tag-like text split by a hard break reads back as text (CCC #1582)', (
     ['a tag holding inline code', '<p>&lt;img src="<code>c</code><br>" onerror=alert(1)&gt;</p>', 'img'],
     ['a tag in a heading', '<h2>&lt;img src="<br>" onerror=alert(1)&gt;</h2>', 'img'],
     ['a link tag in a heading', '<h2>&lt;a title="<br>" href="javascript:alert(1)"&gt;x</h2>', 'a'],
-    // Every text `<` is written `&lt;`, which joins a bare URL right before it (marked's url stops only at a space or
-    // `<`), so this one cannot round-trip exactly (CCC #1587).
+    // The URL is ended before the `&lt;` (CCC #1587), which would otherwise join it.
     ['a tag right after a bare URL', '<p>https://e.x&lt;img src="<br>" onerror=alert(1)&gt;</p>', 'img'],
   ])('%s reads back with no raw element', (_name, html, element) => {
     expect(md(htmlToMarkdownReleasingDom(html))).not.toMatch(new RegExp(`<${element}\\s`));

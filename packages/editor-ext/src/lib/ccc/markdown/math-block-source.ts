@@ -6,7 +6,7 @@
  * from `RootNode` in @joplin/turndown; it skips only `<pre>`, or `<code>` too with `preformattedCode`, which would change
  * every code span), so a formula's line breaks became spaces and a `%` comment took in the lines after it.
  * `keepMathBlockSource` copies each block formula's text into an attribute before Turndown sees the DOM, and
- * `mathBlockMarkdown` writes that text through the same steps Turndown applies to a text node.
+ * `mathBlockMarkdown` writes that text through `escapeLabel` (literal-escape.ts).
  *
  * Input forms as in strip-colgroup.ts: a DOM node (the engine) is cloned first, which the engine's root makes a no-op;
  * a string that holds a block formula is parsed the way Turndown parses it in a browser (the same wrapper), so the SPA
