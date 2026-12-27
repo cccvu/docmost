@@ -16,8 +16,14 @@ import { AUDIT_SERVICE, IAuditService } from '../../integrations/audit/audit.ser
 import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, relayRemainingMs } from '../live-access/relay-budget';
-import { Propagation, RestrictedCreate, settleOpenCreate, takeRestrictedCreate } from './create-under-parent';
-import { pageCreatedAudit, pendingCreateBody } from './create-response';
+import {
+  CommittedCreate,
+  Propagation,
+  settleOpenCreate,
+  takeCommittedCreate,
+  takeRestrictedCreate,
+} from './create-under-parent';
+import { pageCreatedAudit, pendingCreateBody, viewCheckUndecided } from './create-response';
 
 /** The native route this answers for. */
 export const RESTRICTED_CREATE_ROUTE = 'PageController.create';
@@ -30,7 +36,9 @@ export const RESTRICTED_CREATE_ROUTE = 'PageController.create';
  * created restricted, that check answers 403 for a page that exists, which would invite a duplicate retry. In remote
  * mode, on that route only, keyed on the CLS record only `insertUnderLockedParent` writes: a settled create gets
  * `Authz-Propagation`; a pending one whose view check answered 403 becomes 200 with `pendingCreateBody`, `pending`,
- * and the `page.created` audit row the handler skipped. Every other error passes through. This mirrors the tail of
+ * and the `page.created` audit row the handler skipped. Likewise any create that committed in its own transaction
+ * (`noteCommittedCreate`) whose view check the PDP could not answer (a 503 after the commit, `viewCheckUndecided`):
+ * the page exists, so it is never the "nothing changed" 503. Every other error passes through. This mirrors the tail of
  * `PageController.create` (view check → audit → `{ ...page, permissions }`), pinned by
  * `restricted-create.source-pin.spec.ts`. An APP_INTERCEPTOR runs OUTSIDE main.ts's response envelope, so that 200 is
  * wrapped here (the `RemotePurgeInterceptor` precedent).
@@ -66,6 +74,7 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
     };
     return next.handle().pipe(
       mergeMap((body) => {
+        takeCommittedCreate();
         const created = takeRestrictedCreate();
         if (created) {
           if (created.propagation) header(created.propagation);
@@ -81,14 +90,24 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
         );
       }),
       catchError((err) => {
-        const created = takeRestrictedCreate();
-        if (!created || created.propagation !== 'pending' || !(err instanceof ForbiddenException)) {
+        const restricted = takeRestrictedCreate();
+        const committed = takeCommittedCreate();
+        let created: CommittedCreate;
+        if (restricted?.propagation === 'pending' && err instanceof ForbiddenException) {
+          created = restricted;
+          this.logger.warn(
+            `RESTRICTED_CREATE_ANSWERED_PENDING page=${created.pageId}: the view check refused a page this request ` +
+              'committed before the PDP placed it; answered 200 with Authz-Propagation: pending',
+          );
+        } else if (committed && viewCheckUndecided(err)) {
+          created = committed;
+          this.logger.warn(
+            `CREATE_VIEW_UNDECIDED_ANSWERED_PENDING route=native pageId=${created.pageId}: the PDP could not answer ` +
+              'the view check of a page this request committed; answered 200 with Authz-Propagation: pending',
+          );
+        } else {
           return throwError(() => err);
         }
-        this.logger.warn(
-          `RESTRICTED_CREATE_ANSWERED_PENDING page=${created.pageId}: the view check refused a page this request ` +
-            'committed before the PDP placed it; answered 200 with Authz-Propagation: pending',
-        );
         this.auditCreated(created);
         header('pending');
         return this.envelope.intercept(context, { handle: () => of(pendingCreateBody(created)) });
@@ -97,7 +116,7 @@ export class RestrictedCreateInterceptor implements NestInterceptor {
   }
 
   /** The handler's own `page.created` row (same payload), which its 403 skipped. */
-  private auditCreated(created: RestrictedCreate): void {
+  private auditCreated(created: CommittedCreate): void {
     const row = created.row as { title?: string | null };
     try {
       void Promise.resolve(

@@ -1,19 +1,28 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { AuditEvent, AuditLogPayload, AuditResource } from '../../common/events/audit-events';
 import { getPageTitle } from '../../common/helpers';
-import type { RestrictedCreate } from './create-under-parent';
 
 /**
- * What a create answers as `permissions` for a page it created restricted while the PDP has not placed it: the
- * creator's writer grant was written with the page.
+ * What a create answers as `permissions` for a page it committed but the PDP has not decided yet: created restricted
+ * before the PDP placed it (the creator's writer grant was written with the page), or its view check undecided.
+ * `hasRestriction: true` is the cautious value while the answer is unknown.
  */
 export const PENDING_CREATE_PERMISSIONS: Readonly<{ canEdit: true; hasRestriction: true }> = Object.freeze({
   canEdit: true,
   hasRestriction: true,
 });
 
-/** What the native create answers for a page it created restricted while the PDP has not placed it yet. */
-export function pendingCreateBody(created: RestrictedCreate): Record<string, unknown> {
+/** What a create answers for a page it committed while the PDP has not decided it yet: the committed row, pending. */
+export function pendingCreateBody(created: { row: unknown }): Record<string, unknown> {
   return { ...(created.row as Record<string, unknown>), permissions: { ...PENDING_CREATE_PERMISSIONS } };
+}
+
+/**
+ * A view check that runs after the create committed and that the PDP could not answer (any 503): the page exists, so
+ * this is never the "refused, nothing changed" 503; the create answers pending instead.
+ */
+export function viewCheckUndecided(err: unknown): boolean {
+  return err instanceof ServiceUnavailableException;
 }
 
 /**

@@ -178,6 +178,43 @@ export function takeRestrictedCreate(pageId?: string): RestrictedCreate | undefi
   }
 }
 
+export const COMMITTED_CREATE_CLS_KEY = 'ccc.committedCreate';
+
+/** A page this request's `PageService.create` committed in its own transaction (no caller transaction). */
+export interface CommittedCreate {
+  pageId: string;
+  spaceId: string;
+  /** The committed row exactly as the create returned it. */
+  row: unknown;
+}
+
+/**
+ * Remote mode, after a create committed in its own transaction: records the row in the request's CLS, so its route
+ * can answer a view check that fails after the commit (`RestrictedCreateInterceptor`). Never throws.
+ */
+export function noteCommittedCreate(page: { id: string; spaceId: string }): void {
+  try {
+    if (createMode() !== 'remote') return;
+    const cls = ClsServiceManager.getClsService();
+    if (cls?.isActive()) cls.set(COMMITTED_CREATE_CLS_KEY, { pageId: page.id, spaceId: page.spaceId, row: page });
+  } catch {
+    // No request scope: nothing reads it.
+  }
+}
+
+/** The create this request committed (`noteCommittedCreate`), removed from the request's CLS. */
+export function takeCommittedCreate(): CommittedCreate | undefined {
+  try {
+    const cls = ClsServiceManager.getClsService();
+    if (!cls?.isActive()) return undefined;
+    const created = cls.get<CommittedCreate | undefined>(COMMITTED_CREATE_CLS_KEY);
+    if (created) cls.set(COMMITTED_CREATE_CLS_KEY, undefined);
+    return created;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The parent-row half on its own, for a caller that runs its own transaction (the same-space duplicate): bounds the
  * transaction's waits, reads the parent `FOR SHARE` and applies the 404 check. Call it before any other lock the

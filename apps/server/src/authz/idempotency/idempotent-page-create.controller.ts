@@ -37,7 +37,7 @@ import {
   settleRestrictedCreate,
   takeRestrictedCreate,
 } from '../page-write/create-under-parent';
-import { pageCreatedAudit, PENDING_CREATE_PERMISSIONS } from '../page-write/create-response';
+import { pageCreatedAudit, PENDING_CREATE_PERMISSIONS, viewCheckUndecided } from '../page-write/create-response';
 import { AUTHZ_PROPAGATION_HEADER } from '../live-access/authz-propagation-header';
 import { armRelayDeadline, relayRemainingMs, viewCheckReserveMs } from '../live-access/relay-budget';
 import {
@@ -123,6 +123,8 @@ export class IdempotentCreatePageDto extends CreatePageDto {
  *   (`isUnmovedCreate`) and its restriction is still the one that create wrote (`replayAcl`: the caller restricted it
  *   and holds their own writer grant), it answers as the first time did (`pending`, no view check), never a 403 for a
  *   page that exists. Anything else changed since is view-checked.
+ * - A FRESH create whose view check the PDP could not answer (a 503 after the commit) answers the committed row with
+ *   those same pending permissions and `pending`, and is audited; a replay's 503 passes through.
  * - An open create (and the replay of an open page) settles best effort at the same point (`settleOpenCreate`), so
  *   the caller's next request finds the page placed; it answers `Authz-Propagation: confirmed|pending` (none when the
  *   settle is switched off, or when the caller sent `awaitPropagation: false`) and changes nothing else.
@@ -228,13 +230,25 @@ export class IdempotentPageCreateController {
     }
     if (propagation && reply && !reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, propagation);
 
-    const permissions =
-      (restricted && propagation === 'pending') || ownPendingReplay
-        ? { ...PENDING_CREATE_PERMISSIONS }
-        : await this.pageAccessService.validateCanViewWithPermissions(page, user).then(({ canEdit, hasRestriction }) => ({
-            canEdit,
-            hasRestriction,
-          }));
+    let permissions: { canEdit: boolean; hasRestriction: boolean };
+    if ((restricted && propagation === 'pending') || ownPendingReplay) {
+      permissions = { ...PENDING_CREATE_PERMISSIONS };
+    } else {
+      try {
+        const { canEdit, hasRestriction } = await this.pageAccessService.validateCanViewWithPermissions(page, user);
+        permissions = { canEdit, hasRestriction };
+      } catch (err) {
+        // A fresh create committed, so a view check the PDP could not answer is answered pending, never the "nothing
+        // changed" 503. A replay changed nothing: its 503 stands (answering it would disclose the page's state).
+        if (replayed || !viewCheckUndecided(err)) throw err;
+        this.logger.warn(
+          `CREATE_VIEW_UNDECIDED_ANSWERED_PENDING route=keyed pageId=${page.id}: the PDP could not answer the view ` +
+            'check of a page this request committed; answered with Authz-Propagation: pending',
+        );
+        permissions = { ...PENDING_CREATE_PERMISSIONS };
+        if (reply && !reply.sent) reply.header(AUTHZ_PROPAGATION_HEADER, 'pending');
+      }
+    }
 
     if (replayed) {
       this.logger.log(`IDEMPOTENT_CREATE_REPLAYED page=${page.id}: returned the page this key created; nothing re-run`);
