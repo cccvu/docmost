@@ -12,8 +12,6 @@
 import { escapeLabel } from './literal-escape';
 import { type TurndownDomNode, adjacentLeaf, isMathInline } from './turndown-node';
 
-export { BLOCK_ELEMENTS } from './turndown-node';
-
 const SEPARATOR = '<!---->';
 const TEXT_NODE = 3;
 

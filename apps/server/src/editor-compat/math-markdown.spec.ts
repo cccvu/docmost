@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
-import { BLOCK_ELEMENTS } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-inline-source';
+import { BLOCK_ELEMENTS } from '@docmost/editor-ext/dist/lib/ccc/markdown/turndown-node';
 import { htmlToJson, jsonToHtml, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { turndownJsdom } from './markdown-fixtures.testkit';

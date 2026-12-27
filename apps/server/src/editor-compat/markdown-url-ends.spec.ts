@@ -241,6 +241,34 @@ describe('endGluedUrls and urlEndRule', () => {
   });
 });
 
+describe('the SPA path: a string with a DOMParser is written as the engine writes it (CCC #1587, #1591)', () => {
+  // The SPA passes `htmlToMarkdown` a string and has a `DOMParser`; the engine passes a node (`htmlToMarkdownReleasingDom`).
+  const g = globalThis as { DOMParser?: unknown };
+  beforeAll(() => {
+    g.DOMParser = new (turndownJsdom())('').window.DOMParser;
+  });
+  afterAll(() => {
+    delete g.DOMParser;
+  });
+
+  it.each<[string, string]>([
+    ['<p>https://e.x&lt;b</p>', '<https://e.x>&lt;b'],
+    ['<p>https://a/<code>c</code></p>', '<https://a/>`c`'],
+    ['<p>a https://e.x.&lt;b</p>', 'a https://e.x.<!---->&lt;b'],
+    [
+      '<p>https://e.x&lt;b</p><div data-type="mathBlock" data-katex="true">a\nb</div>',
+      '<https://e.x>&lt;b\n\n$$\na\nb\n$$',
+    ],
+  ])('%j is written %j', (html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+    expect(htmlToMarkdown(html)).toBe(markdown);
+  });
+
+  it.each<string>(['<p>https://e.x &lt;b</p>', '<p>no URL &lt;b</p>'])('%j with nothing glued is handed back as it is', (html) => {
+    expect(endGluedUrls(html)).toBe(html);
+  });
+});
+
 describe('a link destination keeps its backslash', () => {
   it('safeDestination writes a backslash as &#92;', () => {
     expect(safeDestination('/a\\_b\\')).toBe('/a&#92;_b&#92;');

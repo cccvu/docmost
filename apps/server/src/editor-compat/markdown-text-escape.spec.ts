@@ -165,7 +165,8 @@ describe('a link title reads back as written (CCC #1594, #1589)', () => {
     }
   };
   const titled = (title: string, label = 'x', href = 'https://e.x'): string => {
-    const attr = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const attr = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/\r/g, '&#13;');
     return `<p><a href="${attr(href)}" title="${attr(title)}">${label}</a> <code>c</code></p>`;
   };
 
@@ -176,6 +177,9 @@ describe('a link title reads back as written (CCC #1594, #1589)', () => {
     ['a backtick and a backslash', 't\\`u'],
     ['character references', '&copy; &#169; &amp;copy; &notit;'],
     ['quotes, backticks and a reference', '"\\`&lt;`"'],
+    ['a line feed', 'a\nb'],
+    ['a carriage return and a line feed', 'a\r\nb'],
+    ['a blank line and a tag', 'a\n\n<img src=x onerror=alert(1)>'],
   ])('a title holding %s, before inline code, is stable over three round trips', (_name, title) => {
     let html = titled(title);
     for (let pass = 0; pass < 3; pass++) {
@@ -194,6 +198,14 @@ describe('a link title reads back as written (CCC #1594, #1589)', () => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
+  it('a line ending in a title stays in the title in a heading too', () => {
+    const title = 'a\n<script>alert(1)</script>\n\nb';
+    const markdown = htmlToMarkdownReleasingDom(`<h2>${titled(title).slice(3, -4)}</h2>`);
+    expect(markdown.split('\n')).toHaveLength(1);
+    expect(md(markdown)).not.toContain('<script');
+    expect(anchor(markdown)).toEqual({ text: 'x', href: 'https://e.x', title, raw: 0 });
+  });
+
   it('a label equal to its href, with a title, reads back with both', () => {
     expect(anchor(htmlToMarkdownReleasingDom(titled('t"', 'https://e.x', 'https://e.x')))).toEqual({
       text: 'https://e.x',
@@ -204,11 +216,28 @@ describe('a link title reads back as written (CCC #1594, #1589)', () => {
   });
 });
 
+describe('an ordered list marker with ) at a node start stays text', () => {
+  it.each<string>(['<p>1) foo</p>', '<p>a<br>1) foo</p>', '<p>12)</p>', '<p>a</p><p>3)\tb</p>', '<h2>1) foo</h2>'])(
+    '%j is stable over three round trips',
+    (html) => expectRoundTrip(html),
+  );
+
+  it.each<[string, string]>([
+    ['<p>1) foo</p>', '1\\) foo'],
+    ['<p>1)foo</p>', '1)foo'],
+    ['<p>a 1) b</p>', 'a 1) b'],
+    ['<p>a)</p>', 'a)'],
+  ])('%j is written %j', (html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+  });
+});
+
 describe('the link helpers (CCC #1589, #1594)', () => {
   it.each<[string, string]>([
     ['plain', 'plain'],
     ['a "b" \\ `c`', 'a \\"b\\" \\\\ \\`c\\`'],
     ['&copy; &#169; &#xA9; & a&b', '&amp;copy; &amp;#169; &amp;#xA9; & a&b'],
+    ['a\r\nb\nc', 'a&#13;&#10;b&#10;c'],
   ])('escapeLinkTitle(%j) is %j', (title, written) => {
     expect(escapeLinkTitle(title)).toBe(written);
   });

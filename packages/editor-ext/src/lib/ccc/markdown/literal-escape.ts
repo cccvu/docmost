@@ -13,6 +13,7 @@
  *    as before, and any other `>` stays. With no raw `<` left, Turndown's pair step (quadratic on many unclosed `<`)
  *    finds nothing. A `&` that starts a character reference (marked's pattern) is written `\&`, or `&amp;` in a bare URL,
  *    where a backslash would stay literal: marked would otherwise decode it (`&lt;` read back as `<`).
+ *  - a node-start ordered list marker with `)` (`1) a`): Turndown escapes only `1. a`.
  * Code is never escaped (Turndown skips code text nodes).
  *
  * A bare URL (`bareUrlSpans`) keeps its `==`, `~` and other characters: marked's GFM autolink takes the URL before
@@ -92,7 +93,7 @@ export function bareUrlSpans(text: string): number[] {
  * marked 17's character reference after a `&` (its `escape` helpers' pattern, ASCII `\w`). `\w+;` backtracks only over
  * the word run after one `&`, which ends at the next non-word character, so the runs tried stay disjoint: linear.
  */
-const CHAR_REF_BODY = "(?:#\\d{1,7}|#[Xx][0-9a-fA-F]{1,6}|\\w+);";
+export const CHAR_REF_BODY = "(?:#\\d{1,7}|#[Xx][0-9a-fA-F]{1,6}|\\w+);";
 const CHAR_REF = new RegExp(`&${CHAR_REF_BODY}`, "y");
 const startsCharRef = (text: string, at: number): boolean => {
   CHAR_REF.lastIndex = at;
@@ -138,11 +139,18 @@ export function escapeMarkup(text: string, urls: readonly number[] = []): string
 const literal = (piece: string): string => escapeTildes(escapeHighlightOpeners(piece));
 
 /**
+ * A text node that starts like an ordered list marker with `)` (`1) a`) gets its `)` escaped, as Turndown's own escape
+ * does for `1. a`: a node start can be a line start, where marked would read a list item.
+ */
+const escapeParenListMarker = (escaped: string): string => escaped.replace(/^(\d+)\)(?=[ \t]|$)/, "$1\\)");
+
+/**
  * Text after Turndown's escape: the literal escapes outside bare URLs, then `escapeMarkup` over the whole node (a pair
  * may span a URL). The literal escapes look only backwards, and a URL span ends at a space, `<` or the end, so escaping
  * the pieces equals escaping the whole outside the URLs.
  */
-function escapeEscapedText(escaped: string): string {
+function escapeEscapedText(escapedText: string): string {
+  const escaped = escapeParenListMarker(escapedText);
   const spans = bareUrlSpans(escaped);
   if (spans.length === 0) return escapeMarkup(literal(escaped));
   let out = "";
@@ -174,15 +182,18 @@ export function escapeLabel(text: string): string {
   return escapeEscapedLabel(stockEscape(text));
 }
 
-/** In a title: `\`, `"`, a backtick, or a character reference's `&`. */
-const TITLE_SPECIAL = new RegExp(`[\\\\"\`]|&(?=${CHAR_REF_BODY})`, "g");
+/** In a title: `\`, `"`, a backtick, a line ending, or a character reference's `&`. */
+const TITLE_SPECIAL = new RegExp(`[\\\\"\`\\r\\n]|&(?=${CHAR_REF_BODY})`, "g");
+const TITLE_WRITTEN: Record<string, string> = { "&": "&amp;", "\n": "&#10;", "\r": "&#13;" };
 
 /**
  * A link or image title for a `"…"` title: `\`, `"` and a backtick backslash-escaped (a raw backtick would pair with a
- * later code span, CCC #1582), and a character reference's `&` as `&amp;`, so the title reads back as written.
+ * later code span, CCC #1582), a character reference's `&` as `&amp;`, and a line ending as a character reference (a
+ * raw one ends a heading line, and a blank line ends the paragraph, leaving the rest of the title as raw Markdown), so
+ * the title reads back as written.
  */
 export function escapeLinkTitle(title: string): string {
-  return title.replace(TITLE_SPECIAL, (m) => (m === "&" ? "&amp;" : `\\${m}`));
+  return title.replace(TITLE_SPECIAL, (m) => TITLE_WRITTEN[m] ?? `\\${m}`);
 }
 
 /** In a destination: a backtick, `<`, a backslash, or a character reference's `&`. */
@@ -239,13 +250,18 @@ const HTTP_URL = /^https?:\/\//;
 
 /**
  * The href as Turndown's link rule writes it, `''` when it drops it: `filterLinkHref` in @joplin/turndown 4.0.82, which
- * drops an empty or `javascript:` href and writes the label as plain text.
+ * drops an empty or `javascript:` href and writes the label as plain text. Also used for a video's or iframe's source
+ * (media-markdown.ts).
  */
-function stockHref(href: string): string {
+export function stockHref(href: string): string {
   const trimmed = href.trim();
   if (trimmed.toLowerCase().startsWith("javascript:")) return "";
-  return trimmed.replace(/ /g, "%20").replace(/\n/g, "%0A").replace(/\t/g, "%09").replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return encodeHref(trimmed);
 }
+
+/** `filterLinkHref`'s encoding of a kept href: a space, newline, tab and parens percent-encoded. */
+export const encodeHref = (href: string): string =>
+  href.replace(/ /g, "%20").replace(/\n/g, "%0A").replace(/\t/g, "%09").replace(/\(/g, "%28").replace(/\)/g, "%29");
 
 /** Whether Turndown's link rule keeps the href, so the link is written as a Markdown link (`[label](href)` or the bare href). */
 const keepsHref = (node: Element): boolean => stockHref(node.getAttribute("href") ?? "") !== "";
@@ -291,7 +307,7 @@ function writeLink(
  *  - CCC #1581: a hard break at either edge of the label is written outside the link as `<br>` (the stock rule trims
  *    it away); a label holding only breaks is written as those breaks.
  *  - CCC #1582, #1589, #1594: the href and title are written by `writeLink`, so a URL label whose href it changes
- *    (a backtick, `<` or character reference) is never written bare or as `<url>` but as `[label](href)`, its label
+ *    (a backtick, `<`, a backslash or a character reference) is never written bare or as `<url>` but as `[label](href)`, its label
  *    escaped: it reads back with the same text and href as before. A dropped href's label is always escaped.
  * The state is per call, so per Turndown service.
  */

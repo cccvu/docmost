@@ -5,6 +5,9 @@
  * The editor's image node keeps no title, so titles are checked on the read-back HTML. Its own file, like each
  * markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   htmlToJson,
   jsonToMarkdown,
@@ -13,7 +16,11 @@ import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
 
 const attr = (value: string): string =>
-  value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/\r/g, '&#13;');
 const attrs = (values: Record<string, string>): string =>
   Object.entries(values)
     .map(([name, value]) => ` ${name}="${attr(value)}"`)
@@ -86,6 +93,9 @@ describe('an image reads back as written (CCC #1594)', () => {
     ['a backtick', 't`u'],
     ['character references', '&copy; &#169; &amp;copy; &notit;'],
     ['parens', 'a (b) c)'],
+    ['a line feed', 'a\nb'],
+    ['a carriage return and a line feed', 'a\r\nb'],
+    ['a blank line and a tag', 'a\n\n<img src=x onerror=alert(1)>'],
   ])('a title holding %s, before inline code', (_name, title) => {
     const image = { alt: 'a', src: 'https://e.x/a.png', title };
     expectStable(beforeCode(img(image)), { images: [image], code: ['c'] });
@@ -208,6 +218,44 @@ describe('a video and an iframe read back as a link with the same label and sour
       links: [{ text: src, href }],
       code: ['c'],
     });
+  });
+});
+
+describe('a video or iframe source the link rule drops leaves its label as text (CCC #1594)', () => {
+  it.each<[string, string, string]>([
+    [
+      'a javascript: video',
+      '<video src="javascript:alert(1)" aria-label="clip"></video>',
+      'clip',
+    ],
+    [
+      'a javascript: iframe',
+      '<iframe src="JavaScript:alert(1)"></iframe>',
+      'JavaScript:alert(1)',
+    ],
+  ])('%s', (_name, html, markdown) => {
+    expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
+    expect(elements(markdown).links).toEqual([]);
+  });
+});
+
+describe('the upstream media rules media-markdown.ts replaces', () => {
+  // `iframeEmbed`, `image` and `video` in turndown.utils.ts stay in the file, unused: an upstream change to them merges
+  // cleanly and changes nothing, so it reds here, to be ported to `cccIframe`, `cccImage` and `cccVideo` first.
+  it('are pinned', () => {
+    const file = join(
+      dirname(require.resolve('@docmost/editor-ext/package.json')),
+      'src/lib/markdown/utils/turndown.utils.ts',
+    );
+    const source = readFileSync(file, 'utf8');
+    const start = source.indexOf('function iframeEmbed(');
+    const end = source.indexOf('\n}\n', source.indexOf('function video('));
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const body = source.slice(start, end + 3);
+    expect(createHash('sha256').update(body).digest('hex')).toBe(
+      'c7d0af8f63bbdfcb82a9fe4f8ede6e4a65f55eb4306bed3d08b253a40c084152',
+    );
   });
 });
 

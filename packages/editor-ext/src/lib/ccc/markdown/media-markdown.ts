@@ -5,9 +5,12 @@
  */
 import { getBasename } from '../../markdown/utils/basename';
 import {
+  CHAR_REF_BODY,
+  encodeHref,
   escapeLabel,
   escapeLinkTitle,
   safeDestination,
+  stockHref,
 } from './literal-escape';
 
 interface MediaRule {
@@ -20,7 +23,7 @@ interface AddsRules {
 }
 
 /** A `&` that starts a character reference, marked's pattern. */
-const CHAR_REF_AMP = /&(?=(?:#\d{1,7}|#[Xx][0-9a-fA-F]{1,6}|\w+);)/g;
+const CHAR_REF_AMP = new RegExp(`&(?=${CHAR_REF_BODY})`, 'g');
 
 /** A link label or alt on one line, escaped in full. */
 const labelText = (text: string): string =>
@@ -34,17 +37,17 @@ const labelText = (text: string): string =>
 const altText = (alt: string): string =>
   labelText(alt.replace(CHAR_REF_AMP, '\0')).split('\0').join('&amp;');
 
-/** A source as Turndown's `filterLinkHref` writes an href (spaces, newlines, tabs, parens), then `safeDestination`. */
-const destination = (src: string): string =>
-  safeDestination(
-    src
-      .trim()
-      .replace(/ /g, '%20')
-      .replace(/\n/g, '%0A')
-      .replace(/\t/g, '%09')
-      .replace(/\(/g, '%28')
-      .replace(/\)/g, '%29'),
-  );
+/** An image source as Turndown's `filterLinkHref` encodes an href (spaces, newlines, tabs, parens), then `safeDestination`. */
+const imageDestination = (src: string): string => safeDestination(encodeHref(src.trim()));
+
+/**
+ * A video's or iframe's `[label](source)`, the source as the link rule writes an href; a source it drops (empty or
+ * `javascript:`) leaves the label as plain text, as a link's does.
+ */
+const mediaLink = (label: string, src: string): string => {
+  const href = stockHref(src);
+  return href ? `[${labelText(label)}](${safeDestination(href)})` : labelText(label);
+};
 
 export function installMediaRules(service: AddsRules): void {
   service.addRule('cccImage', {
@@ -54,7 +57,7 @@ export function installMediaRules(service: AddsRules): void {
       if (!src) return '';
       const title = node.getAttribute('title') || '';
       const titlePart = title ? ` "${escapeLinkTitle(title)}"` : '';
-      return `![${altText(node.getAttribute('alt') || '')}](${destination(src)}${titlePart})`;
+      return `![${altText(node.getAttribute('alt') || '')}](${imageDestination(src)}${titlePart})`;
     },
   });
   service.addRule('cccVideo', {
@@ -62,14 +65,14 @@ export function installMediaRules(service: AddsRules): void {
     replacement: (_content, node) => {
       const src = node.getAttribute('src') || '';
       const name = node.getAttribute('aria-label') || getBasename(src) || src;
-      return `[${labelText(name)}](${destination(src)})`;
+      return mediaLink(name, src);
     },
   });
   service.addRule('cccIframe', {
     filter: (node) => node.nodeName === 'IFRAME',
     replacement: (_content, node) => {
       const src = node.getAttribute('src') || '';
-      return src ? `[${labelText(src)}](${destination(src)})` : '';
+      return src ? mediaLink(src, src) : '';
     },
   });
 }
