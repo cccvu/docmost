@@ -93,7 +93,7 @@ export class AttachmentService {
 
     // CCC #1462: an overwrite is staged at a unique temp key and copied over the served object only
     // after a complete in-limit upload, so a truncated or failed re-save leaves the stored bytes
-    // untouched. The key stays URL-safe (a storage copy may send it unencoded) and sits under the
+    // untouched. The key stays URL-safe and sits under the
     // row's own id, not the request's spelling of it.
     const stagedExt = /^\.[a-z0-9]{1,16}$/.test(preparedFile.fileExtension) ? preparedFile.fileExtension : '';
     const uploadPath = isUpdate
