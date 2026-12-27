@@ -18,6 +18,7 @@ import {
   uuid,
 } from '../../service-bridge/read-model-pg.testkit';
 import { RemoteStepUpInterceptor } from './remote-step-up.interceptor';
+import { BrowserSessionGuard } from './browser-session.guard';
 
 /**
  * Step-up freshness on a REAL Postgres (wiki-v2 #713) — NOT upstream Docmost code.
@@ -43,6 +44,7 @@ d('session freshness is per user_sessions row on real Postgres (#713)', () => {
   let db: any;
   let svc: ServiceBridgeService;
   let interceptor: RemoteStepUpInterceptor;
+  let browserGuard: BrowserSessionGuard;
 
   beforeAll(async () => {
     await bootstrapSchema(SCHEMA);
@@ -79,6 +81,7 @@ d('session freshness is per user_sessions row on real Postgres (#713)', () => {
     const sessions = new SessionService(tokens, userSessionRepo, env, cls);
     svc = new ServiceBridgeService(db, new UserRepo(db), userSessionRepo, sessions, new WorkspaceResolver(db), cls);
     interceptor = new RemoteStepUpInterceptor('remote', userSessionRepo);
+    browserGuard = new BrowserSessionGuard(userSessionRepo);
   });
 
   afterAll(async () => {
@@ -139,6 +142,38 @@ d('session freshness is per user_sessions row on real Postgres (#713)', () => {
       m: string;
     }>;
     expect(JSON.parse(old[0].m)).toEqual({ authTime: oldAuth, freshUntil: oldAuth + 7200 });
+  });
+
+  it('#1180: the mint kind lands on its own row beside the pair; only a browser row passes BrowserSessionGuard', async () => {
+    const { userId } = await svc.provisionShadowUser({ externalId: 'kind-erin' } as any);
+    const authTime = now() - 5;
+    const pair = { authTime, freshUntil: authTime + 7200 };
+    const browserToken = await svc.mintSession('kind-erin', undefined, pair, 'browser');
+    const relayToken = await svc.mintSession('kind-erin', undefined, pair, 'relay');
+    const kindOnlyToken = await svc.mintSession('kind-erin', undefined, undefined, 'browser');
+    const bareToken = await svc.mintSession('kind-erin', undefined, pair);
+    const meta = async (token: string) =>
+      JSON.parse(
+        ((await pg`select metadata::text as m from user_sessions where id = ${sessionIdOf(token)}`) as unknown as Array<{
+          m: string;
+        }>)[0].m,
+      );
+    expect(await meta(browserToken)).toEqual({ ...pair, mintKind: 'browser' });
+    expect(await meta(relayToken)).toEqual({ ...pair, mintKind: 'relay' });
+    expect(await meta(kindOnlyToken)).toEqual({ mintKind: 'browser' });
+    const guardAs = (token: string) =>
+      browserGuard.canActivate({
+        switchToHttp: () => ({
+          getRequest: () => ({
+            user: { user: { id: userId }, workspace: { id: DEFAULT_WS } },
+            raw: { sessionId: sessionIdOf(token) },
+          }),
+        }),
+      } as unknown as ExecutionContext);
+    await expect(guardAs(browserToken)).resolves.toBe(true);
+    await expect(guardAs(kindOnlyToken)).resolves.toBe(true);
+    await expect(guardAs(relayToken)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(guardAs(bareToken)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('a fresh row of ANOTHER user, or a revoked fresh row, never passes', async () => {
