@@ -39,7 +39,7 @@ export class SessionService {
 
   async createSessionAndToken(user: User): Promise<string> {
     const auditContext = this.cls.get<AuditContext>(AUDIT_CONTEXT_KEY);
-    // The column is `inet`: keep only what it parses (no zone id).
+    // CCC (seam #422): the column is `inet`; keep only what it parses (no zone id).
     const rawIp = auditContext?.ipAddress ?? '';
     const ipAddress = isIP(rawIp) && !rawIp.includes('%') ? rawIp : null;
     const userAgent = auditContext?.userAgent ?? null;
