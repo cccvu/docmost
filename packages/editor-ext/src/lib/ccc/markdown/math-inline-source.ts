@@ -9,6 +9,7 @@
  * (where it would open an HTML block); and after the closer when a digit or another formula follows. Text `$` needs
  * none: Turndown writes it `\$`. Code is written as it is.
  */
+import { escapeLabel } from './literal-escape';
 
 interface TurndownDomNode {
   nodeType: number;
@@ -100,12 +101,13 @@ function needsSeparatorAfter(node: TurndownDomNode): boolean {
   );
 }
 
+/** `content` is the formula's raw text (its rule escapes none): code keeps it as it is, anything else gets `escapeLabel`. */
 export function mathInlineMarkdown(
   content: string,
   node: TurndownDomNode,
 ): string {
-  const formula = `$${content}$`;
-  if (node.isCode) return formula;
+  if (node.isCode) return `$${content}$`;
+  const formula = `$${escapeLabel(content)}$`;
   return (
     (needsSeparatorBefore(node) ? SEPARATOR : '') +
     formula +

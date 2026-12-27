@@ -167,10 +167,11 @@ function mathInline(turndownService: _TurndownService) {
         node.getAttribute('data-type') === 'mathInline'
       );
     },
+    escapeContent: () => false, // CCC #1589: mathInlineMarkdown escapes the formula as label text
     replacement: function (content: string, node: HTMLElement) {
       return mathInlineMarkdown(content, node); // CCC #1554: a token boundary where the reader needs one
     },
-  });
+  } as _TurndownService.Rule); // CCC #1589: the stock Rule type omits escapeContent
 }
 
 function mathBlock(turndownService: _TurndownService) {
@@ -182,7 +183,7 @@ function mathBlock(turndownService: _TurndownService) {
       );
     },
     replacement: function (content: string, node: HTMLElement) {
-      return `\n$$\n${mathBlockMarkdown(content, node, turndownService)}\n$$\n`; // CCC #1445
+      return `\n$$\n${mathBlockMarkdown(content, node)}\n$$\n`; // CCC #1445
     },
   });
 }

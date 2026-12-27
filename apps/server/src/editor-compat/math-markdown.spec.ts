@@ -119,12 +119,12 @@ describe('math keeps its source over a Markdown round trip (#1445)', () => {
     },
   );
 
-  // A formula whose source holds the 4 characters `&lt;` is read as `<`: the export writes `<` the same way.
-  it('a literal &lt; in a formula reads back as < and is stable from the second pass', () => {
-    let current = doc(para(text('x '), inline('a&lt;b'), text(' y')));
+  // CCC #1589: a character reference's `&` is written `\&`, so a formula holding the 4 characters `&lt;` keeps them.
+  it.each(pages)('%s math holding a literal &lt; and &amp; is byte-identical over three round trips', (_kind, page, type) => {
+    let current = page('a&lt;b &amp; c&#60;d');
     for (let pass = 0; pass < 3; pass++) {
       current = roundTrip(current);
-      expect(source(current, 'mathInline')).toBe('a<b');
+      expect(source(current, type)).toBe('a&lt;b &amp; c&#60;d');
     }
   });
 });

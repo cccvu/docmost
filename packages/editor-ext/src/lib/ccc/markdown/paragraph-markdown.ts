@@ -1,14 +1,14 @@
 /**
  * CCC #1573, #1582 — a paragraph's Markdown: its edge breaks written as `<br>` (`blockEdgeBreaks`), and tag-like text
  * split by a hard break written so it reads back as text; a heading's Markdown gets the same tag escape. Fork-owned;
- * `paragraphMarkdown` is called from the paragraph rule in markdown/utils/turndown.utils.ts, `headingMarkdown` from
- * the heading rule `installLiteralTextRules` (literal-escape.ts) wraps.
+ * `paragraphMarkdown` is called from the paragraph rule in markdown/utils/turndown.utils.ts, `headingRule` is installed
+ * by `installLiteralTextRules` (literal-escape.ts).
  *
- * Turndown escapes a `<…>` pair only inside one text node, so text split by a hard break (`<span` + break +
- * `title="x">`) is written as a tag marked reads back as inline HTML; and at a paragraph line start `<div`, `<pre`,
- * `<!--` and the like open an HTML block even with no `>`, taking in the text after it. `escapeTagsAcrossBreaks` writes
- * such a `<` as `&lt;`, which reads back as `<`. It leaves alone a `<` inside a code span, and tag-like text that no
- * hard break splits.
+ * The text escape (literal-escape.ts, CCC #1588) writes every text `<` as `&lt;`, so this pass is a backstop for a raw
+ * `<` another rule writes: tag-like text a hard break splits (`<span` + break + `title="x">`), which marked would read
+ * back as inline HTML, and a paragraph line start where `<div`, `<pre`, `<!--` and the like open an HTML block even with
+ * no `>`. `escapeTagsAcrossBreaks` writes such a `<` as `&lt;`, which reads back as `<`. It leaves alone a `<` inside a
+ * code span, and tag-like text that no hard break splits.
  */
 import { blockEdgeBreaks } from "./mark-edge-breaks";
 
@@ -43,6 +43,19 @@ export function paragraphMarkdown(content: string, node: HTMLElement, br: string
 /** A heading's content (every break in it is `<br>`, mark-edge-breaks.ts), then `escapeTagsAcrossBreaks`. */
 export function headingMarkdown(content: string, node: HTMLElement): string {
   return escapeTagsAcrossBreaks(content, hasCode(content, node), true);
+}
+
+export interface HeadingRule {
+  filter: string[];
+  replacement(content: string, node: Element, options: unknown): string;
+}
+
+/** The stock heading rule, its content through `headingMarkdown` first (CCC #1582, #1593). */
+export function headingRule(stock: HeadingRule): HeadingRule {
+  return {
+    filter: stock.filter,
+    replacement: (content, node, options) => stock.replacement(headingMarkdown(content, node as HTMLElement), node, options),
+  };
 }
 
 /** A `<` that starts a paragraph line (after up to 3 spaces) and opens an HTML block of types 1–6. */
@@ -121,10 +134,11 @@ const SPACE = /\s/;
 
 /**
  * One character of a tag scan, over-approximating marked's tag. Inside a quoted value every character is value text.
- * Outside quotes, a `<` this pass rewrites is the source character `&` to marked, which its tag takes as unquoted value
- * text after `=` and nowhere else, so it ends the tag between attributes; any other `<` (backslash-escaped or not) and
- * a backtick end the tag. In a paragraph a raw `<br>` or `<br/>` is not a `<` here but a break read as a space
- * (`breakStep`): a table cell writes it as one.
+ * Outside quotes, a `<` this pass rewrites is the source character `&` to marked (as is a text `<`, which reaches this
+ * pass as `&lt;`), which its tag takes as unquoted value text after `=` and nowhere else, so it ends the tag between
+ * attributes; any other `<` (markup a writer adds, or code; backslash-escaped or not) and a backtick end the tag. In
+ * a paragraph a raw `<br>` or `<br/>` is not a `<` here but a break read as a space (`breakStep`): a table cell writes
+ * it as one.
  */
 function step(state: number, ch: string, rewritten: boolean): number {
   if (state === DOUBLE) return ch === '"' ? TAG : DOUBLE;

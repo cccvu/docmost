@@ -14,6 +14,8 @@
  * The result may be a DOM node for a string too, so its type admits only `turndown()`: it is the last step before it.
  */
 
+import { escapeLabel } from "./literal-escape";
+
 const SOURCE = "data-ccc-math-source";
 
 interface ElementLike {
@@ -49,12 +51,13 @@ export function keepMathBlockSource(input: string | TurndownRoot): string | Turn
 }
 
 /**
- * The formula's Markdown: its kept text, trimmed, then Turndown's text steps (`process` in @joplin/turndown: the
- * service's `escape`, then `<…>` as `&lt;…&gt;`, here also across a line break, so no raw tag is written).
- * `content` (Turndown's own, whitespace collapsed) when nothing was kept.
+ * The formula's Markdown: its kept text, trimmed, escaped as label text (`escapeLabel`, CCC #1589: Turndown's escape,
+ * then every `<` and each `>` Turndown's pair step would close as `&lt;`/`&gt;`, across a line break too, and a character
+ * reference's `&` as `\&`), so no raw tag is written and the reader gives the source back. `content` (Turndown's own,
+ * whitespace collapsed, escaped as text) when nothing was kept.
  */
-export function mathBlockMarkdown(content: string, node: ElementLike, service: { escape(text: string): string }): string {
+export function mathBlockMarkdown(content: string, node: ElementLike): string {
   const source = node.getAttribute(SOURCE);
   if (source === null) return content;
-  return service.escape(source.trim()).replace(/<([\s\S]+?)>/g, "&lt;$1&gt;");
+  return escapeLabel(source.trim());
 }
