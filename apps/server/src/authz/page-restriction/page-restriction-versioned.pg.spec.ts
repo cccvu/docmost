@@ -16,6 +16,7 @@ import {
 } from '../../service-bridge/read-model-pg.testkit';
 import { PageRestrictionService } from './page-restriction.service';
 import { PAGE_ACL_LOCK_CLASS } from './acl-lock';
+import { installAgentAccessTables } from '../page-agent-access/agent-access.installer';
 
 /**
  * #616 Stage 2 on real Postgres: the page-ACL writes as versioned transactions, against the real upstream
@@ -148,6 +149,8 @@ d('PageRestrictionService versioned writes on real Postgres (#616)', () => {
     await (new AuthzOutboxInstaller(db as never, 'remote') as unknown as { install(): Promise<void> }).install();
     await new PageCycleGuardInstaller(db as never, 'remote').install();
     await new PageRestrictionGuardInstaller(db as never, 'remote').install();
+    // #1180: a remote remove-permission also deletes the removed person's agent opt-in.
+    await installAgentAccessTables(db);
 
     const realRepo = new PagePermissionRepo(db as never, {} as never, {} as never);
     const repo = new Proxy(realRepo, {

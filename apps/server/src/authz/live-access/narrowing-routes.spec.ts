@@ -77,4 +77,24 @@ describe('narrowing route table', () => {
     expect(groupRoutes.length).toBeGreaterThanOrEqual(11);
     expect(groupRoutes.filter((k) => NARROWING_ROUTES.has(k))).toEqual(['ServiceGroupController.removeMember']);
   });
+
+  // #1180: of the agent access routes, exactly the opt-out and the veto set take access away; the opt-in and the veto
+  // clear only widen (best-effort settle), and the two reads change nothing. A new agent route must be decided here.
+  it('settles exactly the agent opt-out and the veto set among the agent access routes', () => {
+    const agentRoutes = [...routes]
+      .filter((k) => k.startsWith('PageAgentAccessController.') || k.startsWith('PageAgentVetoController.'))
+      .sort();
+    expect(agentRoutes).toEqual([
+      'PageAgentAccessController.disable',
+      'PageAgentAccessController.enable',
+      'PageAgentAccessController.info',
+      'PageAgentAccessController.list',
+      'PageAgentVetoController.clear',
+      'PageAgentVetoController.set',
+    ]);
+    expect(agentRoutes.filter((k) => NARROWING_ROUTES.has(k))).toEqual([
+      'PageAgentAccessController.disable',
+      'PageAgentVetoController.set',
+    ]);
+  });
 });

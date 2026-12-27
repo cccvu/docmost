@@ -35,6 +35,8 @@ export const STEP_UP_SINK_RE: Record<StepUpKind, RegExp> = {
   pageAcl: /\.(?:restrict|unrestrict|addPermission|removePermission|updatePermission)\s*\(/,
   // SpaceService.updateSpace — public sharing, viewer comments, name, slug.
   spaceSettings: /\.updateSpace\s*\(/,
+  // #1180: PageAgentAccessService's two widening writes.
+  agentAccess: /\.(?:enableAgentAccess|clearAgentVeto)\s*\(/,
 };
 
 /** Routes that reach a kind's sink yet are deliberately NOT gated, each with its reason. */
@@ -42,6 +44,7 @@ const KEEP: Record<StepUpKind, ReadonlyMap<string, string>> = {
   purge: new Map(),
   pageAcl: new Map(),
   spaceSettings: new Map(),
+  agentAccess: new Map(),
 };
 
 /**
@@ -66,6 +69,14 @@ const NOT_STEPPED_UP: ReadonlyArray<{ family: string; tell: RegExp; keys: string
     reason:
       'an editor content op decided on page#edit; a restricted page is refused, and whether a space may share at ' +
       'all is the space settings toggle, which IS stepped up (SpaceController.updateSpace)',
+  },
+  {
+    family: 'agent access narrowing',
+    tell: /\.(?:disableAgentAccess|setAgentVeto)\s*\(/,
+    keys: ['PageAgentAccessController.disable', 'PageAgentVetoController.set'],
+    reason:
+      'withdrawing consent or blocking agents only narrows access; friction here delays incident response, and a ' +
+      'stale session that can only take access away is harmless (#1180)',
   },
 ];
 
@@ -97,7 +108,7 @@ describe('the remote step-up table names real routes and covers every route that
 
   it('scans a meaningful tree (guards against a silently-empty scan)', () => {
     expect(routes.length).toBeGreaterThanOrEqual(80);
-    expect(REMOTE_STEP_UP_ROUTES.size).toBeGreaterThanOrEqual(8);
+    expect(REMOTE_STEP_UP_ROUTES.size).toBeGreaterThanOrEqual(10);
   });
 
   it.each([...REMOTE_STEP_UP_ROUTES].map(([k, e]) => [k, e.route]))('%s is a real @Post route at %s', (k, route) => {
@@ -167,6 +178,8 @@ describe('the step-up sink tells (meta-guard)', () => {
     ['pageAcl', 'this.restriction.unrestrict (dto.pageId, user)'],
     ['pageAcl', 'this.restriction.updatePermission(dto, user)'],
     ['spaceSettings', 'this.spaceService.updateSpace(dto, workspace.id)'],
+    ['agentAccess', 'await this.agentAccess.enableAgentAccess(dto.pageId, user)'],
+    ['agentAccess', 'await this.agentAccess.clearAgentVeto(dto.pageId, user)'],
   ])('%s matches %s', (kind, text) => {
     expect(STEP_UP_SINK_RE[kind].test(text)).toBe(true);
   });
@@ -177,6 +190,8 @@ describe('the step-up sink tells (meta-guard)', () => {
     ['pageAcl', 'this.restriction.preview(dto, user)'],
     ['pageAcl', 'this.restriction.restrictionPreview(dto)'],
     ['spaceSettings', 'this.spaceService.updateSpaceMemberRole(dto)'],
+    ['agentAccess', 'await this.agentAccess.disableAgentAccess(dto.pageId, user)'],
+    ['agentAccess', 'await this.agentAccess.setAgentVeto(dto.pageId, user)'],
   ])('%s does not match %s', (kind, text) => {
     expect(STEP_UP_SINK_RE[kind].test(text)).toBe(false);
   });

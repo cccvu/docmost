@@ -156,7 +156,8 @@ export function mapOutboxRow(row: OutboxRow): AuthzChangeEvent | null {
     case 'page_access': {
       const pageId = str(p['page_id']);
       if (!pageId) return null;
-      // A row exists => the page is restricted; a DELETE => unrestricted.
+      // A row exists => the page is restricted; a DELETE => unrestricted. An UPDATE carries no fact of its own: it is a
+      // "refresh this page" signal (#1180: every agent opt-in/out and veto write touches `updated_at`).
       return { seq: row.id, type: 'PageRestrictionChanged', pageId, restricted: !isDelete };
     }
     case 'page_permissions': {
