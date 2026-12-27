@@ -12,6 +12,7 @@ import { paragraphMarkdown } from '../../ccc/markdown/paragraph-markdown'; // CC
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // CCC #1554
 import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591
+import { installMediaRules } from '../../ccc/markdown/media-markdown'; // CCC #1594
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -49,6 +50,7 @@ export function htmlToMarkdown(html: string): string {
     video,
   ]);
   installMarkEdgeBreakRules(turndownService); // CCC #1502, #1573: edge breaks go outside a mark, heading breaks are <br>; after use(): the strike rule wins
+  installMediaRules(turndownService); // CCC #1594: media alt, label, source and title read back as written; after use(): these rules win
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
   // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs); it may
   // return a DOM node, so it stays the last step before turndown()
