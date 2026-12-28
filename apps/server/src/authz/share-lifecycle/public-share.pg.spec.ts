@@ -705,7 +705,11 @@ d('public share reads over real rows (#660/#334)', () => {
     });
 
     it('#716 every share statement runs under statement_timeout: a lock-blocked restriction read and a slow full-text statement are 503 engine_busy (57014)', async () => {
+      // A 1 s deadline (under jest's 5 s test timeout) and a lock_timeout on the lock below: should a statement lose its
+      // timeout, the deadline answers and the next check fails as an assertion, not as a test timeout whose
+      // still-held lock hangs the teardown.
       const svc = new PdpSearchService(db, pageRepo, shareRepo, {} as any, pagePermissionRepo, undefined, shareService, {
+        deadlineMs: 1_000,
         statementTimeoutMs: 150,
         minStatementMs: 1,
       });
@@ -719,6 +723,7 @@ d('public share reads over real rows (#660/#334)', () => {
       // The restricted-ancestor read (upstream's own method, on the search's transaction) waits on a held lock: its
       // statement_timeout cancels it. Without the timeout it would wait as long as the lock is held.
       await pg.begin(async (tx) => {
+        await tx.unsafe(`set local lock_timeout = '2s'`);
         await tx.unsafe('lock table page_access in access exclusive mode');
         await expectBusy();
       });
