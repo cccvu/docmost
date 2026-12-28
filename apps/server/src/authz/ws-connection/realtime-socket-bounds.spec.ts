@@ -57,9 +57,9 @@ const MiB = 1024 * 1024;
 const PING_PAYLOAD = 125;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(pred: () => boolean, ms = 2000, what = 'condition'): Promise<void> {
-  const end = Date.now() + ms;
+  const end = performance.now() + ms;
   while (!pred()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
     await sleep(5);
   }
 }
@@ -193,8 +193,8 @@ function rawUpgrade(port: number, cookieHeader?: string, path = '/socket.io/'): 
   sock.on('error', () => undefined);
   let rx = Buffer.alloc(0);
   sock.on('data', (d: Buffer) => (rx = Buffer.concat([rx, d])));
-  const start = Date.now();
-  const closed = new Promise<number>((r) => sock.once('close', () => r(Date.now() - start)));
+  const start = performance.now();
+  const closed = new Promise<number>((r) => sock.once('close', () => r(performance.now() - start)));
   sock.write(
     `GET ${path}?EIO=4&transport=websocket HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
       'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n' +
@@ -739,10 +739,10 @@ describe('a CONNECT on an engine connection the upgrade gate never counted', () 
 describe('#830 connectTimeout bounds a socket that never joins a namespace', () => {
   it('a silent socket closes at the configured connectTimeout', async () => {
     const r = await rig({ hardened: true, connectTimeout: 300 });
-    const start = Date.now();
+    const start = performance.now();
     await openedRaw(r);
     await until(() => r.io.engine.clientsCount === 0, 2000, 'the engine connection to close');
-    const ms = Date.now() - start;
+    const ms = performance.now() - start;
     expect(ms).toBeGreaterThanOrEqual(250);
     expect(ms).toBeLessThan(1000);
   });
