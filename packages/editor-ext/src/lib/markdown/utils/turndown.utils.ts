@@ -13,6 +13,7 @@ import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-
 import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // CCC #1554
 import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591
 import { installMediaRules } from '../../ccc/markdown/media-markdown'; // CCC #1594
+import { tablesKeepingPipes } from '../../ccc/markdown/table-cells'; // CCC #1621
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -35,7 +36,7 @@ export function htmlToMarkdown(html: string): string {
   installLiteralTextRules(turndownService); // CCC #756, #1582, #1588, #1589: text (`==`, `~`, `<`, `&`) stays literal; link, URL-end and heading rules
 
   turndownService.use([
-    TurndownPluginGfm.tables,
+    tablesKeepingPipes(TurndownPluginGfm.tables), // CCC #1621: each cell pipe is escaped on its own
     TurndownPluginGfm.strikethrough,
     TurndownPluginGfm.highlightedCodeBlock,
     taskList,
