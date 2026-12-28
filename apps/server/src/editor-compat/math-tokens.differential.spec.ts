@@ -3,6 +3,7 @@ import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/ca
 import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-block.marked';
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
 import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
+import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import { inlineMathRegex } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-tokens';
 
 /**
@@ -21,6 +22,7 @@ type Ext = Record<string, unknown>;
 const parser = (block: Ext, inline: Ext) => {
   const m = new Marked();
   m.use({ extensions: [calloutExtension, block, inline, highlightExtension] });
+  m.use(blockStartBounds); // as marked.utils.ts: the block `start()`s read the pass it records
   m.setOptions({ breaks: true });
   return (s: string): string => String(m.parse(s));
 };

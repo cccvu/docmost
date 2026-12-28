@@ -51,7 +51,7 @@ export const isBlockNode = (node: TurndownDomNode): boolean =>
 
 export const isMathInline = (node: TurndownDomNode): boolean =>
   node.nodeName === "SPAN" && node.getAttribute?.("data-type") === "mathInline";
-/** A formula Turndown writes: a blank one (no text but whitespace) writes nothing. */
+/** A formula Turndown writes as `$…$`: a blank one (no text but whitespace) writes at most that whitespace. */
 const isWrittenFormula = (node: TurndownDomNode): boolean =>
   isMathInline(node) && /\S/.test(node.textContent ?? "");
 
@@ -63,6 +63,8 @@ const isWrittenFormula = (node: TurndownDomNode): boolean =>
  * The walk climbs through the ancestors Turndown has marked inline; before Turndown runs (a DOM pre-pass) none is
  * marked, so pass `isBlock: isBlockNode`. With `stopAt`, climbing out of a parent it accepts returns that parent: what
  * the parent writes at its own edge, not a leaf, lies next to `node`.
+ * With `blankFormulas`, a formula holding only whitespace is a leaf too: Turndown writes that whitespace in its place
+ * (its whitespace collapse, which runs before any rule, has already emptied one that follows a space).
  */
 export function adjacentLeaf(
   node: TurndownDomNode,
@@ -70,7 +72,12 @@ export function adjacentLeaf(
   {
     isBlock = (n: TurndownDomNode) => n.isBlock !== false,
     stopAt,
-  }: { isBlock?: (node: TurndownDomNode) => boolean; stopAt?: (node: TurndownDomNode) => boolean } = {},
+    blankFormulas = false,
+  }: {
+    isBlock?: (node: TurndownDomNode) => boolean;
+    stopAt?: (node: TurndownDomNode) => boolean;
+    blankFormulas?: boolean;
+  } = {},
 ): TurndownDomNode | null {
   let block = node.parentNode;
   while (block && !isBlock(block)) block = block.parentNode;
@@ -95,7 +102,7 @@ export function adjacentLeaf(
     if (
       (at.nodeType === TEXT_NODE && at.nodeValue) ||
       at.nodeName === "BR" ||
-      isWrittenFormula(at)
+      (blankFormulas ? isMathInline(at) && !!at.textContent : isWrittenFormula(at))
     )
       return at;
   }
