@@ -269,7 +269,7 @@ describe('PrincipalRateLimitInterceptor — HTTP boundary (#467)', () => {
       const u = { 'x-user-id': 'user-L' };
       for (let i = 0; i < 20; i++) expect((await post(app, '/probe/authed', u)).statusCode).toBe(HttpStatus.CREATED);
       expect(lines(warn)).toEqual([
-        'Per-principal rate limiter failing OPEN (throttle storage unavailable): Error: redis down',
+        'PRINCIPAL_RATE_LIMIT_FAIL_OPEN Per-principal rate limiter failing OPEN (throttle storage unavailable): Error: redis down',
       ]);
       down = false;
       jest.advanceTimersByTime(10_000);
