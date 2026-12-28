@@ -1,7 +1,8 @@
 /**
  * CCC #1606 — the block `start()`s and the bounded table tokenizer (editor-ext `ccc/markdown/block-starts.ts`) read
  * each block pass from `blockStartBounds`'s own extension, not from the math-block tokenizer: the reading holds with
- * either extension missing and in either registration order. Fork-owned; it loads only the built editor-ext.
+ * either extension missing and in either registration order, and a parser without `blockStartBounds` throws.
+ * Fork-owned; it loads only the built editor-ext.
  */
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
@@ -60,10 +61,10 @@ describe('block cuts read their pass from blockStartBounds alone (#1606)', () =>
     expect(read('p\nq $$x$$ b | c\n|---|---|')).toBe(`<p>p<br>q </p>\n${BLOCK('x')}<p> b | c<br>|---|---|</p>\n`);
   });
 
-  // Self-test: without blockStartBounds the `start()`s see no pass, and these inputs read differently.
-  it('control: without blockStartBounds an escaped `$$` cuts its paragraph and a mid-line table reads', () => {
-    const read = parser(ALL, 'none');
-    expect(read(String.raw`\$$x$$ y`)).toContain('data-type="mathBlock"');
-    expect(read('p\nq :::info x::: b | c\n|---|---|')).toContain('<table>');
+  // Without blockStartBounds the `start()`s see no pass: a parser missing it fails loudly instead of misreading.
+  it('a parser without blockStartBounds throws at its first paragraph, for either block extension', () => {
+    expect(() => parser(ALL, 'none')(String.raw`\$$x$$ y`)).toThrow(/blockStartBounds is not registered/);
+    expect(() => parser([calloutExtension], 'none')('p :::info x::: b')).toThrow(/blockStartBounds is not registered/);
+    expect(() => parser([mathBlockExtension], 'none')('a b')).toThrow(/blockStartBounds is not registered/);
   });
 });

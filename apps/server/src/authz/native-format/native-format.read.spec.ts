@@ -1,7 +1,14 @@
-import { HttpException, InternalServerErrorException, Logger, type ExecutionContext } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpException,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  type ExecutionContext,
+} from '@nestjs/common';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { lastValueFrom, of } from 'rxjs';
+import { lastValueFrom, of, throwError } from 'rxjs';
 import { jsonToHtml, jsonToMarkdown } from '../../collaboration/collaboration.util';
 import {
   CONTENT_PARSE_LIMITS,
@@ -54,13 +61,13 @@ const ctx = (route: string, req: Record<string, unknown>): ExecutionContext => {
 async function run(
   mode: 'native' | 'remote',
   body: Record<string, unknown>,
-  { route = 'PageController.getPage', answer = wrapped() as unknown, userId = 'u1' } = {},
+  { route = 'PageController.getPage', answer = wrapped() as unknown, userId = 'u1', refuse = undefined as unknown } = {},
 ) {
   const req = { body, user: userId ? { user: { id: userId } } : undefined };
   const seen: unknown[] = [];
   const handle = jest.fn(() => {
     seen.push(body.format);
-    return of(answer);
+    return refuse ? throwError(() => refuse) : of(answer);
   });
   try {
     const out = await lastValueFrom(new NativeFormatInterceptor(mode).intercept(ctx(route, req), { handle }));
@@ -130,6 +137,18 @@ describe('native Markdown read (#1625)', () => {
     const r = await run('remote', { pageId: 'p1', format: 'markdown' });
     expect(r.handled).toBe(0);
     expect(r.err).toBeInstanceOf(NativeFormatRefusedException);
+    expect(mockSerialize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['403', new ForbiddenException()],
+    ['404', new NotFoundException('Page not found')],
+  ])('the handler refuses (%s, its view check): the same error passes through, nothing converted', async (_name, refusal) => {
+    mockSerialize.mockResolvedValue('md');
+    const r = await run('native', { pageId: 'p1', format: 'markdown' }, { refuse: refusal });
+    expect(r.err).toBe(refusal);
+    expect(r.out).toBeUndefined();
+    expect(r.seen).toEqual(['json']);
     expect(mockSerialize).not.toHaveBeenCalled();
   });
 

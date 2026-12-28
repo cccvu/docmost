@@ -320,11 +320,22 @@ describe('the URL is the one marked reads, with the href marked writes (CCC #162
     expect(readBackHref('https://e.x/\ud800')).toBeNull();
   });
 
-  it(`a URL over ${MAX_URL} characters is left as text`, () => {
+  it(`a URL over ${MAX_URL} characters is not read by marked: glued, it is ended by <!---->; else left as text`, () => {
     const at = (length: number): string => `https://e.x/$${'a'.repeat(length - 'https://e.x/$'.length)}`;
     expect(htmlToMarkdownReleasingDom(`<p>${at(MAX_URL)}&lt;b</p>`)).toBe(`<${at(MAX_URL)}>&lt;b`);
-    expect(htmlToMarkdownReleasingDom(`<p>${at(MAX_URL + 1)}&lt;b</p>`)).toMatch(/^https:\/\/e\.x\/\\\$a+&lt;b$/);
+    expect(htmlToMarkdownReleasingDom(`<p>${at(MAX_URL + 1)}&lt;b</p>`)).toMatch(/^https:\/\/e\.x\/\\\$a+<!---->&lt;b$/);
+    expect(htmlToMarkdownReleasingDom(`<p>${at(MAX_URL + 1)} b</p>`)).toMatch(/^https:\/\/e\.x\/\\\$a+ b$/);
   });
+
+  // The glue is still ended past the limit (CCC #1587): the URL keeps its extent, and what follows its mark or text.
+  const long = `https://e.x/${'a'.repeat(2_100)}`;
+  it.each<Row>([
+    ['glued to inline code', `<p>${long}<code>c</code></p>`, `${long}<!---->\`c\``, `<p>${link(long)}<code>c</code></p>`],
+    ['glued to a <', `<p>${long}&lt;b</p>`, `${long}<!---->&lt;b`, `<p>${link(long)}&lt;b</p>`],
+    ['glued to a mark', `<p>${long}<em>b</em></p>`, `${long}<!---->*b*`, `<p>${link(long)}<em>b</em></p>`],
+  ])(`a URL over ${MAX_URL} characters %s reads back as written`, (_name, html, markdown, expected) =>
+    expectRoundTrip(html, markdown, expected),
+  );
 });
 
 describe('the SPA path: a string with a DOMParser is written as the engine writes it (CCC #1620)', () => {

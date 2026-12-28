@@ -33,8 +33,9 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
  *  - the native export admission (ExportAdmissionModule, #699: a resource bound, in both modes) and the zip import
  *    upload admission (ImportAdmissionModule, wiki-v2 #1035: likewise);
  *  - the engine-wide `Retry-After` on every 503 (RetryAfterModule, #696);
- *  - the remote-mode refusal of a non-json `format` on the native page routes (NativeFormatModule, #716: their echo
- *    converts a whole page on the event loop);
+ *  - the bound on a non-json `format` on the native page routes, whose echo converts a whole page on the event loop
+ *    (NativeFormatModule, both modes): refused in remote mode (#716); a native-mode Markdown read converts in the
+ *    worker with its deadline (#1625);
  *  - the after-commit half of a create under a restricted section, and its native create's pending answer
  *    (RestrictedCreateModule, #625/#1172);
  *  - the refusal of a NUL or lone surrogate in any request before its handler, with its Postgres backstop
@@ -57,7 +58,7 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
     ExportAdmissionModule, // #699: at most 1 heavy export per principal, 8 per process — both modes
     ImportAdmissionModule, // wiki-v2 #1035: at most 1 zip import upload per principal, 4 per process — both modes
     RetryAfterModule, // #696: every 503 carries Retry-After (kept when already set) — both modes
-    NativeFormatModule, // #716: remote mode refuses a non-json `format` on native /api/pages/info|create|update
+    NativeFormatModule, // #716: remote mode refuses a non-json `format` on native /api/pages/info|create|update; #1625: native mode reads Markdown in the worker — both modes
     RestrictedCreateModule, // #625/#1172: a create under a restricted section settles; a pending one answers 200 — remote only
     StorableTextModule, // #781: NUL / lone surrogate in a request → 400 invalid_characters before the handler — both modes
     RequestTimeoutModule, // #763: requestTimeout 900 s (Fastify's 0 disabled it) + 60 s deadline on buffered (non-multipart) bodies — both modes

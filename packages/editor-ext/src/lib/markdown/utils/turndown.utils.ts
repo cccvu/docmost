@@ -11,7 +11,7 @@ import { installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks';
 import { paragraphMarkdown } from '../../ccc/markdown/paragraph-markdown'; // CCC #1573, #1582
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // CCC #1554
-import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591
+import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591, #1620
 import { installMediaRules } from '../../ccc/markdown/media-markdown'; // CCC #1594
 import { tablesKeepingPipes } from '../../ccc/markdown/table-cells'; // CCC #1621
 

@@ -15,8 +15,9 @@
  * not read back: a `<` right after it in its text node, or, when it ends the node, a next leaf glued to it
  * (`gluedAfter`); or a character in it the escape changes (`stockEscape`). Text Turndown writes as code, a link label
  * (marked never autolinks there), a toggle title (inline HTML) and math are skipped. The search is one walk, and each
- * parent of such a URL is rebuilt once (`wrapAll`), so the pass is linear; marked's trim is quadratic on a long
- * trailing run, so a URL over `MAX_URL` characters is left as text.
+ * parent of such a URL is rebuilt once (`wrapAll`), so the pass is linear. marked's trim is quadratic on a long
+ * trailing run, so a URL over `MAX_URL` characters is not read by it: a glued one is marked with `URL_END` instead, and
+ * `urlEndRule` (literal-escape.ts) ends it with `<!---->`; one only the escape changes is left as text.
  *
  * Input forms as in math-block-source.ts: a DOM node (the engine) is searched first and cloned only when a URL is
  * wrapped, which the engine's root makes a no-op; a string is parsed the way Turndown parses it in a browser, and
@@ -24,7 +25,7 @@
  */
 
 import { Lexer, Tokenizer, marked } from "marked";
-import { bareUrlSpans, gluedAfter, stockEscape } from "./literal-escape";
+import { URL_END, bareUrlSpans, gluedAfter, stockEscape } from "./literal-escape";
 import type { TurndownRoot } from "./math-block-source";
 import type { TurndownDomNode } from "./turndown-node";
 
@@ -35,8 +36,8 @@ interface DomNode extends TurndownDomNode {
   appendChild(child: unknown): unknown;
 }
 
-/** A bare URL made a link: `[start, end)` in its text node, and the href. */
-type UrlLink = [number, number, string];
+/** A bare URL made a link: `[start, end)` in its text node, and the href; null for a glued URL over `MAX_URL`. */
+type UrlLink = [number, number, string | null];
 
 const TEXT_NODE = 3;
 const ELEMENT_NODE = 1;
@@ -58,15 +59,26 @@ export function readBackHref(href: string): string | null {
   }
 }
 
+let tokenizerFor: { options: object; tokenizer: Tokenizer } | undefined;
+/**
+ * A tokenizer with the reader's rules: a Lexer sets them from the reader's options. Rebuilt when those change
+ * (`marked.use` replaces `marked.defaults`); `url()` keeps no state between calls.
+ */
+function urlTokenizer(): Tokenizer {
+  if (tokenizerFor?.options !== marked.defaults) {
+    const tokenizer = new Tokenizer();
+    new Lexer({ ...marked.defaults, tokenizer });
+    tokenizerFor = { options: marked.defaults, tokenizer };
+  }
+  return tokenizerFor.tokenizer;
+}
+
 /**
  * @internal The URL marked reads at the start of `span` (a `bareUrlSpans` span) with its read-back href, by marked's
  * own `url` tokenizer with the reader's options; null if it reads none.
  */
 export function markedUrl(span: string): { url: string; href: string } | null {
-  // The Lexer sets the tokenizer's rules from the reader's options; only the URL is read, not the rest of the span.
-  const tokenizer = new Tokenizer();
-  new Lexer({ ...marked.defaults, tokenizer });
-  const token = tokenizer.url(span);
+  const token = urlTokenizer().url(span);
   if (token?.type !== "link" || token.raw === "" || !span.startsWith(token.raw)) return null;
   const href = readBackHref(token.href);
   return href === null ? null : { url: token.raw, href };
@@ -81,7 +93,11 @@ function urlLinks(text: DomNode): UrlLink[] {
     const [start, end] = [spans[k], spans[k + 1]];
     const span = value.slice(start, end);
     const glued = value.charCodeAt(end) === 60 /* < */ || (end === value.length && gluedAfter(text));
-    if (span.length > MAX_URL || !(glued || stockEscape(span) !== span)) continue;
+    if (span.length > MAX_URL) {
+      if (glued) links.push([start, end, null]);
+      continue;
+    }
+    if (!glued && stockEscape(span) === span) continue;
     const read = markedUrl(span);
     if (read !== null) links.push([start, start + read.url.length, read.href]);
   }
@@ -108,17 +124,18 @@ function findUrlLinks(root: DomNode): Array<[DomNode, UrlLink[]]> {
   return found;
 }
 
-/** Appends `text`'s pieces to `out`, each URL to make a link as `<a href>`. */
+/** Appends `text`'s pieces to `out`, each URL to make a link as `<a href>`, each over `MAX_URL` in a marked span. */
 function appendPieces(out: DocumentFragment, text: DomNode, links: UrlLink[]): void {
   const doc = text.ownerDocument;
   const value = text.nodeValue ?? "";
   let from = 0;
   for (const [start, end, href] of links) {
     if (start > from) out.appendChild(doc.createTextNode(value.slice(from, start)));
-    const a = doc.createElement("a");
-    a.setAttribute("href", href);
-    a.appendChild(doc.createTextNode(value.slice(start, end)));
-    out.appendChild(a);
+    const el = doc.createElement(href === null ? "span" : "a");
+    if (href === null) el.setAttribute(URL_END, "");
+    else el.setAttribute("href", href);
+    el.appendChild(doc.createTextNode(value.slice(start, end)));
+    out.appendChild(el);
     from = end;
   }
   if (from < value.length) out.appendChild(doc.createTextNode(value.slice(from)));

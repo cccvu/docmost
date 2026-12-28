@@ -40,7 +40,8 @@ import { AUTHZ_MODE, AuthzMode } from '../mode/authz-mode';
  * through the conversion worker instead, with its deadline, as a single-page export does (`serializeQueue`): the
  * body's `format` becomes `json` before the handler (pipes run after interceptors), and the handler's page content is
  * serialized on the way out. The worker's refusals keep their status, code and Retry-After, worded for a read: 422
- * `content_too_complex` (past the deadline or the output cap), 503 `engine_busy` (no turn in time), 429
+ * `content_too_complex` (past the deadline or the output cap), 503 `engine_busy` (no turn in time, or the converter
+ * stopped), 429
  * `conversion_budget_exhausted`; anything else, or a body this cannot read, is a 500. Never the JSON, never part of
  * the Markdown. Every other native `format` (html, and the create and update echoes) keeps upstream's behaviour.
  *
@@ -91,7 +92,8 @@ export const MARKDOWN_READ_TOO_COMPLEX =
   'The page is too large or complex to convert to Markdown within the time and size limits, so it was not returned. ' +
   'Read it as JSON or HTML.';
 export const MARKDOWN_READ_BUSY =
-  'the wiki engine could not convert this page to Markdown in time, so it was not returned — retry shortly';
+  'the wiki engine could not convert this page to Markdown, so it was not returned — retry shortly; if it happens ' +
+  'again, the page may be too large or complex to convert: read it as JSON or HTML';
 export const MARKDOWN_READ_FAILED = 'The page could not be converted to Markdown, so it was not returned.';
 
 type WrappedPage = { data: { content?: unknown; [field: string]: unknown }; [field: string]: unknown };

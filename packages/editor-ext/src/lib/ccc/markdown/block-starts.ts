@@ -101,12 +101,14 @@ const lastScan = new WeakMap<
 
 /**
  * `start()` for one kind: the index of the next candidate if it is of that kind, else -1. marked passes the paragraph
- * minus its first character, read here from `blockPass`.
+ * minus its first character, read here from `blockPass`. With no pass recorded, `blockStartBounds` is not registered on
+ * this parser and the cut would be wrong (an escaped `$$` would open a formula), so it throws (#1606).
  */
 function blockStart(lexer: object, src: string, kind: Kind): number {
-  const whole = blockPass.get(lexer)?.src;
+  const pass = blockPass.get(lexer);
+  if (pass === undefined) throw new Error('block-starts: blockStartBounds is not registered on this marked instance');
+  const whole = pass.src;
   const before =
-    whole !== undefined &&
     whole.length === src.length + 1 &&
     whole.charCodeAt(1) === src.charCodeAt(0)
       ? whole.charCodeAt(0)

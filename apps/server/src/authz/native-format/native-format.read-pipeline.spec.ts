@@ -1,4 +1,16 @@
-import { Body, Controller, Global, HttpCode, HttpStatus, Logger, Module, Post, ValidationPipe } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Global,
+  HttpCode,
+  HttpStatus,
+  Logger,
+  Module,
+  NotFoundException,
+  Post,
+  ValidationPipe,
+} from '@nestjs/common';
 import { APP_GUARD, Reflector } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
@@ -19,8 +31,8 @@ import { NativeFormatModule } from './native-format.module';
  * Boots Fastify the way main.ts does: the REAL NativeFormatModule (an APP_INTERCEPTOR from an imported module) and
  * RetryAfterModule, the REAL `ValidationPipe` and `TransformHttpResponseInterceptor` added afterwards, and the real
  * `PageInfoDto`. Proves: the `format` swap happens before the pipe (the DTO validates and the handler sees `json`),
- * the body this interceptor maps is the wrapped one, worker refusals reach the wire with their status and Retry-After
- * and without the page, and (anti-vacuity) without the wrapper the read fails closed.
+ * the body this interceptor maps is the wrapped one, the handler's own refusal (its view check) and worker refusals
+ * reach the wire with their status and without the page, and (anti-vacuity) without the wrapper the read fails closed.
  *
  * The controller is a stand-in with the upstream class and handler names and upstream's echo branch, so the real
  * controller's import graph stays out of jest (`native-format.read.spec.ts` pins the real handler's shape).
@@ -41,6 +53,9 @@ class PageController {
   @Post('/info')
   async getPage(@Body() dto: PageInfoDto) {
     seen.push(dto.format);
+    // upstream's view check refuses before any content is read
+    if (dto.pageId === 'forbidden') throw new ForbiddenException();
+    if (dto.pageId === 'missing') throw new NotFoundException('Page not found');
     const page = { id: 'p1', title: 'Page Title', content: DOC };
     // upstream's echo, on the event loop
     if (dto.format && dto.format !== 'json') return { ...page, content: `UNBOUNDED-${dto.format}`, permissions: {} };
@@ -130,6 +145,20 @@ describe('native Markdown read in the Nest pipeline (#1625)', () => {
     expect(res.statusCode).toBe(status);
     expect(res.headers['retry-after'] !== undefined).toBe(retryAfter);
     expect(res.payload).not.toMatch(/SECRET-JSON|Page Title|UNBOUNDED/);
+  });
+
+  it.each([
+    ['forbidden', 403],
+    ['missing', 404],
+  ])('the handler refuses (%s): its %s reaches the wire unchanged, nothing converted, no page in the body', async (pageId, status) => {
+    app = await boot('native');
+    mockSerialize.mockResolvedValue('the markdown');
+    const res = await info(app, { pageId, format: 'markdown' });
+    expect(res.statusCode).toBe(status);
+    expect(res.json()).toMatchObject({ statusCode: status });
+    expect(res.payload).not.toMatch(/SECRET-JSON|Page Title|UNBOUNDED|the markdown/);
+    expect(seen).toEqual(['json']);
+    expect(mockSerialize).not.toHaveBeenCalled();
   });
 
   it('remote mode is unchanged: 400 use_v1 before the handler', async () => {

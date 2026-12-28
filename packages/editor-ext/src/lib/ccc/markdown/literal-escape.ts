@@ -28,7 +28,8 @@
  * It does the same for a bare URL holding a `*` (inside an italic or bold run, that `*` would close the run and cut the
  * URL) or a parenthesis (Turndown would bracket it with `%28`/`%29` in the href).
  * A bare URL in text that would not read back as written (glued to what follows, or holding a character the escape
- * changes) is made a link by the url-ends.ts pre-pass, and `linkRule` writes that link (CCC #1620).
+ * changes) is made a link by the url-ends.ts pre-pass, and `linkRule` writes that link (CCC #1620); a glued one over
+ * the pass's `MAX_URL` is ended by `urlEndRule` instead.
  * Link LABEL text is not a bare URL: marked never autolinks inside a label, so label text is escaped in full, URL-shaped
  * or not (`escapeLabel`; `linkRule` tracks the labels being converted). A link Turndown writes bare (an `http(s)` or
  * `file` URL as its own text) is written as its href, not its label, so its text stays unescaped, as the stock rule does.
@@ -376,11 +377,31 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
   return { rule, inLabel: () => open.size > 0 };
 }
 
+/** The attribute `endGluedUrls` (url-ends.ts) marks a glued bare URL over its `MAX_URL` with. */
+export const URL_END = "data-ccc-url-end";
+
+/**
+ * CCC #1587, #1620 — a glued bare URL too long for the url-ends.ts pre-pass to make a link: written as its escaped text
+ * followed by an empty comment `<!---->`, which ends it, adds no text and leaves marked's own trim as it was. Only a
+ * span whose one child is text holding one whole bare URL matches, so other input carrying the attribute is written as
+ * before.
+ */
+export const urlEndRule = {
+  filter: (node: Element): boolean => {
+    if (node.nodeName !== "SPAN" || !node.hasAttribute(URL_END) || node.childNodes.length !== 1) return false;
+    const text = node.firstChild!;
+    if (text.nodeType !== TEXT_NODE) return false;
+    URL_AT.lastIndex = 0;
+    return URL_AT.exec(text.nodeValue ?? "")?.[0].length === (text.nodeValue ?? "").length;
+  },
+  replacement: (content: string): string => `${content}<!---->`,
+};
+
 /**
  * Installs the literal-text rules: wraps the service's text escape (`escapeLabel`'s steps inside a link label, and
- * outside bare URLs elsewhere), installs `linkRule` ahead of the stock link rule, and the heading rule of
+ * outside bare URLs elsewhere), installs `linkRule` ahead of the stock link rule, `urlEndRule`, and the heading rule of
  * paragraph-markdown.ts (`headingRule`, CCC #1582). A rule added here goes ahead of every stock rule, and no plugin adds
- * a heading or link rule.
+ * a heading or link rule or a rule for a plain `<span>`.
  */
 export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
@@ -389,6 +410,7 @@ export function installLiteralTextRules(service: EscapingTurndown): void {
   service.escape = (text: string) =>
     links?.inLabel() ? escapeEscapedLabel(base(text)) : escapeEscapedText(base(text));
   if (links) service.addRule!("cccInlineLink", links.rule);
+  service.addRule?.("cccUrlEnd", urlEndRule);
   const heading = service.options?.rules?.heading;
   if (heading && service.addRule) service.addRule("cccHeading", headingRule(heading));
 }
