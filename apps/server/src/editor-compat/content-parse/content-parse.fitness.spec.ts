@@ -24,9 +24,11 @@ const ALLOWED: Record<string, string[]> = {
   // generateJSON is htmlToJson's own first step.
   generateJSON: ['collaboration/collaboration.util.ts'],
   // #716: the serializations (a happy-dom window, and for Markdown a jsdom one, per page). The worker runs them for
-  // the export (`serialize`); collaboration.util composes them. page.controller.ts keeps upstream's `format` echo for
-  // NATIVE (standalone) mode only: in remote mode a non-json `format` on /api/pages/info|create|update is refused before
-  // the handler (authz/native-format), and nothing on the platform side sends one.
+  // the export and the native Markdown page read (`serialize`; #1625: authz/native-format asks the handler for json,
+  // so its jsonToMarkdown branch never runs); collaboration.util composes them. page.controller.ts keeps upstream's
+  // other `format` echoes (an html read, the create and update echoes) for NATIVE (standalone) mode only: in remote
+  // mode a non-json `format` on /api/pages/info|create|update is refused before the handler (authz/native-format), and
+  // nothing on the platform side sends one.
   jsonToHtml: [
     'editor-compat/content-parse/content-parse.worker.ts',
     'collaboration/collaboration.util.ts', // jsonToMarkdown's own first step

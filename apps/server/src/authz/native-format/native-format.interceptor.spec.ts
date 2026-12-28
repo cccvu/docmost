@@ -82,11 +82,14 @@ describe('NativeFormatInterceptor (#716)', () => {
     });
   });
 
-  it('native mode keeps upstream behaviour (the echo runs)', async () => {
-    expect(await run('native', 'PageController.getPage', { pageId: 'p', format: 'markdown' })).toEqual({
-      out: 'handled',
-      handled: 1,
-    });
+  it('native mode keeps upstream behaviour for html and the write echoes (a markdown read: native-format.read.spec.ts, #1625)', async () => {
+    for (const [route, body] of [
+      ['PageController.getPage', { pageId: 'p', format: 'html' }],
+      ['PageController.update', { pageId: 'p', format: 'markdown' }],
+      ['PageController.create', { spaceId: 's', content: '# x', format: 'markdown' }],
+    ] as const) {
+      expect(await run('native', route, body)).toEqual({ out: 'handled', handled: 1 });
+    }
   });
 
   it('a non-http context is never touched', async () => {
