@@ -94,6 +94,7 @@ describe('audit client-IP wiring (#320)', () => {
     it('runs middie BEFORE fastify-ip, so middleware-time request.ip is Fastify’s, not fastify-ip’s', () => {
       const instance = adapter.getInstance() as unknown as Record<symbol, { onRequest?: Array<{ name?: string }> }>;
       const hooksKey = Object.getOwnPropertySymbols(instance).find((s) => String(s).toLowerCase().includes('hooks'));
+      expect(hooksKey).toBeDefined(); // a private Fastify symbol: an upgrade that renames it fails here
       const names = (instance[hooksKey!].onRequest ?? []).map((f) => f.name || '(anonymous)');
       expect(names).toContain('runMiddie');
       expect(names).toContain('redefineIpDecorator');
