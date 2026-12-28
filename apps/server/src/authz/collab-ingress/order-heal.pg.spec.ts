@@ -122,7 +122,7 @@ d('#840 T3 + T9: a reload-unstable page through the guard and the store, on real
   let pg: postgres.Sql;
   let appPg: postgres.Sql;
   let db: Kysely<any>;
-  let restoreClock: () => void;
+  let restoreClock: (() => void) | undefined; // unset when beforeEach never got that far
   let now = 9_000_000;
   let armed = true;
   let seq = 0;
@@ -245,7 +245,8 @@ d('#840 T3 + T9: a reload-unstable page through the guard and the store, on real
     await settle();
     await drainHocuspocus(nodes.splice(0));
     await awaitCompaction(pageId);
-    restoreClock();
+    restoreClock?.();
+    restoreClock = undefined;
     jest.restoreAllMocks();
   });
 
