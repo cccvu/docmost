@@ -124,8 +124,8 @@ export class AttachmentService {
     }
 
     if (isUpdate) {
-      // Relies on copy replacing the destination in one step and failing when it cannot copy; the
-      // source is the temp key this call just wrote.
+      // Relies on copy replacing the destination in one step and throwing on a copy error. A missing
+      // source copies nothing on every driver; here the source is the temp key this call just wrote.
       try {
         await this.storageService.copy(uploadPath, existingAttachment.filePath);
       } finally {

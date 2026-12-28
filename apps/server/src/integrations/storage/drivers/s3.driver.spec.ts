@@ -122,6 +122,14 @@ describe('S3Driver.exists against the SDK', () => {
     await expect(driver.exists('missing')).resolves.toBe(false);
   });
 
+  it('reports a NoSuchKey error as absent', async () => {
+    const send = jest.spyOn(driver.getDriver(), 'send') as jest.SpyInstance;
+    send.mockRejectedValueOnce(new NoSuchKey({ message: 'missing', $metadata: {} }));
+
+    await expect(driver.exists('present')).resolves.toBe(false);
+    send.mockRestore();
+  });
+
   it('reports a present key as existing', async () => {
     await expect(driver.exists('present')).resolves.toBe(true);
   });

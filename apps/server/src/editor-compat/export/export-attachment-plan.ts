@@ -96,7 +96,7 @@ export function zipEntryNames(name: string): string[] {
   return names;
 }
 
-/** "No such object" from any driver: S3 GetObject (NoSuchKey), S3 HeadObject (NotFound: a HEAD has no body), local ENOENT. */
+/** "No such object" from any driver: S3 GetObject (NoSuchKey), S3 HeadObject (NotFound: a HEAD has no body), local ENOENT. A backstop: every bundled driver's exists() already answers false for a missing object. */
 export function isMissingObjectError(err: unknown): boolean {
   const e = err as { name?: unknown; code?: unknown; $metadata?: { httpStatusCode?: unknown } } | null;
   if (!e || typeof e !== 'object') return false;
