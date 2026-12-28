@@ -40,6 +40,7 @@ import {
   ContentParseBusyException,
   ContentTooComplexException,
   type ConversionQueue,
+  type InteractiveConversionQueue,
   type ParseFormat,
   serializePageContent,
   userConversionKey,
@@ -90,6 +91,15 @@ function requestSocket(): IncomingMessage['socket'] | undefined {
   }
 }
 
+/**
+ * One interactive page serialization's queue: the human's one turn, their own `:export` budget key, the interactive
+ * wait. A single-page export uses it, and so does the native Markdown page read (#1625), the same work.
+ */
+export function serializeQueue(userId: string): InteractiveConversionQueue {
+  const turnKey = userConversionKey(userId);
+  return { principal: turnKey, waitMs: CONTENT_PARSE_LIMITS.waitMs, budgetKey: `${turnKey}:export` };
+}
+
 /** Run one export's build (`fn`: its page serializations and attachment prechecks) under the scope above. */
 export async function withExportConversion<T>(
   scope: ExportConversionScope,
@@ -106,14 +116,13 @@ export async function withExportConversion<T>(
   const limits = exportLimits();
   const buildMs = options.buildMs ?? (scope.zip ? limits.buildMs : limits.singlePageBuildMs);
   const startedAt = Math.min(scope.startedAt ?? Infinity, now());
-  const turnKey = userConversionKey(scope.userId);
-  const budgetKey = `${turnKey}:export`;
+  const single = serializeQueue(scope.userId);
   // wiki-v2 issue 1032: a zip export takes the batch turn of `batchConversion` but stays EDIT class. It serializes
   // stored pages (often written by others, through the editor), never an imported input, so a page that ends the
   // converter is not the exporter's doing: no strike, no import-breaker entry, no canary fence, no batch stop.
   const queue: ConversionQueue = scope.zip
-    ? { ...batchConversion(`export:${scope.label}`, scope.userId, { class: 'edit' }), waitMs: CONTENT_PARSE_LIMITS.waitMs, budgetKey }
-    : { principal: turnKey, waitMs: CONTENT_PARSE_LIMITS.waitMs, budgetKey };
+    ? { ...batchConversion(`export:${scope.label}`, scope.userId, { class: 'edit' }), waitMs: single.waitMs, budgetKey: single.budgetKey }
+    : single;
 
   const socket = options.socket === undefined ? requestSocket() : options.socket ?? undefined;
   let closed = Boolean(socket?.destroyed);

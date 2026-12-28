@@ -11,8 +11,9 @@ import { installMarkEdgeBreakRules } from '../../ccc/markdown/mark-edge-breaks';
 import { paragraphMarkdown } from '../../ccc/markdown/paragraph-markdown'; // CCC #1573, #1582
 import { keepMathBlockSource, mathBlockMarkdown } from '../../ccc/markdown/math-block-source'; // CCC #1445
 import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // CCC #1554
-import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591
+import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591, #1620
 import { installMediaRules } from '../../ccc/markdown/media-markdown'; // CCC #1594
+import { tablesKeepingPipes } from '../../ccc/markdown/table-cells'; // CCC #1621
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -32,10 +33,10 @@ export function htmlToMarkdown(html: string): string {
     bulletListMarker: '-',
     emDelimiter: '*', // CCC #1502: CommonMark reads `*` inside a word as emphasis, never `_`, so intraword italics round-trip
   });
-  installLiteralTextRules(turndownService); // CCC #756, #1582, #1588, #1589: text (`==`, `~`, `<`, `&`) stays literal; link, URL-end and heading rules
+  installLiteralTextRules(turndownService); // CCC #756, #1582, #1588, #1589: text (`==`, `~`, `<`, `&`) stays literal; link and heading rules
 
   turndownService.use([
-    TurndownPluginGfm.tables,
+    tablesKeepingPipes(TurndownPluginGfm.tables), // CCC #1621: each cell pipe is escaped on its own
     TurndownPluginGfm.strikethrough,
     TurndownPluginGfm.highlightedCodeBlock,
     taskList,
@@ -54,7 +55,7 @@ export function htmlToMarkdown(html: string): string {
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
   // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs); it may
   // return a DOM node, so it stays the last step before turndown()
-  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(endGluedUrls(stripTableColgroups(html))))); // CCC #1587, #1591: a bare URL glued to `<` or code is ended
+  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(endGluedUrls(stripTableColgroups(html))))); // CCC #1587, #1591, #1620: a bare URL that would not read back is written as a link
 }
 
 function listParagraph(turndownService: _TurndownService) {

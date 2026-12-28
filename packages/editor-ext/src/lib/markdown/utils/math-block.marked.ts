@@ -1,7 +1,7 @@
 import { Token } from 'marked';
 // CCC #1445: the formula is its source text, not Markdown, so it reads back as written.
 import { mathSourceHtml } from '../../ccc/markdown/math-source';
-import { mathBlockStart, noteBlockSrc } from '../../ccc/markdown/block-starts';
+import { mathBlockStart } from '../../ccc/markdown/block-starts';
 
 interface MathBlockToken {
   type: 'mathBlock';
@@ -15,8 +15,7 @@ export const mathBlockExtension = {
   start(this: { lexer: object }, src: string) {
     return mathBlockStart(this.lexer, src); // CCC #1445, #1551: escaped `$$` opens nothing, see ccc/markdown/block-starts.ts
   },
-  tokenizer(this: { lexer: object }, src: string, tokens: Token[]): MathBlockToken | undefined {
-    noteBlockSrc(this.lexer, src, tokens); // CCC #1445, #1551
+  tokenizer(src: string): MathBlockToken | undefined {
     const rule = /^\$\$(?!(\$))([\s\S]+?)\$\$/;
     const match = rule.exec(src);
 

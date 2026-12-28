@@ -8,10 +8,11 @@
  * every write. This module holds the conversions only; `content-parse.child.ts` is the process entry and
  * `content-parse.ops.ts` the op table that dispatches to them.
  *
- * #716: it also SERIALIZES a stored page for the native export (`serialize`: ProseMirror JSON → the export's HTML or
- * Markdown), which upstream builds with a happy-dom window and, for Markdown, a jsdom one per page on the main thread:
- * ~0.9 s for the legit 990 KB page on a laptop, ~2.5 s for a table-heavy one (WS5 step 0). Everything it needs is
- * already loaded here (editor-ext imports Turndown, which loads jsdom), so no new heap.
+ * #716: it also SERIALIZES a stored page for the native export (and #1625: the native-mode Markdown page read)
+ * (`serialize`: ProseMirror JSON → the export's HTML or Markdown), which upstream builds with a happy-dom window and,
+ * for Markdown, a jsdom one per page on the main thread: ~0.9 s for the legit 990 KB page on a laptop, ~2.5 s for a
+ * table-heavy one (WS5 step 0). Everything it needs is already loaded here (editor-ext imports Turndown, which loads
+ * jsdom), so no new heap.
  *
  * Protocol (content-parse.child.ts): the child posts `{ ready: true, canary }` once loaded, then answers each
  * `ParseRequest` with one `ParseReply` carrying the same `id`. Never throws across the boundary: every failure is a
@@ -43,9 +44,9 @@ export type ParseRequest =
   /** Markdown → HTML only: the importers rewrite the HTML before it is converted to JSON. */
   | { id: number; op: 'markdown-to-html'; content: string; maxChars: number }
   /**
-   * #716: a stored page (ProseMirror JSON) → the native export's HTML or Markdown, exactly as `ExportService.exportPage`
-   * composed it upstream (the Markdown drops `<colgroup>` first). The output is capped at `maxChars` with an O(1)
-   * length check, before and after Turndown.
+   * #716: a stored page (ProseMirror JSON) → the native export's HTML or Markdown (and #1625: the native-mode Markdown
+   * page read's), exactly as `ExportService.exportPage` composed it upstream (the Markdown drops `<colgroup>` first).
+   * The output is capped at `maxChars` with an O(1) length check, before and after Turndown.
    */
   | { id: number; op: 'serialize'; format: ParseFormat; json: unknown; maxChars: number }
   /**
@@ -98,7 +99,10 @@ export type ChildMessage = { ready: true; canary?: RlimitCanary } | ParseReply;
  */
 const COLGROUP_RE = /<colgroup[^>]*>[\s\S]*?<\/colgroup>/gim;
 
-/** #716: the export's serialization of one page, in this process. Pure: the real-worker spec compares it in-process. */
+/**
+ * #716: the export's (and #1625: the native-mode Markdown page read's) serialization of one page, in this process.
+ * Pure: the real-worker spec compares it in-process.
+ */
 export function serializeForExport(json: unknown, format: ParseFormat, maxChars: number): string | null {
   const html = jsonToHtml(json);
   if (html.length > maxChars) return null;

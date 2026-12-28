@@ -510,7 +510,8 @@ export class ContentParsePool {
   }
 
   /**
-   * #716: a stored page (ProseMirror JSON) → the native export's HTML or Markdown, in the converter. Never a
+   * #716: a stored page (ProseMirror JSON) → the native export's HTML or Markdown (and #1625: the native-mode Markdown
+   * page read's), in the converter. Never a
    * small/urgent turn, and through the serialize lane (above). Output past `maxChars` is 422 like any other bound.
    * Stored content that does not serialize is the server's fault, not the caller's: 500, never the 400 "Invalid
    * content format".
@@ -1272,6 +1273,7 @@ export function untrustedMarkdownToHtml(
 /**
  * #716: serialize a stored page for the native export, off the event loop (`ContentParsePool.serialize`). The export
  * names its queue (`editor-compat/export/export-conversion.ts`): the human's turn, their own `:export` budget key.
+ * #1625: the native-mode Markdown page read (`authz/native-format`) is its other caller, with the same queue.
  */
 export function serializePageContent(json: unknown, format: ParseFormat, queue: ConversionQueue): Promise<string> {
   return pool.serialize(json, format, queue);
