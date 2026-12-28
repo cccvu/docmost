@@ -1,5 +1,5 @@
 /**
- * CCC #756, #1587, #1588, #1589, #1591, #1594 — text written so a Markdown read-back gives it back unchanged. Fork-owned; installed in
+ * CCC #756, #1587, #1588, #1589, #1591, #1594, #1620 — text written so a Markdown read-back gives it back unchanged. Fork-owned; installed in
  * markdown/utils/turndown.utils.ts.
  *
  * Turndown escapes Markdown syntax in each text node (`service.escape`, which this module wraps), then writes a `<…>`
@@ -12,7 +12,8 @@
  *    whatever splits it (a mark, code, a link, a break); a `>` Turndown's pair step would have closed is written `&gt;`,
  *    as before, and any other `>` stays. With no raw `<` left, Turndown's pair step (quadratic on many unclosed `<`)
  *    finds nothing. A `&` that starts a character reference (marked's pattern) is written `\&`, or `&amp;` in a bare URL,
- *    where a backslash would stay literal: marked would otherwise decode it (`&lt;` read back as `<`).
+ *    where a backslash would stay literal: marked would otherwise decode it (`&lt;` read back as `<`). In a bare URL,
+ *    which marked writes as an unescaped href, so is any `&` an href decodes (`&copy/`, `&#169`; CCC #1620).
  *  - a node-start ordered list marker with `)` (`1) a`): Turndown escapes only `1. a`.
  * Code is never escaped (Turndown skips code text nodes).
  *
@@ -21,12 +22,13 @@
  * text and the href (`/~smith` → `/%5C~smith`). The span is marked's own `url` match, up to the next space or `<`, so a
  * trailing `~` its trim gives back to the text stays unescaped too: it is followed by a space, `<` or the end, so it
  * cannot open a strike, and every `~` outside a URL is escaped, so nothing can open one for it to close.
- * When such a URL comes back as a link whose text is its href, Turndown writes it bare; if the text after it starts with
- * a non-space character (a `~` its trim gave back is one), the next export would glue that text, escapes included, onto
- * the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`. It does the same for a bare URL
- * holding a `*`: inside an italic or bold run, that `*` would close the run and cut the URL.
- * A bare URL in text glued to an escaped `<` or to inline code would take it in on read-back: the url-ends.ts pre-pass
- * marks it, and `urlEndRule` ends it.
+ * When such a URL comes back as a link whose text is its href, Turndown writes it bare; if what follows it in its block
+ * starts with a non-space character (`gluedAfter`: a `~` its trim gave back is one), the next export would glue that
+ * text, escapes included, onto the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`.
+ * It does the same for a bare URL holding a `*` (inside an italic or bold run, that `*` would close the run and cut the
+ * URL) or a parenthesis (Turndown would bracket it with `%28`/`%29` in the href).
+ * A bare URL in text that would not read back as written (glued to what follows, or holding a character the escape
+ * changes) is made a link by the url-ends.ts pre-pass, and `linkRule` writes that link (CCC #1620).
  * Link LABEL text is not a bare URL: marked never autolinks inside a label, so label text is escaped in full, URL-shaped
  * or not (`escapeLabel`; `linkRule` tracks the labels being converted). A link Turndown writes bare (an `http(s)` or
  * `file` URL as its own text) is written as its href, not its label, so its text stays unescaped, as the stock rule does.
@@ -34,8 +36,9 @@
  */
 import * as Turndown from "@joplin/turndown";
 import { escapeHighlightOpeners } from "./highlight.marked";
-import { outsideEdgeBreaks } from "./mark-edge-breaks";
+import { outsideEdgeBreaks, writesEdge } from "./mark-edge-breaks";
 import { type HeadingRule, headingRule } from "./paragraph-markdown";
+import { type TurndownDomNode, adjacentLeaf, isBlockNode } from "./turndown-node";
 
 interface LinkRule {
   filter(node: Element, options: unknown): boolean;
@@ -53,7 +56,7 @@ interface EscapingTurndown {
 const TurndownService = ((Turndown as unknown as { default?: unknown }).default ?? Turndown) as {
   prototype: { escape(text: string): string };
 };
-const stockEscape = (text: string): string => TurndownService.prototype.escape(text);
+export const stockEscape = (text: string): string => TurndownService.prototype.escape(text);
 
 /** Escapes every `~` that is not already escaped. Linear: one pass. */
 export function escapeTildes(text: string): string {
@@ -101,11 +104,35 @@ const startsCharRef = (text: string, at: number): boolean => {
 };
 
 /**
+ * HTML's named character references that an attribute value decodes without a `;`, unless `=` or an ASCII letter or
+ * digit follows (a spec pins jsdom and happy-dom to this list).
+ */
+export const LEGACY_REF_NAMES = (
+  "AElig AMP Aacute Acirc Agrave Aring Atilde Auml COPY Ccedil ETH Eacute Ecirc Egrave Euml GT Iacute Icirc Igrave " +
+  "Iuml LT Ntilde Oacute Ocirc Ograve Oslash Otilde Ouml QUOT REG THORN Uacute Ucirc Ugrave Uuml Yacute aacute acirc " +
+  "acute aelig agrave amp aring atilde auml brvbar ccedil cedil cent copy curren deg divide eacute ecirc egrave eth " +
+  "euml frac12 frac14 frac34 gt iacute icirc iexcl igrave iquest iuml laquo lt macr micro middot nbsp not ntilde " +
+  "oacute ocirc ograve ordf ordm oslash otilde ouml para plusmn pound quot raquo reg sect shy sup1 sup2 sup3 szlig " +
+  "thorn times uacute ucirc ugrave uml uuml yacute yen yuml"
+).split(" ");
+/**
+ * What follows a `&` that an href attribute decodes: marked's character reference, a numeric one without its `;`, or a
+ * legacy name. marked writes an href unescaped, so such a `&` is written `&amp;` there.
+ */
+const DECODED_IN_HREF = `${CHAR_REF_BODY}|#\\d|#[Xx][0-9a-fA-F]|(?:${LEGACY_REF_NAMES.join("|")})(?![=A-Za-z0-9])`;
+const DECODED_AT = new RegExp(`&(?=${DECODED_IN_HREF})`, "y");
+const decodedInHrefAt = (text: string, at: number): boolean => {
+  DECODED_AT.lastIndex = at;
+  return DECODED_AT.test(text);
+};
+
+/**
  * Writes text markup-free, left to right in one pass:
  *  - every `<` as `&lt;`;
  *  - a `>` as `&gt;` where Turndown's pair step (`/<(.+?)>/g`, with `[\s\S]` for `.`) would close a pair: the first
  *    `>` at least 2 characters after the first `<` not yet in a pair. Any other `>` stays: it opens nothing;
- *  - a `&` that starts a character reference as `\&`, or as `&amp;` inside `urls` (`[start, end)` pairs in order).
+ *  - a `&` that starts a character reference as `\&`, or one an href decodes as `&amp;` inside `urls` (`[start, end)`
+ *    pairs in order).
  * Turndown already doubled every backslash, so no `&` here is backslash-escaped.
  */
 export function escapeMarkup(text: string, urls: readonly number[] = []): string {
@@ -124,9 +151,10 @@ export function escapeMarkup(text: string, urls: readonly number[] = []): string
         open = -1;
         written = "&gt;";
       }
-    } else if (ch === 38 /* & */ && startsCharRef(text, i)) {
+    } else if (ch === 38 /* & */) {
       while (u < urls.length && urls[u + 1] <= i) u += 2;
-      written = u < urls.length && urls[u] <= i ? "&amp;" : "\\&";
+      if (u < urls.length && urls[u] <= i) written = decodedInHrefAt(text, i) ? "&amp;" : undefined;
+      else written = startsCharRef(text, i) ? "\\&" : undefined;
     }
     if (written !== undefined) {
       out += text.slice(from, i) + written;
@@ -196,15 +224,15 @@ export function escapeLinkTitle(title: string): string {
   return title.replace(TITLE_SPECIAL, (m) => TITLE_WRITTEN[m] ?? `\\${m}`);
 }
 
-/** In a destination: a backtick, `<`, a backslash, or a character reference's `&`. */
-const DESTINATION_SPECIAL = new RegExp(`[\`<\\\\]|&(?=${CHAR_REF_BODY})`, "g");
+/** In a destination: a backtick, `<`, a backslash, or a `&` an href decodes. */
+const DESTINATION_SPECIAL = new RegExp(`[\`<\\\\]|&(?=${DECODED_IN_HREF})`, "g");
 const DESTINATION_WRITTEN: Record<string, string> = { "`": "%60", "<": "%3C", "\\": "&#92;", "&": "&amp;" };
 
 /**
  * A link or image destination that reads back as the same href: a backtick as `%60` (marked writes it so on read-back
  * anyway, and a raw one would pair with a later code span), `<` as `%3C` (marked's `encodeURI` writes that too, and a
  * raw one could open an autolink or a tag), a backslash as `&#92;` (a raw one escapes the next character, and `\\` or
- * `%5C` reads back as `%5C`), and a character reference's `&` as `&amp;`.
+ * `%5C` reads back as `%5C`), and a `&` the href would decode as `&amp;` (CCC #1620).
  */
 export function safeDestination(href: string): string {
   return href.replace(DESTINATION_SPECIAL, (m) => DESTINATION_WRITTEN[m]);
@@ -214,39 +242,34 @@ export function safeDestination(href: string): string {
 const ANGLE_AUTOLINK = /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s\x00-\x1f<>]*$/;
 
 const TEXT_NODE = 3;
-const ELEMENT_NODE = 1;
-const CDATA_SECTION_NODE = 4;
-
 /**
- * The first character of `node.textContent`, read by walking to the first non-empty text node instead of building
- * the whole subtree's text.
+ * Whether what is written after `node` in its block would be taken into a bare URL `node` ends with: a leaf starting
+ * with a non-space character, inline code or a formula. A parent mark's closing delimiter is not: marked reads the mark
+ * before the URL inside it, and mark-edge-breaks.ts separates a closer the reader would refuse. Works before Turndown
+ * runs (the url-ends.ts pre-pass) and during it.
  */
-function firstTextChar(node: Node): string {
-  if (node.nodeType !== ELEMENT_NODE) return (node.nodeValue ?? "").charAt(0);
-  let at: Node | null = node.firstChild;
-  while (at !== null) {
-    if ((at.nodeType === TEXT_NODE || at.nodeType === CDATA_SECTION_NODE) && at.nodeValue) return at.nodeValue.charAt(0);
-    if (at.nodeType === ELEMENT_NODE && at.firstChild !== null) {
-      at = at.firstChild;
-      continue;
-    }
-    while (at !== node && at.nextSibling === null) at = at.parentNode!;
-    if (at === node) return "";
-    at = at.nextSibling;
-  }
-  return "";
-}
-
-/** Whether the node after a link starts with text that a bare URL would take in (anything but a space). */
-function gluesToNext(node: Element): boolean {
-  const next = node.nextSibling;
-  if (!next) return false;
-  const first = firstTextChar(next);
-  return first !== "" && !/^\s/.test(first);
+export function gluedAfter(node: TurndownDomNode): boolean {
+  const leaf = adjacentLeaf(node, true, { isBlock: isBlockNode, stopAt: writesEdge });
+  if (leaf === null || leaf.nodeName === "BR" || writesEdge(leaf)) return false;
+  if (leaf.nodeType !== TEXT_NODE) return true; // a formula
+  if (/^\S/.test(leaf.nodeValue ?? "")) return true;
+  for (let at = leaf.parentNode; at && !isBlockNode(at); at = at.parentNode) if (at.nodeName === "CODE") return true;
+  return false;
 }
 
 /** A bare `http(s)` URL: the only output Turndown writes bare for a link (a linkified URL), and so the only one wrapped. */
 const HTTP_URL = /^https?:\/\//;
+
+/**
+ * A link Turndown brackets only for a parenthesis in its href (`filterLinkHref` writes `%28`/`%29`; the href has no
+ * space, as `ANGLE_AUTOLINK` checked): no title, and its label is text that is its href, which `safeDestination` keeps.
+ */
+const autolinkOnly = (node: Element, href: string): boolean =>
+  /[()]/.test(href) &&
+  !node.getAttribute("title") &&
+  node.textContent === href &&
+  Array.from(node.childNodes).every((c) => c.nodeType === TEXT_NODE) &&
+  safeDestination(href) === href;
 
 /**
  * The href as Turndown's link rule writes it, `''` when it drops it: `filterLinkHref` in @joplin/turndown 4.0.82, which
@@ -301,9 +324,10 @@ function writeLink(
  *    `escapeContent` (called before its children) and leaves in `replacement` (right after) only if it entered; a link
  *    whose href is dropped never enters. Only a label the stock rule writes bare (as the href itself) stays unescaped,
  *    so a `mailto:` or `www.` label equal to its href is escaped.
- *  - A bare `http(s)` output equal to the trimmed href is written `<url>` when text follows directly, so the next read
- *    does not take that text into the URL, or when it holds a `*`, which would otherwise close an enclosing italic or
- *    bold run (`*https://x.org/a*b*`); other bare output is the text of a dropped href and never becomes `<…>`.
+ *  - An `http(s)` link whose text is its href, which `<…>` and `safeDestination` keep, is written `<url>` when what
+ *    follows is glued to it (`gluedAfter`), so the next read does not take that into the URL, when it holds a `*`,
+ *    which would otherwise close an enclosing italic or bold run (`*https://x.org/a*b*`), or when Turndown would bracket
+ *    it for a parenthesis; other bare output is the text of a dropped href and never becomes `<…>`.
  *  - CCC #1581: a hard break at either edge of the label is written outside the link as `<br>` (the stock rule trims
  *    it away); a label holding only breaks is written as those breaks.
  *  - CCC #1582, #1589, #1594: the href and title are written by `writeLink`, so a URL label whose href it changes
@@ -340,61 +364,23 @@ export function linkRule(inlineLink: LinkRule, options: unknown): { rule: LinkRu
       const br = (opts as { br: string }).br;
       return outsideEdgeBreaks(content, br, (inner) => {
         const out = writeLink(inlineLink, inner, node, opts, previousNode);
-        const bare =
-          HTTP_URL.test(out) &&
-          out === node.getAttribute("href")?.trim() &&
-          ANGLE_AUTOLINK.test(out) &&
-          (out.includes("*") || gluesToNext(node));
-        return bare ? `<${out}>` : out;
+        const href = node.getAttribute("href")?.trim() ?? "";
+        const angle =
+          HTTP_URL.test(href) &&
+          ANGLE_AUTOLINK.test(href) &&
+          (out === href ? out.includes("*") || gluedAfter(node) : autolinkOnly(node, href));
+        return angle ? `<${href}>` : out;
       });
     },
   };
   return { rule, inLabel: () => open.size > 0 };
 }
 
-/** The attribute `endGluedUrls` (url-ends.ts) marks a glued bare URL's span with. */
-export const URL_END = "data-ccc-url-end";
-
-/** A scheme a `<…>` autolink keeps as the bare URL does: a bare `www.` URL reads back with `http://` added. */
-const URL_SCHEME = /^(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\//;
-/**
- * What marked's GFM trim (`_backpedal`) may give back to the text: a `(` or `)` (it keeps only balanced ones), or a
- * final `?!.,:;*_'"~`. It trims a `&` only before a final `;`.
- */
-const TRIMMABLE = /[()]|[?!.,:;*_'"~]$/;
-
-/** Whether `text` is one whole bare URL. */
-function isBareUrl(text: string): boolean {
-  URL_AT.lastIndex = 0;
-  return URL_AT.exec(text)?.[0].length === text.length;
-}
-
-/**
- * CCC #1587, #1591 — a bare URL that `endGluedUrls` (url-ends.ts) found glued to an escaped `<` or to inline code,
- * ended before it. It is written as a `<url>` autolink (its raw text, a character reference's `&` as `&amp;`) when
- * marked reads that back with the bare URL's own extent and href; otherwise as the escaped URL followed by an empty
- * comment `<!---->`, which ends it, adds no text and leaves marked's own trim as it was. Only a span whose one child is
- * text holding one whole bare URL matches, so other input carrying the attribute is written as before.
- */
-export const urlEndRule = {
-  filter: (node: Element): boolean =>
-    node.nodeName === "SPAN" &&
-    node.hasAttribute(URL_END) &&
-    node.childNodes.length === 1 &&
-    node.firstChild!.nodeType === TEXT_NODE &&
-    isBareUrl(node.firstChild!.nodeValue ?? ""),
-  replacement: (content: string, node: Element): string => {
-    const url = node.textContent ?? "";
-    const angle = URL_SCHEME.test(url) && ANGLE_AUTOLINK.test(url) && !url.includes("`") && !TRIMMABLE.test(url);
-    return angle ? `<${escapeMarkup(url, [0, url.length])}>` : `${content}<!---->`;
-  },
-};
-
 /**
  * Installs the literal-text rules: wraps the service's text escape (`escapeLabel`'s steps inside a link label, and
- * outside bare URLs elsewhere), installs `linkRule` ahead of the stock link rule, `urlEndRule` (CCC #1587, #1591), and
- * the heading rule of paragraph-markdown.ts (`headingRule`, CCC #1582). A rule added here goes ahead of every stock
- * rule, and no plugin adds a heading rule or a rule for a plain `<span>`.
+ * outside bare URLs elsewhere), installs `linkRule` ahead of the stock link rule, and the heading rule of
+ * paragraph-markdown.ts (`headingRule`, CCC #1582). A rule added here goes ahead of every stock rule, and no plugin adds
+ * a heading or link rule.
  */
 export function installLiteralTextRules(service: EscapingTurndown): void {
   const base = service.escape.bind(service);
@@ -403,7 +389,6 @@ export function installLiteralTextRules(service: EscapingTurndown): void {
   service.escape = (text: string) =>
     links?.inLabel() ? escapeEscapedLabel(base(text)) : escapeEscapedText(base(text));
   if (links) service.addRule!("cccInlineLink", links.rule);
-  service.addRule?.("cccUrlEnd", urlEndRule);
   const heading = service.options?.rules?.heading;
   if (heading && service.addRule) service.addRule("cccHeading", headingRule(heading));
 }
