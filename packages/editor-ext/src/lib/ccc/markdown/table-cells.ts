@@ -22,7 +22,26 @@ function keepPipes(rule: TurndownService.Rule): TurndownService.Rule {
   };
 }
 
-/** The GFM `tables` plugin, with its `tableCell` rule keeping every pipe. */
+/** An odd run of backslashes before a pipe: the reader splits the row there, however a code span escapes it. */
+const SPLITS_ROW = /(?:^|[^\\])(?:\\\\)*\\\|/;
+
+function inCell(node: Node): boolean {
+  for (let at = node.parentNode; at; at = at.parentNode) if (at.nodeName === "TD" || at.nodeName === "TH") return true;
+  return false;
+}
+
+/**
+ * Inline code in a cell holding such a pipe is written as `<code>` with every ASCII punctuation mark as a character
+ * reference: no pipe for the row split, nothing the inline reader acts on, and it reads back as the same code.
+ */
+const cellCodeRule: TurndownService.Rule = {
+  filter: (node) =>
+    node.nodeName === "CODE" && node.parentNode?.nodeName !== "PRE" && inCell(node) && SPLITS_ROW.test(node.textContent ?? ""),
+  replacement: (_content, node) =>
+    `<code>${(node.textContent ?? "").replace(/[!-/:-@[-`{-~]/g, (c) => `&#${c.charCodeAt(0)};`)}</code>`,
+};
+
+/** The GFM `tables` plugin, with its `tableCell` rule keeping every pipe and its cells' code holding them. */
 export function tablesKeepingPipes(tables: TurndownService.Plugin): TurndownService.Plugin {
   return (service) => {
     const addRule = service.addRule;
@@ -32,5 +51,6 @@ export function tablesKeepingPipes(tables: TurndownService.Plugin): TurndownServ
     } finally {
       service.addRule = addRule;
     }
+    service.addRule("cccCellCode", cellCodeRule);
   };
 }

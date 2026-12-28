@@ -89,12 +89,25 @@ describe('pipes in a table cell (CCC #1621)', () => {
     expect(htmlToMarkdown(html)).toContain('| a\\|\\|b |     |');
   });
 
-  // A code span has no escape of its own, and an even number of backslashes before a pipe cannot be written in a GFM
-  // cell: the row splits. Pinned as it is.
-  it('does not hold a backslash-pipe inside inline code', () => {
-    const markdown = jsonToMarkdown(htmlToJson(table('<code>a\\|b</code>')));
-    expect(markdown).toContain('| `a\\\\|b` | z   |');
-    expect(cells(htmlToJson(md(markdown)) as Json)).toContain('tableCell [["text","`a\\\\",[]]]');
+  // A code span has no escape of its own, and an odd run of backslashes before a pipe splits a GFM row however it is
+  // escaped: such code is written as `<code>` with its punctuation as character references.
+  it.each<[string, string]>([
+    ['a backslash-pipe', '<code>a\\|b</code>'],
+    ['three backslashes before a pipe', '<code>a\\\\\\|b</code>'],
+    ['a leading backslash-pipe', '<code>\\|</code>'],
+    ['markup, a URL and a formula delimiter', '<code>*a*_b_ $x$ &lt;i&gt; &amp;amp; https://e.x/\\|`</code>'],
+    ['beside text pipes and a plain code span', 'a||<code>x\\|y</code>|<code>p|q</code>'],
+  ])('inline code holding %s', (_name, inner) => {
+    expectRoundTrip(table(inner));
+  });
+
+  it('writes that code as <code>, and two backslashes before a pipe as a code span', () => {
+    expect(jsonToMarkdown(htmlToJson(table('<code>a\\|b</code>')))).toContain('| <code>a&#92;&#124;b</code> | z   |');
+    expect(jsonToMarkdown(htmlToJson(table('<code>a\\\\|b</code>')))).toContain('| `a\\\\\\|b` | z   |');
+  });
+
+  it('outside a table, that code stays a code span', () => {
+    expect(htmlToMarkdown('<p><code>a\\|b</code></p>')).toBe('`a\\|b`');
   });
 });
 
