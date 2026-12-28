@@ -107,7 +107,7 @@ describe('PublicSurfaceThrottlerGuard log tokens', () => {
 
   it('the first 429 is reported at once; later ones are counted and reported after the window', async () => {
     await refused();
-    expect(refusalLines()).toEqual(['PUBLIC_RATE_LIMITED refused=1 unkeyable=0']);
+    expect(refusalLines()).toEqual(['PUBLIC_RATE_LIMITED refused=1 unkeyable=0 span_s=0']);
 
     await refused();
     await refused(null);
@@ -118,14 +118,14 @@ describe('PublicSurfaceThrottlerGuard log tokens', () => {
     now += 1;
     await refused();
     expect(refusalLines()).toEqual([
-      'PUBLIC_RATE_LIMITED refused=1 unkeyable=0',
-      'PUBLIC_RATE_LIMITED refused=4 unkeyable=2',
+      'PUBLIC_RATE_LIMITED refused=1 unkeyable=0 span_s=0',
+      'PUBLIC_RATE_LIMITED refused=4 unkeyable=2 span_s=60',
     ]);
 
     // the counters restart after each line
     now += 60_000;
     await refused(null);
-    expect(refusalLines()[2]).toBe('PUBLIC_RATE_LIMITED refused=1 unkeyable=1');
+    expect(refusalLines()[2]).toBe('PUBLIC_RATE_LIMITED refused=1 unkeyable=1 span_s=0');
   });
 
   it('never logs the client address, in any line', async () => {
@@ -144,7 +144,7 @@ describe('PublicSurfaceThrottlerGuard log tokens', () => {
     expect(refusalLines()).toHaveLength(1);
     now += 60_000;
     await refused();
-    expect(refusalLines()[1]).toBe('PUBLIC_RATE_LIMITED refused=100 unkeyable=0');
+    expect(refusalLines()[1]).toBe('PUBLIC_RATE_LIMITED refused=100 unkeyable=0 span_s=60');
   });
 
   it('a tracker lookup that throws on the refusal path leaves the 429 unchanged and counts as keyed', async () => {
@@ -155,6 +155,6 @@ describe('PublicSurfaceThrottlerGuard log tokens', () => {
         .mockRejectedValue(new Error('boom')),
     );
     await refused(null);
-    expect(refusalLines()).toEqual(['PUBLIC_RATE_LIMITED refused=1 unkeyable=0']);
+    expect(refusalLines()).toEqual(['PUBLIC_RATE_LIMITED refused=1 unkeyable=0 span_s=0']);
   });
 });

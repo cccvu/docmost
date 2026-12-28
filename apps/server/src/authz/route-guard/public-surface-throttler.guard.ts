@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { ExecutionContext, Inject, Injectable, Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
@@ -60,6 +61,17 @@ export const UNKEYABLE_TRACKER = 'unkeyable';
 /** At most one `PUBLIC_RATE_LIMITED` line per window, per process. */
 const RATE_LIMITED_LOG_INTERVAL_MS = 60_000;
 
+/**
+ * A logger whose lines are written in the async context it was created in, not the caller's. Created at boot, its lines
+ * carry no request: the per-request logger would attach the refused client's own headers to them.
+ */
+function outOfRequestLogger(logger: Logger): Pick<Logger, 'warn' | 'log'> {
+  return {
+    warn: AsyncResource.bind((message: string) => logger.warn(message)),
+    log: AsyncResource.bind((message: string) => logger.log(message)),
+  };
+}
+
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : fallback;
@@ -80,16 +92,18 @@ export function isPublicHttpRoute(
 
 @Injectable()
 export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
-  private readonly log = new Logger(PublicSurfaceThrottlerGuard.name);
+  // Field initializers run in the constructor, once at boot, so this logger is bound outside every request.
+  private readonly log = outOfRequestLogger(new Logger(PublicSurfaceThrottlerGuard.name));
   private readonly failOpen = new FailureEpisodeLog(this.log, {
     // The leading token is a stable contract for log-based alerting; the recovery line must not carry it.
     failing: (detail) =>
       `PUBLIC_RATE_LIMIT_FAIL_OPEN @Public rate limiter failing OPEN (throttle storage unavailable): ${detail}`,
     recovered: (n, s) => `@Public rate limiter recovered (${n} request(s) admitted unthrottled over ${s}s)`,
   });
-  // Refusals (429s) not yet reported; those after the last line are reported by the next one.
+  // Refusals (429s) not yet reported; those after the last line are reported by the next one, with the span they cover.
   private refused = 0;
   private refusedUnkeyable = 0;
+  private firstPendingAt = Number.NEGATIVE_INFINITY;
   private lastRateLimitedLogAt = -Infinity;
 
   constructor(
@@ -164,7 +178,10 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
     }
   }
 
-  /** Count a 429 and report the counts at most once per window. Never logs the tracker (a client address). */
+  /**
+   * Count a 429 and report the counts at most once per window; `span_s` is the time from the first refusal the line
+   * counts to this one. Never logs the tracker (a client address), and the line carries no request (`outOfRequestLogger`).
+   */
   private async noteRefusal(context: ExecutionContext): Promise<void> {
     let unkeyable = false;
     try {
@@ -172,12 +189,14 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
     } catch {
       // counted as keyed: the 429 stands either way
     }
+    const now = performance.now();
+    if (this.refused === 0) this.firstPendingAt = now;
     this.refused += 1;
     if (unkeyable) this.refusedUnkeyable += 1;
-    const now = performance.now();
     if (now - this.lastRateLimitedLogAt < RATE_LIMITED_LOG_INTERVAL_MS) return;
     this.lastRateLimitedLogAt = now;
-    this.log.warn(`PUBLIC_RATE_LIMITED refused=${this.refused} unkeyable=${this.refusedUnkeyable}`);
+    const spanS = Math.round((now - this.firstPendingAt) / 1000);
+    this.log.warn(`PUBLIC_RATE_LIMITED refused=${this.refused} unkeyable=${this.refusedUnkeyable} span_s=${spanS}`);
     this.refused = 0;
     this.refusedUnkeyable = 0;
   }

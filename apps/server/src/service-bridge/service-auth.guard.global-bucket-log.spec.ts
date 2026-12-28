@@ -5,8 +5,8 @@ import { TokenBucketRateLimiter } from './service-rate-limit';
 import { ServiceScope } from './service-scope';
 
 /**
- * CCC service-bridge test: log-based alerting matches a refusal of the scope-wide bucket by the word `global` in the
- * `SERVICE_BRIDGE_RATE_LIMITED` line, so no other bucket's line may contain it.
+ * CCC service-bridge test: a refusal of the scope-wide bucket is the only `SERVICE_BRIDGE_RATE_LIMITED` line that
+ * contains `global` (a stable log contract), so no other bucket's line may contain it.
  */
 describe('ServiceAuthGuard global-bucket refusal log', () => {
   const SECRET = 'test-service-secret-0123456789ab';
