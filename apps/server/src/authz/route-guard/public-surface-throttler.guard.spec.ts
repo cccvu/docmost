@@ -262,12 +262,12 @@ describe('PublicSurfaceThrottlerGuard — fail-open logging (wiki-v2 #1285)', ()
   let warn: jest.SpyInstance;
   let log: jest.SpyInstance;
   const lines = (spy: jest.SpyInstance) =>
-    spy.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('@Public rate limiter'));
+    spy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('@Public rate limiter'));
   let n = 0;
   const open = () =>
     app.inject({ method: 'POST', url: '/probe/open', payload: {}, headers: { 'x-real-ip': `203.0.113.${100 + (n++ % 100)}` } });
   const FAILING =
-    '@Public rate limiter failing OPEN (throttle storage unavailable): Error: connect ECONNREFUSED 127.0.0.1:6379 [ECONNREFUSED]';
+    'PUBLIC_RATE_LIMIT_FAIL_OPEN @Public rate limiter failing OPEN (throttle storage unavailable): Error: connect ECONNREFUSED 127.0.0.1:6379 [ECONNREFUSED]';
 
   beforeEach(async () => {
     answer = 'down';

@@ -93,7 +93,8 @@ export class HttpAuthzClient {
   private readonly lastFailureLogMs = new Map<string, number>();
   private readonly suppressedFailures = new Map<string, number>();
 
-  /** Log a failed authz call at ERROR, throttled per path (the key set is the client's own fixed paths). */
+  /** Log a failed authz call at ERROR, throttled per path (the key set is the client's own fixed paths).
+   *  The leading token is a stable contract: log-based alerting matches on it. */
   private logFailure(path: string, what: string): void {
     const now = Date.now();
     const last = this.lastFailureLogMs.get(path);
@@ -105,7 +106,7 @@ export class HttpAuthzClient {
     this.lastFailureLogMs.set(path, now);
     this.suppressedFailures.set(path, 0);
     this.logger.error(
-      `authz ${path} ${what}${suppressed > 0 ? ` (+${suppressed} more failures suppressed)` : ''}`,
+      `AUTHZ_PDP_CALL_FAILED path=${path} ${what}${suppressed > 0 ? ` (+${suppressed} more failures suppressed)` : ''}`,
     );
   }
 
