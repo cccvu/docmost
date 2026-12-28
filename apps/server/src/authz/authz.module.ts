@@ -33,9 +33,9 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
  *  - the native export admission (ExportAdmissionModule, #699: a resource bound, in both modes) and the zip import
  *    upload admission (ImportAdmissionModule, wiki-v2 #1035: likewise);
  *  - the engine-wide `Retry-After` on every 503 (RetryAfterModule, #696);
- *  - the bound on a non-json `format` on the native page routes, whose echo converts a whole page on the event loop
- *    (NativeFormatModule, both modes): refused in remote mode (#716); a native-mode Markdown read converts in the
- *    worker with its deadline (#1625);
+ *  - a non-json `format` on the native page routes, which converts a whole page on the event loop (NativeFormatModule):
+ *    refused in remote mode (#716); native mode bounds only the `format=markdown` page read, in the worker with its
+ *    deadline (#1625; html reads and write echoes stay upstream);
  *  - the after-commit half of a create under a restricted section, and its native create's pending answer
  *    (RestrictedCreateModule, #625/#1172);
  *  - the refusal of a NUL or lone surrogate in any request before its handler, with its Postgres backstop

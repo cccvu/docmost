@@ -9,7 +9,11 @@ import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { Window } from 'happy-dom';
 import { htmlToMarkdown } from '@docmost/editor-ext';
-import { LEGACY_REF_NAMES, safeDestination } from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
+import {
+  LEGACY_REF_NAMES,
+  safeDestination,
+  urlEndRule,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
 import { MAX_URL, markedUrl, readBackHref } from '@docmost/editor-ext/dist/lib/ccc/markdown/url-ends';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
@@ -336,6 +340,27 @@ describe('the URL is the one marked reads, with the href marked writes (CCC #162
   ])(`a URL over ${MAX_URL} characters %s reads back as written`, (_name, html, markdown, expected) =>
     expectRoundTrip(html, markdown, expected),
   );
+});
+
+describe('urlEndRule matches only a span holding one whole bare URL (CCC #1587)', () => {
+  const Jsdom = turndownJsdom();
+
+  it.each<[string, string, boolean]>([
+    ['one whole URL', '<span data-ccc-url-end="">https://e.x</span>', true],
+    ['one whole www. URL', '<span data-ccc-url-end="">www.e.x</span>', true],
+    ['text before the URL', '<span data-ccc-url-end="">x https://e.x</span>', false],
+    ['text after the URL', '<span data-ccc-url-end="">https://e.x y</span>', false],
+    ['an element child', '<span data-ccc-url-end=""><em>https://e.x</em></span>', false],
+    ['the URL, then an element', '<span data-ccc-url-end="">https://e.x<em>y</em></span>', false],
+    ['no marker', '<span>https://e.x</span>', false],
+  ])('a span with %s: %s', (_name, html, matches) => {
+    const dom = new Jsdom(html);
+    try {
+      expect(urlEndRule.filter(dom.window.document.body.firstElementChild!)).toBe(matches);
+    } finally {
+      dom.window.close();
+    }
+  });
 });
 
 describe('the SPA path: a string with a DOMParser is written as the engine writes it (CCC #1620)', () => {
