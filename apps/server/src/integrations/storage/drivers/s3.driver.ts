@@ -170,7 +170,11 @@ export class S3Driver implements StorageDriver {
       await this.s3Client.send(command);
       return true;
     } catch (err) {
-      if (err instanceof NoSuchKey) {
+      // CCC #1628 (§426): HeadObject has no response body, so a missing key arrives as NotFound (HTTP 404), not NoSuchKey
+      if (
+        err instanceof NoSuchKey ||
+        (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 404
+      ) {
         return false;
       }
       throw err;
