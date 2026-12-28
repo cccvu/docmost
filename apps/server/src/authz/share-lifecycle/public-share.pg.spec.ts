@@ -705,9 +705,9 @@ d('public share reads over real rows (#660/#334)', () => {
     });
 
     it('#716 every share statement runs under statement_timeout: a lock-blocked restriction read and a slow full-text statement are 503 engine_busy (57014)', async () => {
-      // A 1 s deadline (under jest's 5 s test timeout) and a lock_timeout on the lock below: should a statement lose its
-      // timeout, the deadline answers and the next check fails as an assertion, not as a test timeout whose
-      // still-held lock hangs the teardown.
+      // The 1 s deadline bounds the test: should a statement lose its timeout, the deadline still answers, the
+      // transaction below ends and releases its lock, and the shed-reason count fails as an assertion instead of a
+      // hang. The lock_timeout only bounds acquiring that lock.
       const svc = new PdpSearchService(db, pageRepo, shareRepo, {} as any, pagePermissionRepo, undefined, shareService, {
         deadlineMs: 1_000,
         statementTimeoutMs: 150,

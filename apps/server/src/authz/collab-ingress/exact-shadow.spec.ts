@@ -44,7 +44,10 @@ const A = 1000; // the attacker's client id
 
 type Conn = { readOnly: boolean; webSocket: { close: jest.Mock }; context: { user: { id: string } } };
 let pages = 0;
-/** Deadlines no loaded host reaches: these specs pin verdicts, and deadline.spec.ts covers the deadlines themselves. */
+/**
+ * Deadlines no loaded host reaches: these specs pin verdicts. deadline.spec.ts covers the runner;
+ * yjs-cost-vectors.spec.ts and relay-claims.spec.ts cover the guard's deadline handling.
+ */
 const GENEROUS_DEADLINES: GuardDeadlines = { frame: 60_000, load: 60_000, probe: 60_000, mirror: 60_000 };
 /** The timeout of a test measured heavy (its solo time, ×10, floored at 30 s), so a loaded host does not time it out. */
 const HEAVY_TEST_MS = 30_000;
@@ -372,6 +375,7 @@ describe('#840 the process total of replay logs (#679: native memory)', () => {
       const logs: string[] = [];
       const guard = new CollabUpdateGuard({
         mode: 'enforce',
+        deadlines: GENEROUS_DEADLINES,
         logger: { warn: (m: string) => logs.push(m) },
         limitLog: new SocketLimitLog({ warn: () => undefined }),
         cpuNow: () => 0,
@@ -726,6 +730,7 @@ describe('#840 strikes: once per user per instability episode', () => {
     const limitLogs: string[] = [];
     const guard = new CollabUpdateGuard({
       mode: 'enforce',
+      deadlines: GENEROUS_DEADLINES,
       logger: { warn: (m: string) => logs.push(m) },
       limitLog: new SocketLimitLog({ warn: (m: string) => limitLogs.push(m) }),
       now: () => t,
@@ -849,6 +854,7 @@ describe('#851 strikes: an honest large paste on a legacy unstable row', () => {
     const logs: string[] = [];
     const guard = new CollabUpdateGuard({
       mode: 'enforce',
+      deadlines: GENEROUS_DEADLINES,
       logger: { warn: (m: string) => logs.push(m) },
       limitLog: new SocketLimitLog({ warn: (m: string) => limitLogs.push(m) }),
       schedule: () => ({ cancel: () => undefined }),
@@ -891,6 +897,7 @@ describe('#840 strikes: a stable verdict ends the episode', () => {
     const limitLogs: string[] = [];
     const guard = new CollabUpdateGuard({
       mode: 'enforce',
+      deadlines: GENEROUS_DEADLINES,
       logger: { warn: () => undefined },
       limitLog: new SocketLimitLog({ warn: (m: string) => limitLogs.push(m) }),
       schedule: () => ({ cancel: () => undefined }),
@@ -918,6 +925,7 @@ describe('#840 strikes: they expire after the strike window', () => {
       const limitLogs: string[] = [];
       const guard = new CollabUpdateGuard({
         mode: 'enforce',
+        deadlines: GENEROUS_DEADLINES,
         logger: { warn: () => undefined },
         limitLog: new SocketLimitLog({ warn: (m: string) => limitLogs.push(m) }),
         now: () => t,
@@ -948,6 +956,7 @@ describe('#840 T6: destabilize-and-join, repeated', () => {
       const limitLogs: string[] = [];
       const guard = new CollabUpdateGuard({
         mode: 'enforce',
+        deadlines: GENEROUS_DEADLINES,
         logger: { warn: (m: string) => logs.push(m) },
         limitLog: new SocketLimitLog({ warn: (m: string) => limitLogs.push(m) }),
         now: () => t,
@@ -1150,6 +1159,7 @@ describe('#847 keyed splits of stored items, the crash-class refusals in report 
   const reportGuard = (logs: string[]) =>
     new CollabUpdateGuard({
       mode: 'report',
+      deadlines: GENEROUS_DEADLINES,
       logger: { warn: (m: string) => logs.push(m) },
       limitLog: new SocketLimitLog({ warn: () => undefined }),
       schedule: () => ({ cancel: () => undefined }),

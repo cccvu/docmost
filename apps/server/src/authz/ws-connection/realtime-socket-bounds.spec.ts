@@ -948,6 +948,7 @@ describe('the client event rate (per session)', () => {
    */
   function decisions() {
     const take = jest.spyOn(RealtimeSessionBounds.prototype, 'take');
+    // Reads admit()'s private key encoding, JSON.stringify([sub, sessionId]); a change fails loudly at the backstop.
     const of = (sessionId: string) =>
       take.mock.calls.flatMap(([rec], i) => (JSON.parse(rec.key)[1] === sessionId ? [take.mock.results[i].value as boolean] : []));
     return {
