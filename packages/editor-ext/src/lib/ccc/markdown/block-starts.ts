@@ -1,7 +1,7 @@
 /**
  * CCC #1551 — where block math (`$$`) or a callout (`:::type`) may cut a paragraph, read in linear time. Fork-owned;
- * used by the `start()`s of markdown/utils/{math-block,callout}.marked.ts and the math-block `tokenizer()`, and
- * `blockStartBounds` is registered in markdown/utils/marked.utils.ts.
+ * used by the `start()`s of markdown/utils/{math-block,callout}.marked.ts, which read state only `blockStartBounds`
+ * writes: it is registered with them in markdown/utils/marked.utils.ts.
  *
  * marked clips a paragraph at the first block `start()` index and reads the rest again from the cut, so every bound
  * here keeps a cut from rescanning the text ahead of it:
@@ -88,8 +88,9 @@ function nextCandidate(
 }
 
 /**
- * Per lexer: the block text and token array its `mathBlock` tokenizer last saw. marked runs every block extension
- * tokenizer on a pass before its own tokenizers and the `start()`s, so on a pass that reaches them this is that pass.
+ * Per lexer: the block text and token array of its current pass, written by `blockStartBounds`'s own block extension.
+ * marked 17 runs every block extension tokenizer on a pass (until one returns a token) before its own tokenizers and
+ * the `start()`s; this one never returns a token, so a pass that reaches them has written it, whatever the order.
  */
 const blockPass = new WeakMap<object, { src: string; tokens: Token[] }>();
 /** Per lexer: the last `start()` scan, which marked asks once per block extension on the same text. */
@@ -98,22 +99,16 @@ const lastScan = new WeakMap<
   { src: string; before: number | undefined; found: Candidate | undefined }
 >();
 
-export function noteBlockSrc(
-  lexer: object,
-  src: string,
-  tokens: Token[],
-): void {
-  blockPass.set(lexer, { src, tokens });
-}
-
 /**
  * `start()` for one kind: the index of the next candidate if it is of that kind, else -1. marked passes the paragraph
- * minus its first character, read here from `noteBlockSrc`.
+ * minus its first character, read here from `blockPass`. With no pass recorded, `blockStartBounds` is not registered on
+ * this parser and the cut would be wrong (an escaped `$$` would open a formula), so it throws (#1606).
  */
 function blockStart(lexer: object, src: string, kind: Kind): number {
-  const whole = blockPass.get(lexer)?.src;
+  const pass = blockPass.get(lexer);
+  if (pass === undefined) throw new Error('block-starts: blockStartBounds is not registered on this marked instance');
+  const whole = pass.src;
   const before =
-    whole !== undefined &&
     whole.length === src.length + 1 &&
     whole.charCodeAt(1) === src.charCodeAt(0)
       ? whole.charCodeAt(0)
@@ -136,8 +131,19 @@ export const calloutStart = (lexer: object, src: string): number =>
  * marked's setext-heading and table tokenizers, bounded (returning `false` falls back to marked's own). A setext
  * heading is read only up to the start of the line holding the next candidate: a candidate on its first line makes it
  * a paragraph, cut like one; an underline or a paragraph end first leaves it to marked. No table starts mid-line.
+ * Its `blockPass` extension records each pass for these and the `start()`s, and matches nothing.
  */
 export const blockStartBounds: MarkedExtension = {
+  extensions: [
+    {
+      name: 'blockPass',
+      level: 'block',
+      tokenizer(src, tokens) {
+        blockPass.set(this.lexer, { src, tokens });
+        return undefined;
+      },
+    },
+  ],
   tokenizer: {
     lheading(src) {
       const found = nextCandidate(src, 1, undefined, SETEXT_SCAN);

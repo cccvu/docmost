@@ -1,14 +1,14 @@
 /**
  * CCC #1587, #1591 — a bare URL glued to an escaped `<` or to inline code ends where its text does over a Markdown round
  * trip, and a link destination keeps its backslash. Fork-owned; the pre-pass is editor-ext `ccc/markdown/url-ends.ts`,
- * the rule `urlEndRule` in `ccc/markdown/literal-escape.ts`.
+ * which makes such a URL a link that `linkRule` (`ccc/markdown/literal-escape.ts`) writes.
  *
  * The pre-pass needs a DOM, which the engine passes (`htmlToMarkdownReleasingDom`, used by `jsonToMarkdown`); a string
  * in Node skips it. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
 import { performance } from 'node:perf_hooks';
 import { htmlToMarkdown } from '@docmost/editor-ext';
-import { safeDestination, urlEndRule } from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
+import { safeDestination } from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
 import { endGluedUrls } from '@docmost/editor-ext/dist/lib/ccc/markdown/url-ends';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
@@ -114,9 +114,14 @@ describe('a bare URL before inline code ends there (CCC #1591)', () => {
 describe('a glued URL is written <url> only when marked reads it back with the same extent', () => {
   it.each<[string, string, string, string]>([
     ['a plain URL', '<p>https://e.x&lt;b</p>', '<https://e.x>&lt;b', `<p>${link('https://e.x')}&lt;b</p>`],
-    ['a www. URL', '<p>www.e.x&lt;b</p>', 'www.e.x<!---->&lt;b', `<p>${link('http://www.e.x', 'www.e.x')}&lt;b</p>`],
-    ['a final .', '<p>https://e.x.&lt;b</p>', 'https://e.x.<!---->&lt;b', `<p>${link('https://e.x')}.&lt;b</p>`],
-    ['a )', '<p>https://e.x/a)&lt;b</p>', 'https://e.x/a)<!---->&lt;b', `<p>${link('https://e.x/a')})&lt;b</p>`],
+    [
+      'a www. URL',
+      '<p>www.e.x&lt;b</p>',
+      '[www.e.x](http://www.e.x)&lt;b',
+      `<p>${link('http://www.e.x', 'www.e.x')}&lt;b</p>`,
+    ],
+    ['a final .', '<p>https://e.x.&lt;b</p>', '<https://e.x>.&lt;b', `<p>${link('https://e.x')}.&lt;b</p>`],
+    ['a )', '<p>https://e.x/a)&lt;b</p>', '<https://e.x/a>)&lt;b', `<p>${link('https://e.x/a')})&lt;b</p>`],
     [
       'a & in a query',
       '<p>https://e.x/?a&amp;b&lt;c</p>',
@@ -126,20 +131,20 @@ describe('a glued URL is written <url> only when marked reads it back with the s
     [
       "a character reference's &",
       '<p>https://e.x/?a&amp;copy;=1&lt;b</p>',
-      '<https://e.x/?a&amp;copy;=1>&lt;b',
+      '[https://e.x/?a\\&copy;=1](https://e.x/?a&amp;copy;=1)&lt;b',
       `<p>${link('https://e.x/?a&amp;copy;=1')}&lt;b</p>`,
     ],
     ['inline code next', '<p>https://a/<code>c</code></p>', '<https://a/>`c`', `<p>${link('https://a/')}<code>c</code></p>`],
     [
       'a www. URL with a port',
       '<p>www.e.x:80&lt;b</p>',
-      'www.e.x:80<!---->&lt;b',
+      '[www.e.x:80](http://www.e.x:80)&lt;b',
       `<p>${link('http://www.e.x:80', 'www.e.x:80')}&lt;b</p>`,
     ],
     [
       'a > in the URL',
       '<p>https://e.x/a&gt;b&lt;c</p>',
-      'https://e.x/a>b<!---->&lt;c',
+      '[https://e.x/a>b](https://e.x/a%3Eb)&lt;c',
       `<p>${link('https://e.x/a%3Eb', 'https://e.x/a&gt;b')}&lt;c</p>`,
     ],
   ])('%s is written as expected and reads back', (_name, html, markdown, expected) => {
@@ -154,10 +159,9 @@ describe('a glued URL is written <url> only when marked reads it back with the s
     expect(md(markdown)).toBe(`<p>${link('https://e.x')}&lt;b</p>\n`);
   });
 
-  // Turndown's escape inside a bare URL (the `\`) is a separate, known gap; the code and the link's end are what count.
-  it('a backtick in the URL: the <!----> form, and the code comes back', () => {
+  it('a backtick in the URL: the [label](href) form, and the code comes back', () => {
     const markdown = htmlToMarkdownReleasingDom('<p>https://e.x/a`b<code>c</code></p>');
-    expect(markdown).toBe('https://e.x/a\\`b<!---->`c`');
+    expect(markdown).toBe('[https://e.x/a\\`b](https://e.x/a%60b)`c`');
     expect(runs(read(markdown)).slice(-1)[0]).toBe('"c"[code]');
     expect(md(markdown).replace(/<a href="[^"]*">|<!---->/g, '')).not.toMatch(RAW);
   });
@@ -184,7 +188,7 @@ describe('a glued URL is written <url> only when marked reads it back with the s
   });
 });
 
-describe('endGluedUrls and urlEndRule', () => {
+describe('endGluedUrls', () => {
   const withRoot = <T>(html: string, fn: (root: HTMLElement) => T): T => {
     const dom = new (turndownJsdom())(`<x-turndown id="turndown-root">${html}</x-turndown>`);
     try {
@@ -213,7 +217,7 @@ describe('endGluedUrls and urlEndRule', () => {
       root.cloneNode = (deep?: boolean) => (clones.push(deep), root);
       expect(endGluedUrls(root as never)).toBe(root);
       expect(clones).toEqual([true]);
-      expect(root.innerHTML).toBe('<p>a <span data-ccc-url-end="">https://e.x</span>&lt;b</p>');
+      expect(root.innerHTML).toBe('<p>a <a href="https://e.x">https://e.x</a>&lt;b</p>');
     });
   });
 
@@ -221,22 +225,8 @@ describe('endGluedUrls and urlEndRule', () => {
     withRoot('<p>https://a/<code>c</code></p>', (root) => {
       const out = endGluedUrls(root as never) as unknown as HTMLElement;
       expect(out).not.toBe(root);
-      expect(out.innerHTML).toBe('<p><span data-ccc-url-end="">https://a/</span><code>c</code></p>');
+      expect(out.innerHTML).toBe('<p><a href="https://a/">https://a/</a><code>c</code></p>');
       expect(root.innerHTML).toBe('<p>https://a/<code>c</code></p>');
-    });
-  });
-
-  it.each<[string, string, boolean]>([
-    ['one whole URL', '<span data-ccc-url-end="">https://e.x</span>', true],
-    ['one whole www. URL', '<span data-ccc-url-end="">www.e.x</span>', true],
-    ['text before the URL', '<span data-ccc-url-end="">x https://e.x</span>', false],
-    ['text after the URL', '<span data-ccc-url-end="">https://e.x y</span>', false],
-    ['an element child', '<span data-ccc-url-end=""><em>https://e.x</em></span>', false],
-    ['the URL, then an element', '<span data-ccc-url-end="">https://e.x<em>y</em></span>', false],
-    ['no marker', '<span>https://e.x</span>', false],
-  ])('the rule matches a span holding %s: %s', (_name, html, matches) => {
-    withRoot(html, (root) => {
-      expect(urlEndRule.filter(root.firstElementChild!)).toBe(matches);
     });
   });
 });
@@ -254,7 +244,7 @@ describe('the SPA path: a string with a DOMParser is written as the engine write
   it.each<[string, string]>([
     ['<p>https://e.x&lt;b</p>', '<https://e.x>&lt;b'],
     ['<p>https://a/<code>c</code></p>', '<https://a/>`c`'],
-    ['<p>a https://e.x.&lt;b</p>', 'a https://e.x.<!---->&lt;b'],
+    ['<p>a https://e.x.&lt;b</p>', 'a <https://e.x>.&lt;b'],
     [
       '<p>https://e.x&lt;b</p><div data-type="mathBlock" data-katex="true">a\nb</div>',
       '<https://e.x>&lt;b\n\n$$\na\nb\n$$',

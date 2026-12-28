@@ -129,7 +129,8 @@ export function boundaryAfter(delimiter: string, last: string, after: string): b
 
 const TEXT_NODE = 3;
 const WRITES_EDGE = new Set(["EM", "I", "STRONG", "B", "DEL", "S", "STRIKE", "MARK", "SUP", "SUB"]);
-const writesEdge = (node: TurndownDomNode): boolean => WRITES_EDGE.has(node.nodeName);
+/** Whether `node` writes a delimiter at its own edges (a mark, sup or sub). */
+export const writesEdge = (node: TurndownDomNode): boolean => WRITES_EDGE.has(node.nodeName);
 
 /** The raw character next to `node` in its block (`$` for a formula): "" at a block edge, a break or a parent's edge. */
 function neighbour(node: MarkNode, forward: boolean): string {

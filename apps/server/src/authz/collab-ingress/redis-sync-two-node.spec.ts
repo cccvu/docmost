@@ -73,6 +73,8 @@ const paragraph = (t: string) => (f: Y.XmlFragment) => {
   f.insert(f.length, [p]);
 };
 const LOCK = `collabLock:${DOC_NAME}`;
+/** The timeout of a test measured heavy (its solo time, ×10, floored at 30 s), so a loaded host does not time it out. */
+const HEAVY_TEST_MS = 30_000;
 const types = (s: FakeSocket) => s.sent.map(readServerFrame).map((f) => f.type);
 const authReplies = (s: FakeSocket) => s.sent.map(authReplyOf).filter((r) => r !== null);
 
@@ -805,5 +807,5 @@ describe('#999 RedisSync single-writer lease', () => {
     expect(episodes.every((e) => e.longest <= TTL / 2 + 100)).toBe(true); // ends at the loser's next renewal
     expect(episodes.every((e) => e.holder.length === 1)).toBe(true); // then one holder: padding resumes there only
     expect(episodes.filter((e) => e.windows === 1).length).toBeGreaterThanOrEqual(5); // anti-vacuity: the worst case ran
-  });
+  }, HEAVY_TEST_MS);
 });

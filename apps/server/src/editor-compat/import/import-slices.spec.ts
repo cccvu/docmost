@@ -8,9 +8,10 @@
  *   - `FileImportTaskService.processGenericImport` (seam §176), on a large Notion-style archive and a large flat one
  *     with a metadata file, never runs more than a slice's budget of units between two turns of the event loop
  *     (`maxSlice`, an operation count) and pauses as often as its work requires (`pauses`); the exact-total test pins
- *     that every loop is charged. Those are the primary checks. The wall-clock gap between two turns of a concurrent
- *     ticker (with a wide margin over a slice's ~10 ms) is a backstop only: at the 10,000-page cap an unsliced step
- *     takes about 100 ms, under its bound, so it cannot catch a missing slice on its own (wiki-v2 issue 1080).
+ *     that every loop is charged. Those are the primary checks. The longest main-thread stall between two samples
+ *     (main-thread-stall.testkit.ts: wall-clock time minus run-queue wait, with a wide margin over a slice's ~10 ms) is a
+ *     backstop only: at the 10,000-page cap an unsliced step takes about 100 ms, under its bound, so it cannot catch a
+ *     missing slice on its own (wiki-v2 issue 1080). A concurrent ticker's raw gap keeps the kit's wall-clock backstop.
  * The archive's files are synthetic: the file system helpers are stubbed, so only the tree build runs.
  */
 const mockFiles: { list: string[]; metadata: unknown } = { list: [], metadata: null };
@@ -37,6 +38,7 @@ import { FileImportTaskService } from '../../integrations/import/services/file-i
 import { encodeFilePath } from '../../integrations/import/utils/import.utils';
 import { importPageLevels, type ImportLevelPage } from './import-page-levels';
 import { IMPORT_SLICE_UNITS, ImportSlicer, NATIVE_SORT_MAX, sortSliced } from './import-slices';
+import { describeGap, RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, type StallReport } from './main-thread-stall.testkit';
 import { NotionFolderIndex } from './notion-folder-index';
 
 jest.setTimeout(120_000);
@@ -130,8 +132,8 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
   const hex32 = (i: number) => i.toString(16).padStart(32, '0');
 
   /** Runs the tree build to its first spill write (wiki-v2 #1051: where the conversion phase begins); returns the
-   *  slicer it used and the longest wait for a turn (ms). */
-  async function treeBuild(source: string): Promise<{ slicer: ImportSlicer; maxGapMs: number }> {
+   *  slicer it used, the longest raw wait for a turn (ms) and, where measurable, the main-thread stalls. */
+  async function treeBuild(source: string): Promise<{ slicer: ImportSlicer; maxGapMs: number; stall: StallReport | null }> {
     const selectFrom = () => {
       const chain: Record<string, unknown> = {};
       for (const m of ['select', 'selectAll', 'where', 'orderBy', 'limit']) chain[m] = () => chain;
@@ -176,6 +178,7 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
       if (ticking) setImmediate(tick);
     };
     setImmediate(tick);
+    const stalls = STALL_MEASURABLE ? startStallMonitor({ intervalMs: 1 }) : null;
     await expect(
       task.processGenericImport({ extractDir: EXTRACT, fileTask: { id: 't', spaceId: 's', workspaceId: 'w', creatorId: 'u', source } as never }),
     ).rejects.toThrow(); // stopped at the spill (worded as a failed import)
@@ -183,8 +186,16 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     expect(db.transaction).not.toHaveBeenCalled();
     await new Promise((resolve) => setImmediate(resolve)); // the ticker's turn after the last slice
     ticking = false;
-    return { slicer, maxGapMs };
+    return { slicer, maxGapMs, stall: stalls?.stop() ?? null };
   }
+  /** The stall backstop (wall-clock minus run-queue wait, so a loaded host's CPU waits are not charged), then the raw one. */
+  const expectNoLongHold = ({ maxGapMs, stall }: { maxGapMs: number; stall: StallReport | null }) => {
+    if (stall) {
+      expect(stall.maxStallMs < 150 ? 'within budget' : [`max stall ${stall.maxStallMs.toFixed(0)} ms ≥ 150 ms:`, ...stall.gaps.map(describeGap)].join('\n')).toBe('within budget');
+    }
+    expect(maxGapMs).toBeLessThan(RAW_WALL_BACKSTOP_MS);
+  };
+  if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
 
   // wiki-v2 issue 1035: sized to the 10,000-page cap (8,400 page files + 800 placeholders = 9,200 pages); a larger tree
   // is refused before its build (the page-file count) or during it (the folder count), so it cannot be built
@@ -197,10 +208,11 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
       mockFiles.list.push(path.join(EXTRACT, `P${i}`, `C ${hex32(i + 10_000_000)}.html`));
       if (i % 10 === 0) mockFiles.list.push(path.join(EXTRACT, `Only${i}`, `Deep`, `D ${hex32(i + 20_000_000)}.html`));
     }
-    const { slicer, maxGapMs } = await treeBuild('notion');
+    const built = await treeBuild('notion');
+    const { slicer } = built;
     expect(slicer.maxSlice).toBeLessThanOrEqual(IMPORT_SLICE_UNITS + 64); // a slice, plus at most one page's path walk
     expect(slicer.pauses).toBeGreaterThan((10 * n) / IMPORT_SLICE_UNITS); // every step's loops paused
-    expect(maxGapMs).toBeLessThan(150);
+    expectNoLongHold(built);
   });
 
   it('counts one unit per page (or per path segment walked) in every loop of the tree build', async () => {
@@ -248,12 +260,13 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
       pages[encodeFilePath(rel)] = { position: `a${(i * 7919) % n}` };
     }
     mockFiles.metadata = { source: 'docmost', pages };
-    const { slicer, maxGapMs } = await treeBuild('generic');
+    const built = await treeBuild('generic');
+    const { slicer } = built;
     expect(slicer.maxSlice).toBeLessThanOrEqual(IMPORT_SLICE_UNITS + 64);
     // wiki-v2 issue 1080: the tree build's other loops charge about 13 units per page, and the sliced sort of the one
     // 9,999-page bucket about 4.6 more (n for its runs, ~2.6n merging its five runs, n copying back): about 86 pauses.
     // A sort that charged nothing (a native sort of the whole bucket) would leave about 63.
     expect(slicer.pauses).toBeGreaterThan((15 * n) / IMPORT_SLICE_UNITS);
-    expect(maxGapMs).toBeLessThan(150);
+    expectNoLongHold(built);
   });
 });
