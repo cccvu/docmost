@@ -49,6 +49,17 @@ const GENEROUS_DEADLINES: GuardDeadlines = { frame: 60_000, load: 60_000, probe:
 /** The timeout of a test measured heavy (its solo time, ×10, floored at 30 s), so a loaded host does not time it out. */
 const HEAVY_TEST_MS = 30_000;
 
+/**
+ * Compaction arms at COMPACTION_ARM_DELAY_MS of process uptime. Every spec here runs unarmed (a heal cannot start
+ * yet: try-later) unless its describe pins an armed clock, so no verdict depends on how long the jest process has
+ * been up. The wall clock stays the process's own, as the registry's default.
+ */
+let restoreUnarmedClock: () => void;
+beforeEach(() => {
+  restoreUnarmedClock = setCompactionClockForTests({ now: () => Date.now(), uptimeMs: () => 0 });
+});
+afterEach(() => restoreUnarmedClock());
+
 function harness(opts: { base?: Y.Doc; bytes?: Uint8Array; attach?: boolean; caps?: Partial<DocCaps>; deadlines?: Partial<GuardDeadlines>; now?: () => number; cpuNow?: () => number; guard?: CollabUpdateGuard; name?: string } = {}) {
   const live = new Y.Doc() as GuardDocument & { name: string };
   live.name = opts.name ?? `page.00000000-0000-4000-8000-${String(++pages).padStart(12, '0')}`;
