@@ -158,8 +158,9 @@ d('ServiceGroupService on real Postgres (#797)', () => {
 
     it('get / listMembers / usage are 404 for a group of another workspace', async () => {
       const foreign = await insertGroup(pg, WS_OTHER, 'Foreign');
-      for (const p of [svc.get(foreign), svc.listMembers(foreign), svc.usage(foreign)]) {
-        expect(await codeOf(p)).toMatchObject({ status: 404, code: 'group_not_found' });
+      // One call at a time: calls started together could reject before `codeOf` attaches a handler (unhandled rejection).
+      for (const call of [() => svc.get(foreign), () => svc.listMembers(foreign), () => svc.usage(foreign)]) {
+        expect(await codeOf(call())).toMatchObject({ status: 404, code: 'group_not_found' });
       }
     });
 
