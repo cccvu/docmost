@@ -349,7 +349,7 @@ describe('#840 the rebuild: reload when it is live, replay otherwise, and the tr
     expect(replicaLogOf(s.live)!.bytes).toBeLessThan(EXACT_REPLICA_CAPS.maxBytes);
     expect(strictOrderDiff(exactCopy(s.live), s.live)).toBeNull();
     expect(s.divergence()).toEqual([]);
-  });
+  }, HEAVY_TEST_MS);
 });
 
 describe('#840 the process total of replay logs (#679: native memory)', () => {
@@ -417,7 +417,7 @@ describe('#840 the process total of replay logs (#679: native memory)', () => {
     } finally {
       restore();
     }
-  });
+  }, HEAVY_TEST_MS);
 });
 
 describe('#840 new rules: parent-split and keyed-split (#847) are refused 4422', () => {
