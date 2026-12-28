@@ -57,7 +57,9 @@ export class PrincipalRateLimitInterceptor implements NestInterceptor {
   private readonly log = new Logger(PrincipalRateLimitInterceptor.name);
   // One line per fail-open episode (and its recovery), never one per request (wiki-v2 #1285).
   private readonly failOpen = new FailureEpisodeLog(this.log, {
-    failing: (detail) => `Per-principal rate limiter failing OPEN (throttle storage unavailable): ${detail}`,
+    // The leading token is a stable contract for log-based alerting; the recovery line must not carry it.
+    failing: (detail) =>
+      `PRINCIPAL_RATE_LIMIT_FAIL_OPEN Per-principal rate limiter failing OPEN (throttle storage unavailable): ${detail}`,
     recovered: (n, s) => `Per-principal rate limiter recovered (${n} request(s) admitted unthrottled over ${s}s)`,
   });
   // Read at construction (once) so ops can tune without a code change and a test can pin a small limit.

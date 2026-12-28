@@ -334,20 +334,20 @@ describe('HttpAuthzClient', () => {
       fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
       for (let i = 0; i < 5; i++) await client.check({ principalId: 'p1' }, 'view', 'page', 'x');
       expect(errorSpy).toHaveBeenCalledTimes(1);
-      expect(errorSpy.mock.calls[0][0]).toBe('authz /authz/check failed: ECONNREFUSED');
+      expect(errorSpy.mock.calls[0][0]).toBe('AUTHZ_PDP_CALL_FAILED path=/authz/check failed: ECONNREFUSED');
 
       // Another path has its own window.
       await client.tryCheckBulk({ principalId: 'p1' }, [
         { permission: 'view', resourceType: 'page', resourceId: 'x' },
       ]);
       expect(errorSpy).toHaveBeenCalledTimes(2);
-      expect(errorSpy.mock.calls[1][0]).toContain('authz /authz/check-bulk failed');
+      expect(errorSpy.mock.calls[1][0]).toContain('AUTHZ_PDP_CALL_FAILED path=/authz/check-bulk failed');
 
       jest.setSystemTime(1_000_000 + FAILURE_LOG_THROTTLE_MS);
       await client.check({ principalId: 'p1' }, 'view', 'page', 'x');
       expect(errorSpy).toHaveBeenCalledTimes(3);
       expect(errorSpy.mock.calls[2][0]).toBe(
-        'authz /authz/check failed: ECONNREFUSED (+4 more failures suppressed)',
+        'AUTHZ_PDP_CALL_FAILED path=/authz/check failed: ECONNREFUSED (+4 more failures suppressed)',
       );
       fetchMock.mockReset();
     });
@@ -373,7 +373,7 @@ describe('HttpAuthzClient', () => {
         ]),
       ).toBeNull();
       expect(errorSpy).toHaveBeenCalledTimes(1);
-      expect(errorSpy.mock.calls[0][0]).toBe('authz /authz/check-bulk -> 2xx with a non-object body');
+      expect(errorSpy.mock.calls[0][0]).toBe('AUTHZ_PDP_CALL_FAILED path=/authz/check-bulk -> 2xx with a non-object body');
     });
 
     it.each([
@@ -386,7 +386,7 @@ describe('HttpAuthzClient', () => {
           { permission: 'view', resourceType: 'page', resourceId: 'x' },
         ]),
       ).toBeNull();
-      expect(errorSpy.mock.calls).toEqual([['authz /authz/check-bulk -> 2xx with a non-object body']]);
+      expect(errorSpy.mock.calls).toEqual([['AUTHZ_PDP_CALL_FAILED path=/authz/check-bulk -> 2xx with a non-object body']]);
     });
   });
 
