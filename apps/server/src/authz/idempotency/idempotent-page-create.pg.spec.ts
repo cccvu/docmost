@@ -385,7 +385,7 @@ d('IdempotentPageCreateController on real Postgres (#616)', () => {
         expect(await ledgerRows()).toEqual([{ resourceId: first.r.id }]);
         expect(audits).toEqual(['page.created']);
         // The PDP really was asked and really failed (the client logs the refused connection).
-        expect(error.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringMatching(/^authz \/authz\/check-bulk failed: /));
+        expect(error.mock.calls.map((c) => String(c[0]))).toContainEqual(expect.stringMatching(/^AUTHZ_PDP_CALL_FAILED path=\/authz\/check-bulk failed: /));
 
         // The replay changed nothing: the PDP's 503 stands, nothing re-run.
         expect(await outcome(keyed().then(({ r }) => r))).toBe('503:');
