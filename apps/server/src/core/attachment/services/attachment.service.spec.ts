@@ -107,7 +107,7 @@ describe('AttachmentService — #308 oversize upload fails closed (413), never t
     return { filename: opts.filename ?? 'diagram.pdf', file: stream };
   }
 
-  /** In-memory storage: upload consumes the stream, copy throws on a missing source, delete removes. */
+  /** In-memory storage: upload consumes the stream, copy of a missing source copies nothing (as every driver does), delete removes. */
   function memoryStorage() {
     const objects = new Map<string, Buffer>([[EXISTING_PATH, ORIGINAL]]);
     const uploadedKeys: string[] = [];
@@ -133,8 +133,7 @@ describe('AttachmentService — #308 oversize upload fails closed (413), never t
       copy: jest.fn(async (from: string, to: string) => {
         if (ctl.failCopy) throw new Error('copy failed');
         const src = objects.get(from);
-        if (!src) throw new Error(`NoSuchKey: ${from}`);
-        objects.set(to, Buffer.from(src));
+        if (src) objects.set(to, Buffer.from(src));
       }),
       delete: jest.fn(async (key: string) => {
         if (ctl.failDelete) throw new Error('delete failed');
