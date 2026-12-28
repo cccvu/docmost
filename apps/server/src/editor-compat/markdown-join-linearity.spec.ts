@@ -33,7 +33,8 @@ const time = (fn: () => unknown): number => {
 
 /**
  * Best-of times at `n` and `4n` pieces, sampled in turn so load inflates both sides alike. Linear is ~4x (measured
- * 3.7x), quadratic ~16x (stock: 28x at 5k → 20k pieces); the bound sits between.
+ * 3.5-4x), quadratic ~16x or more (stock htmlToMarkdown: 23x at 5k → 20k pieces, 13x with V8's optimizing compilers
+ * off); the bound sits between.
  */
 const RATIO_BOUND = 8;
 function growth(convert: (html: string) => unknown, n: number, rounds = 3) {
@@ -61,9 +62,11 @@ function stockShapedJoin(pieces: number): string {
 }
 
 describe('Turndown join stays linear (#1625)', () => {
-  it('the measurement itself: a stock-shaped join on top of the conversion fails the bound', () => {
-    const quadratic = (html: string) => [htmlToMarkdown(html), stockShapedJoin(piecesOf(html))];
-    const m = growth(quadratic, 5_000, 2);
+  it('the measurement itself: a stock-shaped join fails the bound', () => {
+    // The join alone: its cost is string copying, quadratic on any machine (measured 48-80x). Not added to a
+    // conversion: the conversion is linear and its speed relative to the copy varies by runner, so the sum's ratio
+    // does too (6.0 on a CI runner, 12.8 locally).
+    const m = growth((html) => stockShapedJoin(piecesOf(html)), 5_000, 2);
     if (!(m.ratio >= RATIO_BOUND)) throw new Error(`want ratio >= ${RATIO_BOUND}, got ${JSON.stringify(m)}`);
   }, 120_000);
 
