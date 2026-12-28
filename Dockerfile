@@ -41,12 +41,13 @@ COPY --from=builder /app/patches /app/patches
 RUN pnpm install --frozen-lockfile --prod
 
 FROM node:22-trixie-slim AS installer
+LABEL org.opencontainers.image.source="https://github.com/docmost/docmost"
 
 # CCC (wiki-v2 #1117, UPSTREAM_MODIFICATIONS.md): --error-on=any fails the build when an index fetch fails, instead of
 # skipping the package upgrades.
 RUN apt-get update --error-on=any \
   && apt-get upgrade -y \
-  && apt-get install -y --no-install-recommends curl bash tini \
+  && apt-get install -y --no-install-recommends bash tini \
   && rm -rf /var/lib/apt/lists/*
 
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v*
