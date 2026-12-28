@@ -997,14 +997,15 @@ describe('the client event rate (per session)', () => {
     try {
       const wait = backstop();
       const received: string[] = [];
+      const [s1, s2] = [sessionCookie('s1'), sessionCookie('s2')]; // signed once: a token re-signed a second later differs
       const r = await rig({
         hardened: true,
-        onConnection: (s) => s.on('message', (d: { n: number }) => received.push(`${s.request.headers.cookie === sessionCookie('s2') ? 's2' : 's1'}:${d.n}`)),
+        onConnection: (s) => s.on('message', (d: { n: number }) => received.push(`${s.request.headers.cookie === s2 ? 's2' : 's1'}:${d.n}`)),
       });
       const since = performance.now();
-      const a = await connected(r, wait, sessionCookie('s1'));
-      const b = await connected(r, wait, sessionCookie('s1'));
-      const other = await connected(r, wait, sessionCookie('s2'));
+      const a = await connected(r, wait, s1);
+      const b = await connected(r, wait, s1);
+      const other = await connected(r, wait, s2);
       for (let i = 0; i < sent; i++) {
         a.ws.send(event(i));
         b.ws.send(event(i));
