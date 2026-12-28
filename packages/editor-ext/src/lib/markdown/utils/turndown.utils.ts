@@ -33,7 +33,7 @@ export function htmlToMarkdown(html: string): string {
     bulletListMarker: '-',
     emDelimiter: '*', // CCC #1502: CommonMark reads `*` inside a word as emphasis, never `_`, so intraword italics round-trip
   });
-  installLiteralTextRules(turndownService); // CCC #756, #1582, #1588, #1589: text (`==`, `~`, `<`, `&`) stays literal; link, URL-end and heading rules
+  installLiteralTextRules(turndownService); // CCC #756, #1582, #1588, #1589: text (`==`, `~`, `<`, `&`) stays literal; link and heading rules
 
   turndownService.use([
     tablesKeepingPipes(TurndownPluginGfm.tables), // CCC #1621: each cell pipe is escaped on its own
@@ -55,7 +55,7 @@ export function htmlToMarkdown(html: string): string {
   // CCC #145: no <colgroup> (phantom header row); cell <br> → space in table rows only (literal <br> in code survives)
   // CCC #1445: block formulas keep their line breaks (Turndown collapses whitespace before any rule runs); it may
   // return a DOM node, so it stays the last step before turndown()
-  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(endGluedUrls(stripTableColgroups(html))))); // CCC #1587, #1591: a bare URL glued to `<` or code is ended
+  return collapseTableCellBreaks(turndownService.turndown(keepMathBlockSource(endGluedUrls(stripTableColgroups(html))))); // CCC #1587, #1591, #1620: a bare URL that would not read back is written as a link
 }
 
 function listParagraph(turndownService: _TurndownService) {

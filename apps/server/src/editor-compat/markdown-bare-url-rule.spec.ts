@@ -38,9 +38,8 @@ const WRITTEN = /<a href="[^"]*">|<span data-type="mathInline" data-katex="true"
  * href, with no raw element (the writer's own link, a formula and `<!---->` aside), and the same Markdown from the
  * second pass on.
  */
-const expectRoundTrip = (html: string, markdown: string | RegExp, expected: string): void => {
-  if (typeof markdown === 'string') expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
-  else expect(htmlToMarkdownReleasingDom(html)).toMatch(markdown);
+const expectRoundTrip = (html: string, markdown: string, expected: string): void => {
+  expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   const want = htmlToJson(expected) as Json;
   let current = htmlToJson(html) as Json;
   const written: string[] = [];
@@ -58,7 +57,7 @@ const expectRoundTrip = (html: string, markdown: string | RegExp, expected: stri
 const link = (href: string, text = href): string => `<a href="${href}">${text}</a>`;
 const formula = (tex: string): string => `<span data-type="mathInline" data-katex="true">${tex}</span>`;
 
-type Row = [name: string, html: string, markdown: string | RegExp, expected: string];
+type Row = [name: string, html: string, markdown: string, expected: string];
 
 describe('a bare URL holding a character the text escape changes reads back as written (CCC #1620)', () => {
   it.each<Row>([
@@ -136,11 +135,10 @@ describe('a bare URL glued to a following mark, link or formula ends there (CCC 
       '<https://a/>[b](https://y/)',
       `<p>${link('https://a/')}${link('https://y/', 'b')}</p>`,
     ],
-    // The formula's own writer may put a `<!---->` before its `$`.
     [
       'a formula',
       `<p>https://a/${formula('x')}</p>`,
-      /^<https:\/\/a\/>(?:<!---->)?\$x\$$/,
+      '<https://a/><!---->$x$',
       `<p>${link('https://a/')}${formula('x')}</p>`,
     ],
     [
@@ -425,4 +423,52 @@ describe('the bare-URL pass stays linear (CCC #1620)', () => {
       false,
     );
   }, 60_000);
+});
+
+describe('a bare URL in a table cell or beside a formula reads back as written', () => {
+  const table = (cell: string): string =>
+    `<table><tbody><tr><th><p>h</p></th><th><p>i</p></th></tr><tr><td><p>${cell}</p></td><td><p>z</p></td></tr></tbody></table>`;
+  const head = '| h   | i   |\n| --- | --- |\n';
+
+  it.each<Row>([
+    [
+      'an escaped _ in a cell',
+      table('see https://e.x/a_b x'),
+      `${head}| see https://e.x/a_b x | z   |`,
+      table(`see ${link('https://e.x/a_b')} x`),
+    ],
+    [
+      'a URL glued to a mark in a cell',
+      table('https://a/<em>b</em>'),
+      `${head}| <https://a/>*b* | z   |`,
+      table(`${link('https://a/')}<em>b</em>`),
+    ],
+    // The reader percent-encodes a destination's pipe, so the second pass writes a link with that href.
+    [
+      'a pipe in a URL in a cell',
+      table('see https://e.x/a|b x'),
+      `${head}| see https://e.x/a\\|b x | z   |`,
+      table(`see ${link('https://e.x/a%7Cb', 'https://e.x/a|b')} x`),
+    ],
+    [
+      'an escaped _, then a formula',
+      `<p>https://e.x/a_b${formula('x')}</p>`,
+      '<https://e.x/a_b><!---->$x$',
+      `<p>${link('https://e.x/a_b')}${formula('x')}</p>`,
+    ],
+    [
+      'a formula, then a URL',
+      `<p>${formula('x')}https://e.x/a_b</p>`,
+      '$x$https://e.x/a_b',
+      `<p>${formula('x')}${link('https://e.x/a_b')}</p>`,
+    ],
+    [
+      'a formula, then a URL, in a cell',
+      table(`${formula('x')}https://a/ y`),
+      `${head}| $x$https://a/ y | z   |`,
+      table(`${formula('x')}${link('https://a/')} y`),
+    ],
+  ])('%s', (_name, html, markdown, expected) => {
+    expectRoundTrip(html, markdown, expected);
+  });
 });
