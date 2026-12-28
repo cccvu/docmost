@@ -924,11 +924,37 @@ describe('the outbound queue bound (per connection)', () => {
 
 describe('the client event rate (per session)', () => {
   const event = (n: number) => `42["message",{"n":${n}}]`;
-  async function connected(r: Rig, cookieHeader = VALID_COOKIE) {
+  const BACKSTOP_MS = 30_000;
+  /** A waiter whose polls share one performance.now() backstop from its creation, failing by name past it. */
+  const backstop = () => {
+    const end = performance.now() + BACKSTOP_MS;
+    return async (pred: () => boolean, what: string): Promise<void> => {
+      while (!pred()) {
+        if (performance.now() > end) throw new Error(`no ${what} within the ${BACKSTOP_MS} ms backstop`);
+        await sleep(5);
+      }
+    };
+  };
+  async function connected(r: Rig, wait: ReturnType<typeof backstop>, cookieHeader = VALID_COOKIE) {
     const c = await openedWs(r, cookieHeader);
     c.ws.send('40');
-    await until(() => c.messages.some((m) => m.startsWith('40{')), 2000, 'the CONNECT ack');
+    await wait(() => c.messages.some((m) => m.startsWith('40{')), 'CONNECT ack');
     return c;
+  }
+  /**
+   * Every bucket decision, per session id, as `socket.use` asked `take` for it. The only path to a handler is
+   * `deliver()` after a true `take()`, so once every sent event has its decision and the handler holds exactly the
+   * admitted ones, the set is closed: a late or extra delivery would break `receipts === admitted`.
+   */
+  function decisions() {
+    const take = jest.spyOn(RealtimeSessionBounds.prototype, 'take');
+    const of = (sessionId: string) =>
+      take.mock.calls.flatMap(([rec], i) => (JSON.parse(rec.key)[1] === sessionId ? [take.mock.results[i].value as boolean] : []));
+    return {
+      made: (sessionId: string) => of(sessionId).length,
+      admitted: (sessionId: string) => of(sessionId).filter(Boolean).length,
+      restore: () => take.mockRestore(),
+    };
   }
 
   // Real sockets and the real clock: these check the wiring, so they assert only what the bucket guarantees at any
@@ -940,49 +966,62 @@ describe('the client event rate (per session)', () => {
 
   it('events past the bucket are dropped before the handler (logged once), the socket stays open, and a later event is delivered', async () => {
     const log = warnings();
+    const decided = decisions();
     try {
+      const wait = backstop();
       const received: number[] = [];
       const r = await rig({ hardened: true, onConnection: (s) => s.on('message', (d: { n: number }) => received.push(d.n)) });
       const since = performance.now(); // before the gate admits the session, so before its bucket exists
-      const c = await connected(r);
+      const c = await connected(r, wait);
       for (let i = 0; i < sent; i++) c.ws.send(event(i));
-      await until(() => received.length >= REALTIME_RELAY_BURST, 2000, 'the burst');
-      await until(() => log.lines('WS_EVENT_DROPPED').length > 0, 2000, 'a dropped event');
-      await sleep(100);
+      await wait(() => decided.made('s1') === sent, `bucket decision for each of the ${sent} events`);
+      await wait(() => received.length === decided.admitted('s1'), 'delivery of every admitted event');
       expect(received.slice(0, REALTIME_RELAY_BURST)).toEqual(Array.from({ length: REALTIME_RELAY_BURST }, (_, i) => i));
       expect(received.length).toBeLessThanOrEqual(ceiling(since));
+      expect(received.length).toBeLessThan(sent); // anti-vacuity: events were dropped
       expect(log.lines('WS_EVENT_DROPPED')).toEqual([expect.stringMatching(/^WS_EVENT_DROPPED reason=rate user=u1 dropped=1:/)]);
-      await sleep(1000 / REALTIME_RELAY_REFILL_PER_SEC);
+      await sleep(1000 / REALTIME_RELAY_REFILL_PER_SEC); // every decision is in, so this refill is the next event's
       c.ws.send(event(1000));
-      await until(() => received.includes(1000), 2000, 'the event after the refill');
+      await wait(() => received.includes(1000), 'delivery of the event after the refill');
+      expect(received.length).toBe(decided.admitted('s1'));
       expect(log.lines('WS_EVENT_DROPPED')).toHaveLength(1); // at most once a minute per session
       expect(c.closeCode()).toBeNull(); // dropping events never closes the socket
     } finally {
+      decided.restore();
       log.restore();
     }
-  });
+  }, BACKSTOP_MS + 15_000);
 
   it("one session's connections share one bucket; another session has its own", async () => {
-    const received: string[] = [];
-    const r = await rig({
-      hardened: true,
-      onConnection: (s) => s.on('message', (d: { n: number }) => received.push(`${s.request.headers.cookie === sessionCookie('s2') ? 's2' : 's1'}:${d.n}`)),
-    });
-    const since = performance.now();
-    const a = await connected(r, sessionCookie('s1'));
-    const b = await connected(r, sessionCookie('s1'));
-    const other = await connected(r, sessionCookie('s2'));
-    for (let i = 0; i < sent; i++) {
-      a.ws.send(event(i));
-      b.ws.send(event(i));
-      other.ws.send(event(i));
+    const decided = decisions();
+    try {
+      const wait = backstop();
+      const received: string[] = [];
+      const r = await rig({
+        hardened: true,
+        onConnection: (s) => s.on('message', (d: { n: number }) => received.push(`${s.request.headers.cookie === sessionCookie('s2') ? 's2' : 's1'}:${d.n}`)),
+      });
+      const since = performance.now();
+      const a = await connected(r, wait, sessionCookie('s1'));
+      const b = await connected(r, wait, sessionCookie('s1'));
+      const other = await connected(r, wait, sessionCookie('s2'));
+      for (let i = 0; i < sent; i++) {
+        a.ws.send(event(i));
+        b.ws.send(event(i));
+        other.ws.send(event(i));
+      }
+      const of = (session: string) => received.filter((x) => x.startsWith(`${session}:`)).length;
+      await wait(() => decided.made('s1') === 2 * sent && decided.made('s2') === sent, `bucket decision for each of the ${3 * sent} events`);
+      await wait(() => of('s1') === decided.admitted('s1') && of('s2') === decided.admitted('s2'), 'delivery of every admitted event');
+      for (const session of ['s1', 's2']) {
+        expect(of(session)).toBeGreaterThanOrEqual(REALTIME_RELAY_BURST);
+        expect(of(session)).toBeLessThanOrEqual(ceiling(since)); // for s1, two buckets would deliver about twice the burst
+        expect(of(session)).toBe(decided.admitted(session));
+      }
+    } finally {
+      decided.restore();
     }
-    const of = (session: string) => received.filter((x) => x.startsWith(`${session}:`)).length;
-    await until(() => of('s1') >= REALTIME_RELAY_BURST && of('s2') >= REALTIME_RELAY_BURST, 2000, 'both bursts');
-    await sleep(100);
-    expect(of('s1')).toBeLessThanOrEqual(ceiling(since)); // two buckets would deliver about twice the burst
-    expect(of('s2')).toBeLessThanOrEqual(ceiling(since));
-  });
+  }, BACKSTOP_MS + 15_000);
 });
 
 describe('the event bucket (RealtimeSessionBounds, fake clock)', () => {
