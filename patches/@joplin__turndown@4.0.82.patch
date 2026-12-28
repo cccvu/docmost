@@ -1,0 +1,82 @@
+diff --git a/lib/turndown.browser.cjs.js b/lib/turndown.browser.cjs.js
+index ead956e5e4ba6935b2b017188ad55984d9d77bc3..0f160afe2b4d01a602496737058181a7e6caaa6a 100644
+--- a/lib/turndown.browser.cjs.js
++++ b/lib/turndown.browser.cjs.js
+@@ -1601,6 +1601,7 @@ function process (parentNode, escapeContent = 'auto') {
+   if (this.options.disableEscapeContent) escapeContent = false;
+ 
+   let output = '';
++  let pending = 0; // [ccc #1625]
+   let previousNode = null;
+ 
+   for (let node of parentNode.childNodes) {
+@@ -1621,11 +1622,26 @@ function process (parentNode, escapeContent = 'auto') {
+       replacement = replacementForNode.call(this, node, previousNode);
+     }
+ 
+-    output = join(output, replacement, parentNode.isCode);
++    if (parentNode.isCode === true) {
++      output = join(output, replacement, true);
++    } else {
++      // [ccc #1625] join() without indexing the growing output (each index flattens it: quadratic). `output` holds no
++      // trailing newlines; `pending` counts them. Same bytes as join().
++      var lead = 0;
++      while (lead < replacement.length && replacement[lead] === '\n') lead++;
++      if (lead === replacement.length) {
++        pending = Math.min(Math.max(pending, lead), 2);
++      } else {
++        var end = replacement.length;
++        while (replacement[end - 1] === '\n') end--;
++        output = output + '\n\n'.substring(0, Math.max(pending, lead)) + replacement.substring(lead, end);
++        pending = replacement.length - end;
++      }
++    }
+     previousNode = node;
+   }
+ 
+-  return output;
++  return output + repeat('\n', pending)
+ }
+ 
+ /**
+diff --git a/lib/turndown.cjs.js b/lib/turndown.cjs.js
+index bec3caedf10d34cb3f0f38441974bd5a1796c434..628119d337ee9b2e8a4987138fecff7eb3f315c2 100644
+--- a/lib/turndown.cjs.js
++++ b/lib/turndown.cjs.js
+@@ -1577,6 +1577,7 @@ function process (parentNode, escapeContent = 'auto') {
+   if (this.options.disableEscapeContent) escapeContent = false;
+ 
+   let output = '';
++  let pending = 0; // [ccc #1625]
+   let previousNode = null;
+ 
+   for (let node of parentNode.childNodes) {
+@@ -1597,11 +1598,26 @@ function process (parentNode, escapeContent = 'auto') {
+       replacement = replacementForNode.call(this, node, previousNode);
+     }
+ 
+-    output = join(output, replacement, parentNode.isCode);
++    if (parentNode.isCode === true) {
++      output = join(output, replacement, true);
++    } else {
++      // [ccc #1625] join() without indexing the growing output (each index flattens it: quadratic). `output` holds no
++      // trailing newlines; `pending` counts them. Same bytes as join().
++      var lead = 0;
++      while (lead < replacement.length && replacement[lead] === '\n') lead++;
++      if (lead === replacement.length) {
++        pending = Math.min(Math.max(pending, lead), 2);
++      } else {
++        var end = replacement.length;
++        while (replacement[end - 1] === '\n') end--;
++        output = output + '\n\n'.substring(0, Math.max(pending, lead)) + replacement.substring(lead, end);
++        pending = replacement.length - end;
++      }
++    }
+     previousNode = node;
+   }
+ 
+-  return output;
++  return output + repeat('\n', pending)
+ }
+ 
+ /**
