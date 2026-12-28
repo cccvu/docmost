@@ -23,6 +23,7 @@ import {
   TRY_LATER_REASON,
   USER_COLLAB_CPU_BURST_MS,
   type DocCaps,
+  type GuardDeadlines,
   type GuardDocument,
 } from './update-guard';
 
@@ -43,8 +44,12 @@ const A = 1000; // the attacker's client id
 
 type Conn = { readOnly: boolean; webSocket: { close: jest.Mock }; context: { user: { id: string } } };
 let pages = 0;
+/** Deadlines no loaded host reaches: these specs pin verdicts, and deadline.spec.ts covers the deadlines themselves. */
+const GENEROUS_DEADLINES: GuardDeadlines = { frame: 60_000, load: 60_000, probe: 60_000, mirror: 60_000 };
+/** The timeout of a test measured heavy (its solo time, ×10, floored at 30 s), so a loaded host does not time it out. */
+const HEAVY_TEST_MS = 30_000;
 
-function harness(opts: { base?: Y.Doc; bytes?: Uint8Array; attach?: boolean; caps?: Partial<DocCaps>; now?: () => number; cpuNow?: () => number; guard?: CollabUpdateGuard; name?: string } = {}) {
+function harness(opts: { base?: Y.Doc; bytes?: Uint8Array; attach?: boolean; caps?: Partial<DocCaps>; deadlines?: Partial<GuardDeadlines>; now?: () => number; cpuNow?: () => number; guard?: CollabUpdateGuard; name?: string } = {}) {
   const live = new Y.Doc() as GuardDocument & { name: string };
   live.name = opts.name ?? `page.00000000-0000-4000-8000-${String(++pages).padStart(12, '0')}`;
   const bytes = opts.bytes ?? Y.encodeStateAsUpdate(opts.base ?? listPage().doc);
@@ -63,6 +68,7 @@ function harness(opts: { base?: Y.Doc; bytes?: Uint8Array; attach?: boolean; cap
       now: opts.now,
       cpuNow: opts.cpuNow,
       caps: opts.caps,
+      deadlines: { ...GENEROUS_DEADLINES, ...opts.deadlines },
       schedule: () => ({ cancel: () => undefined }), // probes run only by `probeNow`
     });
   const conn = (id: string, readOnly = false): Conn => ({ readOnly, webSocket: { close: jest.fn() }, context: { user: { id } } });
@@ -220,7 +226,7 @@ describe('#840 T1: the harm sequence through the real guard', () => {
     expect(s.liveMs()).toBeGreaterThan(5);
     expect(charged).toBeGreaterThanOrEqual(s.liveMs());
     expect(strictOrderDiff(exactCopy(s.live), s.live)).toBeNull();
-  });
+  }, HEAVY_TEST_MS);
 });
 
 describe('#840 the rebuild: reload when it is live, replay otherwise, and the tripwire', () => {
@@ -793,7 +799,7 @@ describe('#840 strikes: padding past the walk cap does not buy a way out of blam
       expect(s.guard.suspectsOf(s.live)).toEqual([]); // the walk ran out before any verdict (tombstones count as items)
       expect(s.join(s.conn('reader-2', true))).toBe(TRY_LATER);
       expect(s.divergence()).toEqual([expect.objectContaining({ where: 'join', outcome: 'unstable', suspects: ['attacker'] })]);
-    });
+    }, HEAVY_TEST_MS);
   }
 
   it('an unclear sender stands in only when nobody is a suspect: a conclusive suspect is struck alone', () => {
@@ -806,7 +812,7 @@ describe('#840 strikes: padding past the walk cap does not buy a way out of blam
     expect(s.guard.suspectsOf(s.live)).toEqual(['attacker']);
     expect(s.join(s.conn('reader', true))).toBe(TRY_LATER);
     expect(s.divergence()).toEqual([expect.objectContaining({ where: 'join', suspects: ['attacker'] })]);
-  });
+  }, HEAVY_TEST_MS);
 });
 
 /**
