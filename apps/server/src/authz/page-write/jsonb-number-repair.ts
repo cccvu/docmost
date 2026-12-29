@@ -33,11 +33,7 @@ import { InjectKysely } from 'nestjs-kysely';
 import { sql, type RawBuilder } from 'kysely';
 import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { COMPACTION_ARM_DELAY_MS } from '../collab-ingress/doc-bounds';
-import {
-  exponentNumberText,
-  jsonbOverBudgetSql,
-  stringifyWithoutExponentNumbers,
-} from './jsonb-number-budget';
+import { isExponentForm, jsonbOverBudgetSql, stringifyWithoutExponentNumbers } from './jsonb-number-budget';
 import { installJsonbRepairAtBoot } from './jsonb-number-repair.installer';
 
 /** The marker's name in `ccc_data_repairs`. */
@@ -378,8 +374,9 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
   /**
    * A row too deep for the plpgsql walk (54001), repaired from its text in Node under the same lock, with the same
    * backup. It is rewritten on the SQL predicate's verdict, re-checked under the lock; a row too deep for that too
-   * (jsonpath, ~11,800 levels) is clean only when it holds no exponent-form number at all. Past Node's own recursion
-   * limit (a few thousand levels) the row stays unwalkable. A number past a double's range is written as `null`.
+   * (jsonpath, about 10,000 levels) is clean only when it holds no exponent-form number at all, checked without
+   * recursion (`holdsExponentNumber`). Past the recursion limit of Node 22's `JSON.stringify` with a replacer (a few
+   * thousand levels) the row stays unwalkable. A number past a double's range is written as `null`.
    */
   async repairInNode(table: JsonbRepairTable, id: string): Promise<JsonbRepairRowOutcome> {
     const t = sql.raw(table);
@@ -405,7 +402,7 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
         let replacement: string | undefined;
         try {
           const value: unknown = JSON.parse(body);
-          if (verdict === null) return exponentNumberText(value) === 0 ? 'clean' : 'unwalkable';
+          if (verdict === null) return holdsExponentNumber(value) ? 'unwalkable' : 'clean';
           if (table === 'pages') {
             const heal = await sql`select 1 as one from ccc_page_heal_image where page_id = ${id}::uuid and image is null`.execute(trx);
             if (heal.rows.length > 0) return 'heal';
@@ -498,4 +495,23 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
     }
     return out;
   }
+}
+
+/**
+ * Whether a `JSON.parse` result holds an exponent-form number, walked with an explicit stack: as deep as `JSON.parse`
+ * reads, where Node 22's `JSON.stringify` overflows at a few thousand levels.
+ */
+export function holdsExponentNumber(value: unknown): boolean {
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (typeof v === 'number') {
+      if (isExponentForm(v)) return true;
+    } else if (Array.isArray(v)) {
+      for (const x of v) stack.push(x);
+    } else if (v !== null && typeof v === 'object') {
+      for (const x of Object.values(v)) stack.push(x);
+    }
+  }
+  return false;
 }

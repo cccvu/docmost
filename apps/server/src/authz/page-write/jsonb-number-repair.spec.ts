@@ -5,6 +5,7 @@ import {
   JSONB_REPAIR_RESTORE,
   JSONB_REPAIR_TABLES,
   JsonbNumberRepair,
+  holdsExponentNumber,
   passClean,
   passRemaining,
   type JsonbRepairPass,
@@ -36,7 +37,16 @@ describe('jsonb number repair (#1493)', () => {
     expect(passRemaining(pass({ healSkipped: 1, unwalkable: 2, busy: 3, errors: 4 }))).toBe(6);
   });
 
-  describe('arming and shutdown', () => {
+  it('holdsExponentNumber finds an exponent-form number at any depth JSON.parse reads, never one in a string', () => {
+    const nest = (depth: number, inner: string) => JSON.parse('['.repeat(depth) + inner + ']'.repeat(depth)) as unknown;
+    expect(holdsExponentNumber(nest(20000, '1e308'))).toBe(true);
+    expect(holdsExponentNumber(nest(20000, '{"a":[1,-5e-324]}'))).toBe(true);
+    expect(holdsExponentNumber(nest(20000, '"1e308"'))).toBe(false);
+    expect(holdsExponentNumber(nest(20000, '[1e20, 0.000001, 0, -0, null, true, {"k": 12.5}]'))).toBe(false);
+    expect(holdsExponentNumber({ x: [1, { y: 1e21 }] })).toBe(true);
+  });
+
+    describe('arming and shutdown', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
 

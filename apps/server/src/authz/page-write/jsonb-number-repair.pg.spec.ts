@@ -3,7 +3,7 @@ import { readdirSync } from 'fs';
 import { join } from 'path';
 import { Kysely, Migrator, type Migration } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
-import { uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { uuid, requirePg, mkReadModelPg, bootstrapSchema, ensureMigrationExtensions, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import { AuthzOutboxInstaller } from '../../service-bridge/authz-outbox.installer';
 import { PageCycleGuardInstaller } from '../../service-bridge/page-cycle-guard.installer';
 import { PageRestrictionGuardInstaller } from '../../service-bridge/page-restriction-guard.installer';
@@ -89,12 +89,12 @@ d('legacy jsonb number repair (#1493)', () => {
     ['pages', 203, () => JSON.stringify(overDoc('p')), 'over'],
     ['pages', 204, () => JSON.stringify(overDoc('heal')), 'over'], // heal row with a NULL image
     ['pages', 205, () => PSQL_TEXT, 'over'],
-    ['pages', 206, () => `{"type":"doc","x":${nest(508, OVER_NUMS)}}`, 'over'], // as deep as a stored page gets: through Node
+    ['pages', 206, () => `{"type":"doc","x":${nest(508, OVER_NUMS)}}`, 'over'], // as deep as a stored page gets
     ['comments', 101, () => JSON.stringify(legitDoc()), 'keep'],
     ['comments', 102, () => JSON.stringify(underDoc()), 'keep'],
     ['comments', 103, () => JSON.stringify(overDoc('c')), 'over'],
     ['comments', 104, () => `{"type":"doc","content":${nest(1000, OVER_NUMS)}}`, 'over'], // too deep for plpgsql
-    ['comments', 105, () => `{"type":"doc","content":${nest(13000, '"1e308"')}}`, 'keep'], // too deep for jsonpath
+    ['comments', 105, () => `{"type":"doc","content":${nest(13000, '"1e308"')}}`, 'keep'], // too deep for jsonpath and Node 22's JSON.stringify
     ['comments', 107, () => `{"type":"doc","content":${nest(5000, OVER_NUMS)}}`, 'keep'], // too deep for Node too: unwalkable
     ['page_history', 301, () => JSON.stringify(legitDoc()), 'keep'],
     ['page_history', 302, () => JSON.stringify(underDoc()), 'keep'],
@@ -105,7 +105,7 @@ d('legacy jsonb number repair (#1493)', () => {
     ['templates', 502, () => JSON.stringify(overDoc('tp')), 'over'],
   ];
   const OVER = ROWS.filter((r) => r[3] === 'over');
-  const VIA_NODE = [104]; // over budget, too deep for the plpgsql walk in any context (page 206's 508 levels fail it in the repair's statement)
+  const VIA_NODE = [104]; // over budget, too deep for the plpgsql walk on every build (page 206 is, on arm64)
 
   const clearContent = async () => {
     await admin`delete from comments`;
@@ -133,6 +133,7 @@ d('legacy jsonb number repair (#1493)', () => {
 
   beforeAll(async () => {
     await bootstrapSchema(SCHEMA);
+    await ensureMigrationExtensions();
     admin = mkPg(4, 'jsonb-repair-admin');
     appPg = mkReadModelPg(`${SCHEMA}, public`, 4, { connection: { application_name: 'jsonb-repair-app' } });
     db = mkReadModelDb(appPg);
@@ -141,6 +142,8 @@ d('legacy jsonb number repair (#1493)', () => {
       const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts'));
       const migrator = new Migrator({
         db: migrationDb,
+        // its own schema: Kysely finds a migration table in any schema, so another spec's would be taken for this one's
+        migrationTableSchema: SCHEMA,
         provider: {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           getMigrations: async () => Object.fromEntries(files.map((f) => [f.replace(/\.ts$/, ''), require(join(MIGRATIONS, f)) as Migration])),
@@ -171,13 +174,14 @@ d('legacy jsonb number repair (#1493)', () => {
     await admin?.end({ timeout: 5 });
   });
 
-  it("PG 18's depth limits under the default 2 MB stack: the plpgsql walk about 400 levels, jsonpath about 11,800", async () => {
+  // The limits depend on the build: about 400 and 11,800 levels on arm64, 620 and 10,000 on x86-64 (CI).
+  it("PG 18's depth limits under the default 2 MB stack: the plpgsql walk a few hundred levels, jsonpath about 10,000", async () => {
     expect((await admin`show max_stack_depth`)[0].max_stack_depth).toBe('2MB');
     const walk = (depth: number) => admin.unsafe(`select ccc_jsonb_null_exponent_numbers($1::text::jsonb)::text as t`, [nest(depth, '1e308')]);
     expect((await walk(350))[0].t).toBe(nest(350, 'null'));
-    await expect(walk(1000)).rejects.toMatchObject({ code: '54001' }); // the repair's own statement already fails at 508 (page 206 below)
+    await expect(walk(1000)).rejects.toMatchObject({ code: '54001' });
     const scan = (depth: number) => admin.unsafe(`select $1::text::jsonb @? '${JSONB_EXPONENT_PATH}' as hit`, [nest(depth, '1e308')]);
-    expect((await scan(11000))[0].hit).toBe(true);
+    expect((await scan(9000))[0].hit).toBe(true);
     await expect(scan(13000)).rejects.toMatchObject({ code: '54001' });
   });
 

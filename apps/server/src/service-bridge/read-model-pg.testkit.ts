@@ -81,6 +81,23 @@ export const bootstrapSchema = async (schema: string): Promise<void> => {
   await b.end({ timeout: 5 });
 };
 
+/**
+ * The extensions the Docmost migrations create, put in `public` (on every spec's search_path) before a spec migrates
+ * its private schema: an extension is database-wide, so `create extension if not exists` would otherwise leave it in
+ * the first migrating spec's schema, out of every other spec's reach.
+ */
+export const ensureMigrationExtensions = async (): Promise<void> => {
+  const b = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
+  try {
+    for (const ext of ['unaccent', 'pg_trgm']) {
+      await b`create extension if not exists ${b(ext)} schema public`;
+      await b`alter extension ${b(ext)} set schema public`;
+    }
+  } finally {
+    await b.end({ timeout: 5 });
+  }
+};
+
 /** Kysely over the app pool with the production plugin set (CamelCasePlugin), what the services run on. */
 export const mkReadModelDb = (appPg: postgres.Sql): Kysely<any> =>
   new Kysely<any>({

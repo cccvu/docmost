@@ -9,7 +9,8 @@
  *   ccc_jsonb_null_exponent_numbers(jsonb) → jsonb
  *       the value with every exponent-form number (the predicate of `JSONB_EXPONENT_PATH`) replaced by `null`; array
  *       order and every other value kept. A recursive plpgsql walk, so the expanded number text never reaches Node.
- *       Raises 54001 (stack depth) on a value nested deeper than about 400 levels under the default 2 MB stack.
+ *       Raises 54001 (stack depth) on a value nested deeper than a few hundred levels under the default 2 MB stack
+ *       (about 400 on arm64, 600 on x86-64).
  *   ccc_data_repairs(name, epoch) primary key
  *       completion markers: a row exists only once a repair's full pass for that epoch came back clean.
  *   ccc_jsonb_repair_backup
