@@ -17,6 +17,7 @@ import { RequestTimeoutModule } from './request-controls/request-timeout.module'
 import { InflightRequestsModule } from './request-controls/inflight-requests.module';
 import { RealtimeSocketBoundsModule } from './ws-connection/realtime-socket-bounds.module';
 import { OriginCheckModule } from './origin-check/origin-check.module';
+import { JsonbNumberRepair } from './page-write/jsonb-number-repair';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code.
@@ -66,7 +67,10 @@ import { OriginCheckModule } from './origin-check/origin-check.module';
     RealtimeSocketBoundsModule, // #830: /socket.io upgrade gate (signature-valid ACCESS JWT), one CONNECT per engine connection, engine close on a failed namespace auth — both modes; no-op without WsGateway (collab-main)
     OriginCheckModule, // wiki-v2 #655: a cross-site unsafe request → 403 before any controller guard — both modes
   ],
-  providers: [HttpAuthzClient],
+  providers: [
+    HttpAuthzClient,
+    JsonbNumberRepair, // #1493: rewrites stored jsonb whose numbers expand past the budget, 10 min after boot — both modes
+  ],
   exports: [AuthzModeModule, HttpAuthzClient],
 })
 export class AuthzModule {}
