@@ -7,18 +7,20 @@
  * completion marker make a second runner harmless.
  *
  * Armed `COMPACTION_ARM_DELAY_MS` after boot (a rolling deploy's pre-fix task may still write such rows until then).
- * Each run: the restores listed in `JSONB_REPAIR_RESTORE`; then, unless the current epoch's marker exists, passes over
- * `JSONB_REPAIR_TABLES`; then the backup retention sweep. A pass is a read-only keyset scan (`JSONB_REPAIR_SCAN_BATCH`
- * ids per statement, a failed batch retried one id at a time) and, per over-budget row, one short transaction: lock it
- * `FOR NO KEY UPDATE` while still over budget, copy its content to `ccc_jsonb_repair_backup` and replace it with
- * `ccc_jsonb_null_exponent_numbers(content)` (no `updated_at` change). Not repaired, and counted as remaining:
+ * Each run: the restores listed in `JSONB_REPAIR_RESTORE` (only of an epoch below the job's own); then, unless the
+ * current epoch's marker exists, passes over `JSONB_REPAIR_TABLES`; then the backup retention sweep. A pass is a
+ * read-only keyset scan (`JSONB_REPAIR_SCAN_BATCH` ids per statement, a failed batch retried one id at a time) and, per
+ * over-budget row, one short transaction: lock it `FOR NO KEY UPDATE` while still over budget, copy its content to
+ * `ccc_jsonb_repair_backup` and replace it with `ccc_jsonb_null_exponent_numbers(content)` (no `updated_at` change).
+ * Not repaired, and counted as remaining:
  *   - a page whose heal row has a NULL image (its load rebuilds from `content`, verified against the digest of the
  *     content the store wrote; a rewrite would break that rebuild): its next open stores a bounded copy;
  *   - a row too deep for both the plpgsql walk (54001) and its Node fallback (`repairInNode`);
  *   - a lock timeout, deadlock or statement timeout (`busy`).
  * The marker is written only by a pass that found nothing over budget and left nothing remaining or failed; a pass
  * that only repaired is followed at once by a verifying pass; anything else logs `JSONB_NUMBER_REPAIR_INCOMPLETE` and
- * the run repeats every `JSONB_REPAIR_RETRY_MS`. Logs carry counts and ids only, never content.
+ * the run repeats every `JSONB_REPAIR_RETRY_MS`. Each heal or unwalkable row a pass leaves logs
+ * `JSONB_NUMBER_REPAIR_ROW_SKIPPED`; every failure logs its SQLSTATE. Logs carry counts and ids only, never content.
  */
 import {
   BeforeApplicationShutdown,
@@ -51,7 +53,10 @@ export interface JsonbRepairRestore {
 }
 /**
  * Restores shipped by a release: each backup row of the epoch (and table) not yet restored is put back when its row
- * still holds exactly what the repair wrote; a row changed since is reported, never overwritten.
+ * still holds exactly what the repair wrote; a row changed since is reported, never overwritten. A restore names an
+ * epoch below `JSONB_REPAIR_EPOCH`, so its release bumps the epoch and the new epoch's repair re-decides every restored
+ * row; one of the current epoch or later is refused (the repair would undo it each run, or once marked leave the
+ * restored rows over budget).
  */
 export const JSONB_REPAIR_RESTORE: ReadonlyArray<JsonbRepairRestore> = [];
 
@@ -63,7 +68,7 @@ export const JSONB_REPAIR_SWEEP_MS = 24 * 60 * 60 * 1000;
 export const JSONB_REPAIR_BACKUP_RETENTION_DAYS = 90;
 /** Passes per run: a repairing pass is followed by a verifying one; rows that keep appearing stop it here. */
 export const JSONB_REPAIR_MAX_PASSES = 3;
-/** Edited row ids named per restore log line. */
+/** Edited row ids named per restore log line, and failed rows logged per restored table. */
 const RESTORE_REPORT_IDS = 20;
 
 const STACK_DEPTH = '54001';
@@ -279,8 +284,9 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
           sql<{ id: string }>`select id::text as id from ${t} where id = any(${ids}::uuid[]) and ${over} order by id`,
         );
         candidates.push(...rows.map((r) => r.id));
-      } catch {
+      } catch (e) {
         // One bad row must not hide the others: decide each id on its own.
+        this.logger.warn(`JSONB_NUMBER_REPAIR_SCAN_FAILED table=${table} sqlstate=${sqlstate(e) ?? 'none'}`);
         for (const id of ids) {
           try {
             const rows = await this.readOnly(sql<{ id: string }>`select id::text as id from ${t} where id = ${id}::uuid and ${over}`);
@@ -289,7 +295,10 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
             const code = sqlstate(e) ?? '';
             if (code === STACK_DEPTH) nodeWalk.push(id);
             else if (BUSY_SQLSTATES.has(code)) p.busy++;
-            else p.errors++;
+            else {
+              this.logger.warn(`JSONB_NUMBER_REPAIR_ROW_FAILED table=${table} id=${id} sqlstate=${code || 'none'}`);
+              p.errors++;
+            }
           }
         }
       }
@@ -299,19 +308,22 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
         if (this.beforeRepair) await this.beforeRepair(table, id);
         let outcome = await this.repairRow(table, id);
         if (outcome === 'unwalkable') outcome = await this.repairInNode(table, id);
-        this.count(p, outcome);
+        this.count(p, table, id, outcome);
       }
       for (const id of nodeWalk) {
         if (this.beforeRepair) await this.beforeRepair(table, id);
         const outcome = await this.repairInNode(table, id);
         if (outcome !== 'clean') p.found++;
-        this.count(p, outcome);
+        this.count(p, table, id, outcome);
       }
       if (ids.length < this.batchSize) return;
     }
   }
 
-  private count(p: JsonbRepairPass, outcome: JsonbRepairRowOutcome): void {
+  private count(p: JsonbRepairPass, table: JsonbRepairTable, id: string, outcome: JsonbRepairRowOutcome): void {
+    if (outcome === 'heal' || outcome === 'unwalkable') {
+      this.logger.warn(`JSONB_NUMBER_REPAIR_ROW_SKIPPED table=${table} id=${id} reason=${outcome}`);
+    }
     if (outcome === 'repaired') p.repaired++;
     else if (outcome === 'heal') p.healSkipped++;
     else if (outcome === 'unwalkable') p.unwalkable++;
@@ -428,9 +440,16 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
     }
   }
 
-  /** The configured restores: put back each backup row whose row still holds exactly what the repair wrote. */
+  /**
+   * The configured restores of an epoch below the job's own: put back each backup row whose row still holds exactly
+   * what the repair wrote. Any other epoch is refused and logged.
+   */
   async restore(): Promise<void> {
     for (const r of this.restoreList) {
+      if (!(r.epoch < this.epoch)) {
+        this.logger.warn(`JSONB_NUMBER_REPAIR_RESTORE_REFUSED epoch=${r.epoch} current=${this.epoch}`);
+        continue;
+      }
       const tables = r.table ? [r.table] : JSONB_REPAIR_TABLES;
       for (const table of tables) {
         if (!(JSONB_REPAIR_TABLES as readonly string[]).includes(table)) continue;
@@ -461,8 +480,13 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
             if (outcome === 'restored') restored++;
             else if (outcome === 'gone') gone++;
             else edited.push(rid);
-          } catch {
+          } catch (e) {
             failed++;
+            if (failed <= RESTORE_REPORT_IDS) {
+              this.logger.warn(
+                `JSONB_NUMBER_REPAIR_RESTORE_FAILED epoch=${r.epoch} table=${table} id=${rid} sqlstate=${sqlstate(e) ?? 'none'}`,
+              );
+            }
           }
         }
         if (rows.length > 0) {

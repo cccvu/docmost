@@ -58,7 +58,8 @@ export function storeSafeString(s: string): string {
  * The JSON value `JSON.stringify(value)` writes, with every string and object key made storable (see above); `value`
  * itself when it is already a plain JSON value with storable strings. Never mutates it. The static type is the input's:
  * the result has the same JSON shape, not necessarily the same runtime classes. `onChanged` is called when the result
- * is not `value` itself (something was replaced or reshaped: the store's `COLLAB_STORE_NORMALIZED`, #784).
+ * is not `value` itself (something was replaced, reshaped or, over the number budget, nulled: the store's
+ * `COLLAB_STORE_NORMALIZED`, #784).
  *
  * Number budget (#1493, jsonb-number-budget.ts): Postgres reads a stored jsonb number back in full decimal, so the walk
  * also totals the text the result's exponent-form numbers expand to, exactly as the driver's jsonb serializer counts

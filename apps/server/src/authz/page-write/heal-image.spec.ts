@@ -17,7 +17,8 @@ import { afterOrderStore, checkStoreOrder, loadStableYdoc, persistOrderState, pr
 import { memoryHealStore, NO_TRX } from './heal-image.testkit';
 import { sealLifetimeOf } from './binding-seal';
 import { snapshotForStore } from './persistence-steps';
-import { storeSafeJson } from './store-safe-json';
+import { storeSafeJson, storeSafeProjection } from './store-safe-json';
+import { stableHash } from './stable-hash';
 import { isDuplicateWriteKey, recordWriteKey, scopedWriteKey, WRITE_IDEM_MAP } from './write-idem';
 import { repairLegacyValues } from '../collab-ingress/legacy-repair';
 import { coveredRowDigest, markRowCovered, unloadCanCompact } from './reconcile-store';
@@ -678,6 +679,7 @@ describe('#840 heals after the #827 merge: split text runs and the write-idem le
  * writes the page's exponent-form numbers as `null`. A null inside an array (`colwidth: [null]`) survives the rebuild
  * and the page heals; an attribute whose whole value was such a number is held as `attr: null` in `content`, but
  * y-tiptap stores no null attribute, so the rebuild lacks the key, never verifies, and the page stays try-later.
+ * A row stored before the budget holds the raw numbers in `content` and its digest, and heals from it in both shapes.
  */
 describe('#1493 a heal from content over the jsonb number budget', () => {
   const N = 213; // 213 × 1e308 is 65,817 characters of expanded number text, past the 65,536 budget
@@ -694,12 +696,16 @@ describe('#1493 a heal from content over the jsonb number budget', () => {
     return live;
   }
 
-  async function healFromContent(live: Y.Doc) {
+  /** `legacy`: the row as a store before the budget wrote it (its projection and digest keep every number). */
+  async function healFromContent(live: Y.Doc, legacy = false, beforeLoad?: () => void) {
     const row = { ydoc: null as Uint8Array | null, content: undefined as unknown };
     const store = memoryHealStore(row);
     const prepared = await prepareStore(live, PAGE);
-    await persistOrderState(store, NO_TRX, PAGE, prepared.snapshot, { ...prepared.order, image: null }, true);
-    row.content = JSON.parse(JSON.stringify(prepared.snapshot.json)); // jsonb
+    const json = legacy ? storeSafeProjection(TiptapTransformer.fromYdoc(live, 'default')).value : prepared.snapshot.json;
+    const order = { ...prepared.order, image: null, source: { ...prepared.order.source, digest: stableHash(json) } };
+    await persistOrderState(store, NO_TRX, PAGE, { ...prepared.snapshot, json }, order, true);
+    row.content = JSON.parse(JSON.stringify(json)); // jsonb
+    beforeLoad?.();
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     let refused: unknown;
@@ -730,5 +736,37 @@ describe('#1493 a heal from content over the jsonb number budget', () => {
     expect(JSON.stringify(r.content)).toContain('"colwidth":[null]');
     expect(r.refused).toBeUndefined();
     expect(r.healed).toEqual(['healed_from_content']);
+  });
+
+  it('stored before the budget (raw numbers in `content` and its digest): both shapes heal from content', async () => {
+    const cells = Array.from({ length: N }, () => ({ type: 'tableCell', attrs: { colspan: 1, rowspan: 1, colwidth: [1e308] }, content: [para('x')] }));
+    const lists = Array.from({ length: N }, () => ({ type: 'orderedList', attrs: { start: 1e308 }, content: [{ type: 'listItem', content: [para('x')] }] }));
+    for (const rest of [[{ type: 'table', content: [{ type: 'tableRow', content: cells }] }], lists]) {
+      resetContentHealRefusalsForTests();
+      resetLoadDivergenceLogForTests(); // one outcome line per page per window
+      const r = await healFromContent(unstableWith(rest), true);
+      expect(JSON.stringify(r.content)).toContain('1e+308'); // the legacy projection kept the numbers
+      expect(r.failed).toEqual([]);
+      expect(r.refused).toBeUndefined();
+      expect(r.healed).toEqual(['healed_from_content']);
+    }
+  });
+
+  it('stored before the budget: a rebuild that differs from `content` in anything but those numbers is refused', async () => {
+    const cells = Array.from({ length: N }, () => ({ type: 'tableCell', attrs: { colspan: 1, rowspan: 1, colwidth: [1e308] }, content: [para('x')] }));
+    const real = compaction.buildCompacted;
+    let build: jest.SpyInstance | undefined;
+    // a conversion that loses one character: both sides' projections still null the numbers, and the text differs
+    const changeOneCharacter = () => {
+      build = jest.spyOn(compaction, 'buildCompacted').mockImplementation((source, ...rest) =>
+        real('json' in source ? { json: JSON.parse(JSON.stringify(source.json).replace('"text":"x"', '"text":"y"')) } : source, ...rest),
+      );
+    };
+    const r = await healFromContent(unstableWith([{ type: 'table', content: [{ type: 'tableRow', content: cells }] }]), true, changeOneCharacter);
+    expect(JSON.stringify(r.content)).toContain('1e+308');
+    expect(build).toHaveBeenCalled();
+    expect(isPageCompactingRefusal(r.refused)).toBe(true);
+    expect(r.missing).toEqual(['image_missing']);
+    expect(r.failed[0][1]).toBeInstanceOf(compaction.CompactionDigestMismatchError);
   });
 });

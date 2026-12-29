@@ -399,6 +399,9 @@ describe('storeSafeJson number budget (#1493)', () => {
       expect(exponentChars).toBe(exponentNumberText(value));
       const out = storeSafeJson(v);
       expect(exponentNumberText(out)).toBe(exponentChars > JSONB_EXPONENT_TEXT_MAX ? 0 : exponentChars);
+      // idempotent on its own output, read back as jsonb: a heal from `content` stored since the budget compares it as is
+      const stored = JSON.parse(JSON.stringify(out ?? null));
+      expect(storeSafeJson(stored)).toBe(stored);
       if (exponentChars > JSONB_EXPONENT_TEXT_MAX) over++;
     }
     expect(over).toBeGreaterThan(5); // the sample reaches both sides of the budget

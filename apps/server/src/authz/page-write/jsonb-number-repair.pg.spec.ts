@@ -251,6 +251,13 @@ d('legacy jsonb number repair (#1493)', () => {
       for (const table of ['comments', 'pages', 'page_history', 'page_transclusions', 'templates']) {
         expect(logs.some((l) => new RegExp(`^JSONB_NUMBER_REPAIR pass=1 table=${table} scanned=\\d+ repaired=\\d+$`).test(l))).toBe(true);
       }
+      // the comments batch fails on the row too deep for jsonpath; each row left for the operator is named once
+      expect(logs).toContain('JSONB_NUMBER_REPAIR_SCAN_FAILED table=comments sqlstate=54001');
+      expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR_ROW_SKIPPED'))).toEqual([
+        `JSONB_NUMBER_REPAIR_ROW_SKIPPED table=comments id=${uuid(107)} reason=unwalkable`,
+        `JSONB_NUMBER_REPAIR_ROW_SKIPPED table=pages id=${uuid(204)} reason=heal`,
+      ]);
+      expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR_ROW_FAILED'))).toHaveLength(0);
     });
 
     it('recovery: each backup holds the replaced bytes exactly and what replaced them', async () => {
@@ -274,6 +281,8 @@ d('legacy jsonb number repair (#1493)', () => {
       expect(logs).toContain('JSONB_NUMBER_REPAIR_INCOMPLETE remaining=2 heal_skipped=1 unwalkable=1 errors=0 busy=0 repaired=0 epoch=1 pass=1');
       expect(await marker()).toHaveLength(0);
       expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR pass=2'))).toHaveLength(0); // nothing repaired: no verifying pass
+      expect(logs).toContain(`JSONB_NUMBER_REPAIR_ROW_SKIPPED table=pages id=${uuid(204)} reason=heal`);
+      expect(logs).toContain(`JSONB_NUMBER_REPAIR_ROW_SKIPPED table=comments id=${uuid(107)} reason=unwalkable`);
     });
 
     it('completion gating: a lock-timeout row keeps it INCOMPLETE; once free, a repairing pass, a verifying pass, then the marker', async () => {
@@ -307,37 +316,100 @@ d('legacy jsonb number repair (#1493)', () => {
       expect((await admin`select count(*)::int as n from authz_outbox`)[0].n).toBe(outbox);
     });
 
-    it('recovery: a restore release puts back every unchanged row bit-exact and stamps it; an edited row is reported, not overwritten', async () => {
+    it('recovery: a restore release (an older epoch) puts back every unchanged row bit-exact and stamps it; an edited row is reported, not overwritten; the new epoch re-repairs the rest once', async () => {
       await admin`update page_transclusions set content = '{"edited": true}'::jsonb where id = ${uuid(402)}`;
-      await expect(job({ restore: [{ epoch: 1 }] }).runOnce()).resolves.toBe('complete');
+      const restoreRelease = () => job({ epoch: 2, restore: [{ epoch: 1 }] });
+      await expect(restoreRelease().runOnce()).resolves.toBe('complete');
       for (const [table, n] of OVER) {
         const id = uuid(n);
-        const [b] = await backups(id);
+        const rows = await backups(id);
+        const [b1] = rows.filter((r) => r.epoch === 1);
+        const e2 = rows.filter((r) => r.epoch === 2);
         if (n === 402) {
           expect(await contentText(table, id)).toBe('{"edited": true}');
-          expect(b.restored_at).toBeNull();
+          expect(b1.restored_at).toBeNull();
+          expect(e2).toHaveLength(0);
         } else {
-          expect({ id, same: (await contentText(table, id)) === before.get(id) }).toEqual({ id, same: true });
-          expect(b.restored_at).not.toBeNull();
+          expect(b1.restored_at).not.toBeNull();
+          // the restore put back the original bit-exact: the new epoch's backup holds it, and the row what replaced it
+          expect({ id, rows: e2.length, same: e2[0]?.original === before.get(id) }).toEqual({ id, rows: 1, same: true });
+          expect(e2[0].repaired).toBe(await contentText(table, id));
         }
       }
-      expect(await contentText('comments', uuid(106))).toBe(await asJsonb(JSON.stringify(overDoc('late'))));
+      const late = (await backups(uuid(106))).filter((r) => r.epoch === 2);
+      expect(late.map((r) => r.original)).toEqual([await asJsonb(JSON.stringify(overDoc('late')))]);
       expect(logs).toContain(`JSONB_NUMBER_REPAIR_RESTORE epoch=1 table=page_transclusions restored=0 edited=1 gone=0 failed=0 edited_ids=${uuid(402)}`);
       expect(logs).toContain('JSONB_NUMBER_REPAIR_RESTORE epoch=1 table=pages restored=4 edited=0 gone=0 failed=0');
+      expect((await marker()).map((m) => m.epoch).sort()).toEqual([1, 2]);
+      const total = (await admin`select count(*)::int as n from ccc_jsonb_repair_backup`)[0].n;
       logs = [];
-      await job({ restore: [{ epoch: 1 }] }).runOnce(); // restored rows are not restored twice; the edited one is reported again
+      await expect(restoreRelease().runOnce()).resolves.toBe('complete'); // restored rows are not restored twice; the edited one is reported again
       expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR_RESTORE'))).toEqual([
         `JSONB_NUMBER_REPAIR_RESTORE epoch=1 table=page_transclusions restored=0 edited=1 gone=0 failed=0 edited_ids=${uuid(402)}`,
       ]);
+      expect((await admin`select count(*)::int as n from ccc_jsonb_repair_backup`)[0].n).toBe(total);
     });
 
     it('retention: the sweep removes backups past 90 days and those whose row is gone', async () => {
       await admin`delete from comments where id = ${uuid(103)}`;
       await admin`update ccc_jsonb_repair_backup set repaired_at = now() - interval '91 days' where row_id = ${uuid(303)}`;
-      await expect(job().sweep()).resolves.toEqual({ expired: 1, orphaned: 1 });
+      await expect(job().sweep()).resolves.toEqual({ expired: 2, orphaned: 2 }); // each row has an epoch 1 and an epoch 2 backup
       expect(await backups(uuid(103))).toHaveLength(0);
       expect(await backups(uuid(303))).toHaveLength(0);
-      expect(await backups(uuid(203))).toHaveLength(1);
+      expect(await backups(uuid(203))).toHaveLength(2);
+    });
+  });
+
+  describe('restore epochs', () => {
+    let before: Map<string, string>;
+    let repairedOnce: Map<string, string | null>;
+    const backupRows = async () =>
+      admin`select id::text as id, epoch, row_id::text as row_id, original::text as original, restored_at from ccc_jsonb_repair_backup order by id`;
+    const contents = async () => {
+      const m = new Map<string, string | null>();
+      for (const [table, n] of ROWS) m.set(uuid(n), await contentText(table, uuid(n)));
+      return m;
+    };
+
+    beforeEach(async () => {
+      before = await seed();
+      await expect(job().runOnce()).resolves.toBe('incomplete'); // epoch 1: the heal-NULL page and comment 107 remain
+      repairedOnce = await contents();
+      logs = [];
+    });
+
+    it('a restore of the current epoch, or a later one, is refused and changes nothing', async () => {
+      const backupsBefore = await backupRows();
+      await expect(job({ restore: [{ epoch: 1 }, { epoch: 2 }] }).runOnce()).resolves.toBe('incomplete');
+      expect(logs).toContain('JSONB_NUMBER_REPAIR_RESTORE_REFUSED epoch=1 current=1');
+      expect(logs).toContain('JSONB_NUMBER_REPAIR_RESTORE_REFUSED epoch=2 current=1');
+      expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR_RESTORE '))).toHaveLength(0);
+      expect(await contents()).toEqual(repairedOnce);
+      expect(await backupRows()).toEqual(backupsBefore);
+    });
+
+    it('a restore of an older epoch while the newer epoch is incomplete restores once and never loops', async () => {
+      const epoch1 = (await backupRows()).length;
+      expect(epoch1).toBe(OVER.length - 1); // all but the heal-NULL page
+      const restoreRelease = () => job({ epoch: 2, restore: [{ epoch: 1 }] });
+      await expect(restoreRelease().runOnce()).resolves.toBe('incomplete');
+      const rows = await backupRows();
+      expect(rows.filter((r) => r.epoch === 1 && r.restored_at === null)).toHaveLength(0);
+      const e2 = rows.filter((r) => r.epoch === 2);
+      expect(e2).toHaveLength(epoch1); // the new epoch re-repaired each restored row once, from its original
+      for (const r of e2) expect({ id: r.row_id, same: r.original === before.get(r.row_id) }).toEqual({ id: r.row_id, same: true });
+      expect(logs).toContain('JSONB_NUMBER_REPAIR_INCOMPLETE remaining=2 heal_skipped=1 unwalkable=1 errors=0 busy=0 repaired=8 epoch=2 pass=1');
+      const afterFirst = await contents();
+      expect(afterFirst).toEqual(repairedOnce);
+
+      for (let run = 0; run < 2; run++) {
+        logs = [];
+        await expect(restoreRelease().runOnce()).resolves.toBe('incomplete');
+        expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR_RESTORE'))).toHaveLength(0);
+        expect(logs).toContain('JSONB_NUMBER_REPAIR_INCOMPLETE remaining=2 heal_skipped=1 unwalkable=1 errors=0 busy=0 repaired=0 epoch=2 pass=1');
+        expect(await backupRows()).toEqual(rows);
+        expect(await contents()).toEqual(afterFirst);
+      }
     });
   });
 
@@ -380,6 +452,23 @@ d('legacy jsonb number repair (#1493)', () => {
       await writer;
       expect(await contentText('pages', uuid(203))).toBe(racing);
       expect(await backups(uuid(203))).toHaveLength(0);
+    });
+
+    it('a shutdown mid-pass aborts it: INCOMPLETE, no marker, and the tables not yet reached are untouched', async () => {
+      const repair: JsonbNumberRepair = job({
+        beforeRepair: async (table, id) => {
+          if (id === uuid(103)) repair.onModuleDestroy();
+        },
+      });
+      await expect(repair.runOnce()).resolves.toBe('incomplete');
+      expect(await marker()).toHaveLength(0);
+      expect(await backups(uuid(103))).toHaveLength(1); // the batch in hand finishes
+      for (const n of [203, 205, 206, 303, 402, 502]) expect({ n, rows: (await backups(uuid(n))).length }).toEqual({ n, rows: 0 });
+      expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR pass='))).toEqual([
+        'JSONB_NUMBER_REPAIR pass=1 table=comments scanned=5 repaired=2',
+        'JSONB_NUMBER_REPAIR pass=1 table=pages scanned=0 repaired=0',
+      ]);
+      expect(logs).toContain('JSONB_NUMBER_REPAIR_INCOMPLETE remaining=0 heal_skipped=0 unwalkable=0 errors=0 busy=0 repaired=2 epoch=1 pass=1');
     });
 
     it('two runners together are harmless: one runs (the other sees the lock), and even two passes at once repair each row once', async () => {

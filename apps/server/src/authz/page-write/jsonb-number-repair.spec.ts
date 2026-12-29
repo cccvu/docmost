@@ -46,7 +46,33 @@ describe('jsonb number repair (#1493)', () => {
     expect(holdsExponentNumber({ x: [1, { y: 1e21 }] })).toBe(true);
   });
 
-    describe('arming and shutdown', () => {
+  it('a failed scan batch and a failed per-id read each log their SQLSTATE; a busy id is busy, not an error', async () => {
+    const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const repair = new JsonbNumberRepair({} as KyselyDB, { logger });
+    const fail = (code: string) => Promise.reject(Object.assign(new Error(code), { code }));
+    const reads: Array<() => Promise<unknown[]>> = [
+      () => Promise.resolve([{ id: 'a' }, { id: 'b' }, { id: 'c' }]), // the id batch
+      () => fail('XX000'), // its predicate
+      () => fail('22003'), // id a
+      () => fail('55P03'), // id b
+      () => Promise.resolve([]), // id c: under budget
+    ];
+    const internals = repair as unknown as {
+      readOnly: () => Promise<unknown[]>;
+      scanTable: (table: string, p: JsonbRepairPass) => Promise<void>;
+    };
+    internals.readOnly = () => (reads.shift() as () => Promise<unknown[]>)();
+    const p = pass({ scanned: 0 });
+    await internals.scanTable('comments', p);
+    expect(reads).toHaveLength(0);
+    expect(logger.warn.mock.calls.map((c) => c[0])).toEqual([
+      'JSONB_NUMBER_REPAIR_SCAN_FAILED table=comments sqlstate=XX000',
+      'JSONB_NUMBER_REPAIR_ROW_FAILED table=comments id=a sqlstate=22003',
+    ]);
+    expect([p.scanned, p.found, p.errors, p.busy]).toEqual([3, 0, 1, 1]);
+  });
+
+  describe('arming and shutdown', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
 
