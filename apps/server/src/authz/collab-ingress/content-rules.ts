@@ -469,7 +469,10 @@ export function assertCollabSafeContent(json: unknown, opts: { strict?: boolean 
   refuseViolation(walkJson(json));
   // #1493: jsonb reads numbers back in full decimal, so content over the number budget is refused, not stored.
   if (isOverJsonbNumberBudget(json)) {
-    throw new ContentTooComplexException('The content holds too many very large or very small numbers to store, so it was not applied.');
+    throw new ContentTooComplexException(
+      'The content holds too many very large or very small numbers to store, so it was not applied.',
+      'number_budget',
+    );
   }
   let node: PMNode;
   if (opts.strict) {

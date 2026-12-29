@@ -5,7 +5,9 @@
  * jsonb serializer (`STORABLE_JSONB_TYPES`, jsonb-number-budget.ts). A new pool created without it would store an
  * unbounded value from every writer that uses it. This scans every non-spec server source with the TypeScript AST and
  * fails on a `postgres(...)` call (through any default or namespace import of `postgres`, or a `require`) whose
- * options do not spread `STORABLE_JSONB_TYPES` into `types`, outside the reasoned allowlist below.
+ * options do not spread `STORABLE_JSONB_TYPES` into `types`, outside the reasoned allowlist below. It also fails on any
+ * production use of node-postgres (`pg`, `pg/…`, `pg-pool`) or Kysely's `PostgresDialect`, whose jsonb serialization
+ * this serializer does not reach.
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/authz …`).
  */
@@ -78,6 +80,60 @@ const poolsIn = (file: string, text: string): Call[] => {
   visit(sf);
   return found;
 };
+
+const isNodePgModule = (n: ts.Node | undefined): boolean =>
+  !!n && ts.isStringLiteralLike(n) && (n.text === 'pg' || n.text.startsWith('pg/') || n.text === 'pg-pool');
+
+/** Every use in `text` of a Postgres client the serializer does not cover: node-postgres, or Kysely's PostgresDialect. */
+const bypassesIn = (file: string, text: string): Array<{ file: string; line: number; what: string }> => {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const rel = relative(SRC_ROOT, file).split(sep).join('/');
+  const found: Array<{ file: string; line: number; what: string }> = [];
+  const at = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
+  const visit = (node: ts.Node): void => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && isNodePgModule(node.moduleSpecifier)) {
+      found.push({ file: rel, line: at(node), what: 'pg' });
+    } else if (ts.isExternalModuleReference(node) && isNodePgModule(node.expression)) {
+      found.push({ file: rel, line: at(node), what: 'pg' });
+    } else if (ts.isCallExpression(node)) {
+      const loader = (ts.isIdentifier(node.expression) && node.expression.text === 'require') || node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      if (loader && isNodePgModule(node.arguments[0])) found.push({ file: rel, line: at(node), what: 'pg' });
+    } else if (ts.isIdentifier(node) && node.text === 'PostgresDialect') {
+      found.push({ file: rel, line: at(node), what: 'PostgresDialect' });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+};
+
+describe('no production Postgres client bypasses the number-budget serializer (#1493)', () => {
+  it('no non-spec server source uses node-postgres or Kysely PostgresDialect', () => {
+    expect(walk(SRC_ROOT, []).flatMap((f) => bypassesIn(f, readFileSync(f, 'utf8')))).toEqual([]);
+  });
+
+  it('is not vacuous: it flags each shape, and only those (#148)', () => {
+    const whats = (src: string) => bypassesIn(join(SRC_ROOT, 'x.ts'), src).map((b) => b.what);
+    expect(whats(`import { Pool } from 'pg';`)).toEqual(['pg']);
+    expect(whats(`import * as pg from 'pg';`)).toEqual(['pg']);
+    expect(whats(`import pg from 'pg';`)).toEqual(['pg']);
+    expect(whats(`import Pool from 'pg-pool';`)).toEqual(['pg']);
+    expect(whats(`import { Client } from 'pg/lib/client';`)).toEqual(['pg']);
+    expect(whats(`export { Pool } from 'pg';`)).toEqual(['pg']);
+    expect(whats(`import pg = require('pg');`)).toEqual(['pg']);
+    expect(whats(`const pg = require('pg');`)).toEqual(['pg']);
+    expect(whats(`const pg = await import('pg');`)).toEqual(['pg']);
+    expect(whats(`import { PostgresDialect } from 'kysely';`)).toEqual(['PostgresDialect']);
+    expect(whats(`import * as k from 'kysely';\nnew k.PostgresDialect({ pool });`)).toEqual(['PostgresDialect']);
+    // Not a bypass: postgres.js, its Kysely dialect, other modules named like pg, and mentions in comments or strings.
+    expect(
+      whats(
+        `import postgres from 'postgres';\nimport { PostgresJSDialect } from 'kysely-postgres-js';\nimport x from 'pgx';\n` +
+          `import y from 'pg-format';\n// import { Pool } from 'pg'; PostgresDialect\nconst s = "require('pg') PostgresDialect";`,
+      ),
+    ).toEqual([]);
+  });
+});
 
 describe('every postgres.js pool sends jsonb through the number-budget serializer (#1493)', () => {
   const pools = walk(SRC_ROOT, []).flatMap((f) => poolsIn(f, readFileSync(f, 'utf8')));

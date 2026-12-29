@@ -57,16 +57,16 @@ describe('#1493 CommentContentBudgetInterceptor', () => {
     const err = await t.call('CommentController', h, { pageId: 'p', content: OVER }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ContentTooComplexException);
     expect((err as HttpException).getStatus()).toBe(422);
-    expect((err as HttpException).getResponse()).toMatchObject({ code: 'content_too_complex' });
+    expect((err as HttpException).getResponse()).toMatchObject({ code: 'content_too_complex', reason: 'number_budget' });
     expect(t.handler).not.toHaveBeenCalled();
   });
 
   it.each(['create', 'update'])('CommentController.%s: content nested deeper than 512 is a 422', async (h) => {
     const t = build();
     // nest(256) puts its leaf at depth 512; one more level puts it at 514.
-    await expect(t.call('CommentController', h, { content: JSON.stringify(nest(257)) })).rejects.toBeInstanceOf(
-      ContentTooComplexException,
-    );
+    const err = await t.call('CommentController', h, { content: JSON.stringify(nest(257)) }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ContentTooComplexException);
+    expect((err as HttpException).getResponse()).not.toHaveProperty('reason');
     expect(t.handler).not.toHaveBeenCalled();
     await expect(t.call('CommentController', h, { content: JSON.stringify(nest(256)) })).resolves.toBe('row written');
   });

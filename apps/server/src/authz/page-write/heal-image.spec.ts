@@ -672,3 +672,63 @@ describe('#840 heals after the #827 merge: split text runs and the write-idem le
     expect(outcomes(error)).toEqual(['image_missing']);
   });
 });
+
+/**
+ * #1493 (ADR 0036 amendment, Residuals): a heal from `content` over the jsonb number budget. The stored projection
+ * writes the page's exponent-form numbers as `null`. A null inside an array (`colwidth: [null]`) survives the rebuild
+ * and the page heals; an attribute whose whole value was such a number is held as `attr: null` in `content`, but
+ * y-tiptap stores no null attribute, so the rebuild lacks the key, never verifies, and the page stays try-later.
+ */
+describe('#1493 a heal from content over the jsonb number budget', () => {
+  const N = 213; // 213 × 1e308 is 65,817 characters of expanded number text, past the 65,536 budget
+  const para = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+
+  /** S1 in a first paragraph, followed by `rest` (built through the server schema, as the editor writes it). */
+  function unstableWith(rest: unknown[]) {
+    const live = TiptapTransformer.toYdoc({ type: 'doc', content: [para('abcdefgh'), ...rest] } as never, 'default', tiptapExtensions);
+    const text = (live.getXmlFragment('default').get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const start = (text as unknown as { _start: Y.Item })._start.id;
+    Y.applyUpdate(live, rawUpdate([{ client: start.client + 1, clock: 0, structs: [{ origin: [start.client, start.clock + 5], right: [start.client, start.clock + 3], content: new Y.ContentString('XYZ') }] }]));
+    live.getXmlFragment('default');
+    expect(isReloadStable(live).stable).toBe(false); // precondition
+    return live;
+  }
+
+  async function healFromContent(live: Y.Doc) {
+    const row = { ydoc: null as Uint8Array | null, content: undefined as unknown };
+    const store = memoryHealStore(row);
+    const prepared = await prepareStore(live, PAGE);
+    await persistOrderState(store, NO_TRX, PAGE, prepared.snapshot, { ...prepared.order, image: null }, true);
+    row.content = JSON.parse(JSON.stringify(prepared.snapshot.json)); // jsonb
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    let refused: unknown;
+    try {
+      await loadStableYdoc(new Y.Doc(), PAGE, prepared.snapshot.state, store);
+    } catch (err) {
+      refused = err;
+    }
+    const failed = error.mock.calls.filter((c) => String(c[0]).startsWith('COLLAB_COMPACTION_FAILED '));
+    const result = { content: row.content, refused, healed: outcomes(warn), missing: outcomes(error), failed };
+    jest.restoreAllMocks();
+    return result;
+  }
+
+  it('an attribute whose whole value was such a number: content holds `null`, the rebuild drops the key, refused unverified', async () => {
+    const lists = Array.from({ length: N }, () => ({ type: 'orderedList', attrs: { start: 1e308 }, content: [{ type: 'listItem', content: [para('x')] }] }));
+    const r = await healFromContent(unstableWith(lists));
+    expect(JSON.stringify(r.content)).toContain('"start":null'); // the stored projection nulled the number
+    expect(isPageCompactingRefusal(r.refused)).toBe(true);
+    expect(r.missing).toEqual(['image_missing']);
+    expect(r.failed.map((c) => String(c[0]))).toEqual([`COLLAB_COMPACTION_FAILED ${JSON.stringify({ pageId: PAGE, reason: 'order_divergence', why: 'heal_from_content' })}`]);
+    expect(r.failed[0][1]).toBeInstanceOf(compaction.CompactionDigestMismatchError);
+  });
+
+  it('a null inside an array (`colwidth: [null]`) survives the rebuild: healed_from_content', async () => {
+    const cells = Array.from({ length: N }, () => ({ type: 'tableCell', attrs: { colspan: 1, rowspan: 1, colwidth: [1e308] }, content: [para('x')] }));
+    const r = await healFromContent(unstableWith([{ type: 'table', content: [{ type: 'tableRow', content: cells }] }]));
+    expect(JSON.stringify(r.content)).toContain('"colwidth":[null]');
+    expect(r.refused).toBeUndefined();
+    expect(r.healed).toEqual(['healed_from_content']);
+  });
+});

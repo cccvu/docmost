@@ -129,7 +129,7 @@ d('comment content budget on real Postgres (#1493)', () => {
   it('create over the budget: 422 content_too_complex, no row', async () => {
     const res = await post('create', { content: JSON.stringify(comment(OVER())) });
     expect(res.statusCode).toBe(422);
-    expect(JSON.parse(res.body)).toMatchObject({ code: 'content_too_complex' });
+    expect(JSON.parse(res.body)).toMatchObject({ code: 'content_too_complex', reason: 'number_budget' });
     expect(await rows()).toHaveLength(0);
   });
 

@@ -8,6 +8,7 @@ import { STORE_SAFE_MAX_DEPTH } from '../page-write/store-safe-json';
 export const COMMENT_CONTENT_ROUTES: readonly string[] = ['CommentController.create', 'CommentController.update'];
 
 const MESSAGE = 'The comment is too large or complex to store, so it was not saved.';
+const NUMBER_MESSAGE = 'The comment holds too many very large or very small numbers to store, so it was not saved.';
 
 /** True when some value of `root` sits deeper than `max` (the root is depth 0). Iterative: no stack to overflow. */
 export function isNestedDeeperThan(root: unknown, max: number): boolean {
@@ -27,7 +28,8 @@ export function isNestedDeeperThan(root: unknown, max: number): boolean {
  * A comment's `content` is stored as jsonb, which reads numbers back in full decimal (`jsonb-number-budget.ts`), and
  * upstream bounds it only by the request body size. So on comment create and update, BEFORE the handler, content over
  * the number budget, or nested deeper than `STORE_SAFE_MAX_DEPTH`, is refused 422 `content_too_complex` and nothing
- * is written. Content that is not a JSON string passes through to the DTO, which refuses it as today.
+ * is written; the number refusal carries `reason: 'number_budget'`. Content that is not a JSON string passes through to
+ * the DTO, which refuses it as today.
  *
  * An APP_INTERCEPTOR registered by CommentResolutionModule, so the upstream controller and service stay untouched; it
  * reads the raw body (interceptors run before pipes). Matched by `Controller.handler`;
@@ -46,9 +48,8 @@ export class CommentContentBudgetInterceptor implements NestInterceptor {
     } catch {
       return next.handle();
     }
-    if (isNestedDeeperThan(parsed, STORE_SAFE_MAX_DEPTH) || isOverJsonbNumberBudget(parsed)) {
-      return throwError(() => new ContentTooComplexException(MESSAGE));
-    }
+    if (isNestedDeeperThan(parsed, STORE_SAFE_MAX_DEPTH)) return throwError(() => new ContentTooComplexException(MESSAGE));
+    if (isOverJsonbNumberBudget(parsed)) return throwError(() => new ContentTooComplexException(NUMBER_MESSAGE, 'number_budget'));
     return next.handle();
   }
 }

@@ -242,6 +242,7 @@ describe('#781 depth and values over HTTP JSON', () => {
     expect(accepted(nested(300))).not.toThrow(); // control
     const r = await refusal(() => parse(nested(300)));
     expect(r).toMatchObject({ status: 422, body: { code: 'content_too_complex' } });
+    expect(r.body).not.toHaveProperty('reason');
     await expect(parse(nested(COLLAB_LIMITS.elementDepth - 3))).resolves.toBeDefined();
   });
 
@@ -505,7 +506,7 @@ describe('#1493 assertCollabSafeContent: the jsonb number budget', () => {
     ['the strict preliminary-content build', (json: unknown) => assertCollabSafeContent(json, { strict: true })],
   ])('%s: over the budget is 422 content_too_complex', async (_n, run) => {
     const r = await refusal(() => run(cellWidths(OVER)));
-    expect(r).toMatchObject({ status: 422, body: { code: 'content_too_complex' } });
+    expect(r).toMatchObject({ status: 422, body: { code: 'content_too_complex', reason: 'number_budget' } });
   });
 
   it('exactly at the budget, and legitimate scientific numbers, are accepted unchanged', async () => {
