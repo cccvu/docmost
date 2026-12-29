@@ -43,6 +43,7 @@ import {
   labelRepoProvider,
   shareRepoProvider,
 } from '../authz/mode/repo-providers';
+import { STORABLE_JSONB_TYPES } from '../authz/page-write/jsonb-number-budget';
 
 @Global()
 @Module({
@@ -64,6 +65,7 @@ import {
                   serialize: (value: number) => value.toString(),
                   parse: (value: string) => Number.parseInt(value),
                 },
+                ...STORABLE_JSONB_TYPES, // CCC #1493: bounds number expansion in stored jsonb. See #1.
               },
             },
           ),

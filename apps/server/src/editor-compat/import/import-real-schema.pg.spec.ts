@@ -5,7 +5,7 @@ import { join } from 'path';
 import { performance } from 'node:perf_hooks';
 import { Kysely, Migrator, type Migration } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
-import { uuid, requirePg, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
+import { uuid, requirePg, mkReadModelPg, bootstrapSchema, ensureMigrationExtensions, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 
 /**
  * wiki-v2 issue 1035 on real Postgres, on the REAL Docmost schema (every migration in src/database/migrations, run here)
@@ -90,6 +90,7 @@ d('zip import on the real Docmost schema (wiki-v2 #1035)', () => {
 
   beforeAll(async () => {
     await bootstrapSchema(SCHEMA);
+    await ensureMigrationExtensions();
     admin = mkPg(2, 'import-real-schema-admin');
     appPg = mkPg(3, 'import-real-schema-app');
     db = mkReadModelDb(appPg);
@@ -101,6 +102,8 @@ d('zip import on the real Docmost schema (wiki-v2 #1035)', () => {
       expect(files.length).toBeGreaterThan(40);
       const migrator = new Migrator({
         db: migrationDb,
+        // its own schema: Kysely finds a migration table in any schema, so another spec's would be taken for this one's
+        migrationTableSchema: SCHEMA,
         provider: {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           getMigrations: async () => Object.fromEntries(files.map((f) => [f.replace(/\.ts$/, ''), require(join(MIGRATIONS, f)) as Migration])),

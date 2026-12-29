@@ -2,7 +2,8 @@
 // U+0000 in jsonb and text) becomes U+FFFD; everything else, and every clean input, comes back untouched — the SAME
 // reference, so a clean page allocates nothing — and the input is never written to (it can be Yjs's own objects).
 import { isDeepStrictEqual } from 'node:util';
-import { STORE_SAFE_MAX_DEPTH, storeSafeJson, storeSafeString } from './store-safe-json';
+import { STORE_SAFE_MAX_DEPTH, storeSafeJson, storeSafeProjection, storeSafeString } from './store-safe-json';
+import { JSONB_EXPONENT_TEXT_MAX, exponentNumberText, stringifyWithoutExponentNumbers } from './jsonb-number-budget';
 import { stableHash } from './stable-hash';
 
 const R = '\uFFFD';
@@ -318,5 +319,92 @@ describe('storeSafeJson depth bound (#781)', () => {
     expect(storeSafeJson([{ toJSON: () => { throw new RangeError('Maximum call stack size exceeded'); } }])).toEqual([null]);
     const boom = new TypeError('boom');
     expect(() => storeSafeJson({ a: { toJSON: () => { throw boom; } } })).toThrow(boom);
+  });
+});
+
+// #1493: the projection also holds the jsonb number budget (jsonb-number-budget.ts), so the row, the digest and the
+// no-op check all see the bounded value. Under it numbers are kept exactly; over it each exponent-form one is null.
+describe('storeSafeJson number budget (#1493)', () => {
+  /** 212 × 1e308 (309 characters each) + 1e27 (28) = 65536, exactly the budget; `last` swaps the final number. */
+  const atBudget = (last = 1e27): number[] => [...new Array(212).fill(1e308), last];
+  const nestArrays = (n: number, leaf: unknown): unknown => {
+    let v = leaf;
+    for (let i = 0; i < n; i++) v = [v];
+    return v;
+  };
+
+  it('under the budget: the same reference, legitimate scientific numbers kept, onChanged not called', () => {
+    const page = { type: 'doc', attrs: { n: 6.02e23, m: 1e-7 }, content: [{ type: 'x', attrs: { a: atBudget().slice(1) } }] };
+    const changed = jest.fn();
+    expect(storeSafeJson(page, changed)).toBe(page);
+    const exact = atBudget();
+    expect(exponentNumberText(exact)).toBe(JSONB_EXPONENT_TEXT_MAX);
+    expect(storeSafeJson(exact, changed)).toBe(exact);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('over the budget: every exponent-form number is null, everything else kept, onChanged called, input untouched', () => {
+    const input = deepFreeze({ a: atBudget(1e28), keep: [1.5, 1e20, '1e+21', 0.000001], sci: 6.02e23, tiny: -5e-324 });
+    const changed = jest.fn();
+    const out = storeSafeJson(input, changed) as Record<string, unknown>;
+    expect(out).toEqual({ a: new Array(213).fill(null), keep: [1.5, 1e20, '1e+21', 0.000001], sci: null, tiny: null });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(exponentNumberText(out)).toBe(0);
+    expect(JSON.stringify(out)).toBe(stringifyWithoutExponentNumbers(input));
+  });
+
+  it('counts what JSON.stringify would write: toJSON results and typed arrays, not BigInts or values past the depth bound', () => {
+    const viaToJson = { toJSON: () => atBudget(1e28) };
+    expect(storeSafeProjection({ v: viaToJson }).exponentChars).toBe(JSONB_EXPONENT_TEXT_MAX + 1);
+    expect(storeSafeJson({ v: viaToJson })).toEqual({ v: new Array(213).fill(null) });
+    expect(storeSafeProjection({ f: new Float64Array([1e300]) }).exponentChars).toBe(301);
+    expect(storeSafeProjection({ b: 10n ** 400n }).exponentChars).toBe(0);
+    const past = nestArrays(STORE_SAFE_MAX_DEPTH, atBudget(1e28)); // its numbers sit at depth 513: projected as null
+    expect(storeSafeProjection(past).exponentChars).toBe(0);
+  });
+
+  it('property: the walk total equals exponentNumberText of the projection, and the result is always under budget', () => {
+    let seed = 1493;
+    const rand = (): number => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const pick = <T,>(xs: T[]): T => xs[Math.floor(rand() * xs.length)];
+    const numbers = [0, -0, 1, -1.5, 1e20, 1e21, -1e21, 6.02e23, 1e308, -1e308, 1e-6, 9.9e-7, 1e-7, 5e-324, NaN, Infinity];
+    const leaf = (): unknown =>
+      pick<() => unknown>([
+        () => pick(numbers),
+        () => new Array(Math.floor(rand() * 400)).fill(pick(numbers)), // a big attribute array, sometimes over budget
+        () => pick(['1e+21', 'x5e-7', `a\0`, HIGH]),
+        () => 10n ** BigInt(Math.floor(rand() * 400)),
+        () => new Float64Array([pick(numbers), pick(numbers)]),
+        () => {
+          const r = [pick(numbers), pick(numbers)];
+          return { toJSON: () => r };
+        },
+        () => new Date(0),
+        () => undefined,
+        () => null,
+        () => true,
+      ])();
+    const gen = (depth: number): unknown => {
+      if (depth > 5 || rand() < 0.3) return leaf();
+      const n = Math.floor(rand() * 5);
+      if (rand() < 0.5) return Array.from({ length: n }, () => gen(depth + 1));
+      const o: Record<string, unknown> = {};
+      for (let i = 0; i < n; i++) o[`k${i}`] = gen(depth + 1);
+      return o;
+    };
+    let over = 0;
+    for (let i = 0; i < 300; i++) {
+      const v = gen(0);
+      const { value, exponentChars } = storeSafeProjection(v);
+      expect(exponentChars).toBe(exponentNumberText(value));
+      const out = storeSafeJson(v);
+      expect(exponentNumberText(out)).toBe(exponentChars > JSONB_EXPONENT_TEXT_MAX ? 0 : exponentChars);
+      // idempotent on its own output, read back as jsonb: a heal from `content` stored since the budget compares it as is
+      const stored = JSON.parse(JSON.stringify(out ?? null));
+      expect(storeSafeJson(stored)).toBe(stored);
+      if (exponentChars > JSONB_EXPONENT_TEXT_MAX) over++;
+    }
+    expect(over).toBeGreaterThan(5); // the sample reaches both sides of the budget
+    expect(over).toBeLessThan(295);
   });
 });

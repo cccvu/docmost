@@ -275,19 +275,27 @@ export const CONTENT_PARSE_LIMITS: Readonly<ContentParseLimits> = Object.freeze(
  * bounds always refuse the same content; content near the time bound may convert on a later, idle attempt, but a caller
  * should never loop on it.
  * wiki-v2 issue 1032: `message` replaces the generic text for a bound whose answer names its limit (the import pre-pass's
- * per-page attachment cap, `importBoundMessage`); the code is the same.
+ * per-page attachment cap, `importBoundMessage`); the code is the same. `reason`, when set, names a cause a caller acts on
+ * differently (`ContentTooComplexReason`).
  */
 export class ContentTooComplexException extends UnprocessableEntityException {
-  constructor(message?: string) {
+  constructor(message?: string, reason?: ContentTooComplexReason) {
     super({
       message:
         message ??
         'The content is too large or complex to convert in one write, so it was not applied. ' +
           'Split it into smaller pages, or add it in parts with append.',
       code: 'content_too_complex',
+      ...(reason ? { reason } : {}),
     });
   }
 }
+
+/**
+ * wiki-v2 issue 1493: a machine-readable cause beside the code, where splitting or appending is the wrong advice.
+ * `number_budget`: the content's exponent-form numbers (such as 1e308) would expand past the stored number budget.
+ */
+export type ContentTooComplexReason = 'number_budget';
 
 /**
  * 503: no conversion could run in time (or the converter is down). The content was not applied; retry shortly.

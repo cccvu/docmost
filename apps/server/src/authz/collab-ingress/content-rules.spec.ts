@@ -242,6 +242,7 @@ describe('#781 depth and values over HTTP JSON', () => {
     expect(accepted(nested(300))).not.toThrow(); // control
     const r = await refusal(() => parse(nested(300)));
     expect(r).toMatchObject({ status: 422, body: { code: 'content_too_complex' } });
+    expect(r.body).not.toHaveProperty('reason');
     await expect(parse(nested(COLLAB_LIMITS.elementDepth - 3))).resolves.toBeDefined();
   });
 
@@ -490,5 +491,28 @@ describe('wiki-v2 #1016 checkContentJson: the JSON half of the HTTP twin (what a
     // a paragraph in a paragraph breaks the schema (the full twin's structure rule), but no value or extent rule
     expect(twin(doc(p(p(t('x')))))).toEqual({ rule: 'schema', node: 'paragraph' });
     expect(checkContentJson(doc(p(p(t('x')))))).toBeNull();
+  });
+});
+
+// #1493: jsonb reads a number back in full decimal, so JSON content whose exponent-form numbers would expand past the
+// budget is refused 422 before anything is stored; legitimate scientific numbers and anything under it are kept.
+describe('#1493 assertCollabSafeContent: the jsonb number budget', () => {
+  const cellWidths = (colwidth: number[]) => withNode('tableCell', { colspan: 1, rowspan: 1, colwidth });
+  const OVER = new Array(213).fill(1e308); // 213 × 309 = 65,817 characters, past 65,536
+  const AT = [...new Array(212).fill(1e308), 1e27]; // exactly 65,536
+
+  it.each([
+    ['the page parse (create, update, updatePageContent)', (json: unknown) => parse(json)],
+    ['the strict preliminary-content build', (json: unknown) => assertCollabSafeContent(json, { strict: true })],
+  ])('%s: over the budget is 422 content_too_complex', async (_n, run) => {
+    const r = await refusal(() => run(cellWidths(OVER)));
+    expect(r).toMatchObject({ status: 422, body: { code: 'content_too_complex', reason: 'number_budget' } });
+  });
+
+  it('exactly at the budget, and legitimate scientific numbers, are accepted unchanged', async () => {
+    expect(() => assertCollabSafeContent(cellWidths(AT))).not.toThrow();
+    const sci = cellWidths([6.02e23, 1e-7, 120]);
+    expect(() => assertCollabSafeContent(sci)).not.toThrow();
+    expect(JSON.stringify(await parse(sci))).toContain('[6.02e+23,1e-7,120]');
   });
 });

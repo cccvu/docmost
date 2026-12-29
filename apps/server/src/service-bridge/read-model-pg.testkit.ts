@@ -1,12 +1,13 @@
 import * as postgres from 'postgres';
 import { CamelCasePlugin, Kysely } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
+import { STORABLE_JSONB_TYPES } from '../authz/page-write/jsonb-number-budget';
 
 /**
  * Shared real-Postgres harness for the fork's pg specs (issue #174 remainder): the gate,
  * pools, schema bootstrap and Kysely. It mirrors the production Kysely config (postgres.js + PostgresJSDialect +
- * CamelCasePlugin + the bigint->number parser), so a raw-sql read comes back with the SAME camelCased result keys
- * the services rely on. Each spec owns a private schema (search_path) so the pg specs share one database under
+ * CamelCasePlugin + the bigint->number parser + the #1493 jsonb serializer), so a raw-sql read comes back with the
+ * SAME camelCased result keys the services rely on, and a jsonb write is bounded as in production. Each spec owns a private schema (search_path) so the pg specs share one database under
  * `--runInBand`.
  *
  * NOT a jest suite: the `.testkit.ts` suffix keeps it out of the runtime image (tsconfig.build.json) and out
@@ -49,16 +50,19 @@ export const bigintTypes = {
   },
 };
 
+/** Production's postgres.js `types` (database.module.ts): the bigint parser and the jsonb number budget (#1493). */
+export const productionTypes = { ...bigintTypes, ...STORABLE_JSONB_TYPES };
+
 export interface ReadModelPgOptions {
   /** Extra connection parameters, e.g. `application_name`. */
   connection?: Record<string, string>;
-  /** postgres.js custom types; `{}` keeps postgres.js's own parsers (int8 reads as a string). */
-  types?: typeof bigintTypes | Record<string, never>;
+  /** postgres.js custom types; `{}` keeps postgres.js's own parsers and serializers (int8 reads as a string). */
+  types?: typeof productionTypes | typeof bigintTypes | Record<string, never>;
 }
 
 /**
  * A postgres.js pool with `search_path` set to `schema` (one schema or a list such as `s, public`; `null`: the server
- * default) and, unless `options.types` says otherwise, the production bigint parser. The custom `types` narrows postgres.js's inferred generic; cast back to the
+ * default) and, unless `options.types` says otherwise, the production `types`. The custom `types` narrows postgres.js's inferred generic; cast back to the
  * plain `postgres.Sql` the callers use.
  */
 export const mkReadModelPg = (schema: string | null, max: number, options: ReadModelPgOptions = {}): postgres.Sql =>
@@ -66,7 +70,7 @@ export const mkReadModelPg = (schema: string | null, max: number, options: ReadM
     max,
     onnotice: () => {},
     connection: { ...(schema === null ? {} : { search_path: schema }), ...options.connection },
-    types: options.types ?? bigintTypes,
+    types: options.types ?? productionTypes,
   }) as unknown as postgres.Sql;
 
 /** Drop+recreate the private schema on a throwaway connection (call once in beforeAll). */
@@ -75,6 +79,23 @@ export const bootstrapSchema = async (schema: string): Promise<void> => {
   await b`drop schema if exists ${b(schema)} cascade`;
   await b`create schema ${b(schema)}`;
   await b.end({ timeout: 5 });
+};
+
+/**
+ * The extensions the Docmost migrations create, put in `public` (on every spec's search_path) before a spec migrates
+ * its private schema: an extension is database-wide, so `create extension if not exists` would otherwise leave it in
+ * the first migrating spec's schema, out of every other spec's reach.
+ */
+export const ensureMigrationExtensions = async (): Promise<void> => {
+  const b = postgres(PG_URL as string, { max: 1, onnotice: () => {} });
+  try {
+    for (const ext of ['unaccent', 'pg_trgm']) {
+      await b`create extension if not exists ${b(ext)} schema public`;
+      await b`alter extension ${b(ext)} set schema public`;
+    }
+  } finally {
+    await b.end({ timeout: 5 });
+  }
 };
 
 /** Kysely over the app pool with the production plugin set (CamelCasePlugin), what the services run on. */

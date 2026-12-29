@@ -81,6 +81,7 @@ import { loadDivergenceLog, logOrderDivergence, type OrderDivergence } from './o
 import { coveredRowAtSnapshot, snapshotForStore, snapshotHoldsRow, type StoreSnapshot } from './persistence-steps';
 import { unloadCanCompact } from './reconcile-store';
 import { stableHash } from './stable-hash';
+import { storeSafeJson } from './store-safe-json';
 // The write-idem ledger is read and carried only through write-idem.ts (write-idem.fitness.spec.ts, PR 91).
 import { ledgerOfDoc, type LedgerEntry } from './write-idem';
 import { yieldToEventLoop } from './yield-to-event-loop';
@@ -295,10 +296,11 @@ export function resetStoreNormalizedLogForTests(): void {
 
 /**
  * `COLLAB_STORE_NORMALIZED {"pageId"}` (warn) when the store's snapshot is not `fromYdoc`'s own output: `storeSafeJson`
- * wrote U+FFFD for a lone surrogate or NUL that Postgres refuses, or reshaped a value `JSON.stringify` writes otherwise
- * (#773). The page stores and nothing is lost. The collab ingress does not refuse these strings, so a burst across
- * pages points at a crafted client. At most once per document lifetime and STORE_NORMALIZED_LOGS_PER_MINUTE a minute;
- * the page id only, never content. Never throws.
+ * wrote U+FFFD for a lone surrogate or NUL that Postgres refuses, reshaped a value `JSON.stringify` writes otherwise
+ * (#773), or, over the jsonb number budget, wrote the page's exponent-form numbers as `null` (#1493). The page stores;
+ * the live document and the `ydoc` bytes keep the raw values, and only `content` and the digest hold the projection.
+ * The collab ingress refuses none of these values, so a burst across pages points at a crafted client. At most once
+ * per document lifetime and STORE_NORMALIZED_LOGS_PER_MINUTE a minute; the page id only, never content. Never throws.
  */
 function noteStoreNormalized(document: Y.Doc, pageId: string, snapshot: StoreSnapshot): void {
   if (!snapshot.normalized || storeNormalizedDocs.has(document)) return;
@@ -522,10 +524,11 @@ interface ContentImage {
  *   - `content` holds no U+FFFD (`storeSafeJson` writes a lone surrogate or NUL as one, which the Yjs tree kept raw);
  *   - every write-idem ledger entry and the lineage epoch read from the raw bytes (the row path's reader, which
  *     integrates nothing), and the epoch is the heal row's;
- *   - the rebuilt page equals `content` with adjacent equal-marked text joined (`buildCompacted` with #827's
- *     `textRunsDigest`, under the compaction deadline: ProseMirror joins such runs on the way in, so the only
- *     difference allowed is how Yjs split a run, never a character, a mark or an attribute), and it reloads
- *     strict-equal to itself.
+ *   - the rebuilt page's stored projection equals `storeSafeJson(content)` with adjacent equal-marked text joined
+ *     (`buildCompacted` with #827's `textRunsDigest`, under the compaction deadline: ProseMirror joins such runs on
+ *     the way in, so the only difference allowed is how Yjs split a run, never a character, a mark or an attribute;
+ *     `content` stored before the number budget holds over-budget numbers raw, and both sides' projection writes them
+ *     as `null`, #1493), and it reloads strict-equal to itself.
  * The conversion goes through the server schema, so a tree it normalizes otherwise (elements without their default
  * attributes: raw or crafted writes) cannot match and stays try-later.
  * Anything else is null (try-later and an alert), logged `COLLAB_COMPACTION_FAILED` `heal_from_content` once:
@@ -581,8 +584,11 @@ async function verifiedImageFromContent(
       const lineage = readRowLineage(row);
       if (lineage.ledgerUnresolved > 0 || lineage.epoch + 1 !== heal.epoch) throw new HealSourceMismatchError();
       // `content` is exactly live's projection (its exact digest matched above); the rebuild is checked against it with
-      // split text runs joined, as compaction checks it (#827: ProseMirror joins them on the way in)
-      const built = buildCompacted({ json: content }, lineage.ledger, heal.epoch, at, { runs: textRunsDigest(content) });
+      // split text runs joined, as compaction checks it (#827: ProseMirror joins them on the way in). Both sides go
+      // through the store's projection: a row stored before the number budget (#1493) holds over-budget numbers raw,
+      // which the rebuild's projection writes as `null`; content stored since is already that projection.
+      const runs = textRunsDigest(storeSafeJson(content));
+      const built = buildCompacted({ json: content }, lineage.ledger, heal.epoch, at, { runs });
       const check = new Y.Doc();
       Y.applyUpdate(check, built.update);
       if (!isReloadStable(check).stable) throw new HealImageUnstableError();
