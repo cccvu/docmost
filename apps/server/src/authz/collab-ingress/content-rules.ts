@@ -30,6 +30,7 @@ import { Mark, Node as PMNode, type MarkType, type NodeType } from '@tiptap/pm/m
 import * as Y from 'yjs';
 import { jsonToNode } from '../../collaboration/collaboration.util';
 import { ContentTooComplexException } from '../../editor-compat/content-parse/content-parse.service';
+import { isOverJsonbNumberBudget } from '../page-write/jsonb-number-budget';
 import { serverSchema } from '../page-write/prelim-content';
 import { yieldToEventLoop } from '../page-write/yield-to-event-loop';
 
@@ -441,8 +442,8 @@ function* walkJsonSteps(json: unknown): Generator<void, Violation | null> {
 /**
  * The HTTP twin of the collab guard: `/v1`, MCP, imports and the conditional write store JSON, and `Node.fromJSON`
  * alone (no structure check, no attribute types) would let them store what every browser then silently deletes because
- * the schema forbids it. Refuses element depth beyond the bound as 422 `content_too_complex` (ADR 0031's refusal),
- * anything else as 400 `content_not_allowed`. Returns the built node.
+ * the schema forbids it. Refuses element depth beyond the bound, and numbers over the jsonb number budget (#1493), as
+ * 422 `content_too_complex` (ADR 0031's refusal), anything else as 400 `content_not_allowed`. Returns the built node.
  *
  * The structure rule is y-tiptap's, the same one `checkElement` applies to a collab frame, NOT `Node.check()`: every
  * node's children match its content expression (`matchFragment` + `validEnd`, over the Fragment, whose adjacent
@@ -466,6 +467,10 @@ export function assertCollabSafeContent(json: unknown, opts: { strict?: boolean 
     throw new ContentNotAllowedException({ rule: 'schema' });
   }
   refuseViolation(walkJson(json));
+  // #1493: jsonb reads numbers back in full decimal, so content over the number budget is refused, not stored.
+  if (isOverJsonbNumberBudget(json)) {
+    throw new ContentTooComplexException('The content holds too many very large or very small numbers to store, so it was not applied.');
+  }
   let node: PMNode;
   if (opts.strict) {
     node = PMNode.fromJSON(serverSchema(), json as never);

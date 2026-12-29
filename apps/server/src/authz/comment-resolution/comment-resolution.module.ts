@@ -5,6 +5,7 @@ import { CollaborationModule } from '../../collaboration/collaboration.module';
 import { CommentResolutionController } from './comment-resolution.controller';
 import { CommentResolutionService } from './comment-resolution.service';
 import { InlineCommentQuiesceInterceptor } from './inline-comment-quiesce.interceptor';
+import { CommentContentBudgetInterceptor } from './comment-content-budget.interceptor';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code.
@@ -19,10 +20,15 @@ import { InlineCommentQuiesceInterceptor } from './inline-comment-quiesce.interc
  *
  * #919: it also registers the inline-comment quiesce refusal (an APP_INTERCEPTOR acting only on upstream's
  * `CommentController.create`), here rather than in app.module.ts so no upstream file changes: it needs the gateway.
+ * #1493: and the comment content budget (create and update).
  */
 @Module({
   imports: [PageAccessModule, CollaborationModule],
   controllers: [CommentResolutionController],
-  providers: [CommentResolutionService, { provide: APP_INTERCEPTOR, useClass: InlineCommentQuiesceInterceptor }],
+  providers: [
+    CommentResolutionService,
+    { provide: APP_INTERCEPTOR, useClass: InlineCommentQuiesceInterceptor },
+    { provide: APP_INTERCEPTOR, useClass: CommentContentBudgetInterceptor },
+  ],
 })
 export class CommentResolutionModule {}

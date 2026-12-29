@@ -1,3 +1,5 @@
+import { JSONB_EXPONENT_TEXT_MAX, isExponentForm, pgNumberText } from './jsonb-number-budget';
+
 /**
  * CCC integration — NOT upstream Docmost code (#773, UPSTREAM_MODIFICATIONS.md §122).
  *
@@ -57,11 +59,30 @@ export function storeSafeString(s: string): string {
  * itself when it is already a plain JSON value with storable strings. Never mutates it. The static type is the input's:
  * the result has the same JSON shape, not necessarily the same runtime classes. `onChanged` is called when the result
  * is not `value` itself (something was replaced or reshaped: the store's `COLLAB_STORE_NORMALIZED`, #784).
+ *
+ * Number budget (#1493, jsonb-number-budget.ts): Postgres reads a stored jsonb number back in full decimal, so the walk
+ * also totals the text the result's exponent-form numbers expand to, exactly as the driver's jsonb serializer counts
+ * it. Over the budget the result is projected again with each of them as `null`, so the row, the digest and the no-op
+ * check all see the bounded value; under it, every number is kept as written.
  */
 export function storeSafeJson<T>(value: T, onChanged?: () => void): T {
-  const out = project(value, '', 0);
+  const walk: Walk = { chars: 0, nullExponents: false };
+  let out = project(value, '', 0, walk);
+  if (walk.chars > JSONB_EXPONENT_TEXT_MAX) out = project(out, '', 0, { chars: 0, nullExponents: true });
   if (onChanged && out !== value) onChanged();
   return out as T;
+}
+
+/** `storeSafeJson`'s projection and the Postgres text length of its exponent-form numbers (for the budget's specs). */
+export function storeSafeProjection(value: unknown): { value: unknown; exponentChars: number } {
+  const walk: Walk = { chars: 0, nullExponents: false };
+  return { value: project(value, '', 0, walk), exponentChars: walk.chars };
+}
+
+/** One walk's state: the exponent-form number text it kept, and whether it writes those numbers as `null`. */
+interface Walk {
+  chars: number;
+  nullExponents: boolean;
 }
 
 /** What `JSON.stringify` writes nothing for, inside an object (and `null` for, inside an array). */
@@ -72,7 +93,7 @@ const isUnwritable = (v: unknown): boolean => v === undefined || typeof v === 'f
  * `null` past the depth bound. An array index arrives as a number and becomes the string `toJSON` receives only when
  * there is a `toJSON` to call (#784).
  */
-function project(input: unknown, key: string | number, depth: number): unknown {
+function project(input: unknown, key: string | number, depth: number, walk: Walk): unknown {
   if (depth > STORE_SAFE_MAX_DEPTH) return isUnwritable(input) ? undefined : null;
   let value = input;
   if (
@@ -91,7 +112,12 @@ function project(input: unknown, key: string | number, depth: number): unknown {
     case 'string':
       return storeSafeString(value);
     case 'number':
-      return !Number.isFinite(value) ? null : Object.is(value, -0) ? 0 : value;
+      if (!Number.isFinite(value)) return null;
+      if (isExponentForm(value)) {
+        if (walk.nullExponents) return null;
+        walk.chars += pgNumberText(value);
+      }
+      return Object.is(value, -0) ? 0 : value;
     case 'bigint':
       return value.toString();
     case 'boolean':
@@ -105,7 +131,7 @@ function project(input: unknown, key: string | number, depth: number): unknown {
   if (Array.isArray(value)) {
     let out: unknown[] | undefined;
     for (let i = 0; i < value.length; i++) {
-      const v = project(value[i], i, depth + 1) ?? null;
+      const v = project(value[i], i, depth + 1, walk) ?? null;
       if (!Object.is(v, value[i])) (out ??= value.slice())[i] = v; // Object.is: -0 → 0 is a change
     }
     return out ?? value;
@@ -119,7 +145,7 @@ function project(input: unknown, key: string | number, depth: number): unknown {
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     const key = storeSafeString(k);
-    const v = project(obj[k], k, depth + 1);
+    const v = project(obj[k], k, depth + 1, walk);
     if (!out && (v === undefined || key !== k || !Object.is(v, obj[k]))) {
       out = Object.create(proto) as Record<string, unknown>;
       for (let j = 0; j < i; j++) put(out, keys[j], obj[keys[j]]);

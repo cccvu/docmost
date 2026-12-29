@@ -51,7 +51,7 @@ const CCC_PREFIXES = ['authz', 'service-bridge', 'editor-compat'];
 // DI/composition seams (each cross-referenced to its UPSTREAM_MODIFICATIONS.md heading). Paths are relative
 // to SRC_ROOT, POSIX-separated. Keep in lockstep with UPSTREAM_MODIFICATIONS.md.
 const SEAM_ALLOWLIST = new Set<string>([
-  'database/database.module.ts', // seam #1 — the DI rebind (AuthzModule + mode/repo-providers)
+  'database/database.module.ts', // seam #1 — the DI rebind (AuthzModule + mode/repo-providers) + the jsonb serializer (page-write/jsonb-number-budget, #1493)
   'app.module.ts', // seam #4 — CollabDisconnectModule + ConditionalPageModule + CommentResolutionModule (#615) + PlatformAuditModule + PlatformAuthorizationGuard + PublicSurfaceThrottlerGuard (#29) + ResponseHeadersModule + TrustedIpModule + RemoteNativeRefusalInterceptor (#502, #598, #636) + RemoteStepUpInterceptor (wiki-v2 #713) + PageDeleteModule + RemotePurgeInterceptor (#636) + PageExportModule (wiki-v2 #1368)
   'core/search/search.module.ts', // seam #5 — PDP-gated search provider
   'integrations/static/static.module.ts', // seam #86 — client capability injection (NATIVE_AUTH_ENABLED, reads authz mode)
