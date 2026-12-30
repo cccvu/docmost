@@ -5,7 +5,8 @@
  * `ccc/markdown/math-inline-source.ts`.
  *
  * CCC #1654 — whitespace at the edge of a formula's own text, which Turndown writes outside its `$`, decides instead of
- * the text beside it: an ASCII space needs no separator, a no-break space before the `$` needs one.
+ * the text beside it: an ASCII space needs no separator; a no-break space before the `$` needs one after a leaf, none at
+ * its block's start.
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
