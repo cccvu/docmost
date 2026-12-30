@@ -126,33 +126,48 @@ describe('#840 the replay log, recorded from live', () => {
     expect(replicaLogDistrust(live)).toBe('nested transaction');
   });
 
-  it('onApplied gets live\'s CPU ms and wall start; a throwing callback never stops live\'s later listeners', () => {
+  it('onBegin runs at live\'s beforeTransaction and its callback after cleanup; a throwing one never stops later listeners', () => {
     const { live } = page();
-    let cpu = 100;
-    let wall = 5_000;
-    const calls: Array<[number, number]> = [];
+    const events: string[] = [];
     const c = connection();
     const peer = new Y.Doc();
     Y.applyUpdate(peer, Y.encodeStateAsUpdate(live));
     const sv = Y.encodeStateVector(live);
     text(peer).insert(0, 'p');
     const frame = Y.encodeStateAsUpdate(peer, sv);
-    live.on('afterTransaction', () => {
-      cpu += 7; // the apply's work
-      wall += 7;
-    });
-    accept(live, c, frame, { clock: () => cpu, wall: () => wall, onApplied: (ms, at) => calls.push([ms, at]) });
+    const tap = (name: string) => () => events.push(name);
+    live.on('beforeTransaction', tap('beforeTransaction'));
+    live.on('afterTransaction', tap('afterTransaction'));
+    live.on('afterTransactionCleanup', tap('afterTransactionCleanup'));
+    accept(live, c, frame, { onBegin: () => (events.push('begin'), () => events.push('end')) });
     fromConnection(live, c, frame);
-    expect(calls).toEqual([[7, 5_000]]);
+    // the registry's listeners run before the taps (installed first): begin in beforeTransaction, end in
+    // afterTransactionCleanup, which Yjs emits after its GC and merges
+    expect(events).toEqual(['begin', 'beforeTransaction', 'afterTransaction', 'end', 'afterTransactionCleanup']);
+    expect(exact(live)).toBeNull(); // recorded as ever
     const updates: number[] = [];
     live.on('update', () => updates.push(1));
     text(peer).insert(0, 'q');
     const next = Y.encodeStateAsUpdate(peer, Y.encodeStateVector(live));
-    accept(live, c, next, { clock: () => cpu, onApplied: () => { throw new Error('boom'); } });
+    accept(live, c, next, { onBegin: () => () => { throw new Error('boom'); } });
     fromConnection(live, c, next);
     expect(updates).toHaveLength(1); // the 'update' listener after it still ran
     expect(replicaLogDistrust(live)).toBe('listener failed');
     expect(text(live).toString()).toBe('qpabcdef');
+  });
+
+  it('a throwing onBegin distrusts the log and never stops live\'s apply', () => {
+    const { live } = page();
+    const c = connection();
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(live));
+    const sv = Y.encodeStateVector(live);
+    text(peer).insert(0, 'p');
+    const frame = Y.encodeStateAsUpdate(peer, sv);
+    accept(live, c, frame, { onBegin: () => { throw new Error('boom'); } });
+    fromConnection(live, c, frame);
+    expect(replicaLogDistrust(live)).toBe('listener failed');
+    expect(text(live).toString()).toBe('pabcdef');
   });
 
   it('server writes with no client frame to checkpoint them (a reader open, API writes) never grow it past its caps', () => {

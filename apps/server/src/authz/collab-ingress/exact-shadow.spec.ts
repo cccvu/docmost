@@ -26,6 +26,7 @@ import {
   type GuardDeadlines,
   type GuardDocument,
 } from './update-guard';
+import type { WorkBounds, WorkClock } from './work-clock';
 
 /**
  * #840 (ADR 0036): the guard decides on an EXACT image of live. A shadow rebuilt by reload takes the order a reload
@@ -63,7 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => restoreUnarmedClock());
 
-function harness(opts: { base?: Y.Doc; bytes?: Uint8Array; attach?: boolean; caps?: Partial<DocCaps>; deadlines?: Partial<GuardDeadlines>; now?: () => number; cpuNow?: () => number; guard?: CollabUpdateGuard; name?: string } = {}) {
+function harness(opts: { base?: Y.Doc; bytes?: Uint8Array; attach?: boolean; caps?: Partial<DocCaps>; deadlines?: Partial<GuardDeadlines>; now?: () => number; cpuNow?: () => number; workClock?: WorkClock; guard?: CollabUpdateGuard; name?: string } = {}) {
   const live = new Y.Doc() as GuardDocument & { name: string };
   live.name = opts.name ?? `page.00000000-0000-4000-8000-${String(++pages).padStart(12, '0')}`;
   const bytes = opts.bytes ?? Y.encodeStateAsUpdate(opts.base ?? listPage().doc);
@@ -81,6 +82,7 @@ function harness(opts: { base?: Y.Doc; bytes?: Uint8Array; attach?: boolean; cap
       limitLog: new SocketLimitLog({ warn: (m: string) => limitLogs.push(m) }),
       now: opts.now,
       cpuNow: opts.cpuNow,
+      workClock: opts.workClock,
       caps: opts.caps,
       deadlines: { ...GENEROUS_DEADLINES, ...opts.deadlines },
       schedule: () => ({ cancel: () => undefined }), // probes run only by `probeNow`
@@ -1012,36 +1014,155 @@ describe('#840 T6: destabilize-and-join, repeated', () => {
 });
 
 describe('#840 part 4: live\'s own apply is charged, and live far slower than the shadow re-verifies it', () => {
-  it('the shadow apply once and live\'s apply once; past 4x + 50 ms: logged live_cost and rebuilt', () => {
+  /** The guard's server dirtier (update-guard.ts SERVER): a rebuild charged to no one. */
+  const SERVER = '\u0000server';
+  const at = (lo: number, hi = lo): WorkBounds => ({ lo, hi });
+  /**
+   * Charges on a fake CPU clock (shadow 10 ms, live `liveCost`, a rebuild 77 ms) and work bounds from a fake work clock:
+   * per frame, the shadow's window, then live's.
+   */
+  function liveCostHarness() {
     let cpu = 0;
-    const s = harness({ now: () => 1_000_000, cpuNow: () => cpu });
+    const windows: WorkBounds[] = [];
+    const workClock: WorkClock = () => {
+      const bounds = windows.shift();
+      if (!bounds) throw new Error('no work bounds queued');
+      return { close: () => bounds };
+    };
+    const s = harness({ now: () => 1_000_000, cpuNow: () => cpu, workClock });
     const real = Y.applyUpdate;
-    let liveCost = 30;
+    const h = {
+      s,
+      liveCost: 30,
+      windows,
+      during: null as (() => void) | null,
+      spent: (user: string) => USER_COLLAB_CPU_BURST_MS - s.guard.cpuBalance(user),
+    };
     const spy = jest.spyOn(Y, 'applyUpdate').mockImplementation((doc: Y.Doc, update: Uint8Array, origin?: unknown) => {
       if (typeof origin === 'symbol' && origin.description === 'ccc-collab-inspect') cpu += 10;
       if (doc === s.live && (origin as { source?: unknown } | undefined)?.source === 'connection') {
         return Y.transact(doc, () => {
-          cpu += liveCost;
+          cpu += h.liveCost;
           real(doc, update, origin);
+          h.during?.();
         }, origin, false);
       }
       return real(doc, update, origin);
     });
-    try {
-      expect(s.send(s.conn('a'), honestEdit(s.live))).toBe('applied'); // builds the shadow (charged), then 10 + 30
-      const first = USER_COLLAB_CPU_BURST_MS - s.guard.cpuBalance('a');
-      expect(s.send(s.conn('a'), honestEdit(s.live))).toBe('applied');
-      expect(USER_COLLAB_CPU_BURST_MS - s.guard.cpuBalance('a') - first).toBe(40);
-      liveCost = 500; // > 4 x 10 + 50
-      expect(s.send(s.conn('a'), honestEdit(s.live))).toBe('applied');
-      expect(USER_COLLAB_CPU_BURST_MS - s.guard.cpuBalance('a') - first).toBe(40 + 510);
-      expect(s.divergence()).toEqual([expect.objectContaining({ where: 'rebuild', outcome: 'live_cost', suspects: ['a'] })]);
-      liveCost = 1;
-      const shadowBefore = s.guard.shadowOf(s.live);
-      expect(s.send(s.conn('b'), honestEdit(s.live))).toBe('applied');
-      expect(s.guard.shadowOf(s.live)).not.toBe(shadowBefore); // rebuilt (and verified) before it was used again
-    } finally {
+    const guard = s.guard as unknown as { ensureShadow: (doc: { dirty: boolean }) => unknown };
+    const ensure = guard.ensureShadow.bind(s.guard);
+    const rebuilds = jest.spyOn(guard, 'ensureShadow').mockImplementation((doc) => {
+      if (doc.dirty) cpu += 77;
+      return ensure(doc);
+    });
+    /** One frame of `user`, with the shadow's and live's work bounds. */
+    const send = (user: string, shadow: WorkBounds, live: WorkBounds) => {
+      windows.push(shadow, live);
+      const out = s.send(s.conn(user), honestEdit(s.live));
+      expect(windows).toEqual([]); // anti-vacuity: both windows opened, in order
+      return out;
+    };
+    const restore = () => {
+      rebuilds.mockRestore();
       spy.mockRestore();
+    };
+    /** The guard's state for live (its dirty flag and dirtier). */
+    const state = () => (s.guard as unknown as { docs: WeakMap<Y.Doc, { dirty: boolean; dirtiedBy: string | null }> }).docs.get(s.live)!;
+    return { ...h, send, restore, state, set: (ms: number) => (h.liveCost = ms), onLive: (fn: () => void) => (h.during = fn) };
+  }
+
+  it('the shadow apply once and live\'s apply once; live\'s least work past 4x the shadow\'s most + 50 ms: logged live_cost and rebuilt, charged to the sender', () => {
+    const h = liveCostHarness();
+    try {
+      expect(h.send('a', at(10), at(30))).toBe('applied'); // builds the shadow (charged), then 10 + 30
+      const first = h.spent('a');
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      expect(h.spent('a') - first).toBe(40);
+      h.set(500);
+      expect(h.send('a', at(10), at(91))).toBe('applied'); // 91 > 4 x 10 + 50
+      expect(h.spent('a') - first).toBe(40 + 510);
+      expect(h.s.divergence()).toEqual([expect.objectContaining({ where: 'rebuild', outcome: 'live_cost', ms: 91, suspects: ['a'] })]);
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBe('a');
+      h.set(1);
+      const shadowBefore = h.s.guard.shadowOf(h.s.live);
+      const [a, b] = [h.spent('a'), h.spent('b')];
+      expect(h.send('b', at(10), at(1))).toBe('applied');
+      expect(h.s.guard.shadowOf(h.s.live)).not.toBe(shadowBefore); // rebuilt (and verified) before it was used again
+      expect([h.spent('a') - a, h.spent('b') - b]).toEqual([77, 11]); // the rebuild is a's
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('live\'s most work past 4x the shadow\'s least + 50 ms, its least not past 4x the shadow\'s most + 50: re-verified silently, charged to no one', () => {
+    const h = liveCostHarness();
+    try {
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      const first = h.spent('a');
+      h.set(500);
+      // a GC pause or a wait may hold most of each window: live [90, 500], shadow [10, 200] (90 <= 850; 500 > 90)
+      expect(h.send('a', at(10, 200), at(90, 500))).toBe('applied');
+      expect(h.spent('a') - first).toBe(510); // live's apply is charged as ever
+      expect(h.s.divergence()).toEqual([]);
+      expect(h.s.logs).toEqual([]);
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBe(SERVER);
+      h.set(1);
+      const shadowBefore = h.s.guard.shadowOf(h.s.live);
+      const [a, b] = [h.spent('a'), h.spent('b')];
+      expect(h.send('b', at(10), at(1))).toBe('applied');
+      expect(h.s.guard.shadowOf(h.s.live)).not.toBe(shadowBefore); // rebuilt (and verified) before it was used again
+      expect(h.s.guard.suspectsOf(h.s.live)).toEqual([]);
+      expect([h.spent('a') - a, h.spent('b') - b]).toEqual([0, 11]); // the rebuild is no one's
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('a shadow someone dirtied during live\'s apply keeps its dirtier when the verdict only re-verifies', () => {
+    const h = liveCostHarness();
+    try {
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      h.onLive(() => Object.assign(h.state(), { dirty: true, dirtiedBy: 'a' }));
+      expect(h.send('a', at(10, 200), at(90, 500))).toBe('applied'); // a re-verify verdict
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBe('a'); // a's rebuild stays a's, never moved to the server
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('live\'s timing failing to start: never blamed, always re-verified, its apply uncharged', () => {
+    const h = liveCostHarness();
+    try {
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      const first = h.spent('a');
+      h.windows.push(at(10)); // the shadow's window only: live's work clock throws
+      expect(h.s.send(h.s.conn('a'), honestEdit(h.s.live))).toBe('applied');
+      expect(h.windows).toEqual([]);
+      expect(h.spent('a') - first).toBe(10); // the shadow's apply only
+      expect(h.s.divergence()).toEqual([]);
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBe(SERVER);
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('a GC pause inside live\'s window is no one\'s work: neither blamed nor re-verified; a bound reached, not passed, decides nothing', () => {
+    const h = liveCostHarness();
+    try {
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      const first = h.spent('a');
+      h.set(500); // the CPU clock saw 500 ms, a 470 ms pause among them
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      expect(h.spent('a') - first).toBe(510); // charged as ever (the charge clock is unchanged)
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBeNull();
+      h.set(30);
+      expect(h.send('a', at(10), at(90))).toBe('applied'); // 90 = 4 x 10 + 50: not past it
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBeNull();
+      expect(h.send('a', at(10, 200), at(850))).toBe('applied'); // 850 = 4 x 200 + 50: not blamed; 850 > 4 x 10 + 50
+      expect(h.s.divergence()).toEqual([]);
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBe(SERVER); // only re-verified
+    } finally {
+      h.restore();
     }
   });
 });
