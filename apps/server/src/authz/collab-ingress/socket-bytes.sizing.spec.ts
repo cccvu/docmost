@@ -14,44 +14,46 @@ import {
 
 /**
  * #810 sizing: the per-frame and per-read heap overheads the byte accounting charges (limits.ts), against what ws
- * 8.23.1 really costs. Measured by socket-bytes.sizing.bench.cjs on a REAL loopback TCP socket whose client never
+ * 8.23.4 really costs. Measured by socket-bytes.sizing.bench.cjs on a REAL loopback TCP socket whose client never
  * reads, on the production base image, with the fork's own ws mounted read-only:
  *
- *   docker run --rm --network none -v <docmost>/node_modules/.pnpm/ws@8.23.1/node_modules/ws:/ws:ro \
+ *   docker run --rm --network none -v <docmost>/node_modules/.pnpm/ws@8.23.4/node_modules/ws:/ws:ro \
  *     -v <this dir>/socket-bytes.sizing.bench.cjs:/b.cjs:ro node:22-trixie-slim node --expose-gc /b.cjs /ws
  *
- * 2026-12-01, node:22-trixie-slim = Node 22.23.5 (production; the highest of three runs), and node:24-trixie-slim =
- * Node 24.23.0 for comparison (#996):
+ * 2026-12-30, node:22-trixie-slim = Node 22.24.0 (production; the highest of three runs), and node:24-trixie-slim =
+ * Node 24.24.0 for comparison (#1724):
  *
  *   per queued frame, 50 B payload      heap    ArrayBuffer   bufferedAmount
  *     distinct payload       node 22    397.3   58.0          52      overhead past bufferedAmount: 397 + 8 = 405
- *                            node 24    421.0   57.9          52                                    421 + 8 = 429
- *     shared (a broadcast)   node 22    309.6    7.9          52      310 + 8 = 318 (the payload is held once)
+ *                            node 24    421.1   57.9          52                                    421 + 8 = 429
+ *     shared (a broadcast)   node 22    309.7    7.9          52      310 + 8 = 318 (the payload is held once)
  *                            node 24    325.6    7.9          52
  *   (2048 B payloads: the same heap per frame, to 0.7 B)
- *   per ping, ws autoPong on node 22    155.3    8.0          2       a queued pong, outside every bound
- *                            node 24    163.3    9.2          2
- *   per ping, autoPong off   node 22      0.2    0.0          0
+ *   per ping, ws autoPong on node 22    155.2    8.0          2       a queued pong, outside every bound
+ *                            node 24    163.2    9.2          2
+ *   per ping, autoPong off   node 22      0.1    0.0          0
  *   per 128 B TCP read held in a frame ws is assembling:
- *                            node 22    233.0   128 (the read)        (the other runs: 230.5, 232.3)
- *                            node 24    244.0   128
+ *                            node 22    234.4   128 (the read)        (the other runs: 233.5, 233.8)
+ *                            node 24    242.5   128
  *
- * ws 8.21.0 on the same image, for comparison: the same frame and read costs (397.3 / 309.6 / 232.8), and 206.0 B a
+ * ws 8.23.1 (Node 22.23.5): the same costs (397.3 / 309.6 / 233.0, 155.3 B a pong); 8.23.4 changes only how ws holds
+ * non-final fragments, which a 128 B read of one frame does not reach.
+ * ws 8.21.0 on Node 22.23.5, for comparison: the same frame and read costs (397.3 / 309.6 / 232.8), and 206.0 B a
  * pong: ws 8.22.1 writes an empty frame in one write instead of two, so only the pong got cheaper. The pong row is
  * measured with `maxPendingAutoPongs: 0`, because ws >= 8.23 otherwise terminates a socket at 60 pending auto-pongs.
  * That stock cap does not change the decision below: autoPong stays off (the bounds keep one pong in flight, and
  * never terminate a slow honest client for its pings).
  *
  * So COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES = 512 covers a distinct frame's 405 B on production with 26% to spare (19%
- * on Node 24), and COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288 a read's 233 B with 24% (18% on Node 24); 256 would
- * leave 233 B under the 10% margin below (#996). A Node upgrade re-runs the bench and updates this table, and
+ * on Node 24), and COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288 a read's 234 B with 23% (19% on Node 24); 256 would
+ * leave 234 B under the 10% margin below (#996). A Node upgrade re-runs the bench and updates this table, and
  * the assertions below.
  */
 /** What the table above was measured on; the tripwire below goes red when either moves (#834). */
-const MEASURED_WS = '8.23.1';
+const MEASURED_WS = '8.23.4';
 const MEASURED_IMAGE_NODE_MAJOR = 22;
-const MEASURED_NODE22 = { frameDistinct: 397.3 + 8.0, frameShared: 309.6 + 7.9, pong: 155.3 + 8.0, read: 233.0 };
-const MEASURED_NODE24 = { frameDistinct: 421.0 + 7.9, frameShared: 325.6 + 7.9, pong: 163.3 + 9.2, read: 244.0 };
+const MEASURED_NODE22 = { frameDistinct: 397.3 + 8.0, frameShared: 309.7 + 7.9, pong: 155.2 + 8.0, read: 234.4 };
+const MEASURED_NODE24 = { frameDistinct: 421.1 + 7.9, frameShared: 325.6 + 7.9, pong: 163.2 + 9.2, read: 242.5 };
 const MiB = 1024 * 1024;
 
 describe('#810 sizing: the byte accounting overheads cover the measured heap', () => {
@@ -80,7 +82,7 @@ describe('#810 sizing: the byte accounting overheads cover the measured heap', (
 
   it('with autoPong on, one socket’s pre-auth allowance of pings would be hundreds of MB; it is off', () => {
     // one unauthenticated socket's 9 MiB of 6-byte pings, each queueing a pong behind a socket that never reads: about
-    // 257 MB on ws 8.23.1 (it was 336 MB on ws 8.21, before ws 8.22.1 wrote an empty frame in one write, #996)
+    // 257 MB on ws 8.23.4 (it was 336 MB on ws 8.21, before ws 8.22.1 wrote an empty frame in one write, #996)
     expect((COLLAB_PREAUTH_SOCKET_BYTES / 6) * MEASURED_NODE22.pong).toBeGreaterThan(250 * 1e6);
     expect(COLLAB_WS_SERVER_OPTIONS.autoPong).toBe(false);
   });
