@@ -28,6 +28,12 @@
  * character comes from the leaf walker, which stops at a parent mark or sup/sub; a flanking space, a break or a block
  * edge needs none. A leaf's raw character stands in for its written one, which at most adds a harmless boundary.
  *
+ * CCC #1624 — an em or strong inside a `*` run of the other length stays `*`/`**` only where marked reads it back: each
+ * edge joins the parent's run or a known written neighbour makes it one-sided, and no other run of its length opens the
+ * parent. Otherwise it is written as `<em>`/`<strong>` tags (`nestedAsTags`); no `_` can open emphasis across them, as
+ * the text escape escapes every one that could (literal-escape.ts). A highlight's trailing `=` each get a `<!---->`
+ * (`endEquals`), and a following strike counts as its `~` (`neighbour`).
+ *
  * The mark rules are Turndown's `emphasis`, `strong` and `highlight` (@joplin/turndown 4.0.82) and the GFM plugin's
  * `strikethrough` with those changes, the sup/sub rules its `superscript` and `subscript`, and the break rule its
  * `lineBreak` with the heading case added; installed after the plugins so the strike rule wins. Linear.
@@ -132,14 +138,37 @@ const WRITES_EDGE = new Set(["EM", "I", "STRONG", "B", "DEL", "S", "STRIKE", "MA
 /** Whether `node` writes a delimiter at its own edges (a mark, sup or sub). */
 export const writesEdge = (node: TurndownDomNode): boolean => WRITES_EDGE.has(node.nodeName);
 
-/** The raw character next to `node` in its block (`$` for a formula): "" at a block edge, a break or a parent's edge. */
+/** Inline levels the walks below climb or descend: past it a nested run is written as tags, a neighbour stays raw. */
+const NESTED_DEPTH = 8;
+const STRIKES = new Set(["DEL", "S", "STRIKE"]);
+
+/**
+ * The outermost mark around `leaf` that is no ancestor of `node`: the sibling run whose delimiter is written between
+ * them. Climbs at most NESTED_DEPTH levels from either; null when there is none or the climb gives up.
+ */
+function siblingMark(node: TurndownDomNode, leaf: TurndownDomNode): TurndownDomNode | null {
+  const ancestors = new Set<TurndownDomNode>();
+  for (let at = node.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) ancestors.add(at);
+  let mark: TurndownDomNode | null = null;
+  for (let at = leaf.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) {
+    if (ancestors.has(at)) return mark;
+    if (writesEdge(at)) mark = at;
+  }
+  return null;
+}
+
+/**
+ * The raw character next to `node` in its block (`$` for a formula): "" at a block edge, a break or a parent's edge.
+ * A following sibling strike gives `~`, which it writes first: the `*` closer takes `~` as a letter, though the struck
+ * text may start with punctuation (CCC #1624). Elsewhere the raw character at most adds a harmless boundary.
+ */
 function neighbour(node: MarkNode, forward: boolean): string {
   const leaf = adjacentLeaf(node, forward, { stopAt: writesEdge });
   if (!leaf) return "";
-  if (isMathInline(leaf)) return "$";
-  if (leaf.nodeType !== TEXT_NODE) return "";
-  const text = leaf.nodeValue ?? "";
-  return forward ? codePointAt(text, 0) : text.slice(-1);
+  const text = leaf.nodeType === TEXT_NODE ? leaf.nodeValue ?? "" : "";
+  const raw = isMathInline(leaf) ? "$" : forward ? codePointAt(text, 0) : text.slice(-1);
+  if (!forward || !raw || /^\s/.test(raw)) return raw;
+  return STRIKES.has(siblingMark(node, leaf)?.nodeName ?? "") ? "~" : raw;
 }
 
 const codePointAt = (s: string, i: number): string => {
@@ -170,8 +199,6 @@ function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
 
 const STAR_MARKS = new Set(["EM", "I", "STRONG", "B"]);
 const starLength = (node: TurndownDomNode): number => (node.nodeName === "EM" || node.nodeName === "I" ? 1 : 2);
-/** Inline levels the nested-run check climbs or descends; past it the run is written as tags. */
-const NESTED_DEPTH = 8;
 const JOINED = "joined";
 const isPlainSpan = (node: TurndownDomNode): boolean => node.nodeName === "SPAN" && !isMathInline(node);
 
@@ -192,7 +219,7 @@ function flankedBySpace(at: TurndownDomNode, sibling: MarkNode, forward: boolean
  * The character written next to `node` inside `ancestor` (`JOINED`: the ancestor's own delimiter), through plain spans
  * only; null when unknown (a link, code, media, too deep, or a sibling mark with no whitespace written at that edge). A
  * text leaf's raw character stands in for its written one, but a following `~` is written `\~`; a break and a formula
- * count as punctuation.
+ * count as punctuation. Not `adjacentLeaf`: this walk stops at a sibling mark and at `ancestor`.
  */
 function writtenNeighbour(node: TurndownDomNode, forward: boolean, ancestor: TurndownDomNode): string | null {
   let at = node;
@@ -233,7 +260,9 @@ const oneSided = (outside: string | null, inside: string): boolean =>
  * CCC #1624 — whether an em or strong inside a `*` run of the other length is written as `<em>`/`<strong>` tags: marked
  * applies CommonMark's rule of 3 to a nested run that can both open and close and then refuses the outer run. The run
  * stays `*`/`**` only where each edge joins the parent's or its written neighbour makes it one-sided; a second `*`
- * ancestor, an unknown neighbour or a deep tree gives tags. `before`/`after`: what the writer puts there, if known.
+ * ancestor, an unknown neighbour or a deep tree gives tags, and so does a `*` ancestor of its own length (italic in
+ * italic, from HTML), whose delimiter `*` would join into another run. `before`/`after`: what the writer puts there,
+ * if known.
  */
 function nestedAsTags(
   node: MarkNode,
@@ -242,19 +271,37 @@ function nestedAsTags(
   before: string | null,
   after: string | null,
 ): boolean {
-  if (!STAR_MARKS.has(node.nodeName)) return false;
+  if (!STAR_MARKS.has(node.nodeName) || delimiter[0] !== "*") return false;
   let parent: TurndownDomNode | null = null;
   let at = node.parentNode;
   for (let level = 0; at && at.isBlock === false && at.nodeName !== "A"; at = at.parentNode, level++) {
     if (level >= NESTED_DEPTH) return true;
     if (!STAR_MARKS.has(at.nodeName)) continue;
-    if (parent) return true;
+    if (parent || starLength(at) === starLength(node)) return true;
     parent = at;
   }
-  if (!parent || starLength(parent) === starLength(node)) return false;
+  if (!parent) return false;
+  const end = after ?? writtenNeighbour(node, true, parent);
   return (
     !oneSided(before ?? writtenNeighbour(node, false, parent), innerEdge(inner, delimiter, true)) ||
-    !oneSided(after ?? writtenNeighbour(node, true, parent), innerEdge(inner, delimiter, false))
+    !oneSided(end, innerEdge(inner, delimiter, false)) ||
+    (end === JOINED && sharesOpener(node, parent))
+  );
+}
+
+/**
+ * Whether another run of `node`'s length opens `parent` with it: marked reads `***a* b *c***`, a `*` run joined to each
+ * of the parent's edges, as one run and keeps the inner `*`s as text. The second is then written as tags.
+ */
+function sharesOpener(node: TurndownDomNode, parent: TurndownDomNode): boolean {
+  let first = parent.firstChild;
+  for (let level = 0; first && isPlainSpan(first) && level < NESTED_DEPTH; level++) first = first.firstChild;
+  return (
+    !!first &&
+    first !== node &&
+    STAR_MARKS.has(first.nodeName) &&
+    starLength(first) === starLength(node) &&
+    writtenNeighbour(first, false, parent) === JOINED
   );
 }
 

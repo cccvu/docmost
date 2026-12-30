@@ -9,15 +9,17 @@ import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
+const m = (src: string): string => `<span data-type="mathInline" data-katex="true">${src}</span>`;
 const noStrayComment = (markdown: string): void =>
   expect(md(markdown).replace(/<!---->/g, '')).not.toMatch(/<!--|&lt;!--/);
 
 /**
- * Each paragraph's text (a hard break as a newline) and the marks of each run of non-space characters, sorted (a link
- * with its href). A space at a mark's edge is written outside it (CCC #1502), so a space's marks are not compared.
+ * Each paragraph's and heading's text (a hard break as a newline) and the marks of each run of non-space characters,
+ * sorted (a link with its href). A space at a mark's edge is written outside it (CCC #1502), so a space's marks are not
+ * compared.
  */
 const paragraphs = (page: Json): string[] =>
-  findAll(page, 'paragraph').map((p) => {
+  [...findAll(page, 'paragraph'), ...findAll(page, 'heading')].map((p) => {
     let text = '';
     const runs: string[] = [];
     for (const n of p.content ?? []) {
@@ -35,7 +37,9 @@ const paragraphs = (page: Json): string[] =>
       }
     }
     return JSON.stringify([text, runs]);
-  });
+  })
+    // A table reads back with an empty paragraph on each side.
+    .filter((p) => p !== '["",[]]');
 
 /**
  * `html` is written as `markdown` (by the engine path, or with `direct` by Turndown on `html` itself), and three round
@@ -75,6 +79,18 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     ['in a heading', '<h2>x <strong>see <em>(b)</em>.</strong> y</h2>', '## x **see <em>(b)</em>.** y'],
     // The schema writes a link outside bold: the italic's neighbours are letters.
     ['italic in a link in bold', '<p><strong>a <a href="https://e.x">x<em>(b)</em>y</a> c</strong></p>', '**a** [**x<em>(b)</em>y**](https://e.x) **c**'],
+    [
+      'in a table cell, beside a highlight ending in =',
+      '<table><tr><td><p>h</p></td><td><p>i</p></td></tr><tr><td><p>x <strong>see <em>(b)</em>.</strong> y</p></td><td><p><mark>a=</mark></p></td></tr></table>',
+      '|     |     |\n| --- | --- |\n| h   | i   |\n| x **see <em>(b)</em>.** y | ==a=<!---->== |',
+    ],
+    // marked reads a `*` run joined to each of the bold's edges as one run.
+    ['a second italic joined to the closer', '<p>x <strong><em>Note</em>: see <em>below</em></strong> y</p>', 'x ***Note*: see <em>below</em>** y'],
+    // A `_` that could open emphasis across the tags is escaped.
+    ['an underscore at the edge of the tags', '<p><strong>(<em>_</em>)b_)</strong></p>', '**(<em>\\_</em>)b_)**'],
+    ['underscore runs at both edges', '<p><strong>(<em>__a__</em>)b_)</strong></p>', '**(<em>\\_\\_a\\_\\_</em>)b_)**'],
+    // A formula is punctuation beside the italic.
+    ['a formula before', `<p><strong>a${m('x')}<em>(b)</em> c</strong></p>`, '**a<!---->$x$<em>(b)</em> c**'],
   ])('tags: %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
   });
@@ -84,7 +100,7 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
   it.each<[string, string, boolean]>([
     ['as authored', '<p><strong>a <s>x <em>b</em> y</s> c</strong></p>', false],
     ['as the engine writes it', '<p><strong>a <s>x </s><em><s>b</s></em><s> y</s> c</strong></p>', true],
-  ])('unchanged: an italic word in a bold strike, %s', (_name, html, direct) => {
+  ])('keeps *: an italic word in a bold strike, %s', (_name, html, direct) => {
     expectRoundTrip(html, '**a ~~x~~ *~~b~~* ~~y~~ c**', { direct, later: '**a ~~x~~ *~~b~~* ~~y~~ c**' });
   });
 
@@ -96,7 +112,7 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     expectRoundTrip(html, markdown);
   });
 
-  // A one-sided or joined nested run, and a run with no `*` parent of the other length, are written as before.
+  // A one-sided or joined nested run, and a run with no `*` parent of the other length, keep `*` delimiters.
   it.each<[string, string, string]>([
     ['top-level italic', '<p>x <em>a</em> y</p>', 'x *a* y'],
     ['top-level italic inside a word', '<p>q<em>a</em>q</p>', 'q*a*q'],
@@ -108,7 +124,8 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     ['italic joined to the opener, a space after', '<p><strong><em>(b)</em> c</strong></p>', '***(b)* c**'],
     // The schema writes bold outside italic: italic around bold as the engine writes it.
     ['shape A as the engine writes it', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the* ***“Act”****, then* y'],
-  ])('unchanged: %s', (_name, html, markdown) => {
+    ['a formula before a word', `<p><strong>a ${m('x')}<em>b</em> c</strong></p>`, '**a $x$*b* c**'],
+  ])('keeps *: %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
   });
 
@@ -120,8 +137,25 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     ['a third nested run', '<p><em>a <strong>b <em>c</em> d</strong> e</em></p>', '*a **b <em>c</em> d** e*'],
     // At a strike's edge the italic's neighbour is `~~`, which the check does not classify.
     ['italic inside a strike in bold, at its edge', '<p><strong>a <s><em>b</em></s> c</strong></p>', '**a ~~<em>b</em>~~ c**'],
+    // A plain span's text is the neighbour.
+    ['a span ending in a space before', '<p><strong>a <span>x </span><em>b</em> c</strong></p>', '**a x *b* c**'],
+    ['a span starting with a space after', '<p><strong>a <em>b</em><span> x</span> c</strong></p>', '**a *b* x c**'],
+    ['a span ending in a letter before', '<p><strong>a <span>x</span><em>(b)</em> c</strong></p>', '**a x<em>(b)</em> c**'],
+    // A run inside one of its own length would join its delimiter: tags.
+    ['bold in bold in bold', '<p>a( <strong><strong><strong>_(a</strong></strong>(b</strong> c</p>', String.raw`a( **<strong><strong>\_(a</strong></strong>(b** c`],
+    ['italic in italic', '<p>=( <em><em><strong>(a)_.c(</strong></em><mark>é_(b</mark></em>a</p>', String.raw`\=( *<em><strong>(a)\_.c(</strong></em>==é_(b==*<!---->a`],
+    ['bold inside 8 spans', `<p>q${'<span>'.repeat(8)}<strong>(a)</strong>${'</span>'.repeat(8)}q</p>`, 'q<!---->**(a)**<!---->q'],
+    ['bold inside 9 spans', `<p>q${'<span>'.repeat(9)}<strong>(a)</strong>${'</span>'.repeat(9)}q</p>`, 'q<strong>(a)</strong>q'],
   ])('direct HTML: %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown, { direct: true });
+  });
+
+  // A sibling strike writes `~~` first, which the `*` closer takes as a letter, whatever its text starts with.
+  it.each<[string, string, string]>([
+    ['bold then a strike starting with punctuation', '<p><strong>(a)</strong><s>, x</s></p>', '**(a)**<!---->~~, x~~'],
+    ['a struck sentence, bold ending in a tagged italic', '<p><s><strong>See<em>, e.g.</em></strong>, more</s></p>', '**~~See~~<em>~~, e.g.~~</em>**<!---->~~, more~~'],
+  ])('a strike after: %s', (_name, html, markdown) => {
+    expectRoundTrip(html, markdown);
   });
 
   // Every nesting × left and right neighbour inside the parent × content edge, outside a space or a letter: one document
@@ -170,7 +204,7 @@ describe('a highlight ending in = reads back with its mark (CCC #1624)', () => {
     ['before =', '<p><mark>a=</mark>=</p>', '==a=<!---->==<!---->\\='],
     ['inside bold', '<p><strong><mark>a=</mark></strong></p>', '**==a=<!---->==**'],
     ['in a heading', '<h2>x <mark>a=</mark></h2>', '## x ==a=<!---->=='],
-    ['= mid-highlight is written as before', '<p><mark>a=b</mark></p>', '==a=b=='],
+    ['= mid-highlight gets no separator', '<p><mark>a=b</mark></p>', '==a=b=='],
     // The engine writes a link outside a highlight, so the label's `==` boundaries leave the href whole.
     ['a link labelled with its href', `<p><mark>${link('https://x.y/?a==')}</mark></p>`, '[==https://x.y/?a=<!---->=<!---->==](https://x.y/?a==)'],
     ['a link label ending in =', `<p><mark>${link('https://e.x', 'see=')}</mark></p>`, '[==see=<!---->==](https://e.x)'],
@@ -195,7 +229,7 @@ describe('a highlight ending in = reads back with its mark (CCC #1624)', () => {
       '[==https://x.y/==](https://x.y/) ==a=<!---->==',
     ],
     // Known limitation: the reader's autolink stops at the first boundary, so the link ends one `=` short; the text and
-    // the highlight read back exact (before, the highlight was lost and the link took two `=` too many).
+    // the highlight read back exact.
     [
       'known limitation: a URL ending in == at the end of the highlight',
       '<p><mark>https://x.y/?a==</mark></p>',
