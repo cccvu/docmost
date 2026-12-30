@@ -7,14 +7,15 @@
  * here keeps a cut from rescanning the text ahead of it:
  *  - one scan finds the next candidate of either kind, shared by both `start()`s, and stops where the paragraph ends
  *    (only a `$$` candidate's search for its closer reads past it, below);
- *  - outside a top-level block (a list item's lines) marked uses no cut, so the `start()`s scan nothing there;
+ *  - where marked uses no cut (`state.top` false: a list item's lines, until a nested list ends), the `start()`s scan
+ *    nothing;
  *  - a callout candidate is only an opener its tokenizer can read (`:::type` then whitespace): a bare `:::` cuts nothing;
  *  - marked's setext-heading tokenizer reads only up to the line holding the next candidate, and its table tokenizer
  *    does not start in the middle of a line (after a block formula or callout, or after a cut).
  * Block math cuts only where the block-math tokenizer then matches (#1445, #1602): at the first `$$` that is not
  * backslash-escaped, not part of a run of three or more `$`, and followed by a closing `$$`. A refused cut would merge
- * back into the paragraph with a line break. The closer found is remembered (`closes`), so text that several passes
- * reach is not searched again.
+ * back into the paragraph with a line break. The closer found is remembered (`closes`), and so, outside a blockquote,
+ * is finding none, so text that several passes reach is not searched again.
  */
 import { Tokenizer } from 'marked';
 import type { MarkedExtension, Token } from 'marked';
@@ -87,7 +88,8 @@ const noCloserFromEnd = new WeakMap<object, number>();
 
 /**
  * The pass's token array if marked lexes one string with it: the document's (`lexer.tokens`) or a list item's (a fresh
- * array, read with `state.top` false). A blockquote reuses its array across its chunks, so it gets none.
+ * array, keyed while `state.top` is false, so not after a nested list ends). A blockquote reuses its array across its
+ * chunks, so it gets none.
  */
 function inputKey(lexer: object, src: string): object | undefined {
   const pass = blockPass.get(lexer);
@@ -169,8 +171,8 @@ const lastScan = new WeakMap<
 /**
  * `start()` for one kind: the index of the next candidate if it is of that kind, else -1. marked passes the paragraph
  * minus its first character, read here from `blockPass`. With no pass recorded, `blockStartBounds` is not registered on
- * this parser and the cut would be wrong (an escaped `$$` would open a formula), so it throws (#1606). marked cuts only
- * a top-level paragraph (a list item's lines are read whole), so elsewhere there is nothing to scan for.
+ * this parser and the cut would be wrong (an escaped `$$` would open a formula), so it throws (#1606). marked uses the
+ * cut only while `state.top` is true (a list item's lines are read whole), so otherwise there is nothing to scan for.
  */
 function blockStart(lexer: object, src: string, kind: Kind): number {
   const pass = blockPass.get(lexer);

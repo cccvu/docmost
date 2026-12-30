@@ -109,8 +109,8 @@ describe('block math and callout cuts stay linear', () => {
   });
 
   // Passes that stop short of a `$$` reach it again: a list item is read line by line, and a table ends a paragraph
-  // where the scan does not (#1717). The closer search reads each character once however often a `$$` is reached, and
-  // a list item's lines get no cut to scan for. The scan itself still rereads these shapes, so they are not timed
+  // where the scan does not (#1717). Outside a blockquote the closer search reads each character once however often
+  // a `$$` is reached, and a list item's lines get no cut to scan for. The scan itself still rereads these shapes, so they are not timed
   // (#1717, #1718).
   it.each([
     ['a list item, no closer', '- a\n' + '  b\n'.repeat(2_000) + '  $$ ' + '$ '.repeat(20_000), 0],
@@ -240,6 +240,14 @@ describe('where a block cut lands (CCC #1551)', () => {
     // A callout opener with no closing `:::` still cuts, and marked merges the rest back with a line break.
     expect(md('p\nq :::info b | c\n|---|---|')).toBe(
       '<p>p<br>q<br>:::info b | c<br>|---|---|</p>\n',
+    );
+  });
+
+  // A blockquote lexes each lazy chunk as a new text with the same token array, so a chunk's "no closer" must not carry
+  // over: here the second chunk's `$$ $$` is a formula although the first chunk's `$$x-` has no closer.
+  it("a blockquote's lazy chunk is searched for its own closer", () => {
+    expect(md('>  $$x- \n$$$ $$ $$')).toBe(
+      `<blockquote>\n<p> $$x-<br>${INLINE('$')} </p>\n${BLOCK('')}</blockquote>\n`,
     );
   });
 
