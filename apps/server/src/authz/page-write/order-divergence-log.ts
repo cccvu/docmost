@@ -30,7 +30,7 @@ export interface OrderDivergence {
   where: OrderDivergenceWhere;
   /** Structs in the document checked (live). */
   structs: number;
-  /** What the check (and the heal step it led to) cost, ms. */
+  /** What the check (and the heal step it led to) cost, ms; for `live_cost`, live's least own work with GC pauses netted out. */
   ms: number;
   suspects: readonly string[];
   outcome: string;
