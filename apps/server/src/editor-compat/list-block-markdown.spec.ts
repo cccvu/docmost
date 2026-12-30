@@ -71,10 +71,12 @@ function shape(node: Json): Json {
 const read = (markdown: string): Json =>
   shape(htmlToJson(md(markdown)) as Json);
 
-/** The page exports as exactly `markdown`, which reads back as `back` (the page itself unless given). */
+/** The page exports as exactly `markdown`, which reads back as `back` (the page itself unless given) and exports the same. */
 function roundTrips(page: Json, markdown: string, back: Json = page): void {
   expect(jsonToMarkdown(page)).toBe(markdown);
-  expect(read(markdown)).toEqual(shape(back));
+  const again = read(markdown);
+  expect(again).toEqual(shape(back));
+  expect(jsonToMarkdown(again)).toBe(markdown);
 }
 
 /** A fenced block reads back with the newline that ends its last line. */
@@ -310,6 +312,27 @@ describe('a task item whose first paragraph is empty (#1600)', () => {
       doc(tasks(task(false, para(br), math('x')))),
       '- [ ] <!---->\n\n  $$\n  x\n  $$',
       doc(tasks(task(false, empty, math('x')))),
+    );
+  });
+
+  // The paragraph rule writes each of these as nothing, so the reader keeps an empty paragraph.
+  it.each<[string, Json]>([
+    ['a bold space', para(text(' ', [{ type: 'bold' }]))],
+    ['a no-break space', para(text('\u00A0'))],
+    ['inline code holding a space', para(text(' ', [{ type: 'code' }]))],
+  ])('a first paragraph holding only %s before block math', (_name, first) => {
+    roundTrips(
+      doc(tasks(task(false, first, math('x')))),
+      '- [ ] <!---->\n\n  $$\n  x\n  $$',
+      doc(tasks(task(false, empty, math('x')))),
+    );
+  });
+
+  it('a to-do holding only a bold space between two items stays a to-do', () => {
+    roundTrips(
+      doc(tasks(task(false, para(text('p'))), task(false, para(text(' ', [{ type: 'bold' }]))), task(true, para(text('q'))))),
+      '- [ ] p\n- [ ] <!---->\n- [x] q',
+      doc(tasks(task(false, para(text('p'))), task(false, empty), task(true, para(text('q'))))),
     );
   });
 });

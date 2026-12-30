@@ -120,6 +120,15 @@ describe('whitespace at the edge of a formula is written outside its `$` and dec
     ['a trailing space before a digit', `<p>a ${m('x ')}5</p>`, 'a $x$ 5', `<p>a ${m('x')} 5</p>`],
     // The reader opens a formula only after an ASCII space: without the separator this reads back as text.
     ['a leading no-break space after a space', `<p>ab ${m('\u00A0x')}</p>`, 'ab \u00A0<!---->$x$', `<p>ab \u00A0${m('x')}</p>`],
+    ['a leading no-break space after a hard break', `<p>a<br>${m('\u00A0x')}</p>`, 'a  \n\u00A0<!---->$x$', `<p>a<br>\u00A0${m('x')}</p>`],
+    // At a block's start there is no leaf before it: the reader trims the line, so a separator would start it (HTML block).
+    ['a leading no-break space at the page start', `<p>${m('\u00A0x')} b</p>`, '\u00A0$x$ b', `<p>${m('x')} b</p>`],
+    [
+      'a leading no-break space at a callout start',
+      `<p>a</p><div data-type="callout" data-callout-type="info"><p>${m('\u00A0x')} b</p></div>`,
+      'a\n\n:::info\n$x$ b\n:::',
+      `<p>a</p><div data-type="callout" data-callout-type="info"><p>${m('x')} b</p></div>`,
+    ],
   ])('%s', (_name, html, markdown, expected) => {
     expectRoundTrip(fromHtml(html), markdown, fromHtml(expected));
   });

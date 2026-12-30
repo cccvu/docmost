@@ -1,5 +1,5 @@
 /**
- * CCC #145, #1554, #1600, #1603, #1654 — Turndown DOM helpers: `<details>` helpers that never parse a new document,
+ * CCC #145, #1554, #1603, #1654 — Turndown DOM helpers: `<details>` helpers that never parse a new document,
  * the leaf walker (`adjacentLeaf`) and the flags Turndown sets on a node. Fork-owned.
  *
  * Upstream's `<details>` rule passed its summary (and each child) to Turndown as an HTML string, and in Node Turndown
@@ -32,8 +32,6 @@ export interface TurndownDomNode {
   /** Set by Turndown on each node it has reached: not yet on a following sibling. */
   isBlock?: boolean;
   isCode?: boolean;
-  /** Set by Turndown, like `isBlock`: only whitespace, no void or meaningful-when-blank element; it writes nothing. */
-  isBlank?: boolean;
   /** Set by Turndown, like `isBlock`: the whitespace it writes outside the node's replacement (none for a block). */
   flankingWhitespace?: { leading: string; trailing: string };
 }
