@@ -16,8 +16,9 @@
  *
  * One window is open per clock (the default clock is process-wide): opening one stops a leftover's profilers, whose
  * close then reports `lo = hi = cpu`, as does any profiler failure. A window with no clock at all, or one that fails to
- * close, reports UNBOUNDED_WORK (never blamed, always re-verified). Never throws. Without `process.threadCpuUsage` the
- * CPU clock is `performance.now()`; without `v8.GCProfiler` every pause is 0 (both: a plain wall measure).
+ * close, reports UNBOUNDED_WORK, which blames no one (as live's: always re-verified; as the shadow's: any live work
+ * over the slack is). Never throws. Without `process.threadCpuUsage` the CPU clock is `performance.now()`; without
+ * `v8.GCProfiler` every pause is 0 (both: a plain wall measure).
  */
 import * as v8 from 'v8';
 
