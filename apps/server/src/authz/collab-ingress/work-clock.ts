@@ -14,10 +14,11 @@
  * wait, `lo = hi = cpu`. Profiler bookkeeping (heap statistics around each pause) is a few µs per pause. The bounds
  * are exact to the CPU clock's resolution (thread CPU moves in scheduler ticks, 1-4 ms), which the slack absorbs.
  *
- * A major GC (any event but a young-generation one) also runs main-thread work the profiler never reports: marking on
- * allocation, the finishing burst before its pause, the work around the pause. When V8's helper threads get little CPU
- * that runs to hundreds of ms on a large heap, so a window whose OUTER profiler saw a major event has `lo = 0` (#1662).
- * Young pauses leave only a few ms unreported.
+ * A major GC (any event but a young-generation one) also runs main-thread work the profiler never reports. When V8's
+ * helper threads get little CPU, the part in the window that saw the event (the burst before the pause, the work around
+ * it) runs to hundreds of ms on a large heap, so a window whose OUTER profiler saw a major event has `lo = 0` (#1662).
+ * Marking steps and lazy sweeping in a window that saw no event still count as its work: they scale with the window's
+ * own allocation, which the shadow shares, and stay inside the slack, as do young pauses' few unreported ms.
  *
  * One window is open per clock (the default clock is process-wide): opening one stops a leftover's profilers, whose
  * close then reports `lo = hi = cpu`, as does any profiler failure. A window with no clock at all, or one that fails to
@@ -135,16 +136,17 @@ export function createWorkClock(sources: WorkSources): WorkClock {
 const threadCpu = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage.bind(process) : null;
 /** The young-generation collections; every other event (an unknown one too) counts as major. */
 const YOUNG_GC = new Set(['Scavenge', 'MinorMarkSweep']);
+/** @internal What a v8 GC profiler's `statistics` rows add up to (`cost` in µs). Exported for specs. */
+export function gcPauses(statistics: ReadonlyArray<{ gcType: string; cost: number }>): GcPauses {
+  return { ms: statistics.reduce((ms, e) => ms + e.cost / 1000, 0), major: statistics.some((e) => !YOUNG_GC.has(e.gcType)) };
+}
 const v8GcMeter =
   typeof (v8 as { GCProfiler?: unknown }).GCProfiler === 'function'
     ? (): GcMeter => {
         const profiler = new v8.GCProfiler();
         return {
           start: () => profiler.start(),
-          stop: () => {
-            const events = profiler.stop()?.statistics ?? [];
-            return { ms: events.reduce((ms, e) => ms + e.cost / 1000, 0), major: events.some((e) => !YOUNG_GC.has(e.gcType)) };
-          },
+          stop: () => gcPauses(profiler.stop()?.statistics ?? []),
         };
       }
     : null;

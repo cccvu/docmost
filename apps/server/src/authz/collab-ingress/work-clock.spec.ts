@@ -1,7 +1,7 @@
 import * as v8 from 'v8';
 import { liveCostVerdict } from './update-guard';
 import * as vm from 'vm';
-import { UNBOUNDED_WORK, createWorkClock, openWorkWindow, realWorkSources, workBounds, type GcMeter, type WorkBounds, type WorkSources } from './work-clock';
+import { UNBOUNDED_WORK, createWorkClock, gcPauses, openWorkWindow, realWorkSources, workBounds, type GcMeter, type WorkBounds, type WorkSources } from './work-clock';
 
 /**
  * The work clock's bounds (`lo ≤ work ≤ hi`) and the live-cost verdict on them. A simulated thread runs one window's
@@ -193,6 +193,17 @@ describe('workBounds', () => {
   });
 });
 
+describe('gcPauses: the v8 meter\'s reading of its profiler\'s rows (#1662)', () => {
+  const row = (gcType: string, cost: number) => ({ gcType, cost }); // cost in µs
+  it('young collections are not major; a major or an unknown event type is; ms sums every row', () => {
+    expect(gcPauses([])).toEqual({ ms: 0, major: false });
+    expect(gcPauses([row('Scavenge', 1_500), row('MinorMarkSweep', 500)])).toEqual({ ms: 2, major: false });
+    for (const gcType of ['MarkSweepCompact', 'IncrementalMarking', 'ProcessWeakCallbacks', 'SomeFutureType', '']) {
+      expect({ gcType, ...gcPauses([row('Scavenge', 1_000), row(gcType, 3_000)]) }).toEqual({ gcType, ms: 4, major: true });
+    }
+  });
+});
+
 describe('the work clock degrades, never throws', () => {
   /** A scripted thread: each CPU read and each wall read advances its clock by 10 ms (no wait); each profiler saw `pause`. */
   function scripted(over: Partial<WorkSources> = {}, pause = 0): { sources: WorkSources; log: string[] } {
@@ -225,6 +236,8 @@ describe('the work clock degrades, never throws', () => {
       { start: boom, stop: () => ({ ms: 5, major: false }) },
       { start: () => undefined, stop: boom },
       { start: () => undefined, stop: () => ({ ms: NaN, major: false }) },
+      { start: () => undefined, stop: () => ({ ms: 5 }) as never }, // no major flag
+      { start: () => undefined, stop: () => ({ ms: 5, major: 'yes' }) as never },
     ]) {
       expect(createWorkClock(scripted({ gcMeter: () => meter }).sources)().close()).toEqual({ lo: 10, hi: 10 });
     }
@@ -331,6 +344,19 @@ describe('this runtime', () => {
     for (const seen of stops) expect({ major: seen.major, paused: seen.ms > 0 }).toEqual({ major: true, paused: true });
     expect(lo).toBe(0);
     expect(hi).toBeGreaterThanOrEqual(0);
+  });
+
+  it('a window with young GCs only reports pauses that are not major, so they keep a lower bound', () => {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    gc(); // no major cycle in flight, and nothing the loop allocates survives to grow the old generation
+    const meter = realWorkSources.gcMeter!();
+    meter.start();
+    let sink: unknown = null;
+    for (let i = 0; i < 2_000_000; i++) sink = { i, s: `x${i}` }; // short-lived garbage: scavenges only
+    const seen = meter.stop();
+    expect(sink).not.toBeNull();
+    expect({ paused: seen.ms > 0, major: seen.major }).toEqual({ paused: true, major: false }); // anti-vacuity: a GC ran
   });
 
   it('the process clock answers a plain window: 0 <= lo <= hi', () => {

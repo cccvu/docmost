@@ -6,7 +6,7 @@ import { processCpuMs, RemoteClient, syncFrame } from './collab-ingress.testkit'
 import { attachReplicaLog } from './exact-replica-registry';
 import { SocketLimitLog } from './socket-limit-log';
 import { CollabUpdateGuard, type GuardDocument } from './update-guard';
-import { openWorkWindow, type WorkBounds, type WorkClock } from './work-clock';
+import { gcPauses, openWorkWindow, type WorkBounds, type WorkClock } from './work-clock';
 
 /**
  * Live's own apply on the real clocks (thread CPU, the v8 GC profiler): the live-cost backstop still blames a frame whose
@@ -72,15 +72,22 @@ function harness() {
 
 describe('the live-cost backstop on the real clocks', () => {
   it(`N1: a real ${N1_BURN_MS} ms CPU burn inside live's apply of a tiny frame is still blamed, and the next frame rebuilds`, () => {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
     const h = harness();
     h.send('a', 'x'); // builds the shadow
+    gc(); // no major cycle in flight: the burn's short-lived garbage meets young GCs only, which keep a lower bound (#1662)
     h.duringNextLiveApply(() => {
       const until = processCpuMs() + N1_BURN_MS;
       let spin = 0;
       while (processCpuMs() < until) spin++;
       expect(spin).toBeGreaterThan(0);
     });
+    const profiler = new v8.GCProfiler();
+    profiler.start();
     h.send('a', 'y');
+    // the windows saw no major GC: one would zero a lower bound and fail the blame below for a reason not N1's
+    expect({ majorGcInWindows: gcPauses(profiler.stop()?.statistics ?? []).major }).toEqual({ majorGcInWindows: false });
     const [shadow, live] = h.windows.slice(-2);
     expect(live.lo).toBeGreaterThan(4 * shadow.hi + 50); // the work clock kept the burn as work
     expect(h.liveCost()).toHaveLength(1);
