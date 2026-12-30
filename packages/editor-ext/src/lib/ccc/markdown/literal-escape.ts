@@ -165,7 +165,22 @@ export function escapeMarkup(text: string, urls: readonly number[] = []): string
   return from === 0 ? text : out + text.slice(from);
 }
 
-const literal = (piece: string): string => escapeTildes(escapeHighlightOpeners(piece));
+/**
+ * Escapes every `_` of a run that has one escaped (CCC #1660): Turndown's escape skips the `_` right after one it
+ * escaped, which marked then reads as emphasis. An untouched run (`a_b`) stays. Split on `\\\\`, so every backslash
+ * left in a piece escapes what follows it. Linear.
+ *
+ * @internal exported for the spec
+ */
+export function escapeUnderscoreRuns(text: string): string {
+  if (!text.includes("\\_")) return text;
+  return text
+    .split("\\\\")
+    .map((piece) => piece.replace(/[\\_]+/g, (run) => (run.includes("\\_") ? run.replace(/\\?_/g, "\\_") : run)))
+    .join("\\\\");
+}
+
+const literal = (piece: string): string => escapeUnderscoreRuns(escapeTildes(escapeHighlightOpeners(piece)));
 
 /**
  * A text node that starts like an ordered list marker with `)` (`1) a`) gets its `)` escaped, as Turndown's own escape
