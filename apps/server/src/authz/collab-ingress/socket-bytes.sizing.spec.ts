@@ -48,8 +48,8 @@ import {
  *
  * So COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES = 512 covers a distinct frame's 405 B on production with 26% to spare (19%
  * on Node 24), and COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288 a read's 234 B with 23% (19% on Node 24); 256 would
- * leave 234 B under the 10% margin below (#996). A Node upgrade re-runs the bench and updates this table, and
- * the assertions below.
+ * leave 234 B under the 10% margin below (#996). A Node or ws upgrade re-runs the bench and updates this table, the
+ * assertions below and the per-read figure preauth-slots.spec.ts repeats.
  */
 /** What the table above was measured on; the tripwire below goes red when either moves (#834). */
 const MEASURED_WS = '8.23.4';

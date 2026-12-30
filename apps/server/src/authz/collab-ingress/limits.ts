@@ -173,9 +173,11 @@ export const COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288;
  * Bytes ALL collab sockets together may hold once counted (socket-bytes.ts, #810): every socket's queued outbound
  * frames (`bufferedAmount` plus COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES a frame, a payload shared by several sockets
  * counted once) and, once it is authenticated, its inbound partial frame (the bytes since its last message plus
- * COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES a read). Past it every socket is re-sampled and, if the total is still over, the
- * sockets holding the most (their fair share of a shared payload) are terminated until it is back to
- * COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES (`socket_total_bytes`), so the clients filling it lose their own largest sockets.
+ * COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES a read); ws's copies of a partial message's non-final fragments are not counted
+ * (up to `maxFragments` a socket, about 220 B of heap each on ws 8.23.4; #1728). Past it every socket is re-sampled
+ * and, if the total is still over, the sockets holding the most (their fair share of a shared payload) are terminated
+ * until it is back to COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES (`socket_total_bytes`), so the clients filling it lose their
+ * own largest sockets.
  * The per-socket bounds alone let one account's 32 sockets hold 32 x (16 MiB out + an 8 MiB inbound frame) and their
  * per-frame heap, past docmost's 1 GiB heap; this caps every account together. What it counts is partly native (the
  * payloads and reads) and partly V8 heap (the per-frame and per-read overheads): all heap, it is an eighth of the 1 GiB
