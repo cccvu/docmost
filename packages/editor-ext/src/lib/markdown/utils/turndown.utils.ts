@@ -64,7 +64,8 @@ function listParagraph(turndownService: _TurndownService) {
     replacement: (content: string, node: HTMLInputElement, options: any) => {
       content = paragraphMarkdown(content, node, options.br); // CCC #1573, #1582
       if (node.parentElement?.nodeName === 'LI') {
-        return content;
+        // CCC #1600: a later paragraph is a block of its own, so it does not merge into the one before
+        return node.previousElementSibling ? `\n\n${content}\n\n` : content;
       }
       return `\n\n${content}\n\n`;
     },
@@ -129,7 +130,7 @@ function taskList(turndownService: _TurndownService) {
     },
     replacement: function (content: string, node: HTMLInputElement) {
       const isChecked = node.getAttribute('data-checked') === 'true';
-      const text = taskItemMarkdown(content); // CCC #145: keep links, code, marks, nested tasks
+      const text = taskItemMarkdown(content, node); // CCC #145: keep links, code, marks, nested tasks; CCC #1600: an empty first paragraph
 
       const prefix = `- ${isChecked ? '[x]' : '[ ]'} `;
 

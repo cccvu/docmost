@@ -226,3 +226,90 @@ describe('a block inside a task item (#1550)', () => {
     );
   });
 });
+
+const br: Json = { type: 'hardBreak' };
+/** An empty paragraph as the reader builds it (`para()` carries `content: []`). */
+const empty: Json = { type: 'paragraph' };
+
+describe('a list item with several paragraphs (#1600)', () => {
+  it.each<[string, Json, string]>([
+    ['a bullet item, two paragraphs', bullet(li(para(text('a')), para(text('b')))), '- a\n  \n  b'],
+    [
+      'an ordered item, two paragraphs, then the next item',
+      ordered(1, li(para(text('a')), para(text('b'))), li(para(text('c')))),
+      '1. a\n   \n   b\n   \n2. c',
+    ],
+    [
+      'under marker `10. `',
+      ordered(9, li(para(text('x'))), li(para(text('a')), para(text('b')))),
+      '9. x\n10. a\n    \n    b',
+    ],
+    [
+      'three paragraphs',
+      bullet(li(para(text('a')), para(text('b')), para(text('c')))),
+      '- a\n  \n  b\n  \n  c',
+    ],
+    [
+      'a paragraph after block math',
+      bullet(li(para(text('a')), math('x'), para(text('b')))),
+      '- a\n  $$\n  x\n  $$\n  \n  b',
+    ],
+    [
+      'a paragraph before a nested list',
+      bullet(li(para(text('a')), para(text('b')), bullet(li(para(text('c')))))),
+      '- a\n  \n  b\n  \n  - c',
+    ],
+  ])('%s', (_name, list, markdown) => {
+    roundTrips(doc(list), markdown);
+  });
+
+  it.each<[string, Json, string]>([
+    ['a leading break', para(br, text('b')), '- a\n  \n  <br>b'],
+    ['a middle break', para(text('b'), br, text('c')), '- a\n  \n  b  \n  c'],
+    ['a trailing break', para(text('b'), br), '- a\n  \n  b<br>'],
+  ])('a later paragraph keeps %s', (_name, later, markdown) => {
+    roundTrips(doc(bullet(li(para(text('a')), later))), markdown);
+  });
+});
+
+describe('a task item whose first paragraph is empty (#1600)', () => {
+  // [name, the block after the empty paragraph, its Markdown lines at column 0, the block as read back]
+  const AFTER: [string, Json, string[], Json?][] = [
+    ['block math', math('x'), ['$$', 'x', '$$']],
+    ['a callout', callout(para(text('c'))), [':::info', 'c', ':::']],
+    ['a code block', code('a\n  b'), ['```js', 'a', '  b', '```'], readCode],
+    ['a blockquote', quote(para(text('c'))), ['> c']],
+    ['a nested task list', tasks(task(true, para(text('c')))), ['- [x] c']],
+    ['a second paragraph', para(text('b')), ['b']],
+  ];
+  const STATES = [
+    ['unchecked', false, '[ ]'],
+    ['checked', true, '[x]'],
+  ] as const;
+
+  it.each(AFTER.flatMap((c) => STATES.map((s) => [c[0], s[0], c, s] as const)))(
+    'keeps %s out of the item text (%s)',
+    (_name, _state, [, block, lines, back = block], [, checked, box]) => {
+      roundTrips(
+        doc(tasks(task(checked, empty, block))),
+        `- ${box} <!---->\n\n${lines.map((l) => (l ? `  ${l}` : l)).join('\n')}`,
+        doc(tasks(task(checked, empty, back))),
+      );
+    },
+  );
+
+  it('an empty to-do between two items stays a to-do', () => {
+    roundTrips(
+      doc(tasks(task(false, para(text('p'))), task(false, empty), task(true, para(text('q'))))),
+      '- [ ] p\n- [ ] <!---->\n- [x] q',
+    );
+  });
+
+  it('a first paragraph holding only a hard break (dropped by the #1573 paragraph rule) before block math', () => {
+    roundTrips(
+      doc(tasks(task(false, para(br), math('x')))),
+      '- [ ] <!---->\n\n  $$\n  x\n  $$',
+      doc(tasks(task(false, empty, math('x')))),
+    );
+  });
+});
