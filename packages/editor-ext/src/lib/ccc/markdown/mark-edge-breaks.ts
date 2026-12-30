@@ -34,10 +34,7 @@
  */
 import { type TurndownDomNode, adjacentLeaf, isMathInline } from "./turndown-node";
 
-type MarkNode = TurndownDomNode & {
-  /** Set by Turndown on each node it has entered: the whitespace it writes outside the node's replacement. */
-  flankingWhitespace?: { leading: string; trailing: string };
-};
+type MarkNode = TurndownDomNode;
 
 interface MarkOptions {
   br: string;

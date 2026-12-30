@@ -15,13 +15,27 @@
  * (`<details>`, `<summary>…</summary>`), and such a block runs until a blank line, so a list right after the summary
  * needs that blank line to be read as a list rather than as more raw HTML. A line starting with a tag opens a block
  * here and a blank line closes it; blank lines before a list line are kept when the last non-blank line was in one.
+ *
+ * CCC #1600 — a first paragraph the paragraph rule wrote as nothing (`wroteNothing`: blank, only hard breaks, or only
+ * whitespace, marked or not) is written as an empty `<!---->`: without it the next block would sit on the marker's line
+ * (`- [ ] $$`) and read back as the item's text, and an empty to-do (`- [ ]`) would not read back as a task item.
+ * Anything that follows goes after a blank line, as after a written paragraph.
  */
+import { wroteNothing } from "./paragraph-markdown";
 
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const LIST_LINE_RE = /^(?:[-+*]|\d+[.)]) /;
 const HTML_BLOCK_START_RE = /^\s*<\/?[A-Za-z]/;
+const EMPTY_FIRST_PARAGRAPH = "<!---->";
 
-export function taskItemMarkdown(content: string): string {
+/** Whether the item's content `<div>` (a direct child, found as `summaryOf` does) starts with such a paragraph. */
+function startsWithEmptyParagraph(item: Element): boolean {
+  const body = Array.from(item.children).find((child) => child.nodeName === "DIV");
+  const first = body?.firstElementChild;
+  return first?.nodeName === "P" && wroteNothing(first);
+}
+
+export function taskItemMarkdown(content: string, item: Element): string {
   const lines = content.replace(/^\n+/, "").replace(/\n+$/, "").split("\n");
   const out: string[] = [];
   let fence: string | null = null;
@@ -44,5 +58,7 @@ export function taskItemMarkdown(content: string): string {
     }
     out.push(line);
   }
-  return out.map((line, i) => (i === 0 || line === "" ? line : `  ${line}`)).join("\n");
+  const text = out.map((line, i) => (i === 0 || line === "" ? line : `  ${line}`)).join("\n");
+  if (!startsWithEmptyParagraph(item)) return text;
+  return text ? `${EMPTY_FIRST_PARAGRAPH}\n\n  ${text}` : EMPTY_FIRST_PARAGRAPH;
 }

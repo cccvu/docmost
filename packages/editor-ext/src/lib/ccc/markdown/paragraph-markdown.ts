@@ -34,10 +34,18 @@ const BLOCK_START = new RegExp(
 const hasCode = (content: string, node: HTMLElement): boolean =>
   content.includes("<") && content.includes("`") && node.getElementsByTagName("code").length > 0;
 
+/** The paragraphs whose Markdown is empty, recorded as the paragraph rule writes them (CCC #1600). */
+const WROTE_NOTHING = new WeakSet<Node>();
+
+/** Whether the paragraph rule wrote `paragraph` as nothing (`task-item.ts`: an item's empty first paragraph). */
+export const wroteNothing = (paragraph: Node): boolean => WROTE_NOTHING.has(paragraph);
+
 /** The paragraph rule's content: edge breaks as `<br>`, then `escapeTagsAcrossBreaks`. */
 export function paragraphMarkdown(content: string, node: HTMLElement, br: string): string {
   const text = blockEdgeBreaks(content, br);
-  return escapeTagsAcrossBreaks(text, hasCode(text, node));
+  const markdown = escapeTagsAcrossBreaks(text, hasCode(text, node));
+  if (markdown === "") WROTE_NOTHING.add(node);
+  return markdown;
 }
 
 /** A heading's content (every break in it is `<br>`, mark-edge-breaks.ts), then `escapeTagsAcrossBreaks`. */
