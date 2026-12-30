@@ -190,9 +190,9 @@ const SEPARATOR_CHAR = /^\p{Z}$/u;
  * Escapes every unescaped `_` that marked could read as an opener (CCC #1660): one after punctuation, a separator or a
  * symbol and not before a separator, as Turndown's escape means to. Its pattern consumes the characters around each `_`
  * it escapes, so it skips the next one in `_(_x`, and it leaves a `_` at the end of a text node, which the next node
- * may follow with punctuation (`a (_` then `<!---->`), a lone `_` included. Only whitespace after a `_` counts as its
- * node's end: a mark's edge whitespace is written outside its delimiter or tag (`<em>(a _</em> b_`). A `_` after a
- * letter or digit cannot open, so it stays. A `==` run before an added backslash is escaped too (`a\==\_`): the `==`
+ * may follow with punctuation (`a (_` then `<!---->`), a lone `_` included. A `_` followed only by whitespace counts as
+ * at its node's end: a mark's edge whitespace is written outside its delimiter or tag (`<em>(a _</em> b_`). A `_` after
+ * a letter or digit cannot open, so it stays. A `==` run before an added backslash is escaped too (`a\==\_`): the `==`
  * closer rule in highlight.marked.ts (`closingIndex`) closes before a non-word character. Both this and
  * `escapeHighlightOpeners` skip a `==` run after an odd number of backslashes, so neither doubles the other's escape.
  * Linear.

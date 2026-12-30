@@ -157,10 +157,12 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
   });
 
   // The reader takes an escaped `~` at a run's closing edge as punctuation, so a letter after the run needs a separator.
+  // After an even number of backslashes the last character is not escaped, so none is needed.
   it.each<[string, string, string]>([
     ['italic', '<p><em>a~</em>b</p>', '*a\\~*<!---->b'],
     ['bold', '<p><strong>a~</strong>b</p>', '**a\\~**<!---->b'],
     ['strike', '<p><s>a~</s>b</p>', '~~a\\~~~<!---->b'],
+    ['italic, a letter after two escaped backslashes', '<p><em>a\\\\x</em>b</p>', String.raw`*a\\\\x*b`],
   ])('an escaped ~ at the closing edge: %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
   });
