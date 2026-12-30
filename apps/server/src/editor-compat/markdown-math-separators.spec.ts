@@ -4,6 +4,9 @@
  * before a formula holding only whitespace (it writes that whitespace). Fork-owned; the writer is editor-ext
  * `ccc/markdown/math-inline-source.ts`.
  *
+ * CCC #1654 — whitespace at the edge of a formula's own text, which Turndown writes outside its `$`, decides instead of
+ * the text beside it: an ASCII space needs no separator, a no-break space before the `$` needs one.
+ *
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
@@ -108,5 +111,16 @@ describe('a formula holding only whitespace counts as the space it writes (#1606
 
   it('an empty formula still writes nothing and is passed over', () => {
     expect(jsonToMarkdown(doc(para(text('ab'), inline(''), inline('x'))))).toBe('ab<!---->$x$');
+  });
+});
+
+describe('whitespace at the edge of a formula is written outside its `$` and decides the separator (#1654)', () => {
+  it.each<[string, string, string, string]>([
+    ['a leading space after a letter', `<p>ab${m(' x')}</p>`, 'ab $x$', `<p>ab ${m('x')}</p>`],
+    ['a trailing space before a digit', `<p>a ${m('x ')}5</p>`, 'a $x$ 5', `<p>a ${m('x')} 5</p>`],
+    // The reader opens a formula only after an ASCII space: without the separator this reads back as text.
+    ['a leading no-break space after a space', `<p>ab ${m('\u00A0x')}</p>`, 'ab \u00A0<!---->$x$', `<p>ab \u00A0${m('x')}</p>`],
+  ])('%s', (_name, html, markdown, expected) => {
+    expectRoundTrip(fromHtml(html), markdown, fromHtml(expected));
   });
 });
