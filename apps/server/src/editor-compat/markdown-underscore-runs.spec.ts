@@ -4,7 +4,10 @@
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
-import { escapeUnderscoreRuns } from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
+import {
+  escapeSkippedUnderscores,
+  escapeUnderscoreRuns,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
 
@@ -60,6 +63,12 @@ describe('a run of _ with one escaped is escaped in full (CCC #1660)', () => {
     ['a pair inside a word', '<p>snake__case</p>', String.raw`snake\_\_case`],
     ['a literal backslash, then a pair', '<p>a \\__ b</p>', String.raw`a \\\_\_ b`],
     ['a literal backslash inside a run', '<p>a _\\_ b</p>', String.raw`a \_\\_ b`],
+    // Turndown's escape skips a `_` one punctuation character after one it escaped.
+    ['one after punctuation after an escaped one', '<p>a _(_x y_) b</p>', String.raw`a \_(\_x y_) b`],
+    // A backslash after `==` would let the highlight reader close there, so the `==` is escaped too.
+    ['one after == in a highlight', '<p>x <mark>a==_</mark> y</p>', String.raw`x ==a\==\_== y`],
+    ['one after == in tags', '<p><strong>a <em>b==_</em>~<em>=c _=_ d</em></strong></p>', String.raw`**a <em>b\==\_</em>\~<em>\=c \_=_ d</em>**`],
+    ['in italic beside a highlight in bold', '<p>c <strong><em>a _(_.</em><mark>,_</mark></strong>,</p>', String.raw`c **<em>a \_(\_.</em>==,\_==**,`],
   ])('%s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
   });
@@ -101,6 +110,25 @@ describe('a run of _ with one escaped is escaped in full (CCC #1660)', () => {
       '<p><a href="https://f.y">https://e.x/a______</a></p>',
       String.raw`[https://e.x/a\_\_\_\_\_\_](https://f.y)`,
     );
+  });
+});
+
+describe('escapeSkippedUnderscores', () => {
+  it.each<[string, string]>([
+    [String.raw`\_(_x`, String.raw`\_(\_x`],
+    [String.raw`a \_._._ b`, String.raw`a \_.\_._ b`],
+    [String.raw`a_(_ b`, String.raw`a_(_ b`],
+    [String.raw`x__y`, String.raw`x_\_y`],
+    [String.raw`\\_x \_x`, String.raw`\\\_x \_x`],
+    ['_x', '\\_x'],
+    ['x._', 'x.\\_'],
+    ['x_', 'x_'],
+    ['_', '\\_'],
+    ['a==_', String.raw`a\==\_`],
+    [String.raw`a\==_`, String.raw`a\==\_`],
+    ['a=_', String.raw`a=\_`],
+  ])('%s', (turndown, written) => {
+    expect(escapeSkippedUnderscores(turndown)).toBe(written);
   });
 });
 

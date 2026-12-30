@@ -93,7 +93,8 @@ describe('a mark next to a letter keeps its delimiters (CCC #1603)', () => {
     ['a final . before a letter (closer only)', '<p>q<strong>a.</strong>q</p>', 'q**a.**<!---->q'],
     ['an escaped ~ first inside', '<p>q<strong>~a</strong></p>', 'q<!---->**\\~a**'],
     ['a highlight between letters', '<p>q<mark>a</mark>q</p>', 'q<!---->==a==<!---->q'],
-    ['a highlight before _', '<p>q<mark>(a)</mark>_</p>', 'q<!---->==(a)==<!---->_'],
+    // A `_` alone in its text node is escaped: what follows it is unknown there (CCC #1660).
+    ['a highlight before _', '<p>q<mark>(a)</mark>_</p>', 'q<!---->==(a)==<!---->\\_'],
     ['a highlight after =', '<p>a=<mark>b</mark></p>', 'a=<!---->==b=='],
     ['in a heading', '<h2>q<strong>(a)</strong>q</h2>', '## q<!---->**(a)**<!---->q'],
     ['in a table cell', cell('q<strong>(a)</strong>q'), tableMarkdown('q<!---->**(a)**<!---->q')],
