@@ -154,6 +154,7 @@ import {
   type ElementCheck,
   type Violation,
 } from './content-rules';
+import { openWorkWindow, type WorkBounds, type WorkClock } from './work-clock';
 
 export type CollabGuardMode = 'enforce' | 'report';
 /** Kill switch, read once at load (like write-idem.ts): anything but `report` enforces. */
@@ -284,9 +285,19 @@ export const ORDER_SUSPECT_WINDOW_MS = 60 * 60_000;
 export const ORDER_STRIKES_TO_HOLD = 2;
 export const ORDER_STRIKE_WINDOW_MS = 60 * 60_000;
 export const ORDER_HOLD_MS = 60 * 60_000;
-/** #840: live's apply of an accepted frame past LIVE_COST_FACTOR x its shadow apply + LIVE_COST_SLACK_MS: the shadow is re-verified. */
+/**
+ * #840: live's apply of an accepted frame past LIVE_COST_FACTOR x its shadow apply + LIVE_COST_SLACK_MS: the shadow may
+ * not be live's exact image, so it is re-verified. Both are work bounds (work-clock.ts), never a raw span: blamed on the
+ * sender only when even live's least work passes the bound on the shadow's most, re-verified silently when live's
+ * most work could (a GC pause or a wait inside a window is no one's work).
+ */
 const LIVE_COST_FACTOR = 4;
 const LIVE_COST_SLACK_MS = 50;
+/** The live-cost backstop's verdict on live's and the shadow's work bounds for one frame (`liveApplied`). */
+export function liveCostVerdict(live: WorkBounds, shadow: WorkBounds): 'blame' | 'reverify' | 'none' {
+  if (live.lo > LIVE_COST_FACTOR * shadow.hi + LIVE_COST_SLACK_MS) return 'blame';
+  return live.hi > LIVE_COST_FACTOR * shadow.lo + LIVE_COST_SLACK_MS ? 'reverify' : 'none';
+}
 
 export const reasonFor = (rule: CollabRule): string => (rule === 'unresolved' ? UNRESOLVED_REASON : REFUSED_REASON_PREFIX + rule);
 
@@ -360,6 +371,8 @@ export interface CollabGuardOptions {
   limitLog?: SocketLimitLog;
   now?: () => number;
   cpuNow?: () => number;
+  /** The work bounds the live-cost backstop compares (work-clock.ts); specs inject one. Charges stay on `cpuNow`. */
+  workClock?: WorkClock;
   /** #827: the deadline runner (deadline.ts); specs inject one that times out on cue. */
   runWithDeadline?: DeadlineRunner;
   /**
@@ -616,6 +629,7 @@ export class CollabUpdateGuard {
     warn: (line) => this.logLines.warn(COLLAB_ORDER_DIVERGENCE_TOKEN, () => line),
   };
   private readonly cpuNow: () => number;
+  private readonly workClock: WorkClock;
   private readonly meter: ConflictScanMeter;
   /** #827: named so deadline.fitness.spec.ts finds every call. */
   private readonly runWithDeadline: DeadlineRunner;
@@ -638,6 +652,7 @@ export class CollabUpdateGuard {
     this.limitLog = opts.limitLog ?? collabSocketLimitLog;
     this.now = opts.now ?? Date.now;
     this.cpuNow = opts.cpuNow ?? (() => performance.now());
+    this.workClock = opts.workClock ?? openWorkWindow;
     this.runWithDeadline = opts.runWithDeadline ?? runWithDeadline;
     this.rowCovered = opts.rowCovered ?? ((live, reason) => unloadCanCompact(live, pageIdOf(live as { name?: string }) ?? '', reason));
     this.maxFrameBytes = opts.maxFrameBytes ?? PAGE_MAX_YDOC_BYTES;
@@ -1173,10 +1188,10 @@ export class CollabUpdateGuard {
       // applied to it would be acknowledged and never broadcast or stored).
       if (ready === 'diverged') return this.tryLater(frame, 'order_divergence', liveWedged(doc.live));
       if (ready !== 'ready') return this.refuse(frame, header, violation ?? { rule: 'shadow-unavailable' });
-      const applyStarted = this.cpuNow();
+      const shadowWork = this.workClock(); // a throw leaves it open: the next window stops it (work-clock.ts)
       const result = this.applyToShadow(doc, payload, userId, pre, ownedBy(doc.announced.get(frame.connection)), relay.attested);
+      const shadowMs = shadowWork.close();
       unlanded = relay.attested.size > 0;
-      const applyMs = this.cpuNow() - applyStarted;
       if (result.timedOut) return this.deadlineStrike(frame, header);
       // A shadow violation refused in every mode (`enforces`: a write outside `default`, a keyed split, a Yjs throw) wins
       // over a report-only pre-pass violation; otherwise the pre-pass's, which carries no shadow log.
@@ -1253,13 +1268,7 @@ export class CollabUpdateGuard {
       doc.lastWriter = frame.context; // #847: a forced store of a wedged live is attributed to the last accepted writer
       // #840: live applies it next on this connection: its raw bytes go into the replay log then, and its apply is timed
       // and charged to this user. Last: nothing after it may throw.
-      noteAcceptedFrame(doc.live, frame.connection, {
-        raw,
-        steps: result.steps,
-        clock: this.cpuNow,
-        wall: this.now,
-        onApplied: (ms, wallStarted) => this.liveApplied(doc, userId, ms, applyMs, wallStarted),
-      });
+      noteAcceptedFrame(doc.live, frame.connection, { raw, steps: result.steps, onBegin: () => this.liveBegins(doc, userId, shadowMs) });
       this.scheduleFlush(doc);
     } finally {
       if (unlanded && relay) for (const att of relay.attested.values()) doc.claims.burnAttested(att, userId);
@@ -1366,17 +1375,47 @@ export class CollabUpdateGuard {
   }
 
   /**
-   * #840 part 4: live applied an accepted frame of `user` in `ms` (its own transaction, timed on live). Charged to them;
-   * far over the shadow's `shadowMs` for the same frame, the shadow cannot have been live's exact image: it is rebuilt
-   * (and verified) by the next frame. Runs inside a Yjs listener: never throws.
+   * Live begins its apply of an accepted frame of `user` (registry `onBegin`); the callback returned ends it.
+   * Runs inside Yjs listeners: neither throws.
    */
-  private liveApplied(doc: DocGuard, user: string, ms: number, shadowMs: number, wallStarted: number): void {
+  private liveBegins(doc: DocGuard, user: string, shadow: WorkBounds): () => void {
+    try {
+      const wallStarted = this.now();
+      const started = this.cpuNow();
+      const work = this.workClock();
+      return () => {
+        try {
+          const live = work.close();
+          this.liveApplied(doc, user, this.cpuNow() - started, wallStarted, live, shadow);
+        } catch {
+          // never out of a Yjs listener
+        }
+      };
+    } catch {
+      return () => undefined;
+    }
+  }
+
+  /**
+   * #840 part 4: live applied an accepted frame of `user` in `ms` (its own transaction, timed on live). Charged to them.
+   * Far over the shadow's work for the same frame, the shadow may not have been live's exact image: it is rebuilt (and
+   * verified) by the next frame. Blamed (logged `live_cost`, the rebuild charged to `user`) only when live's least work
+   * passes the bound on the shadow's most; when only live's most work could pass the shadow's least, re-verified
+   * silently and charged to no one (a GC pause or a wait, no one's work, may account for it).
+   */
+  private liveApplied(doc: DocGuard, user: string, ms: number, wallStarted: number, live: WorkBounds, shadow: WorkBounds): void {
     try {
       this.chargeCpu(user, ms, wallStarted);
-      if (ms <= LIVE_COST_FACTOR * shadowMs + LIVE_COST_SLACK_MS || doc.destroyed) return;
-      this.divergence(doc, 'rebuild', 'live_cost', ms, [user]);
-      doc.dirty = true;
-      doc.dirtiedBy = user;
+      if (doc.destroyed) return;
+      const verdict = liveCostVerdict(live, shadow);
+      if (verdict === 'blame') {
+        this.divergence(doc, 'rebuild', 'live_cost', live.lo, [user]);
+        doc.dirty = true;
+        doc.dirtiedBy = user;
+      } else if (verdict === 'reverify' && !doc.dirty) {
+        doc.dirty = true;
+        doc.dirtiedBy = SERVER;
+      }
     } catch {
       // never out of a Yjs listener
     }
