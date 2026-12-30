@@ -36,8 +36,10 @@ import {
  *                            node 22    234.4   128 (the read)        (the other runs: 233.5, 233.8)
  *                            node 24    242.5   128
  *
- * ws 8.23.1 (Node 22.23.5): the same costs (397.3 / 309.6 / 233.0, 155.3 B a pong); 8.23.4 changes only how ws holds
- * non-final fragments, which a 128 B read of one frame does not reach.
+ * ws 8.23.1 (Node 22.23.5): the same costs (397.3 / 309.6 / 233.0, 155.3 B a pong). 8.23.4's receiver also copies each
+ * non-final fragment into its own buffer and frees consumed reads once per parse loop; a 128 B read of one frame never
+ * holds a fragment, so this table does not measure that copy (about 220 B of heap each, bounded by `maxFragments` and
+ * outside both byte budgets; limits.ts, #1728).
  * ws 8.21.0 on Node 22.23.5, for comparison: the same frame and read costs (397.3 / 309.6 / 232.8), and 206.0 B a
  * pong: ws 8.22.1 writes an empty frame in one write instead of two, so only the pong got cheaper. The pong row is
  * measured with `maxPendingAutoPongs: 0`, because ws >= 8.23 otherwise terminates a socket at 60 pending auto-pongs.

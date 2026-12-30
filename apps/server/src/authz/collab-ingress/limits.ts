@@ -62,12 +62,14 @@ export const COLLAB_PREAUTH_TOTAL_BYTES = 128 * 1024 * 1024;
 /**
  * Unauthenticated collab sockets per process (preauth-slots.ts): past it the upgrade is refused 503. Together they hold
  * at most COLLAB_PREAUTH_TOTAL_BYTES of received bytes and per-read heap (their pre-auth queues and partial frames are
- * made of those bytes, and ws holds about 233 B of heap per read of a partial frame, charged 288; #810) plus their
- * objects (ws, Hocuspocus, timers: budgeted at 64 KiB each), so at most 128 MiB + 512 x 64 KiB = 160 MiB, part native
- * (the bytes) and part V8 heap (the reads, the objects). The task is 5120 MiB and its per-runtime caps sum to 3776 MiB
+ * made of those bytes, and ws holds about 234 B of heap per read of a partial frame, charged 288; #810), their
+ * objects (ws, Hocuspocus, timers: budgeted at 64 KiB each) and, charged nowhere, ws's copies of a partial message's
+ * non-final fragments (up to `maxFragments`, about 220 B of heap each on ws 8.23.4, so about 225 KB a socket; #1728).
+ * So at most 128 MiB + 512 x (64 KiB + 225 KB) = about 270 MiB, part native (the bytes) and part V8 heap (the reads,
+ * the objects, the fragment copies). The task is 5120 MiB and its per-runtime caps sum to 3776 MiB
  * (docmost heap 1024, its converter's data cap 1536 + a 192 MiB idle spare, platform 512, SpiceDB 512; ecs.tf,
  * check-infra-config §27), so everything outside a cap (Buffers, ws, stacks, code) shares the remaining 1344 MiB: all
- * native, this bound takes under an eighth of it; all heap, under a sixth of docmost's 1 GiB.
+ * native, this bound takes about a fifth of it; all heap, about a quarter of docmost's 1 GiB.
  *
  * Holding the pool: at the WAF's 2000 requests per 5 minutes per address (its rate rules cover both the proxied and the
  * direct path), one address can burst the whole pool about four times a window (silent sockets hold
