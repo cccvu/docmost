@@ -1,0 +1,208 @@
+/**
+ * CCC #1624 — a nested `*`/`**` run and a highlight ending in `=` keep their marks over a Markdown round trip read back
+ * by the real reader. Fork-owned; the rules are editor-ext `ccc/markdown/mark-edge-breaks.ts`.
+ *
+ * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
+ */
+import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
+import { htmlToMarkdownReleasingDom } from './html-to-markdown';
+import { type Json, findAll, md } from './markdown-fixtures.testkit';
+
+const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
+const noStrayComment = (markdown: string): void =>
+  expect(md(markdown).replace(/<!---->/g, '')).not.toMatch(/<!--|&lt;!--/);
+
+/**
+ * Each paragraph's text (a hard break as a newline) and the marks of each run of non-space characters, sorted (a link
+ * with its href). A space at a mark's edge is written outside it (CCC #1502), so a space's marks are not compared.
+ */
+const paragraphs = (page: Json): string[] =>
+  findAll(page, 'paragraph').map((p) => {
+    let text = '';
+    const runs: string[] = [];
+    for (const n of p.content ?? []) {
+      const value = n.type === 'text' ? n.text! : n.type === 'hardBreak' ? '\n' : `[${n.type}]`;
+      text += value;
+      const marks = (n.marks ?? [])
+        .map((m) => (m.type === 'link' ? `link=${m.attrs!.href as string}` : m.type))
+        .sort()
+        .join(',');
+      for (const word of value.split(/\s+/).filter(Boolean)) {
+        const key = `[${marks}]`;
+        if (runs.at(-1)?.endsWith(key)) runs[runs.length - 1] = runs.at(-1)!.slice(0, -key.length) + word + key;
+        else runs.push(word + key);
+      }
+    }
+    return JSON.stringify([text, runs]);
+  });
+
+/**
+ * `html` is written as `markdown` (by the engine path, or with `direct` by Turndown on `html` itself), and three round
+ * trips (`markdownToHtml`, `htmlToJson`, export) read back `expected` (by default `html`) each time and write `later` (by
+ * default `markdown`; with `direct`, the engine's first export) each time.
+ */
+const expectRoundTrip = (
+  html: string,
+  markdown: string,
+  { expected = html, direct = false, later }: { expected?: string; direct?: boolean; later?: string } = {},
+): void => {
+  const want = paragraphs(htmlToJson(expected) as Json);
+  const written = [direct ? htmlToMarkdownReleasingDom(html) : jsonToMarkdown(htmlToJson(html))];
+  for (let pass = 0; pass < 3; pass++) {
+    noStrayComment(written[pass]);
+    const current = read(written[pass]);
+    expect(paragraphs(current)).toEqual(want);
+    written.push(jsonToMarkdown(current));
+  }
+  expect(written[0]).toBe(markdown);
+  const rest = written.slice(1);
+  expect(rest).toEqual(rest.map(() => later ?? (direct ? rest[0] : markdown)));
+};
+
+describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
+  // A nested run that can both open and close is written as tags: marked's rule of 3 refused the outer run.
+  it.each<[string, string, string]>([
+    ['the issue repro: (b) inside bold before a period', '<p>x <strong>see <em>(b)</em>.</strong> y</p>', 'x **see <em>(b)</em>.** y'],
+    ['two intraword italics in bold', '<p><strong>a<em>b</em> c<em>d</em> e</strong></p>', '**a<em>b</em> c<em>d</em> e**'],
+    ['two punctuated italics in bold', '<p><strong>(<em>(b)</em> c (<em>(d)</em> e</strong></p>', '**(<em>(b)</em> c (<em>(d)</em> e**'],
+    ['a second italic after one joined to the opener', '<p><strong><em>a</em> x<em>(b)</em>y</strong></p>', '***a* x<em>(b)</em>y**'],
+    ['one intraword italic in bold', '<p><strong>a<em>b</em> c</strong></p>', '**a<em>b</em> c**'],
+    ['italic joined to the opener, punctuation after', '<p><strong><em>(b)</em>, c</strong></p>', '**<em>(b)</em>, c**'],
+    ['italic joined to the closer, punctuation before', '<p><strong>a.<em>(b)</em></strong></p>', '**a.<em>(b)</em>**'],
+    ['italic after a hard break in bold', '<p><strong>a<br><em>(b)</em> c</strong></p>', '**a  \n<em>(b)</em> c**'],
+    ['in a link label', '<p><a href="https://e.x"><strong>see <em>(b)</em>.</strong></a></p>', '[**see <em>(b)</em>.**](https://e.x)'],
+    ['in a heading', '<h2>x <strong>see <em>(b)</em>.</strong> y</h2>', '## x **see <em>(b)</em>.** y'],
+    // The schema writes a link outside bold: the italic's neighbours are letters.
+    ['italic in a link in bold', '<p><strong>a <a href="https://e.x">x<em>(b)</em>y</a> c</strong></p>', '**a** [**x<em>(b)</em>y**](https://e.x) **c**'],
+  ])('tags: %s', (_name, html, markdown) => {
+    expectRoundTrip(html, markdown);
+  });
+
+  // The schema writes a strike inside italic, so the italic's neighbours are strikes; the spaces at their edges are
+  // written outside them, between the strike and the italic.
+  it.each<[string, string, boolean]>([
+    ['as authored', '<p><strong>a <s>x <em>b</em> y</s> c</strong></p>', false],
+    ['as the engine writes it', '<p><strong>a <s>x </s><em><s>b</s></em><s> y</s> c</strong></p>', true],
+  ])('unchanged: an italic word in a bold strike, %s', (_name, html, direct) => {
+    expectRoundTrip(html, '**a ~~x~~ *~~b~~* ~~y~~ c**', { direct, later: '**a ~~x~~ *~~b~~* ~~y~~ c**' });
+  });
+
+  // A sibling mark with no space at the facing edge is an unknown neighbour.
+  it.each<[string, string, string]>([
+    ['a strike glued before', '<p><strong>a <s>x</s><em>b</em> c</strong></p>', '**a ~~x~~<em>b</em> c**'],
+    ['a strike glued after', '<p><strong>a <em>b</em><s>x</s> c</strong></p>', '**a <em>b</em>~~x~~ c**'],
+  ])('tags: %s', (_name, html, markdown) => {
+    expectRoundTrip(html, markdown);
+  });
+
+  // A one-sided or joined nested run, and a run with no `*` parent of the other length, are written as before.
+  it.each<[string, string, string]>([
+    ['top-level italic', '<p>x <em>a</em> y</p>', 'x *a* y'],
+    ['top-level italic inside a word', '<p>q<em>a</em>q</p>', 'q*a*q'],
+    ['top-level bold before punctuation', '<p>q<strong>(a)</strong>q</p>', 'q<!---->**(a)**<!---->q'],
+    ['italic joined to both edges', '<p>q<strong><em>a</em></strong>q</p>', 'q***a***q'],
+    ['italic between spaces in bold', '<p><strong>a <em>b</em> c</strong></p>', '**a *b* c**'],
+    ['italic between punctuation, letters inside', '<p><strong>a (<em>b</em>) c</strong></p>', '**a (*b*) c**'],
+    ['italic after a space, joined to the closer', '<p><strong>a, <em>(b)</em></strong></p>', '**a, *(b)***'],
+    ['italic joined to the opener, a space after', '<p><strong><em>(b)</em> c</strong></p>', '***(b)* c**'],
+    // The schema writes bold outside italic: shape A of the issue as the engine writes it.
+    ['shape A as the engine writes it', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the* ***“Act”****, then* y'],
+  ])('unchanged: %s', (_name, html, markdown) => {
+    expectRoundTrip(html, markdown);
+  });
+
+  // A mark order the schema never writes (bold inside italic) reaches Turndown only from HTML; the engine reorders it.
+  it.each<[string, string, string]>([
+    ['shape A of the issue', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the <strong>“Act”</strong>, then* y'],
+    ['bold between spaces in italic', '<p><em>a <strong>b</strong> c</em></p>', '*a **b** c*'],
+    ['bold inside a word in italic', '<p><em>a<strong>b</strong>c</em></p>', '*a<strong>b</strong>c*'],
+    ['a third nested run', '<p><em>a <strong>b <em>c</em> d</strong> e</em></p>', '*a **b <em>c</em> d** e*'],
+    // At a strike's edge the italic's neighbour is `~~`, which the check does not classify.
+    ['italic inside a strike in bold, at its edge', '<p><strong>a <s><em>b</em></s> c</strong></p>', '**a ~~<em>b</em>~~ c**'],
+  ])('direct HTML: %s', (_name, html, markdown) => {
+    expectRoundTrip(html, markdown, { direct: true });
+  });
+
+  // Every nesting × left and right neighbour inside the parent × content edge, outside a space or a letter: one document
+  // per nesting, so a few conversions cover the whole matrix.
+  const LEFT: Record<string, string> = { edge: '', space: 'a ', punct: 'a.', word: 'a', break: 'a<br>' };
+  const RIGHT: Record<string, string> = { edge: '', space: ' z', punct: ',z', word: 'z', break: '<br>z' };
+  const CONTENT = ['b', '(b)', 'b.', '(b'];
+  const OUTSIDE: Array<[string, string]> = [[' ', ' '], ['q', 'q']];
+  it.each<[string, string, string]>([
+    ['italic in bold', 'strong', 'em'],
+    ['bold in italic', 'em', 'strong'],
+  ])('matrix: %s', (_name, outer, inner) => {
+    const cases: string[] = [];
+    const html: string[] = [];
+    for (const [l, left] of Object.entries(LEFT))
+      for (const [r, right] of Object.entries(RIGHT))
+        for (const content of CONTENT)
+          for (const [before, after] of OUTSIDE) {
+            cases.push(`${l}|${content}|${r}|${before}`);
+            html.push(`<p>x${before}<${outer}>${left}<${inner}>${content}</${inner}>${right}</${outer}>${after}y</p>`);
+          }
+    expect(cases).toHaveLength(200);
+    const source = html.join('');
+    const want = paragraphs(htmlToJson(source) as Json);
+    const written = [htmlToMarkdownReleasingDom(source)];
+    for (let pass = 0; pass < 3; pass++) {
+      noStrayComment(written[pass]);
+      const page = read(written[pass]);
+      const got = paragraphs(page);
+      expect(cases.filter((_c, i) => got[i] !== want[i])).toEqual([]);
+      written.push(jsonToMarkdown(page));
+    }
+    // A hard break loses its mark on the first read-back (CCC #1502), so the Markdown is stable from the second export.
+    expect(written[3]).toBe(written[2]);
+  });
+});
+
+describe('a highlight ending in = reads back with its mark (CCC #1624)', () => {
+  const link = (href: string, label = href): string => `<a href="${href}">${label}</a>`;
+  it.each<[string, string, string]>([
+    ['the issue repro', '<p><mark>a=</mark></p>', '==a=<!---->=='],
+    ['two =', '<p><mark>a==</mark></p>', '==a=<!---->=<!---->=='],
+    ['three =', '<p><mark>a===</mark></p>', '==a=<!---->=<!---->=<!---->=='],
+    ['only =', '<p>x <mark>=</mark> y</p>', 'x ==\\=<!---->== y'],
+    ['between letters', '<p>q<mark>a=</mark>q</p>', 'q<!---->==a=<!---->==<!---->q'],
+    ['before =', '<p><mark>a=</mark>=</p>', '==a=<!---->==<!---->\\='],
+    ['inside bold', '<p><strong><mark>a=</mark></strong></p>', '**==a=<!---->==**'],
+    ['in a heading', '<h2>x <mark>a=</mark></h2>', '## x ==a=<!---->=='],
+    ['= mid-highlight is written as before', '<p><mark>a=b</mark></p>', '==a=b=='],
+    // The engine writes a link outside a highlight, so the label's `==` boundaries leave the href whole.
+    ['a link labelled with its href', `<p><mark>${link('https://x.y/?a==')}</mark></p>`, '[==https://x.y/?a=<!---->=<!---->==](https://x.y/?a==)'],
+    ['a link label ending in =', `<p><mark>${link('https://e.x', 'see=')}</mark></p>`, '[==see=<!---->==](https://e.x)'],
+  ])('%s', (_name, html, markdown) => {
+    expectRoundTrip(html, markdown);
+  });
+
+  // A bare URL in text reads back as a link, which the next export writes outside the highlight.
+  it.each<[string, string, string, string, string]>([
+    [
+      'a URL ending in one =',
+      '<p><mark>https://x.y/?a=</mark></p>',
+      '==https://x.y/?a=<!---->==',
+      `<p><mark>${link('https://x.y/?a=')}</mark></p>`,
+      '[==https://x.y/?a=<!---->==](https://x.y/?a=)',
+    ],
+    [
+      'a URL, then text ending in =',
+      '<p><mark>https://x.y/ a=</mark></p>',
+      '==https://x.y/ a=<!---->==',
+      `<p><mark>${link('https://x.y/')} a=</mark></p>`,
+      '[==https://x.y/==](https://x.y/) ==a=<!---->==',
+    ],
+    // Known limitation: the reader's autolink stops at the first boundary, so the link ends one `=` short; the text and
+    // the highlight read back exact (before, the highlight was lost and the link took two `=` too many).
+    [
+      'known limitation: a URL ending in == at the end of the highlight',
+      '<p><mark>https://x.y/?a==</mark></p>',
+      '==https://x.y/?a=<!---->=<!---->==',
+      `<p><mark>${link('https://x.y/?a=')}=</mark></p>`,
+      '[==https://x.y/?a=<!---->==<!---->](https://x.y/?a=)<!---->==\\=<!---->==',
+    ],
+  ])('%s', (_name, html, markdown, expected, later) => {
+    expectRoundTrip(html, markdown, { expected, later });
+  });
+});
