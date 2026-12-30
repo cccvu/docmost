@@ -92,6 +92,9 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     // A space at the italic's end is written after the tag, so the `_` before it could open there.
     ['an underscore before the italic\'s trailing space', '<p><strong>see<em>(a _ </em>and b_ c)</strong></p>', '**see<em>(a \\_</em> and b_ c)**'],
     ['an underscore alone before the trailing space', '<p><strong>a<em>_ </em>(_ </strong>(</p>', '**a<em>\\_</em> (\\_** ('],
+    // The reader takes an escaped `~` as punctuation.
+    ['italic ending in ~ before punctuation', '<p><strong>a <em>a~</em>,</strong></p>', '**a <em>a\\~</em>,**'],
+    ['italic of ~ alone before punctuation', '<p>x <strong>a <em>~</em>.</strong> y</p>', 'x **a <em>\\~</em>.** y'],
     // A formula is punctuation beside the italic.
     ['a formula before', `<p><strong>a${m('x')}<em>(b)</em> c</strong></p>`, '**a<!---->$x$<em>(b)</em> c**'],
   ])('tags: %s', (_name, html, markdown) => {
@@ -115,7 +118,7 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     expectRoundTrip(html, markdown);
   });
 
-  // A one-sided or joined nested run, and a run with no `*` parent of the other length, keep `*` delimiters.
+  // These rows keep `*`: one-sided or joined runs, and runs with no `*` parent.
   it.each<[string, string, string]>([
     ['top-level italic', '<p>x <em>a</em> y</p>', 'x *a* y'],
     ['top-level italic inside a word', '<p>q<em>a</em>q</p>', 'q*a*q'],
@@ -151,6 +154,15 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     ['bold inside 9 spans', `<p>q${'<span>'.repeat(9)}<strong>(a)</strong>${'</span>'.repeat(9)}q</p>`, 'q<strong>(a)</strong>q'],
   ])('direct HTML: %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown, { direct: true });
+  });
+
+  // The reader takes an escaped `~` at a run's closing edge as punctuation, so a letter after the run needs a separator.
+  it.each<[string, string, string]>([
+    ['italic', '<p><em>a~</em>b</p>', '*a\\~*<!---->b'],
+    ['bold', '<p><strong>a~</strong>b</p>', '**a\\~**<!---->b'],
+    ['strike', '<p><s>a~</s>b</p>', '~~a\\~~~<!---->b'],
+  ])('an escaped ~ at the closing edge: %s', (_name, html, markdown) => {
+    expectRoundTrip(html, markdown);
   });
 
   // A sibling strike writes `~~` first, which the `*` closer takes as a letter, whatever its text starts with.

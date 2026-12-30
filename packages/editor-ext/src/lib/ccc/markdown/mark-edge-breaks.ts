@@ -183,7 +183,8 @@ const codePointBefore = (s: string, end: number): string => {
 
 /**
  * The character inside a delimiter run at `inner`'s start or end: a nested `*` delimiter joins the run of a `*` one, so
- * it is passed over.
+ * it is passed over. A backslash-escaped last character gives `\`: the reader takes any escaped character as
+ * punctuation, a written `\~` included (CCC #1624).
  */
 function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
   const join = delimiter[0] === "*" ? "*" : "";
@@ -194,7 +195,10 @@ function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
     while (end > start && inner[end - 1] === join) end--;
   }
   if (start >= end) return "";
-  return atStart ? codePointAt(inner, start) : codePointBefore(inner, end);
+  if (atStart) return codePointAt(inner, start);
+  let slash = end - 2;
+  while (slash >= start && inner[slash] === "\\") slash--;
+  return (end - 2 - slash) % 2 === 1 ? "\\" : codePointBefore(inner, end);
 }
 
 const STAR_MARKS = new Set(["EM", "I", "STRONG", "B"]);
