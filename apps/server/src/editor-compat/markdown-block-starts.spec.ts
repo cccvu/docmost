@@ -18,6 +18,20 @@ const CALLOUT = (x: string) =>
 const INLINE = (x: string) =>
   `<span data-type="mathInline" data-katex="true">${x}</span>`;
 
+/**
+ * Converts `input` once and bounds the scan deterministically: its position passes over each character at most twice
+ * (lheading, then the shared start()). It does not count the regex's own lookahead work or the `$$` closer search: the
+ * timing (`expectLinear`) bounds those, and the long-line row below.
+ */
+const scanned = (input: string): string => {
+  const before = scannedChars();
+  const html = md(input);
+  const perChar = (scannedChars() - before) / input.length;
+  expect(perChar).toBeGreaterThan(0);
+  expect(perChar).toBeLessThanOrEqual(2);
+  return html;
+};
+
 describe('block math and callout cuts stay linear', () => {
   it.each([
     // A block formula mid-paragraph: every cut re-read the rest of its line (table) and paragraph (setext heading).
@@ -43,21 +57,28 @@ describe('block math and callout cuts stay linear', () => {
     ['Section\n-------\nsome body text line\n', 20_000],
     // A run of three `$` cuts nothing (the block-math tokenizer refuses `$$$`).
     ['a $$$ ', 40_000],
-    // One long run of `$`: matched whole, once; each `$` cut and merged back before (#1602).
-    ['$', 80_000],
-    // A refused `$$` cut (no closer after it) in every blockquote: one cut and merge per container text.
-    ['> a $$ b\n\n', 20_000],
+    // A `$$` in every paragraph: each one's closer search ends at the next, and the two read as a formula.
+    ['costs $$ more\n\n', 20_000],
   ])(
     '%j × %i stays linear',
     (unit, times) => {
       const input = unit.repeat(times);
-      // Deterministic: the scan's position passes over each character at most twice (lheading, then the shared
-      // start()). It does not count the regex's own lookahead work: the timing bounds that, and the long-line row below.
-      const before = scannedChars();
-      md(input);
-      const perChar = (scannedChars() - before) / input.length;
-      expect(perChar).toBeGreaterThan(0);
-      expect(perChar).toBeLessThanOrEqual(2);
+      scanned(input);
+      expectLinear(measure(md, input));
+    },
+    60_000,
+  );
+
+  // `$` the block-math tokenizer would refuse cuts nothing, so it adds no line break (#1602): one long run of `$`
+  // (every `$` cut and merged back before), and a `$$` with no closer in every blockquote.
+  it.each([
+    ['$', 80_000],
+    ['> costs $$ more\n\n', 20_000],
+  ])(
+    '%j × %i stays linear and adds no line break',
+    (unit, times) => {
+      const input = unit.repeat(times);
+      expect(scanned(input)).not.toContain('<br>');
       expectLinear(measure(md, input));
     },
     60_000,
@@ -166,13 +187,21 @@ describe('where a block cut lands (CCC #1551)', () => {
     );
   });
 
-  it('a lone `$$` with no closer still makes one failed cut: no table starts after it', () => {
-    // The line break it adds is a known leftover: the cut cannot see that no closer follows.
-    expect(md('p\nq $$ b | c\n|---|---|')).toBe(
-      '<p>p<br>q<br>$$ b | c<br>|---|---|</p>\n',
+  it('no table starts right after a failed cut on the same line', () => {
+    // A callout opener with no closing `:::` still cuts, and marked merges the rest back with a line break.
+    expect(md('p\nq :::info b | c\n|---|---|')).toBe(
+      '<p>p<br>q<br>:::info b | c<br>|---|---|</p>\n',
     );
+  });
+
+  it('a `$$` with no closer cuts nothing (CCC #1602)', () => {
+    expect(md('costs $$ more')).toBe('<p>costs $$ more</p>\n');
     expect(md('> a $$ b\n\n'.repeat(2))).toBe(
-      '<blockquote>\n<p>a<br>$$ b</p>\n</blockquote>\n'.repeat(2),
+      '<blockquote>\n<p>a $$ b</p>\n</blockquote>\n'.repeat(2),
+    );
+    // With no cut, a table interrupts the paragraph as in stock marked.
+    expect(md('p\nq $$ b | c\n|---|---|')).toBe(
+      '<p>p</p>\n<table>\n<thead>\n<tr>\n<th>q $$ b</th>\n<th>c</th>\n</tr>\n</thead>\n</table>\n',
     );
   });
 });
@@ -184,9 +213,9 @@ describe('a run of three or more `$` cuts nothing (CCC #1602)', () => {
     ['$$$ b', `<p>${INLINE('$')} b</p>\n`],
     ['a $$$', `<p>a ${INLINE('$')}</p>\n`],
     ['Title $$$ x\n===', `<h1>Title ${INLINE('$')} x</h1>\n`],
-    // Unescaped, it opens no block formula; its closing `$$` is a lone, failed cut.
-    ['$$$x$$', `<p>${INLINE('$')}x<br>$$</p>\n`],
-    ['a $$$x$$ b', `<p>a ${INLINE('$')}x<br>$$ b</p>\n`],
+    // Unescaped, it opens no block formula, and its closing `$$` has no closer of its own.
+    ['$$$x$$', `<p>${INLINE('$')}x$$</p>\n`],
+    ['a $$$x$$ b', `<p>a ${INLINE('$')}x$$ b</p>\n`],
   ])('%j', (markdown, html) => {
     expect(md(markdown)).toBe(html);
   });

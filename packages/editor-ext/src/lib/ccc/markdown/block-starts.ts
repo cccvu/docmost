@@ -9,8 +9,9 @@
  *  - a callout candidate is only an opener its tokenizer can read (`:::type` then whitespace): a bare `:::` cuts nothing;
  *  - marked's setext-heading tokenizer reads only up to the line holding the next candidate, and its table tokenizer
  *    does not start in the middle of a line (after a block formula or callout, or after a cut).
- * Block math starts at the first `$$` that is not backslash-escaped and not part of a run of three or more `$`
- * (#1445, #1602): the block-math tokenizer refuses `$$$`, and a refused cut merges back with a line break.
+ * Block math cuts only where the block-math tokenizer then matches (#1445, #1602): at the first `$$` that is not
+ * backslash-escaped, not part of a run of three or more `$`, and followed by a closing `$$`. A refused cut would merge
+ * back into the paragraph with a line break.
  */
 import { Tokenizer } from 'marked';
 import type { MarkedExtension, Token } from 'marked';
@@ -57,18 +58,20 @@ interface Candidate {
 
 /**
  * @internal Test-only: how far the scan's position has moved since load, including the `$` runs it skips. It counts
- * the characters passed over, not the regex's own lookahead work, so a spec bounds that separately with a timed row.
+ * the characters passed over, not the regex's own lookahead work or the closer search, so a spec bounds those
+ * separately with timed rows.
  */
 let scanned = 0;
 export const scannedChars = (): number => scanned;
 
 /**
- * The first candidate in `src` from `from` before the paragraph ends, or undefined. A `$` run is matched whole and
- * opens only as an exact `$$`: after an odd run of backslashes its first `$` is escaped text (a `$` before an inline
- * formula is written `\$$x$`) and the rest must be exactly `$$`; a run right after a `$` (the tail of a run that starts
- * before `from` or before `src`) opens nothing. `before` is the character just before `src`, for a run that reaches its
- * start. A refused exact `$$` has no closing `$$` anywhere after it in the text being lexed, so no candidate follows
- * it: at most one refused cut per container text.
+ * The first candidate in `src` from `from` before the paragraph ends, or undefined. `src` is the rest of the text being
+ * lexed, as the block tokenizers see it. A `$` run is matched whole and opens only as an exact `$$`: after an odd run of
+ * backslashes its first `$` is escaped text (a `$` before an inline formula is written `\$$x$`) and the rest must be
+ * exactly `$$`; a run right after a `$` (the tail of a run that starts before `from` or before `src`) opens nothing.
+ * `before` is the character just before `src`, for a run that reaches its start. A `$$` opens only if a closing `$$`
+ * starts at least one character after it, as the tokenizer requires: the search for it ends at the closer, where the
+ * formula then ends, or, when none follows, at the end of the text, and then no `$$` follows to be searched from again.
  */
 function nextCandidate(
   src: string,
@@ -88,8 +91,13 @@ function nextCandidate(
     if (slashes === i && before === BACKSLASH) slashes++;
     const escaped = slashes % 2;
     const prev = i > 0 ? src.charCodeAt(i - 1) : before;
-    if (prev !== DOLLAR && m[0].length - escaped === 2)
-      return { at: i + escaped, kind: 'math' };
+    const at = i + escaped;
+    if (
+      prev !== DOLLAR &&
+      m[0].length - escaped === 2 &&
+      src.indexOf('$$', at + 3) !== -1
+    )
+      return { at, kind: 'math' };
     scanned += m[0].length - 1;
     from = scan.lastIndex;
   }

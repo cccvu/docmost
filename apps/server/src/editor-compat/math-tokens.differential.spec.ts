@@ -14,11 +14,11 @@ import { inlineMathRegex } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-
  *    `inlineMathRegex` matches (upstream's rule, at its true index);
  *  - block math's `start()` (`ccc/markdown/block-starts.ts`) shares one scan with the callout `start()` and stops at
  *    the paragraph end; the plain reader searches to the end of the text, which cuts in the same place because marked's
- *    paragraph ends there anyway. Block math starts at the first `$$` that is not escaped and not part of a run of
- *    three or more `$` (an escaped `$` is text, so `\$$$` opens at its last two);
+ *    paragraph ends there anyway. Block math starts at the first `$$` that is not escaped, not part of a run of three
+ *    or more `$` (an escaped `$` is text, so `\$$$` opens at its last two), and followed by a closing `$$`;
  *  - the `==highlight==` `start()` returns `src.indexOf("==")`.
- * Pinned by seeded sweeps against those plain readers, and controls showing the sweep sees a one-character change and
- * the old `$$` rule.
+ * Pinned by seeded sweeps against those plain readers, and controls showing the sweep sees a one-character change, the
+ * old `$$` rule and a `$$` cut with no closer.
  */
 
 const { Marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
@@ -71,13 +71,16 @@ const plainBlockWith = (opens: (src: string, i: number, first: string | undefine
   },
 });
 // Not escaped, no `$` after it, and no unescaped `$` before it (at 0 that is `first`, whose own escape is unknown).
-const plainBlock = plainBlockWith((src, i, first) => {
+const exactPair = (src: string, i: number, first: string | undefined) => {
   if (escapedAt(src, i, first) || src[i + 2] === '$') return false;
   if (i === 0) return first !== '$';
   return src[i - 1] !== '$' || escapedAt(src, i - 1, first);
-});
-// The rule before #1602: every `$$` whose first `$` is not escaped.
+};
+// ...and a closing `$$` at least one character later.
+const plainBlock = plainBlockWith((src, i, first) => exactPair(src, i, first) && src.indexOf('$$', i + 3) !== -1);
+// Controls: the rule before #1602 (every `$$` whose first `$` is not escaped), and the exact pair with no closer.
 const oldPlainBlock = plainBlockWith((src, i, first) => !escapedAt(src, i, first));
+const noCloserBlock = plainBlockWith(exactPair);
 const plainHighlight: Ext = {
   ...highlightExtension,
   start(src: string) {
@@ -119,8 +122,12 @@ describe('math Markdown readers match the plain rules they replace (#1445)', () 
     expect(differences(real, parser(mathBlockExtension, plainInline(1))).length).toBeGreaterThan(100);
   });
 
-  it('control: the sweep sees the old `$$` rule, which cut at a run of three or more `$`', () => {
+  it('control: the sweep sees the old `$$` rule, which cut at a run of three or more `$` and with no closer', () => {
     expect(differences(real, parser(oldPlainBlock, mathInlineExtension)).length).toBeGreaterThan(100);
+  });
+
+  it('control: the sweep sees a `$$` cut with no closer', () => {
+    expect(differences(real, parser(noCloserBlock, mathInlineExtension)).length).toBeGreaterThan(100);
   });
 });
 
