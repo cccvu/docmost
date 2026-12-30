@@ -6,6 +6,11 @@
  * large inputs do not add to another spec file's worker heap.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
+import { createRequire } from 'node:module';
+import {
+  highlightExtension,
+  startScannedChars,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
 import { expectLinear, measure } from './markdown-linearity.testkit';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
@@ -55,4 +60,60 @@ describe('==highlight== and math readers stay linear', () => {
   ])('math %j × %i stays linear', (unit, times) => {
     expectLinear(measure(md, unit.repeat(times)));
   }, 60_000);
+
+  // `start()` per text segment (#1601): with `breaks`, every line break starts a segment, and marked calls the
+  // highlight `start()` on the rest of the paragraph once per segment. Each `==` is found once per inline run.
+  it.each([
+    ['no `==` ahead', 'a =\n'.repeat(80_000)],
+    ['one `==` at the end', 'a =\n'.repeat(80_000) + '==x=='],
+  ])('a hard break per segment, %s: start() reads each character at most twice', (_, input) => {
+    const before = startScannedChars();
+    md(input);
+    const perChar = (startScannedChars() - before) / input.length;
+    expect(perChar).toBeGreaterThan(0);
+    expect(perChar).toBeLessThanOrEqual(2);
+    expectLinear(measure(md, input));
+  }, 60_000);
+
+  it('the measurement itself: a plain indexOf start() rescans the rest of the paragraph per segment', () => {
+    const { Marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
+    let read = 0;
+    const m = new Marked();
+    m.use({
+      extensions: [
+        {
+          ...highlightExtension,
+          start(src: string) {
+            const found = src.indexOf('==');
+            read += found === -1 ? src.length : found + 2;
+            return found === -1 ? undefined : found;
+          },
+        },
+      ],
+    });
+    m.setOptions({ breaks: true });
+    const input = 'a =\n'.repeat(4_000);
+    m.parse(input);
+    expect(read / input.length).toBeGreaterThan(100);
+  });
+
+  it('start() reads plainly on a text that is not its run, or is longer than the text it remembered', () => {
+    const lexer = { inlineTokens: () => [] };
+    const run: never[] = [];
+    const see = (src: string) => highlightExtension.tokenizer.call({ lexer }, src, run);
+    const start = (src: string) => highlightExtension.start.call({ lexer }, src);
+    see('xa ==b');
+    expect(start('a ==b')).toBe(2);
+    expect(start('q ==')).toBe(2); // not the run the tokenizer saw
+    see('yb c ==d ==');
+    expect(start('b c ==d ==')).toBe(4); // the same run, longer than the remembered text
+  });
+
+  it('a highlight across hard breaks after many segments reads as before', () => {
+    const lines = (n: number) => 'a =\n'.repeat(n);
+    const html = (n: number) => 'a =<br>'.repeat(n);
+    expect(md(`${lines(2_000)}x ==b\nc== y\n${lines(2_000)}==d\ne==`)).toBe(
+      `<p>${html(2_000)}x <mark>b<br>c</mark> y<br>${html(2_000)}<mark>d<br>e</mark></p>\n`,
+    );
+  });
 });
