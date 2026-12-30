@@ -29,7 +29,8 @@ const paragraphs = (page: Json): string[] =>
         .join(',');
       for (const word of value.split(/\s+/).filter(Boolean)) {
         const key = `[${marks}]`;
-        if (runs.at(-1)?.endsWith(key)) runs[runs.length - 1] = runs.at(-1)!.slice(0, -key.length) + word + key;
+        const last = runs[runs.length - 1];
+        if (last?.endsWith(key)) runs[runs.length - 1] = last.slice(0, -key.length) + word + key;
         else runs.push(word + key);
       }
     }
@@ -62,7 +63,7 @@ const expectRoundTrip = (
 describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
   // A nested run that can both open and close is written as tags: marked's rule of 3 refused the outer run.
   it.each<[string, string, string]>([
-    ['the issue repro: (b) inside bold before a period', '<p>x <strong>see <em>(b)</em>.</strong> y</p>', 'x **see <em>(b)</em>.** y'],
+    ['(b) inside bold before a period', '<p>x <strong>see <em>(b)</em>.</strong> y</p>', 'x **see <em>(b)</em>.** y'],
     ['two intraword italics in bold', '<p><strong>a<em>b</em> c<em>d</em> e</strong></p>', '**a<em>b</em> c<em>d</em> e**'],
     ['two punctuated italics in bold', '<p><strong>(<em>(b)</em> c (<em>(d)</em> e</strong></p>', '**(<em>(b)</em> c (<em>(d)</em> e**'],
     ['a second italic after one joined to the opener', '<p><strong><em>a</em> x<em>(b)</em>y</strong></p>', '***a* x<em>(b)</em>y**'],
@@ -105,7 +106,7 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     ['italic between punctuation, letters inside', '<p><strong>a (<em>b</em>) c</strong></p>', '**a (*b*) c**'],
     ['italic after a space, joined to the closer', '<p><strong>a, <em>(b)</em></strong></p>', '**a, *(b)***'],
     ['italic joined to the opener, a space after', '<p><strong><em>(b)</em> c</strong></p>', '***(b)* c**'],
-    // The schema writes bold outside italic: shape A of the issue as the engine writes it.
+    // The schema writes bold outside italic: italic around bold as the engine writes it.
     ['shape A as the engine writes it', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the* ***“Act”****, then* y'],
   ])('unchanged: %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
@@ -113,7 +114,7 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
 
   // A mark order the schema never writes (bold inside italic) reaches Turndown only from HTML; the engine reorders it.
   it.each<[string, string, string]>([
-    ['shape A of the issue', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the <strong>“Act”</strong>, then* y'],
+    ['italic around bold', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the <strong>“Act”</strong>, then* y'],
     ['bold between spaces in italic', '<p><em>a <strong>b</strong> c</em></p>', '*a **b** c*'],
     ['bold inside a word in italic', '<p><em>a<strong>b</strong>c</em></p>', '*a<strong>b</strong>c*'],
     ['a third nested run', '<p><em>a <strong>b <em>c</em> d</strong> e</em></p>', '*a **b <em>c</em> d** e*'],
@@ -161,7 +162,7 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
 describe('a highlight ending in = reads back with its mark (CCC #1624)', () => {
   const link = (href: string, label = href): string => `<a href="${href}">${label}</a>`;
   it.each<[string, string, string]>([
-    ['the issue repro', '<p><mark>a=</mark></p>', '==a=<!---->=='],
+    ['text ending in =', '<p><mark>a=</mark></p>', '==a=<!---->=='],
     ['two =', '<p><mark>a==</mark></p>', '==a=<!---->=<!---->=='],
     ['three =', '<p><mark>a===</mark></p>', '==a=<!---->=<!---->=<!---->=='],
     ['only =', '<p>x <mark>=</mark> y</p>', 'x ==\\=<!---->== y'],

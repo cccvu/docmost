@@ -47,7 +47,7 @@ const expectRoundTrip = (html: string, markdown: string, expected = html): void 
 const cell = (inner: string): string => `<table><tbody><tr><th><p>h</p></th></tr><tr><td><p>${inner}</p></td></tr></tbody></table>`;
 const tableMarkdown = (inner: string): string => `| h   |\n| --- |\n| ${inner} |`;
 
-/** The text both shapes of the issue share, and how it is written. */
+/** The text the shapes share, and how it is written. */
 const BOTH = '__init__ ______';
 const WRITTEN = String.raw`\_\_init__ \_\_\_\_\_\_`;
 
