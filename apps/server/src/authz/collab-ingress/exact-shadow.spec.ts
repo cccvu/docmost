@@ -1031,13 +1031,20 @@ describe('#840 part 4: live\'s own apply is charged, and live far slower than th
     };
     const s = harness({ now: () => 1_000_000, cpuNow: () => cpu, workClock });
     const real = Y.applyUpdate;
-    const h = { s, liveCost: 30, windows, spent: (user: string) => USER_COLLAB_CPU_BURST_MS - s.guard.cpuBalance(user) };
+    const h = {
+      s,
+      liveCost: 30,
+      windows,
+      during: null as (() => void) | null,
+      spent: (user: string) => USER_COLLAB_CPU_BURST_MS - s.guard.cpuBalance(user),
+    };
     const spy = jest.spyOn(Y, 'applyUpdate').mockImplementation((doc: Y.Doc, update: Uint8Array, origin?: unknown) => {
       if (typeof origin === 'symbol' && origin.description === 'ccc-collab-inspect') cpu += 10;
       if (doc === s.live && (origin as { source?: unknown } | undefined)?.source === 'connection') {
         return Y.transact(doc, () => {
           cpu += h.liveCost;
           real(doc, update, origin);
+          h.during?.();
         }, origin, false);
       }
       return real(doc, update, origin);
@@ -1059,7 +1066,9 @@ describe('#840 part 4: live\'s own apply is charged, and live far slower than th
       rebuilds.mockRestore();
       spy.mockRestore();
     };
-    return { ...h, send, restore, set: (ms: number) => (h.liveCost = ms) };
+    /** The guard's state for live (its dirty flag and dirtier). */
+    const state = () => (s.guard as unknown as { docs: WeakMap<Y.Doc, { dirty: boolean; dirtiedBy: string | null }> }).docs.get(s.live)!;
+    return { ...h, send, restore, state, set: (ms: number) => (h.liveCost = ms), onLive: (fn: () => void) => (h.during = fn) };
   }
 
   it('the shadow apply once and live\'s apply once; live\'s least work past 4x the shadow\'s most + 50 ms: logged live_cost and rebuilt, charged to the sender', () => {
@@ -1104,6 +1113,34 @@ describe('#840 part 4: live\'s own apply is charged, and live far slower than th
       expect(h.s.guard.shadowOf(h.s.live)).not.toBe(shadowBefore); // rebuilt (and verified) before it was used again
       expect(h.s.guard.suspectsOf(h.s.live)).toEqual([]);
       expect([h.spent('a') - a, h.spent('b') - b]).toEqual([0, 11]); // the rebuild is no one's
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('a shadow someone dirtied during live\'s apply keeps its dirtier when the verdict only re-verifies', () => {
+    const h = liveCostHarness();
+    try {
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      h.onLive(() => Object.assign(h.state(), { dirty: true, dirtiedBy: 'a' }));
+      expect(h.send('a', at(10, 200), at(90, 500))).toBe('applied'); // a re-verify verdict
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBe('a'); // a's rebuild stays a's, never moved to the server
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('live\'s timing failing to start: never blamed, always re-verified, its apply uncharged', () => {
+    const h = liveCostHarness();
+    try {
+      expect(h.send('a', at(10), at(30))).toBe('applied');
+      const first = h.spent('a');
+      h.windows.push(at(10)); // the shadow's window only: live's work clock throws
+      expect(h.s.send(h.s.conn('a'), honestEdit(h.s.live))).toBe('applied');
+      expect(h.windows).toEqual([]);
+      expect(h.spent('a') - first).toBe(10); // the shadow's apply only
+      expect(h.s.divergence()).toEqual([]);
+      expect(h.s.guard.shadowDirtiedBy(h.s.live)).toBe(SERVER);
     } finally {
       h.restore();
     }

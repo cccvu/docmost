@@ -324,7 +324,7 @@ function install(live: Y.Doc, log: ExactReplicaLog, trusted: boolean, why: strin
       // Every frame accepted before this one, on any connection, must have applied first: the shadow took them in order.
       for (const queue of entry.fifos.values()) if (queue.length > 0 && queue[0].seq < frame.seq) distrust(entry, LOG_OUT_OF_ORDER);
       const open: { frame: QueuedFrame; end: (() => void) | null } = { frame, end: null };
-      entry.open.set(tr, open); // first: the frame is recorded even if its timing throws
+      entry.open.set(tr, open); // first: recorded before its timing starts (onBegin never throws)
       open.end = frame.onBegin?.() ?? null;
     }),
   );

@@ -1,6 +1,6 @@
 import * as v8 from 'v8';
 import { liveCostVerdict } from './update-guard';
-import { createWorkClock, openWorkWindow, realWorkSources, workBounds, type GcMeter, type WorkBounds, type WorkSources } from './work-clock';
+import { UNBOUNDED_WORK, createWorkClock, openWorkWindow, realWorkSources, workBounds, type GcMeter, type WorkBounds, type WorkSources } from './work-clock';
 
 /**
  * The work clock's bounds (`lo ≤ work ≤ hi`) and the live-cost verdict on them. A simulated thread runs one window's
@@ -212,6 +212,25 @@ describe('the work clock degrades, never throws', () => {
     let wall = 0;
     const clock = createWorkClock({ cpu: () => { throw new Error('boom'); }, wall: () => (wall += 7), gcMeter: null });
     expect(clock().close()).toEqual({ lo: 7, hi: 7 });
+  });
+
+  it('a wall clock that throws: lo = hi = CPU; no clock at all: never blamed, always re-verified', () => {
+    const boom = (): never => {
+      throw new Error('boom');
+    };
+    expect(createWorkClock(scripted({ wall: boom }, 4).sources)().close()).toEqual({ lo: 10, hi: 10 }); // nothing netted
+    let n = 0;
+    const late = (): number => {
+      if (n++ > 0) throw new Error('boom'); // reads at the open, throws at the close
+      return 0;
+    };
+    for (const sources of [scripted({ cpu: boom, wall: boom }).sources, scripted({ cpu: late, wall: boom }).sources]) {
+      n = 0;
+      const bounds = createWorkClock(sources)().close();
+      expect(bounds).toEqual(UNBOUNDED_WORK);
+      expect(liveCostVerdict(bounds, { lo: 10, hi: 10 })).toBe('reverify'); // as live: re-verified, never blamed
+      expect(liveCostVerdict({ lo: 60, hi: 60 }, bounds)).toBe('reverify'); // as the shadow: likewise
+    }
   });
 
   it('one window at a time: a new window stops a leftover\'s profilers, whose close then reports lo = hi = CPU', () => {

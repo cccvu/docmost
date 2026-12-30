@@ -154,7 +154,7 @@ import {
   type ElementCheck,
   type Violation,
 } from './content-rules';
-import { openWorkWindow, type WorkBounds, type WorkClock } from './work-clock';
+import { openWorkWindow, UNBOUNDED_WORK, type WorkBounds, type WorkClock } from './work-clock';
 
 export type CollabGuardMode = 'enforce' | 'report';
 /** Kill switch, read once at load (like write-idem.ts): anything but `report` enforces. */
@@ -1376,7 +1376,7 @@ export class CollabUpdateGuard {
 
   /**
    * Live begins its apply of an accepted frame of `user` (registry `onBegin`); the callback returned ends it.
-   * Runs inside Yjs listeners: neither throws.
+   * Runs inside Yjs listeners: neither throws. Untimed (a clock threw), live's work is UNBOUNDED_WORK and uncharged.
    */
   private liveBegins(doc: DocGuard, user: string, shadow: WorkBounds): () => void {
     try {
@@ -1386,26 +1386,25 @@ export class CollabUpdateGuard {
       return () => {
         try {
           const live = work.close();
-          this.liveApplied(doc, user, this.cpuNow() - started, wallStarted, live, shadow);
+          this.liveApplied(doc, user, { ms: this.cpuNow() - started, wallStarted }, live, shadow);
         } catch {
           // never out of a Yjs listener
         }
       };
     } catch {
-      return () => undefined;
+      return () => this.liveApplied(doc, user, null, UNBOUNDED_WORK, shadow);
     }
   }
 
   /**
-   * #840 part 4: live applied an accepted frame of `user` in `ms` (its own transaction, timed on live). Charged to them.
-   * Far over the shadow's work for the same frame, the shadow may not have been live's exact image: it is rebuilt (and
-   * verified) by the next frame. Blamed (logged `live_cost`, the rebuild charged to `user`) only when live's least work
-   * passes the bound on the shadow's most; when only live's most work could pass the shadow's least, re-verified
-   * silently and charged to no one (a GC pause or a wait, no one's work, may account for it).
+   * #840 part 4: live applied an accepted frame of `user` (its own transaction, timed on live), `charge` ms charged to
+   * them. The verdict (`liveCostVerdict`, the rule at LIVE_COST_FACTOR): `blame` logs `live_cost` (ms: live's least
+   * work) and charges the rebuild to `user`; `reverify` writes no line and charges it to no one. Either way the next
+   * frame rebuilds the shadow and verifies it, and a rebuild that finds a mismatch logs and heals as any rebuild does.
    */
-  private liveApplied(doc: DocGuard, user: string, ms: number, wallStarted: number, live: WorkBounds, shadow: WorkBounds): void {
+  private liveApplied(doc: DocGuard, user: string, charge: { ms: number; wallStarted: number } | null, live: WorkBounds, shadow: WorkBounds): void {
     try {
-      this.chargeCpu(user, ms, wallStarted);
+      if (charge !== null) this.chargeCpu(user, charge.ms, charge.wallStarted);
       if (doc.destroyed) return;
       const verdict = liveCostVerdict(live, shadow);
       if (verdict === 'blame') {

@@ -11,10 +11,12 @@
  * reverse. Every pause inside the CPU window is inside OUTER, and every pause INNER saw is inside the CPU window, so
  * OUTER ≥ the pauses counted in CPU ≥ INNER. A profiler's cost is a pause's wall time, of which at most the window's
  * wait (wall − CPU) was not CPU. Hence `lo = cpu − outer` and `hi = cpu − max(0, inner − wait)`. With no pause and no
- * wait, `lo = hi = cpu`. Profiler bookkeeping (heap statistics around each pause) is a few µs per pause.
+ * wait, `lo = hi = cpu`. Profiler bookkeeping (heap statistics around each pause) is a few µs per pause. The bounds
+ * are exact to the CPU clock's resolution (thread CPU moves in scheduler ticks, 1-4 ms), which the slack absorbs.
  *
  * One window is open per clock (the default clock is process-wide): opening one stops a leftover's profilers, whose
- * close then reports `lo = hi = cpu`, as does any profiler failure. Never throws. Without `process.threadCpuUsage` the
+ * close then reports `lo = hi = cpu`, as does any profiler failure. A window with no clock at all, or one that fails to
+ * close, reports UNBOUNDED_WORK (never blamed, always re-verified). Never throws. Without `process.threadCpuUsage` the
  * CPU clock is `performance.now()`; without `v8.GCProfiler` every pause is 0 (both: a plain wall measure).
  */
 import * as v8 from 'v8';
@@ -27,6 +29,8 @@ export interface WorkBounds {
 export interface WorkWindow {
   close(): WorkBounds;
 }
+/** Work no clock bounded: at least nothing, at most anything. */
+export const UNBOUNDED_WORK: Readonly<WorkBounds> = Object.freeze({ lo: 0, hi: Infinity });
 /** Opens a window; the guard's `workClock` option. */
 export type WorkClock = () => WorkWindow;
 
@@ -78,20 +82,20 @@ export function createWorkClock(sources: WorkSources): WorkClock {
       return null;
     }
   };
-  const cpuOr = (fallback: number): number => {
+  const read = (clock: () => number): number => {
     try {
-      const ms = sources.cpu();
-      return Number.isFinite(ms) ? ms : fallback;
+      const ms = clock();
+      return Number.isFinite(ms) ? ms : NaN;
     } catch {
-      return fallback;
+      return NaN;
     }
   };
   return () => {
     if (slot !== null) stopAll(slot.meters);
     const outer = started();
     // Wall outside CPU at both edges, so the wall span holds the CPU span and the wait is never under-read.
-    const wall0 = sources.wall();
-    const cpu0 = cpuOr(NaN);
+    const wall0 = read(sources.wall);
+    const cpu0 = read(sources.cpu);
     const inner = outer === null ? null : started();
     const mine = { meters: [outer, inner].filter((m): m is GcMeter => m !== null) };
     slot = mine;
@@ -100,16 +104,17 @@ export function createWorkClock(sources: WorkSources): WorkClock {
         try {
           const evicted = slot !== mine;
           const innerGc = !evicted && inner !== null ? stopAll([inner]) : null;
-          const cpu1 = cpuOr(NaN);
-          const wall1 = sources.wall();
+          const cpu1 = read(sources.cpu);
+          const wall1 = read(sources.wall);
           const outerGc = !evicted && outer !== null ? stopAll([outer]) : null;
           if (!evicted) slot = null;
           const wall = wall1 - wall0;
           const cpu = Number.isFinite(cpu0) && Number.isFinite(cpu1) ? cpu1 - cpu0 : wall;
-          if (innerGc === null || outerGc === null) return workBounds(cpu, cpu, 0, 0);
+          if (!Number.isFinite(cpu)) return UNBOUNDED_WORK;
+          if (innerGc === null || outerGc === null || !Number.isFinite(wall)) return workBounds(cpu, cpu, 0, 0);
           return workBounds(cpu, wall, outerGc[0], innerGc[0]);
         } catch {
-          return { lo: 0, hi: 0 };
+          return UNBOUNDED_WORK;
         }
       },
     };
