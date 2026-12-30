@@ -15,6 +15,8 @@ const BLOCK = (x: string) =>
   `<div data-type="mathBlock" data-katex="true">${x}</div>`;
 const CALLOUT = (x: string) =>
   `<div data-type="callout" data-callout-type="info"><p>${x}</p>\n</div>`;
+const INLINE = (x: string) =>
+  `<span data-type="mathInline" data-katex="true">${x}</span>`;
 
 describe('block math and callout cuts stay linear', () => {
   it.each([
@@ -39,8 +41,12 @@ describe('block math and callout cuts stay linear', () => {
     // Setext headings back to back: the heading's scan stops at its underline.
     ['p\n===\n', 20_000],
     ['Section\n-------\nsome body text line\n', 20_000],
-    // A failed `$$` cut: no table starts at the text after it.
+    // A run of three `$` cuts nothing (the block-math tokenizer refuses `$$$`).
     ['a $$$ ', 40_000],
+    // One long run of `$`: matched whole, once; each `$` cut and merged back before (#1602).
+    ['$', 80_000],
+    // A refused `$$` cut (no closer after it) in every blockquote: one cut and merge per container text.
+    ['> a $$ b\n\n', 20_000],
   ])(
     '%j × %i stays linear',
     (unit, times) => {
@@ -157,6 +163,43 @@ describe('where a block cut lands (CCC #1551)', () => {
   it('no table starts right after a block formula on the same line', () => {
     expect(md('p\nq $$x$$ b | c\n|---|---|')).toBe(
       `<p>p<br>q </p>\n${BLOCK('x')}<p> b | c<br>|---|---|</p>\n`,
+    );
+  });
+
+  it('a lone `$$` with no closer still makes one failed cut: no table starts after it', () => {
+    // The line break it adds is a known leftover: the cut cannot see that no closer follows.
+    expect(md('p\nq $$ b | c\n|---|---|')).toBe(
+      '<p>p<br>q<br>$$ b | c<br>|---|---|</p>\n',
+    );
+    expect(md('> a $$ b\n\n'.repeat(2))).toBe(
+      '<blockquote>\n<p>a<br>$$ b</p>\n</blockquote>\n'.repeat(2),
+    );
+  });
+});
+
+describe('a run of three or more `$` cuts nothing (CCC #1602)', () => {
+  it.each([
+    ['a $$$ b', `<p>a ${INLINE('$')} b</p>\n`],
+    ['a $$$$ b', `<p>a ${INLINE('$')}$ b</p>\n`],
+    ['$$$ b', `<p>${INLINE('$')} b</p>\n`],
+    ['a $$$', `<p>a ${INLINE('$')}</p>\n`],
+    ['Title $$$ x\n===', `<h1>Title ${INLINE('$')} x</h1>\n`],
+    // Unescaped, it opens no block formula; its closing `$$` is a lone, failed cut.
+    ['$$$x$$', `<p>${INLINE('$')}x<br>$$</p>\n`],
+    ['a $$$x$$ b', `<p>a ${INLINE('$')}x<br>$$ b</p>\n`],
+  ])('%j', (markdown, html) => {
+    expect(md(markdown)).toBe(html);
+  });
+
+  it('an escaped first `$` is text and the `$$` after it still opens a formula', () => {
+    expect(md(String.raw`\$$$x$$ y`)).toBe(
+      `<p>$</p>\n${BLOCK('x')}<p> y</p>\n`,
+    );
+  });
+
+  it('a callout after a run still cuts the paragraph', () => {
+    expect(md('$$$ :::info x::: y')).toBe(
+      `<p>${INLINE('$')} </p>\n${CALLOUT('x')}<p> y</p>\n`,
     );
   });
 });

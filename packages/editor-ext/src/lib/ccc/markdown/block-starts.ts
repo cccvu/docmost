@@ -9,13 +9,15 @@
  *  - a callout candidate is only an opener its tokenizer can read (`:::type` then whitespace): a bare `:::` cuts nothing;
  *  - marked's setext-heading tokenizer reads only up to the line holding the next candidate, and its table tokenizer
  *    does not start in the middle of a line (after a block formula or callout, or after a cut).
- * Block math starts where it did (#1445): at the first `$$` whose first `$` is not backslash-escaped.
+ * Block math starts at the first `$$` that is not backslash-escaped and not part of a run of three or more `$`
+ * (#1445, #1602): the block-math tokenizer refuses `$$$`, and a refused cut merges back with a line break.
  */
 import { Tokenizer } from 'marked';
 import type { MarkedExtension, Token } from 'marked';
 
 const BACKSLASH = 92;
 const NEWLINE = 10;
+const DOLLAR = 36;
 
 /** @internal marked 17's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule); a spec
  * pins it to the installed marked. */
@@ -38,7 +40,7 @@ const PARAGRAPH_END = [
   String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*\n)|~{3,}(?!~))[^\n$:]*\n`,
   String.raw`<\/?(?:${HTML_TAGS})(?: +|\n|\/?>)|<(?:script|pre|style|textarea|!--)`,
 ].join('|');
-const CANDIDATE = String.raw`\$\$|:::(?=[a-zA-Z0-9]+\s)`;
+const CANDIDATE = String.raw`\$\$+|:::(?=[a-zA-Z0-9]+\s)`;
 /** A candidate, or a line break before a paragraph end. */
 const SCAN = new RegExp(String.raw`${CANDIDATE}|\n(?=${PARAGRAPH_END})`, 'g');
 /** As `SCAN`, and also a line break before a setext underline, which ends a setext heading's text. */
@@ -54,16 +56,19 @@ interface Candidate {
 }
 
 /**
- * @internal Test-only: how far the scan's position has moved since load. It counts the characters passed over, not the
- * regex's own lookahead work, so a spec bounds that separately with a timed row.
+ * @internal Test-only: how far the scan's position has moved since load, including the `$` runs it skips. It counts
+ * the characters passed over, not the regex's own lookahead work, so a spec bounds that separately with a timed row.
  */
 let scanned = 0;
 export const scannedChars = (): number => scanned;
 
 /**
- * The first candidate in `src` from `from` before the paragraph ends, or undefined. A `$$` whose first `$` follows an
- * odd run of backslashes is escaped (a `$` before an inline formula is written `\$$x$`) and opens nothing; `before` is
- * the character just before `src`, for a run that reaches its start.
+ * The first candidate in `src` from `from` before the paragraph ends, or undefined. A `$` run is matched whole and
+ * opens only as an exact `$$`: after an odd run of backslashes its first `$` is escaped text (a `$` before an inline
+ * formula is written `\$$x$`) and the rest must be exactly `$$`; a run right after a `$` (the tail of a run that starts
+ * before `from` or before `src`) opens nothing. `before` is the character just before `src`, for a run that reaches its
+ * start. A refused exact `$$` has no closing `$$` anywhere after it in the text being lexed, so no candidate follows
+ * it: at most one refused cut per container text.
  */
 function nextCandidate(
   src: string,
@@ -77,11 +82,16 @@ function nextCandidate(
     scanned += i + 1 - from;
     if (m[0] === '\n') return undefined;
     if (m[0] === ':::') return { at: i, kind: 'callout' };
-    let run = 0;
-    while (run < i && src.charCodeAt(i - run - 1) === BACKSLASH) run++;
-    if (run === i && before === BACKSLASH) run++;
-    if (run % 2 === 0) return { at: i, kind: 'math' };
-    scan.lastIndex = from = i + 1;
+    let slashes = 0;
+    while (slashes < i && src.charCodeAt(i - slashes - 1) === BACKSLASH)
+      slashes++;
+    if (slashes === i && before === BACKSLASH) slashes++;
+    const escaped = slashes % 2;
+    const prev = i > 0 ? src.charCodeAt(i - 1) : before;
+    if (prev !== DOLLAR && m[0].length - escaped === 2)
+      return { at: i + escaped, kind: 'math' };
+    scanned += m[0].length - 1;
+    from = scan.lastIndex;
   }
   scanned += src.length - from;
   return undefined;
