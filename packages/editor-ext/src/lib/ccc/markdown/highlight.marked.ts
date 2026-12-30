@@ -250,8 +250,7 @@ export const highlightExtension = {
   name: "highlight",
   level: "inline" as const,
   // The next `==`, whether or not it opens: the tokenizer decides. Skipping non-openers here would rescan the rest of
-  // the text on every call (marked calls this again after each code span, link, …), which is quadratic; and each `==`
-  // is found once per run, not once per text segment (`highlightStart`).
+  // the text on every call (marked calls this again after each code span, link, …), which is quadratic.
   start(this: { lexer: object }, src: string): number | undefined {
     return highlightStart(this.lexer, src);
   },

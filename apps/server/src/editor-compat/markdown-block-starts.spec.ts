@@ -2,13 +2,19 @@
  * Block math (`$$`) and callouts (`:::type`) cut a paragraph in linear time (CCC #1551). Fork-owned.
  *
  * marked reads the rest of the text again after every cut, so each block `start()` stops at the end of its paragraph
- * and marked's setext-heading and table tokenizers are bounded (editor-ext `ccc/markdown/block-starts.ts`). Timed by
- * `markdown-linearity.testkit.ts`; its own file, so its large inputs do not add to another spec file's worker heap.
+ * (a `$$`'s search for its closer reads on, and is remembered) and marked's setext-heading and table tokenizers are
+ * bounded (editor-ext `ccc/markdown/block-starts.ts`). Timed by `markdown-linearity.testkit.ts`; its own file, so its
+ * large inputs do not add to another spec file's worker heap.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
 import { expectLinear, measure } from './markdown-linearity.testkit';
 import { createRequire } from 'node:module';
-import { HTML_TAGS, scannedChars } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import {
+  HTML_TAGS,
+  closerReadChars,
+  mathCutsReturned,
+  scannedChars,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
 const BLOCK = (x: string) =>
@@ -18,19 +24,27 @@ const CALLOUT = (x: string) =>
 const INLINE = (x: string) =>
   `<span data-type="mathInline" data-katex="true">${x}</span>`;
 
+/** The closer search reads each character at most once per input (`input` is what was converted). */
+const expectCloserReadOnce = (before: number, input: string) => {
+  expect((closerReadChars() - before) / input.length).toBeLessThanOrEqual(1);
+};
+
 /**
  * Converts `input` once and bounds the scan deterministically: its position passes over each character at most twice
- * (lheading, then the shared start()). It does not count the regex's own lookahead work or the `$$` closer search: the
- * timing (`expectLinear`) bounds those, and the long-line row below.
+ * (lheading, then the shared start()), and the `$$` closer search reads each at most once. It does not count the
+ * regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
  */
 const scanned = (input: string): string => {
   const before = scannedChars();
+  const closerBefore = closerReadChars();
   const html = md(input);
   const perChar = (scannedChars() - before) / input.length;
   expect(perChar).toBeGreaterThan(0);
   expect(perChar).toBeLessThanOrEqual(2);
+  expectCloserReadOnce(closerBefore, input);
   return html;
 };
+const mathBlocks = (html: string) => html.match(/data-type="mathBlock"/g)?.length ?? 0;
 
 describe('block math and callout cuts stay linear', () => {
   it.each([
@@ -55,8 +69,6 @@ describe('block math and callout cuts stay linear', () => {
     // Setext headings back to back: the heading's scan stops at its underline.
     ['p\n===\n', 20_000],
     ['Section\n-------\nsome body text line\n', 20_000],
-    // A run of three `$` cuts nothing (the block-math tokenizer refuses `$$$`).
-    ['a $$$ ', 40_000],
     // A `$$` in every paragraph: each one's closer search ends at the next, and the two read as a formula.
     ['costs $$ more\n\n', 20_000],
   ])(
@@ -69,20 +81,57 @@ describe('block math and callout cuts stay linear', () => {
     60_000,
   );
 
-  // `$` the block-math tokenizer would refuse cuts nothing, so it adds no line break (#1602): one long run of `$`
-  // (every `$` cut and merged back before), and a `$$` with no closer in every blockquote.
+  // `$` the block-math tokenizer would refuse cuts nothing, so marked merges nothing back with a line break (#1602):
+  // one long run of `$`, runs of three, and a `$$` with no closer in every blockquote.
   it.each([
     ['$', 80_000],
+    ['a $$$ ', 40_000],
     ['> costs $$ more\n\n', 20_000],
   ])(
-    '%j × %i stays linear and adds no line break',
+    '%j × %i makes no math cut, stays linear and adds no line break',
     (unit, times) => {
       const input = unit.repeat(times);
-      expect(scanned(input)).not.toContain('<br>');
+      const cuts = mathCutsReturned();
+      const html = scanned(input);
+      expect(mathCutsReturned() - cuts).toBe(0);
+      expect(html).not.toContain('<br>');
       expectLinear(measure(md, input));
     },
     60_000,
   );
+
+  it('every math cut is one the tokenizer takes: a `$$` per paragraph pairs with the next', () => {
+    const input = 'costs $$ more\n\n'.repeat(20_000);
+    const cuts = mathCutsReturned();
+    const html = scanned(input);
+    expect(mathCutsReturned() - cuts).toBe(10_000);
+    expect(mathBlocks(html)).toBe(10_000);
+  });
+
+  // Passes that stop short of a `$$` reach it again: a list item is read line by line, and a table ends a paragraph
+  // where the scan does not (#1717). The closer search reads each character once however often a `$$` is reached, and
+  // a list item's lines get no cut to scan for. The scan itself still rereads these shapes, so they are not timed
+  // (#1717, #1718).
+  it.each([
+    ['a list item, no closer', '- a\n' + '  b\n'.repeat(2_000) + '  $$ ' + '$ '.repeat(20_000), 0],
+    ['a list item, closer', '- a\n' + '  b\n'.repeat(2_000) + '  $$ ' + '$ '.repeat(20_000) + '$$', 1],
+    ['a nested list item', '- a\n  - b\n' + '    c\n'.repeat(2_000) + '    $$ ' + '$ '.repeat(20_000), 0],
+  ])('%s: no math cut, and the closer search reads each character once', (_, input, blocks) => {
+    const before = closerReadChars();
+    const cuts = mathCutsReturned();
+    expect(mathBlocks(md(input))).toBe(blocks);
+    expect(mathCutsReturned() - cuts).toBe(0);
+    expectCloserReadOnce(before, input);
+  });
+
+  it.each([
+    ['closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000) + '$$', 1],
+    ['no closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000), 0],
+  ])('paragraphs ended by tables, %s: the closer search reads each character once', (_, input, blocks) => {
+    const before = closerReadChars();
+    expect(mathBlocks(md(input))).toBe(blocks);
+    expectCloserReadOnce(before, input);
+  });
 
   // One long line: a quantifier that could split a run two ways backtracks with the square of the line's length.
   it('a long `~` run before a `$` on one line stays linear', () => {

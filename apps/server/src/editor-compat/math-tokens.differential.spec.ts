@@ -18,7 +18,7 @@ import { inlineMathRegex } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-
  *    or more `$` (an escaped `$` is text, so `\$$$` opens at its last two), and followed by a closing `$$`;
  *  - the `==highlight==` `start()` returns `src.indexOf("==")`.
  * Pinned by seeded sweeps against those plain readers, and controls showing the sweep sees a one-character change, the
- * old `$$` rule and a `$$` cut with no closer.
+ * old `$$` rule and a `$$` cut with no closer, and that the old rule cuts a run of `$` at almost every `$`.
  */
 
 const { Marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
@@ -81,12 +81,27 @@ const plainBlock = plainBlockWith((src, i, first) => exactPair(src, i, first) &&
 // Controls: the rule before #1602 (every `$$` whose first `$` is not escaped), and the exact pair with no closer.
 const oldPlainBlock = plainBlockWith((src, i, first) => !escapedAt(src, i, first));
 const noCloserBlock = plainBlockWith(exactPair);
-const plainHighlight: Ext = {
+/** The plain highlight `start()`, `shift` characters late. */
+const plainHighlightAt = (shift: number): Ext => ({
   ...highlightExtension,
   start(src: string) {
     const index = src.indexOf('==');
-    return index === -1 ? undefined : index;
+    return index === -1 ? undefined : index + shift;
   },
+});
+/** `block` with a count of the cuts its `start()` returns. */
+const counting = (block: Ext) => {
+  let cuts = 0;
+  const start = block.start as (this: { lexer: object }, src: string) => number;
+  const ext: Ext = {
+    ...block,
+    start(this: { lexer: object }, src: string) {
+      const at = start.call(this, src);
+      if (at >= 0) cuts++;
+      return at;
+    },
+  };
+  return { ext, cuts: () => cuts };
 };
 
 const PIECES = ['$', '$', '$$', '\\', ' ', '  ', 'a', '5', '\n', '\n\n', '*', '`', '~', '_', '==', '<', '&', '- ', '> ',
@@ -129,12 +144,26 @@ describe('math Markdown readers match the plain rules they replace (#1445)', () 
   it('control: the sweep sees a `$$` cut with no closer', () => {
     expect(differences(real, parser(noCloserBlock, mathInlineExtension)).length).toBeGreaterThan(100);
   });
+
+  // The real rule makes no cut here (markdown-block-starts.spec.ts); each refused cut merged back with a line break.
+  it('control: on a run of `$` the old rule cuts at almost every `$` and the tokenizer takes none (#1602)', () => {
+    const { ext, cuts } = counting(oldPlainBlock);
+    const html = parser(ext, mathInlineExtension)('$'.repeat(2_000));
+    expect(cuts()).toBeGreaterThan(1_000);
+    expect(html).not.toContain('data-type="mathBlock"');
+  });
 });
 
 describe('the `==highlight==` start() reads as a plain indexOf (#1601)', () => {
   it('20,000 seeded inputs read the same', () => {
     const real = parser(mathBlockExtension, mathInlineExtension);
-    const plain = parser(mathBlockExtension, mathInlineExtension, plainHighlight);
+    const plain = parser(mathBlockExtension, mathInlineExtension, plainHighlightAt(0));
     expect(differences(real, plain).slice(0, 5)).toEqual([]);
+  });
+
+  it('control: the sweep sees a highlight start() one character late', () => {
+    const real = parser(mathBlockExtension, mathInlineExtension);
+    const late = parser(mathBlockExtension, mathInlineExtension, plainHighlightAt(1));
+    expect(differences(real, late).length).toBeGreaterThan(50);
   });
 });

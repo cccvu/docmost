@@ -5,13 +5,16 @@
  *
  * marked clips a paragraph at the first block `start()` index and reads the rest again from the cut, so every bound
  * here keeps a cut from rescanning the text ahead of it:
- *  - one scan finds the next candidate of either kind, shared by both `start()`s, and stops where the paragraph ends;
+ *  - one scan finds the next candidate of either kind, shared by both `start()`s, and stops where the paragraph ends
+ *    (only a `$$` candidate's search for its closer reads past it, below);
+ *  - outside a top-level block (a list item's lines) marked uses no cut, so the `start()`s scan nothing there;
  *  - a callout candidate is only an opener its tokenizer can read (`:::type` then whitespace): a bare `:::` cuts nothing;
  *  - marked's setext-heading tokenizer reads only up to the line holding the next candidate, and its table tokenizer
  *    does not start in the middle of a line (after a block formula or callout, or after a cut).
  * Block math cuts only where the block-math tokenizer then matches (#1445, #1602): at the first `$$` that is not
  * backslash-escaped, not part of a run of three or more `$`, and followed by a closing `$$`. A refused cut would merge
- * back into the paragraph with a line break.
+ * back into the paragraph with a line break. The closer found is remembered (`closes`), so text that several passes
+ * reach is not searched again.
  */
 import { Tokenizer } from 'marked';
 import type { MarkedExtension, Token } from 'marked';
@@ -58,11 +61,61 @@ interface Candidate {
 
 /**
  * @internal Test-only: how far the scan's position has moved since load, including the `$` runs it skips. It counts
- * the characters passed over, not the regex's own lookahead work or the closer search, so a spec bounds those
- * separately with timed rows.
+ * the characters passed over, not the regex's own lookahead work, so a spec bounds that with timed rows.
  */
 let scanned = 0;
 export const scannedChars = (): number => scanned;
+/** @internal Test-only: the characters the closer search has read since load. */
+let closerRead = 0;
+export const closerReadChars = (): number => closerRead;
+/** @internal Test-only: the math cuts the `start()`s have returned since load. */
+let mathCuts = 0;
+export const mathCutsReturned = (): number => mathCuts;
+
+/**
+ * The last closing `$$` found, as a distance from the end of the text (0: none yet). Text is lexed as suffixes of one
+ * string, so a later pass that reaches the same `$$` finds the same closer at the same distance. It is checked against
+ * the text before it is used, so any text may share it: a stale entry costs one search, never a wrong answer.
+ */
+let closerFromEnd = 0;
+/**
+ * Per block-lexing input (its token array): how far from the end no `$$` starts, once a search found none. Passes that
+ * stop short of a `$$` reach it again (a list item is read line by line). Unlike a closer, an absence cannot be checked
+ * against the text, so it is kept only for an array that holds one string (`inputKey`).
+ */
+const noCloserFromEnd = new WeakMap<object, number>();
+
+/**
+ * The pass's token array if marked lexes one string with it: the document's (`lexer.tokens`) or a list item's (a fresh
+ * array, read with `state.top` false). A blockquote reuses its array across its chunks, so it gets none.
+ */
+function inputKey(lexer: object, src: string): object | undefined {
+  const pass = blockPass.get(lexer);
+  if (pass === undefined || pass.src !== src) return undefined;
+  const { tokens, state } = lexer as { tokens?: unknown; state?: { top?: boolean } };
+  return pass.tokens === tokens || state?.top === false ? pass.tokens : undefined;
+}
+
+/** Whether a `$$` starts at or after `from`: the block-math tokenizer's closer for a `$$` at `from - 3`. */
+function closes(src: string, from: number, input: object | undefined): boolean {
+  if (input !== undefined && src.length - from <= (noCloserFromEnd.get(input) ?? -1)) return false;
+  const known = src.length - closerFromEnd;
+  if (
+    closerFromEnd >= 2 &&
+    known >= from &&
+    src.charCodeAt(known) === DOLLAR &&
+    src.charCodeAt(known + 1) === DOLLAR
+  )
+    return true;
+  const found = src.indexOf('$$', from);
+  closerRead += (found === -1 ? src.length : found + 2) - from;
+  if (found === -1) {
+    if (input !== undefined) noCloserFromEnd.set(input, Math.max(noCloserFromEnd.get(input) ?? -1, src.length - from));
+    return false;
+  }
+  closerFromEnd = src.length - found;
+  return true;
+}
 
 /**
  * The first candidate in `src` from `from` before the paragraph ends, or undefined. `src` is the rest of the text being
@@ -70,14 +123,14 @@ export const scannedChars = (): number => scanned;
  * backslashes its first `$` is escaped text (a `$` before an inline formula is written `\$$x$`) and the rest must be
  * exactly `$$`; a run right after a `$` (the tail of a run that starts before `from` or before `src`) opens nothing.
  * `before` is the character just before `src`, for a run that reaches its start. A `$$` opens only if a closing `$$`
- * starts at least one character after it, as the tokenizer requires: the search for it ends at the closer, where the
- * formula then ends, or, when none follows, at the end of the text, and then no `$$` follows to be searched from again.
+ * starts at least one character after it, as the tokenizer requires (`closes`; `input` keys its memo of no closer).
  */
 function nextCandidate(
   src: string,
   from: number,
   before: number | undefined,
   scan: RegExp = SCAN,
+  input?: object,
 ): Candidate | undefined {
   scan.lastIndex = from;
   for (let m = scan.exec(src); m; m = scan.exec(src)) {
@@ -92,11 +145,7 @@ function nextCandidate(
     const escaped = slashes % 2;
     const prev = i > 0 ? src.charCodeAt(i - 1) : before;
     const at = i + escaped;
-    if (
-      prev !== DOLLAR &&
-      m[0].length - escaped === 2 &&
-      src.indexOf('$$', at + 3) !== -1
-    )
+    if (prev !== DOLLAR && m[0].length - escaped === 2 && closes(src, at + 3, input))
       return { at, kind: 'math' };
     scanned += m[0].length - 1;
     from = scan.lastIndex;
@@ -120,11 +169,13 @@ const lastScan = new WeakMap<
 /**
  * `start()` for one kind: the index of the next candidate if it is of that kind, else -1. marked passes the paragraph
  * minus its first character, read here from `blockPass`. With no pass recorded, `blockStartBounds` is not registered on
- * this parser and the cut would be wrong (an escaped `$$` would open a formula), so it throws (#1606).
+ * this parser and the cut would be wrong (an escaped `$$` would open a formula), so it throws (#1606). marked cuts only
+ * a top-level paragraph (a list item's lines are read whole), so elsewhere there is nothing to scan for.
  */
 function blockStart(lexer: object, src: string, kind: Kind): number {
   const pass = blockPass.get(lexer);
   if (pass === undefined) throw new Error('block-starts: blockStartBounds is not registered on this marked instance');
+  if ((lexer as { state?: { top?: boolean } }).state?.top === false) return -1;
   const whole = pass.src;
   const before =
     whole.length === src.length + 1 &&
@@ -133,11 +184,13 @@ function blockStart(lexer: object, src: string, kind: Kind): number {
       : undefined;
   let scan = lastScan.get(lexer);
   if (scan === undefined || scan.src !== src || scan.before !== before) {
-    scan = { src, before, found: nextCandidate(src, 0, before) };
+    scan = { src, before, found: nextCandidate(src, 0, before, SCAN, inputKey(lexer, whole)) };
     lastScan.set(lexer, scan);
   }
   const found = scan.found;
-  return found !== undefined && found.kind === kind ? found.at : -1;
+  if (found === undefined || found.kind !== kind) return -1;
+  if (kind === 'math') mathCuts++;
+  return found.at;
 }
 
 export const mathBlockStart = (lexer: object, src: string): number =>
@@ -164,7 +217,7 @@ export const blockStartBounds: MarkedExtension = {
   ],
   tokenizer: {
     lheading(src) {
-      const found = nextCandidate(src, 1, undefined, SETEXT_SCAN);
+      const found = nextCandidate(src, 1, undefined, SETEXT_SCAN, inputKey(this.lexer, src));
       if (found === undefined) return false;
       const lineStart = src.lastIndexOf('\n', found.at) + 1;
       return lineStart === 0

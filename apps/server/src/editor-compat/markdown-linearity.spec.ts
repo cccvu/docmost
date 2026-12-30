@@ -97,6 +97,18 @@ describe('==highlight== and math readers stay linear', () => {
     expect(read / input.length).toBeGreaterThan(100);
   });
 
+  it('start() reads plainly on a text that is not its run, or is longer than the text it remembered', () => {
+    const lexer = { inlineTokens: () => [] };
+    const run: never[] = [];
+    const see = (src: string) => highlightExtension.tokenizer.call({ lexer }, src, run);
+    const start = (src: string) => highlightExtension.start.call({ lexer }, src);
+    see('xa ==b');
+    expect(start('a ==b')).toBe(2);
+    expect(start('q ==')).toBe(2); // not the run the tokenizer saw
+    see('yb c ==d ==');
+    expect(start('b c ==d ==')).toBe(4); // the same run, longer than the remembered text
+  });
+
   it('a highlight across hard breaks after many segments reads as before', () => {
     const lines = (n: number) => 'a =\n'.repeat(n);
     const html = (n: number) => 'a =<br>'.repeat(n);
