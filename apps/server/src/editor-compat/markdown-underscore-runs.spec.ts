@@ -90,6 +90,13 @@ describe('a run of _ with one escaped is escaped in full (CCC #1660)', () => {
     ['bold', `<p><strong>${BOTH}</strong></p>`, `**${WRITTEN}**`],
     ['inline math', `<p><span data-type="mathInline" data-katex="true">${BOTH}</span></p>`, `$${WRITTEN}$`],
     ['an image alt', `<p><img src="/a.png" alt="${BOTH}"></p>`, `![${WRITTEN}](/a.png)`],
+    // A list item's later paragraph and a to-do's text after an empty first paragraph start a line of their own (#1600).
+    ['a later list-item paragraph', `<ul><li><p>a</p><p>${BOTH}</p></li></ul>`, `- a\n  \n  ${WRITTEN}`],
+    [
+      'a to-do after an empty first paragraph',
+      `<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"></label><div><p></p><p>${BOTH}</p></div></li></ul>`,
+      `- [ ] <!---->\n\n  ${WRITTEN}`,
+    ],
   ])('in %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
   });
