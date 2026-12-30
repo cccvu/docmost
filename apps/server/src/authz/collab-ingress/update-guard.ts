@@ -289,7 +289,7 @@ export const ORDER_HOLD_MS = 60 * 60_000;
  * #840: live's apply of an accepted frame past LIVE_COST_FACTOR x its shadow apply + LIVE_COST_SLACK_MS: the shadow may
  * not be live's exact image, so it is re-verified. Both are work bounds (work-clock.ts), never a raw span: blamed on the
  * sender only when even live's least work passes the bound on the shadow's most, re-verified silently when live's
- * most work could (a GC pause or a wait inside a window is no one's work).
+ * most work could (a GC pause, a major GC's unreported work or a wait inside a window is no one's work).
  */
 const LIVE_COST_FACTOR = 4;
 const LIVE_COST_SLACK_MS = 50;

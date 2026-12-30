@@ -14,6 +14,11 @@
  * wait, `lo = hi = cpu`. Profiler bookkeeping (heap statistics around each pause) is a few µs per pause. The bounds
  * are exact to the CPU clock's resolution (thread CPU moves in scheduler ticks, 1-4 ms), which the slack absorbs.
  *
+ * A major GC (any event but a young-generation one) also runs main-thread work the profiler never reports: marking on
+ * allocation, the finishing burst before its pause, the work around the pause. When V8's helper threads get little CPU
+ * that runs to hundreds of ms on a large heap, so a window whose OUTER profiler saw a major event has `lo = 0` (#1662).
+ * Young pauses leave only a few ms unreported.
+ *
  * One window is open per clock (the default clock is process-wide): opening one stops a leftover's profilers, whose
  * close then reports `lo = hi = cpu`, as does any profiler failure. A window with no clock at all, or one that fails to
  * close, reports UNBOUNDED_WORK, which blames no one (as live's: always re-verified; as the shadow's: any live work
@@ -35,10 +40,15 @@ export const UNBOUNDED_WORK: Readonly<WorkBounds> = Object.freeze({ lo: 0, hi: I
 /** Opens a window; the guard's `workClock` option. */
 export type WorkClock = () => WorkWindow;
 
-/** A GC pause meter: `stop` returns the ms of pause it saw since `start`. */
+/** What a GC pause meter saw since `start`: the ms of pause, and whether any event was a major (non-young) GC. */
+export interface GcPauses {
+  ms: number;
+  major: boolean;
+}
+/** A GC pause meter. */
 export interface GcMeter {
   start(): void;
-  stop(): number;
+  stop(): GcPauses;
 }
 export interface WorkSources {
   /** Thread CPU, in ms. */
@@ -49,30 +59,30 @@ export interface WorkSources {
   gcMeter: (() => GcMeter) | null;
 }
 
-/** The bounds from one window's CPU and wall spans and its two profilers' pause totals (all ms). */
-export function workBounds(cpu: number, wall: number, outerGc: number, innerGc: number): WorkBounds {
+/** The bounds from one window's CPU and wall spans and its two profilers' pause totals (all ms); `major`: the outer saw one. */
+export function workBounds(cpu: number, wall: number, outerGc: number, innerGc: number, major = false): WorkBounds {
   const c = Math.max(0, cpu);
   const wait = Math.max(0, wall - c);
-  const lo = Math.max(0, c - Math.max(0, outerGc));
+  const lo = major ? 0 : Math.max(0, c - Math.max(0, outerGc));
   return { lo, hi: Math.max(lo, c - Math.max(0, innerGc - wait)) };
 }
 
 export function createWorkClock(sources: WorkSources): WorkClock {
   /** The open window's profilers (the one slot). */
   let slot: { meters: GcMeter[] } | null = null;
-  const stopAll = (meters: GcMeter[]): number[] | null => {
+  const stopAll = (meters: GcMeter[]): GcPauses[] | null => {
     let ok = true;
-    const costs = meters.map((m) => {
+    const seen = meters.map((m): GcPauses => {
       try {
-        const ms = m.stop();
-        if (!Number.isFinite(ms)) ok = false;
-        return ms;
+        const pauses = m.stop();
+        if (!Number.isFinite(pauses?.ms) || typeof pauses.major !== 'boolean') ok = false;
+        return pauses;
       } catch {
         ok = false;
-        return 0;
+        return { ms: 0, major: false };
       }
     });
-    return ok ? costs : null;
+    return ok ? seen : null;
   };
   const started = (): GcMeter | null => {
     try {
@@ -113,7 +123,7 @@ export function createWorkClock(sources: WorkSources): WorkClock {
           const cpu = Number.isFinite(cpu0) && Number.isFinite(cpu1) ? cpu1 - cpu0 : wall;
           if (!Number.isFinite(cpu)) return UNBOUNDED_WORK;
           if (innerGc === null || outerGc === null || !Number.isFinite(wall)) return workBounds(cpu, cpu, 0, 0);
-          return workBounds(cpu, wall, outerGc[0], innerGc[0]);
+          return workBounds(cpu, wall, outerGc[0].ms, innerGc[0].ms, outerGc[0].major);
         } catch {
           return UNBOUNDED_WORK;
         }
@@ -123,13 +133,18 @@ export function createWorkClock(sources: WorkSources): WorkClock {
 }
 
 const threadCpu = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage.bind(process) : null;
+/** The young-generation collections; every other event (an unknown one too) counts as major. */
+const YOUNG_GC = new Set(['Scavenge', 'MinorMarkSweep']);
 const v8GcMeter =
   typeof (v8 as { GCProfiler?: unknown }).GCProfiler === 'function'
     ? (): GcMeter => {
         const profiler = new v8.GCProfiler();
         return {
           start: () => profiler.start(),
-          stop: () => (profiler.stop()?.statistics ?? []).reduce((ms, entry) => ms + entry.cost / 1000, 0),
+          stop: () => {
+            const events = profiler.stop()?.statistics ?? [];
+            return { ms: events.reduce((ms, e) => ms + e.cost / 1000, 0), major: events.some((e) => !YOUNG_GC.has(e.gcType)) };
+          },
         };
       }
     : null;
