@@ -190,9 +190,12 @@ const SEPARATOR_CHAR = /^\p{Z}$/u;
  * Escapes every unescaped `_` that marked could read as an opener (CCC #1660): one after punctuation, a separator or a
  * symbol and not before a separator, as Turndown's escape means to. Its pattern consumes the characters around each `_`
  * it escapes, so it skips the next one in `_(_x`, and it leaves a `_` at the end of a text node, which the next node
- * may follow with punctuation (`a (_` then `<!---->`), a lone `_` included. A `_` after a letter or digit cannot open,
- * so it stays. A `==` run before an added backslash is escaped too (`a\==\_`): the `==` reader would close a highlight
- * there, as it does before a non-word character. Linear.
+ * may follow with punctuation (`a (_` then `<!---->`), a lone `_` included. Only whitespace after a `_` counts as its
+ * node's end: a mark's edge whitespace is written outside its delimiter or tag (`<em>(a _</em> b_`). A `_` after a
+ * letter or digit cannot open, so it stays. A `==` run before an added backslash is escaped too (`a\==\_`): the `==`
+ * closer rule in highlight.marked.ts (`closingIndex`) closes before a non-word character. Both this and
+ * `escapeHighlightOpeners` skip a `==` run after an odd number of backslashes, so neither doubles the other's escape.
+ * Linear.
  *
  * @internal exported for the spec
  */
@@ -201,8 +204,10 @@ export function escapeSkippedUnderscores(text: string): string {
   let out = "";
   let from = 0;
   let slashes = 0;
+  let tail = text.length;
+  while (tail > 0 && /\s/.test(text[tail - 1])) tail--;
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === "_" && slashes % 2 === 0 && (i + 1 === text.length || !SEPARATOR_CHAR.test(text[i + 1]))) {
+    if (text[i] === "_" && slashes % 2 === 0 && (i + 1 >= tail || !SEPARATOR_CHAR.test(text[i + 1]))) {
       const low = text.charCodeAt(i - 1);
       const before = i >= 2 && low >= 0xdc00 && low <= 0xdfff ? text.slice(i - 2, i) : text[i - 1];
       if (i === 0 || UNDERSCORE_AFTER.test(before)) {
@@ -220,7 +225,7 @@ export function escapeSkippedUnderscores(text: string): string {
   return out + text.slice(from);
 }
 
-/** The `_` escapes come first: the `==` rule reads the character after a `==`, which a `\_` changes. */
+/** Each step skips a character an earlier one escaped (see `escapeSkippedUnderscores`), so none doubles a backslash. */
 const literal = (piece: string): string =>
   escapeTildes(escapeHighlightOpeners(escapeUnderscoreRuns(escapeSkippedUnderscores(piece))));
 

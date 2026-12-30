@@ -89,6 +89,9 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     // A `_` that could open emphasis across the tags is escaped.
     ['an underscore at the edge of the tags', '<p><strong>(<em>_</em>)b_)</strong></p>', '**(<em>\\_</em>)b_)**'],
     ['underscore runs at both edges', '<p><strong>(<em>__a__</em>)b_)</strong></p>', '**(<em>\\_\\_a\\_\\_</em>)b_)**'],
+    // A space at the italic's end is written after the tag, so the `_` before it could open there.
+    ['an underscore before the italic\'s trailing space', '<p><strong>see<em>(a _ </em>and b_ c)</strong></p>', '**see<em>(a \\_</em> and b_ c)**'],
+    ['an underscore alone before the trailing space', '<p><strong>a<em>_ </em>(_ </strong>(</p>', '**a<em>\\_</em> (\\_** ('],
     // A formula is punctuation beside the italic.
     ['a formula before', `<p><strong>a${m('x')}<em>(b)</em> c</strong></p>`, '**a<!---->$x$<em>(b)</em> c**'],
   ])('tags: %s', (_name, html, markdown) => {

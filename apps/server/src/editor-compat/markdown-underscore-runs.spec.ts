@@ -68,6 +68,7 @@ describe('a run of _ with one escaped is escaped in full (CCC #1660)', () => {
     // A backslash after `==` would let the highlight reader close there, so the `==` is escaped too.
     ['one after == in a highlight', '<p>x <mark>a==_</mark> y</p>', String.raw`x ==a\==\_== y`],
     ['one after == in tags', '<p><strong>a <em>b==_</em>~<em>=c _=_ d</em></strong></p>', String.raw`**a <em>b\==\_</em>\~<em>\=c \_=_ d</em>**`],
+    ['one after an astral symbol', '<p>a _😀_x_😀 b</p>', String.raw`a \_😀\_x_😀 b`],
     ['in italic beside a highlight in bold', '<p>c <strong><em>a _(_.</em><mark>,_</mark></strong>,</p>', String.raw`c **<em>a \_(\_.</em>==,\_==**,`],
   ])('%s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
@@ -127,6 +128,9 @@ describe('escapeSkippedUnderscores', () => {
     ['a==_', String.raw`a\==\_`],
     [String.raw`a\==_`, String.raw`a\==\_`],
     ['a=_', String.raw`a=\_`],
+    [String.raw`a \_😀_x`, String.raw`a \_😀\_x`],
+    ['a _ ', String.raw`a \_ `],
+    ['a _ b', 'a _ b'],
   ])('%s', (turndown, written) => {
     expect(escapeSkippedUnderscores(turndown)).toBe(written);
   });
