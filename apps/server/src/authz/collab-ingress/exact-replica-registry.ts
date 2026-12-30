@@ -31,8 +31,8 @@
  * which scales with resident pages as live and its shadow do.
  *
  * The listeners never throw (a throw in a Yjs listener stops later listeners and wedges the document's cleanup for good).
- * `onApplied` (the guard's charge of live's own apply, #840 part 4) is called with the CPU ms from `beforeTransaction`
- * to `afterTransactionCleanup`, on the clocks the guard passed.
+ * `onBegin` (the guard's timing of live's own apply, #840 part 4) is called at the frame's `beforeTransaction`, and the
+ * callback it returns at its `afterTransactionCleanup`: the guard owns the clocks.
  */
 import { isTransactionOrigin } from '@hocuspocus/server';
 import * as Y from 'yjs';
@@ -44,11 +44,11 @@ export interface AcceptedFrame {
   raw: Uint8Array;
   /** What its integrate walked on the shadow (the replay cost the log's step cap counts). */
   steps: number;
-  /** The CPU clock `onApplied`'s ms are read on, and the wall clock its `wallStarted` is. */
-  clock?: () => number;
-  wall?: () => number;
-  /** Live applied it, in `ms` of CPU (its transaction, cleanup included), from `wallStarted`. Never throws into Yjs. */
-  onApplied?: (ms: number, wallStarted: number) => void;
+  /**
+   * Live is applying it: called at its transaction's `beforeTransaction`; the callback returned is called at its
+   * `afterTransactionCleanup` (its transaction, cleanup included). Neither throws into Yjs.
+   */
+  onBegin?: () => () => void;
 }
 /** An accepted frame, numbered in the order the guard accepted it (process-wide, monotonic). */
 type QueuedFrame = AcceptedFrame & { seq: number };
@@ -65,8 +65,8 @@ type Entry = {
   readonly pendingAt: WeakMap<Y.Transaction, PendingState>;
   /** Per connection, the frames accepted and not yet applied (one, in practice: 4.7.1 handles a connection's frames in turn). */
   readonly fifos: Map<object, QueuedFrame[]>;
-  /** The open connection transaction's frame and when it began. */
-  readonly open: WeakMap<Y.Transaction, { frame: QueuedFrame; start: number; wallStarted: number }>;
+  /** The open connection transaction's frame and the end of its timing (`onBegin`'s callback). */
+  readonly open: WeakMap<Y.Transaction, { frame: QueuedFrame; end: (() => void) | null }>;
   /** Transactions whose `afterTransaction` has run (the nested-transaction rule). */
   readonly afterDone: WeakSet<Y.Transaction>;
   /** The log's retained bytes as the process total last counted them. */
@@ -323,7 +323,9 @@ function install(live: Y.Doc, log: ExactReplicaLog, trusted: boolean, why: strin
       if (!frame) return distrust(entry, 'connection transaction with no accepted frame');
       // Every frame accepted before this one, on any connection, must have applied first: the shadow took them in order.
       for (const queue of entry.fifos.values()) if (queue.length > 0 && queue[0].seq < frame.seq) distrust(entry, LOG_OUT_OF_ORDER);
-      entry.open.set(tr, { frame, start: frame.clock?.() ?? 0, wallStarted: frame.wall?.() ?? 0 });
+      const open: { frame: QueuedFrame; end: (() => void) | null } = { frame, end: null };
+      entry.open.set(tr, open); // first: recorded before its timing starts (onBegin never throws)
+      open.end = frame.onBegin?.() ?? null;
     }),
   );
   live.on(
@@ -346,8 +348,7 @@ function install(live: Y.Doc, log: ExactReplicaLog, trusted: boolean, why: strin
       const open = entry.open.get(tr);
       if (!open) return;
       entry.open.delete(tr);
-      const { frame, start, wallStarted } = open;
-      if (frame.onApplied && frame.clock) frame.onApplied(frame.clock() - start, wallStarted);
+      open.end?.();
     }),
   );
   live.on(

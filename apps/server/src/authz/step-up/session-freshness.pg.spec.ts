@@ -29,7 +29,7 @@ import { BrowserSessionGuard } from './browser-session.guard';
  * uses. The property: freshness is per session ROW. An older session of the same user stays refused after a fresh
  * re-mint; the re-mint never touches it.
  *
- * Self-skips without AUTHZ_TEST_PG_URL (the `docmost-authz` lane); the `docmost-authz-pg` lane sets
+ * Self-skips without AUTHZ_TEST_PG_URL (a plain local run; the `docmost-authz` lane does not list pg specs); the `docmost-authz-pg` lane sets
  * AUTHZ_REQUIRE_PG=1 so the anti-vacuity guard reds if that wiring regresses.
  */
 const d = requirePg('step-up freshness lane (#713)');
