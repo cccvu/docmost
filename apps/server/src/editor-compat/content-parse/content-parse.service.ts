@@ -4,8 +4,8 @@
  * Fork-owned. Every write that carries HTML or Markdown (`/api/pages/*` content writes, the `/v1` and MCP page tools
  * relayed to them, validate-content, and both importers) converts it here. The conversion itself is
  * `content-parse.worker.ts` (`markdownToHtml` → `htmlToJson`), run in ONE warm converter CHILD PROCESS (#1032), because
- * on the main thread its cost is unbounded: happy-dom spends ~0.1–0.3 ms and ~5–8 KB of heap per element, so 1 MiB of
- * plain block markup kept the event loop busy for 8–130 s, or reached its heap limit. Rationale: ADR 0031
+ * on the main thread its cost is unbounded: happy-dom 21.0.4 spends ~0.014–0.016 ms and 9–10 KB of retained heap per
+ * element, so a dense 1 MiB page (~105k elements) takes ~1.4 s and ~0.9 GB. Rationale: ADR 0031
  * (Decision, and the #642 amendment) and ADRs 0042, 0043, 0044 and 0047.
  *
  * Bounds (CONTENT_PARSE_LIMITS), all fail-closed; nothing ever falls back to a parse on the main thread:
