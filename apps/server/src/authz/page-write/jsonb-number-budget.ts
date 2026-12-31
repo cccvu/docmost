@@ -69,7 +69,10 @@ export function pgNumberText(n: number): number {
  */
 const EXPONENT_HINT = /(?:^|[[:,])-?\d(?:\.\d+)?e[+-]\d/;
 
-/** True when `JSON.stringify` output `text` may hold an exponent-form number; false proves it holds none. */
+/**
+ * True when `text`, the output of `JSON.stringify` with no indent, may hold an exponent-form number; false proves it
+ * holds none. Indented or other JSON text can hide one from it.
+ */
 export function mayHoldExponentNumber(text: string): boolean {
   return EXPONENT_HINT.test(text);
 }

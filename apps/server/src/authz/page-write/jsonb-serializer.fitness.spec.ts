@@ -185,7 +185,14 @@ const TEXT_CAST_ALLOWED: Record<string, number> = {
   'database/repos/user/user.repo.ts': 1, // upstream: a fixed `pageEditMode` preference string
 };
 
-const TEXT_CASTS = [/::\s*(?:text|varchar|json)\s*::\s*jsonb\b/gi, /\bas\s+(?:text|varchar|json)\s*\)\s*::\s*jsonb\b/gi];
+// A text source type, closing parens, then a jsonb target that may be quoted or schema-qualified.
+const CAST_SRC = String.raw`(?:text|varchar|character\s+varying|bpchar|json)\b`;
+const CAST_TARGET = String.raw`(?:pg_catalog\s*\.\s*)?(?:"jsonb"|jsonb\b)`;
+const TEXT_CASTS = [
+  new RegExp(String.raw`::\s*${CAST_SRC}[\s)]*::\s*${CAST_TARGET}`, 'gi'), // x::text::jsonb, (x::text)::jsonb
+  new RegExp(String.raw`\bas\s+${CAST_SRC}\s*\)[\s)]*::\s*${CAST_TARGET}`, 'gi'), // cast(x as text)::jsonb
+  new RegExp(String.raw`::\s*${CAST_SRC}[\s)]*\s+as\s+${CAST_TARGET}`, 'gi'), // cast(x::text as jsonb)
+];
 
 /** Every text-to-jsonb cast in a string literal or a template's head, middle or tail segment of `text`, one per match. */
 const textCastsIn = (file: string, text: string): Array<{ file: string; line: number }> => {
@@ -232,11 +239,19 @@ describe('no non-spec server source casts a text parameter to jsonb outside the 
     expect(n("const q = sql.raw('select $1::json::jsonb');")).toBe(1); // a string literal
     expect(n('const q = `select $1::text::jsonb`;')).toBe(1); // a template with no substitution
     expect(n('const q = sql`select ${a}::text::jsonb, ${b}::text::jsonb`;')).toBe(2);
+    expect(n('const q = sql`select (${v}::text)::jsonb`;')).toBe(1); // parenthesised
+    expect(n('const q = sql`select ((${v} :: text) ) :: jsonb`;')).toBe(1);
+    expect(n('const q = sql`select cast(${v}::text as jsonb)`;')).toBe(1); // mixed
+    expect(n('const q = sql`select CAST(${v} :: varchar AS pg_catalog.jsonb)`;')).toBe(1);
+    expect(n('const q = sql`select ${v}::character varying::jsonb`;')).toBe(1);
+    expect(n('const q = sql`select ${v}::bpchar::jsonb`;')).toBe(1);
+    expect(n('const q = sql`select ${v}::text::"jsonb", ${w}::text::pg_catalog . jsonb`;')).toBe(2); // quoted, qualified
     // Not a cast to jsonb: a jsonb parameter, a cast to text, jsonb to text, a comment, an identifier.
     expect(
       n(
         'const a = sql`update t set c = ${v}::jsonb`;\nconst b = sql`select c::jsonb::text, ${v}::text`;\n' +
-          '// ${v}::text::jsonb\nconst text_jsonb = 1;\nconst c = sql`select cast(${v} as jsonb)`;',
+          '// ${v}::text::jsonb\nconst text_jsonb = 1;\nconst c = sql`select cast(${v} as jsonb)`;\n' +
+          'const d = sql`select (${v}::jsonb)::text, ${v}::text as jsonb_text, ${v}::jsonbx`;',
       ),
     ).toBe(0);
   });

@@ -15,8 +15,8 @@
  * Not repaired, and counted as remaining:
  *   - a page whose heal row has a NULL image (its load rebuilds from `content`, verified against the digest of the
  *     content the store wrote; a rewrite would break that rebuild): its next open stores a bounded copy;
- *   - a row too deep or too large for both the plpgsql walk (54001) and its Node fallback (`repairInNode`, which takes
- *     at most `JSONB_REPAIR_NODE_TEXT_MAX_BYTES` of text);
+ *   - a row too deep for the plpgsql walk (54001) that its Node fallback (`repairInNode`) cannot take either: too
+ *     deep for it too, or over `JSONB_REPAIR_NODE_TEXT_MAX_BYTES` of text;
  *   - a lock timeout, deadlock or statement timeout (`busy`).
  * The marker is written only by a pass that found nothing over budget and left nothing remaining or failed, in a run
  * whose restores all succeeded; a pass
