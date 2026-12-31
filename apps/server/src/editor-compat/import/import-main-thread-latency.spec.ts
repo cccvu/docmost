@@ -14,8 +14,11 @@
  * WHAT IS MEASURED. A stall is an event-loop gap minus ALL the time the thread waited in the run queue for a CPU
  * (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child, which runs
  * at the engine's priority on purpose (below it, an honest import near its conversion deadline is killed under
- * contention). Synchronous CPU, blocking waits, GC and hypervisor steal still count. A case's figure is the largest
- * stall while it was in flight: an upper bound that also sees the other cases' slices (the "gaps" lines say whose).
+ * contention). Synchronous CPU, blocking waits and hypervisor steal still count, and every figure here, R's and the
+ * cases' alike, is the most a gap's own work could have been: the stall minus the part of its GC pauses that run-queue
+ * wait does not explain (wiki-v2 #1743), so on a loaded host a pause can still count in full. A case's figure is the
+ * largest one while it was in flight: an upper bound that also sees the other cases' slices (the "gaps" lines say
+ * whose).
  *
  * WHY THE BUDGET IS CALIBRATED PER RUN. A bounded slice (e.g. a dense page's `to-json` reply deserialized and handled
  * here) costs several times more on slower or shared CI hosts than on a laptop, so no absolute budget holds on every
@@ -28,11 +31,11 @@
  * WHAT STILL FAILS IT. An outcome other than the case's expected one (completed, 422 `content_too_complex`, or a
  * worded failed task); a stall over the budget (a pass not linear in its bounded input, or a whole conversion run on
  * this thread); a raw `monitorEventLoopDelay` delay over the backstop scaled by the same factor, which bounds what the
- * run-queue subtraction discounts; a host past the cap (it never passes silently); a main heap past its bound; an
- * engine that no longer converts afterwards. A pass over one page that stops yielding can still stay under the budget
- * here: content-rules.spec.ts and import-format-engine.spec.ts pin that slicing. Every run also proves the scaled
- * budget can fail on this host (the self-test), and the detector cases flag a 450 ms CPU hold and a 450 ms blocking
- * wait against the unscaled base. Linux only: elsewhere the cases are skipped, saying why.
+ * run-queue subtraction and the GC netting discount; a host past the cap (it never passes silently); a main heap past
+ * its bound; an engine that no longer converts afterwards. A pass over one page that stops yielding can still stay
+ * under the budget here: content-rules.spec.ts and import-format-engine.spec.ts pin that slicing. Every run also
+ * proves the scaled budget can fail on this host (the self-test), and the detector cases flag a 450 ms CPU hold and a
+ * 450 ms blocking wait against the unscaled base. Linux only: elsewhere the cases are skipped, saying why.
  *
  * RUN. Default: a representative subset (each kind of input once, ~1 min). `IMPORT_LATENCY_FULL=1` adds the heaviest
  * cases (a Notion export at the 10,000-page cap, and one of 49,998 archive entries — just under the extractor's
@@ -173,15 +176,19 @@ function referenceUnit(): void {
   refSink += touched;
 }
 
-/** One synchronous block's stall (wall minus run-queue wait), measured as the monitor measures a gap. */
+/** One synchronous block's stall (wall minus run-queue wait, GC netted out), measured as the monitor measures a gap. */
 function stallOf(work: () => void): StallReport {
-  // no GC term: Node reports a synchronous block's GC entries only after the event loop turns
-  const monitor = startStallMonitor({ keepOverMs: 0, attributeGc: false });
-  work();
+  const monitor = startStallMonitor({ keepOverMs: 0 });
+  try {
+    work();
+  } catch (e) {
+    monitor.stop();
+    throw e;
+  }
   return monitor.stop();
 }
 
-const sampleReference = (): number => stallOf(referenceUnit).maxStallMs;
+const sampleReference = (): number => stallOf(referenceUnit).maxWorkHiMs;
 
 const median = (xs: number[]): number => {
   const sorted = [...xs].sort((a, b) => a - b);
@@ -544,13 +551,17 @@ interface Result {
 const withGaps = (head: string, s: StallReport) => [`${head}; gaps over 100 ms:`, ...s.gaps.map((g) => `  ${describeGap(g)}`)].join('\n');
 
 const fixedVerdict = (s: StallReport) =>
-  `fixed verdict: ${s.maxStallMs.toFixed(0)} ms × ${FIXED_FACTOR} = ${(s.maxStallMs * FIXED_FACTOR).toFixed(0)} ms ${s.maxStallMs * FIXED_FACTOR < SLICE_BUDGET_MS ? '<' : '≥'} ${SLICE_BUDGET_MS} ms`;
+  `fixed verdict: ${s.maxWorkHiMs.toFixed(0)} ms × ${FIXED_FACTOR} = ${(s.maxWorkHiMs * FIXED_FACTOR).toFixed(0)} ms ${s.maxWorkHiMs * FIXED_FACTOR < SLICE_BUDGET_MS ? '<' : '≥'} ${SLICE_BUDGET_MS} ms`;
 
-/** `budgetMs`: the calibrated budget for the import cases, BASE_BUDGET_MS for the detector cases. */
+/**
+ * `budgetMs`: the calibrated budget for the import cases, BASE_BUDGET_MS for the detector cases. One-shot (the run is
+ * not repeatable) against the most the gap's own work could have been: the stall minus the part of its GC pauses not
+ * explained by run-queue wait.
+ */
 function stallVerdict(s: StallReport, budgetMs: number, c?: Calibration): string {
-  if (s.maxStallMs < budgetMs) return 'within budget';
-  const context = c ? ` (${describeCalibration(c)}, stall/R ${(s.maxStallMs / c.refMs).toFixed(1)}; ${fixedVerdict(s)})` : '';
-  return withGaps(`max stall ${s.maxStallMs.toFixed(0)} ms ≥ budget ${budgetMs.toFixed(0)} ms${context}`, s);
+  if (s.maxWorkHiMs < budgetMs) return 'within budget';
+  const context = c ? ` (${describeCalibration(c)}, stall/R ${(s.maxWorkHiMs / c.refMs).toFixed(1)}; ${fixedVerdict(s)})` : '';
+  return withGaps(`max stall ${s.maxWorkHiMs.toFixed(0)} ms (GC netted out; raw ${s.maxStallMs.toFixed(0)} ms) ≥ budget ${budgetMs.toFixed(0)} ms${context}`, s);
 }
 
 function rawVerdict(maxDelayMs: number, s: StallReport, c: Calibration): string {
@@ -692,7 +703,7 @@ async function runCase(c: Case, i: number): Promise<Result> {
 const results = new Map<string, Result>();
 const logs: string[] = [];
 let overall = { maxDelayMs: 0, p99DelayMs: 0, heapBefore: 0, heapPeak: 0, heapAfter: 0, rssPeak: 0, wallMs: 0 };
-let overallStall: StallReport = { maxStallMs: 0, gaps: [] };
+let overallStall: StallReport = { maxStallMs: 0, maxWorkHiMs: 0, maxWorkLoMs: 0, gaps: [] };
 
 const describeStalls = STALL_MEASURABLE ? describe : describe.skip;
 if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
@@ -768,12 +779,12 @@ beforeAll(async () => {
     await new Promise((r) => setTimeout(r, 20));
   }
   cal = calibrate(refSamples, inRunSamples);
-  const worst = ACTIVE.map((c) => ({ name: c.name, ratio: results.get(c.name)!.stall.maxStallMs / cal.refMs })).reduce(
+  const worst = ACTIVE.map((c) => ({ name: c.name, ratio: results.get(c.name)!.stall.maxWorkHiMs / cal.refMs })).reduce(
     (a, b) => (b.ratio > a.ratio ? b : a),
     { name: '(none)', ratio: 0 },
   );
   process.stdout.write(
-    `\nimport latency calibration: ${describeCalibration(cal)}; K ${K}; worst stall/R ${worst.ratio.toFixed(1)} (${worst.name}); overall stall/R ${(overallStall.maxStallMs / cal.refMs).toFixed(1)}\n`,
+    `\nimport latency calibration: ${describeCalibration(cal)}; K ${K}; worst stall/R ${worst.ratio.toFixed(1)} (${worst.name}); overall stall/R ${(overallStall.maxWorkHiMs / cal.refMs).toFixed(1)}\n`,
   );
   overall = { ...overall, maxDelayMs: all.max / 1e6, p99DelayMs: all.percentile(99) / 1e6, heapBefore, heapPeak, rssPeak, heapAfter: process.memoryUsage().heapUsed };
 
@@ -781,7 +792,7 @@ beforeAll(async () => {
     const mb = (b: number) => `${Math.round(b / 1048576)} MB`;
     const rows = ACTIVE.map((c) => {
       const r = results.get(c.name)!;
-      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${r.stall.maxStallMs.toFixed(0)} | ${(r.stall.maxStallMs / cal.refMs).toFixed(1)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
+      return `| ${c.name} | ${r.outcome}: ${r.detail.slice(0, 110)} | ${r.maxDelayMs.toFixed(0)} | ${r.stall.maxWorkHiMs.toFixed(0)} | ${(r.stall.maxWorkHiMs / cal.refMs).toFixed(1)} | ${(r.wallMs / 1000).toFixed(1)} s |`;
     });
     const exits = logs.filter((l) => l.startsWith('CONVERTER_CHILD_EXIT'));
     process.stdout.write(
@@ -791,7 +802,7 @@ beforeAll(async () => {
         '|---|---|---|---|---|---|',
         ...rows,
         `overall: loop delay (raw wall) max ${overall.maxDelayMs.toFixed(0)} ms, p99 ${overall.p99DelayMs.toFixed(0)} ms; ` +
-          `stall max ${overallStall.maxStallMs.toFixed(0)} ms; wall ${(overall.wallMs / 1000).toFixed(1)} s; ` +
+          `stall max ${overallStall.maxWorkHiMs.toFixed(0)} ms (raw ${overallStall.maxStallMs.toFixed(0)} ms); wall ${(overall.wallMs / 1000).toFixed(1)} s; ` +
           `heap ${mb(heapBefore)} → peak ${mb(heapPeak)} → ${mb(overall.heapAfter)}; rss peak ${mb(rssPeak)}`,
         `gaps over 100 ms: ${overallStall.gaps.length}`,
         ...overallStall.gaps.map((g) => `  ${describeGap(g)}`),
@@ -885,9 +896,9 @@ describeStalls('wiki-v2 #1119: the stall detector flags a main-thread hold over 
     });
     const verdict = stallVerdict(s, cal.budgetMs, cal);
     process.stdout.write(
-      `import latency self-test: ${units} reference units held ${s.maxStallMs.toFixed(0)} ms, ${(s.maxStallMs / cal.budgetMs).toFixed(2)} × the budget ${cal.budgetMs.toFixed(0)} ms\n`,
+      `import latency self-test: ${units} reference units held ${s.maxWorkHiMs.toFixed(0)} ms, ${(s.maxWorkHiMs / cal.budgetMs).toFixed(2)} × the budget ${cal.budgetMs.toFixed(0)} ms\n`,
     );
-    expect(verdict === 'within budget' ? `${units} reference units held ${s.maxStallMs.toFixed(0)} ms, under the budget (${describeCalibration(cal)})` : 'flagged').toBe('flagged');
+    expect(verdict === 'within budget' ? `${units} reference units held ${s.maxWorkHiMs.toFixed(0)} ms, under the budget (${describeCalibration(cal)})` : 'flagged').toBe('flagged');
   });
 
   it('450 ms blocked in Atomics.wait (a blocked thread is not waiting for a CPU, so it is not discounted)', async () => {
