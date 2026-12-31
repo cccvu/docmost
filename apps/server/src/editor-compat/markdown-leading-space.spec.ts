@@ -156,6 +156,24 @@ describe('direct HTML: a formula after a no-break space at the start of a block 
     expect(findAll(page, 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
   });
 
+  // The same holds when the no-break space is a leaf of its own before the formula: text, or a formula of only it.
+  it.each<[string, string, string]>([
+    ['text, at a bare callout div start', `<div data-type="callout" data-callout-type="info">${NBSP}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code></div>`, `:::info\n${tail}\n:::`],
+    ['text, at the bare root', `${NBSP}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code>`, `${NBSP}${tail}`],
+    ['a blank formula, at a bare callout div start', `<div data-type="callout" data-callout-type="info">${m(NBSP)}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code></div>`, `:::info\n${tail}\n:::`],
+    ['a blank formula, at the bare root', `${m(NBSP)}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code>`, `${NBSP}${tail}`],
+  ])('a separate leaf: %s', (_name, html, markdown) => {
+    const out = htmlToMarkdownReleasingDom(html);
+    expect(out).toBe(markdown);
+    expect(out).not.toMatch(/^\s*<!---->/m);
+    expect(md(out)).not.toMatch(/<img/i);
+    const page = read(out);
+    expect(findAll(page, 'image')).toHaveLength(0);
+    const code = findAll(page, 'text').filter((t) => (t.marks ?? []).some((mark) => mark.type === 'code'));
+    expect(code.map((t) => t.text)).toEqual([CODE]);
+    expect(findAll(page, 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
+  });
+
   it('control: in a paragraph the separator stays, after the reference', () => {
     const out = htmlToMarkdownReleasingDom(`<p>${line}</p>`);
     expect(out).toBe(`&#xA0;<!---->${tail}`);

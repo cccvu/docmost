@@ -16,9 +16,11 @@
  * space needs no separator and any other (a no-break space) needs one; trailing whitespace needs none. At the block's
  * start, only in a paragraph or a heading: their rules write that whitespace as a character reference (`&#xA0;`,
  * CCC #1713), which keeps the separator off the line start. In any other block (direct HTML: a bare `<div>` or `<td>`)
- * none is written there, as the reader may trim the whitespace and leave the separator starting a line.
+ * none is written there, as the reader may trim the whitespace and leave the separator starting a line. The same holds
+ * for whitespace written by leaves of their own before the formula (text, or a blank formula) back to the block start.
  */
 import { escapeLabel, stockHref } from './literal-escape';
+import { WRITES_LEADING_REFERENCE } from './paragraph-markdown';
 import { type TurndownDomNode, adjacentLeaf, isMathInline } from './turndown-node';
 
 const SEPARATOR = '<!---->';
@@ -36,7 +38,6 @@ function textOf(leaf: TurndownDomNode): string | null {
   return null;
 }
 
-const WRITES_LEADING_REFERENCE = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
 /** Whether `node`'s block is written by the paragraph or heading rule, which writes a leading space as a reference. */
 function writesLeadingReference(node: TurndownDomNode): boolean {
   let at = node.parentNode;
@@ -44,12 +45,22 @@ function writesLeadingReference(node: TurndownDomNode): boolean {
   return at !== null && WRITES_LEADING_REFERENCE.has(at.nodeName);
 }
 
+/** Whether `leaf` and every leaf before it in its block write only whitespace (text, or a blank formula). */
+function blankFromBlockStart(leaf: TurndownDomNode): boolean {
+  for (let at: TurndownDomNode | null = leaf; at !== null; at = adjacentLeaf(at, false, { blankFormulas: true })) {
+    const text = textOf(at);
+    if (text === null || /\S/.test(text)) return false;
+  }
+  return true;
+}
+
 function needsSeparatorBefore(node: TurndownDomNode): boolean {
   const leading = node.flankingWhitespace?.leading;
   const leaf = adjacentLeaf(node, false, { blankFormulas: true });
   if (leading) return !leading.endsWith(' ') && (leaf !== null || writesLeadingReference(node));
   const text = leaf && textOf(leaf);
-  return text != null && !text.endsWith(' ');
+  if (text == null || text.endsWith(' ')) return false;
+  return !blankFromBlockStart(leaf) || writesLeadingReference(node);
 }
 
 function needsSeparatorAfter(node: TurndownDomNode): boolean {

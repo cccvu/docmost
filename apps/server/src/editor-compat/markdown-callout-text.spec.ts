@@ -136,26 +136,27 @@ describe('known limitations (#1713)', () => {
   });
 
   // Each text node is escaped alone, so `::` ending one node and `:` starting the next are written `:::`. Escaping every
-  // `:` that starts a node would instead rewrite common text such as `**Note**:` (pinned below).
-  it('`::` and `:info` in two text nodes (a colour boundary) are written `:::info` and read back with a break', () => {
+  // `:` that starts a node would instead rewrite common text such as `**Note**:` (pinned below). It reads back as text
+  // because the reader keeps an opener with no closing `:::` as text, and the writer escapes every `:::` it writes.
+  it('`::` and `:info` in two text nodes (a colour boundary) are written `:::info` and read back as text', () => {
     const page = doc(para(text('a ::', color), text(':info b')));
     const out = jsonToMarkdown(page);
     expect(out).toBe('a :::info b');
-    expect(shape(read(out))).toContain('hardBreak');
+    expect(shape(read(out))).toEqual(shape(doc(para(text('a :::info b')))));
   });
 
   // A bare URL over url-ends.ts's `MAX_URL` is left as text and the escape skips it, so its `:::` is written as it is.
   describe('a bare URL over 2048 characters holding `:::`', () => {
     const LONG = `https://e.x/${'a'.repeat(2100)}`;
     const linked = text(LONG, link(LONG));
-    const br: Json = { type: 'hardBreak' };
+    const longLinked = text(`${LONG}:::info`, link(`${LONG}:::info`));
     it.each<[string, Json, string, Json]>([
-      ['one paragraph: a hard break before the `:::`', doc(para(text(`${LONG}:::info b`))), `${LONG}:::info b`, doc(para(linked, br, text(':::info b')))],
+      ['one paragraph: the link runs over `:::info`', doc(para(text(`${LONG}:::info b`))), `${LONG}:::info b`, doc(para(longLinked, text(' b')))],
       [
-        'before an escaped closer: no callout',
+        'before an escaped closer: no callout, the link runs over `:::info`',
         doc(para(text(`${LONG}:::info`)), para(text('x')), para(text(':::'))),
         `${LONG}:::info\n\nx\n\n::\\:`,
-        doc(para(linked, br, text(':::info')), para(text('x')), para(text(':::'))),
+        doc(para(longLinked), para(text('x')), para(text(':::'))),
       ],
       ['after an escaped opener', doc(para(text(':::info')), para(text('x')), para(text(`${LONG}:::`))), `::\\:info\n\nx\n\n${LONG}:::`, doc(para(text(':::info')), para(text('x')), para(linked, text(':::')))],
       [

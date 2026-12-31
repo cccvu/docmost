@@ -44,6 +44,9 @@ const WROTE_NOTHING = new WeakSet<Node>();
 /** Whether the paragraph rule wrote `paragraph` as nothing (`task-item.ts`: an item's empty first paragraph). */
 export const wroteNothing = (paragraph: Node): boolean => WROTE_NOTHING.has(paragraph);
 
+/** The blocks whose rule writes a leading whitespace character as a reference: the paragraph and heading rules. */
+export const WRITES_LEADING_REFERENCE: ReadonlySet<string> = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6"]);
+
 /** `markdown` with a leading whitespace character as a character reference (only the first: the rest is not trimmed). */
 export function leadingSpaceReference(markdown: string): string {
   if (!/^\s/.test(markdown)) return markdown;
