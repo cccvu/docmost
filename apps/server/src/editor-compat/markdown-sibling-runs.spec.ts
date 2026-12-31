@@ -59,6 +59,9 @@ describe('touching sibling * runs read back with their marks (CCC #1700)', () =>
 
   it.each<[string, string, string]>([
     ['italic in a link after bold', '<p><strong>a</strong><a href="https://e.x"><em>b</em></a></p>', '**a**[*b*](https://e.x)'],
+    ['bold in a link after italic', '<p><em>a</em><a href="https://e.x"><strong>b</strong></a></p>', '*a*[**b**](https://e.x)'],
+    ['bold in a link before italic', '<p><a href="https://e.x"><strong>a</strong></a><em>b</em></p>', '[**a**](https://e.x)*b*'],
+    ['italic in a link before bold', '<p><a href="https://e.x"><em>a</em></a><strong>b</strong></p>', '[*a*](https://e.x)**b**'],
     ['a highlight after bold', '<p><strong>a</strong><mark>b</mark></p>', '**a**<!---->==b=='],
     ['a strike after bold', '<p><strong>a</strong><s>b</s></p>', '**a**~~b~~'],
     ['text * after bold', '<p><strong>a</strong>*b</p>', '**a**\\*b'],
@@ -99,6 +102,8 @@ describe('touching sibling * runs read back with their marks (CCC #1700)', () =>
     const { wrong, written } = matrixMisreads(names, html.join(''));
     expect(wrong).toEqual([]);
     // Each touching pair gets exactly one seam between the runs.
-    expect(written[0].split('\n\n').filter((p) => !/\*<!---->\*/.test(p))).toEqual([]);
+    const blocks = written[0].split('\n\n');
+    expect(blocks).toHaveLength(24);
+    expect(blocks.filter((p) => !/\*<!---->\*/.test(p) || p.split('<!---->').length !== 2)).toEqual([]);
   });
 });

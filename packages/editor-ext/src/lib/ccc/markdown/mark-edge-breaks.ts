@@ -172,16 +172,23 @@ const STRIKES = new Set(["DEL", "S", "STRIKE"]);
 
 /**
  * The outermost mark around `leaf` that is no ancestor of `node`: the sibling run whose delimiter is written between
- * them (`linked`: inside a link, whose `[` or `](…)` is written between them instead). Climbs at most NESTED_DEPTH
- * levels from either; no mark when there is none or the climb gives up.
+ * them (`linked`: a link around that mark or around `node`, below their common ancestor, whose `[` or `](…)` is
+ * written between them instead). Climbs at most NESTED_DEPTH levels from either; no mark when there is none or the
+ * climb gives up.
  */
 function siblingMark(node: TurndownDomNode, leaf: TurndownDomNode): { mark: TurndownDomNode | null; linked: boolean } {
-  const ancestors = new Set<TurndownDomNode>();
-  for (let at = node.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) ancestors.add(at);
+  // Each ancestor of `node`, and whether a link sits between `node` and it.
+  const ancestors = new Map<TurndownDomNode, boolean>();
+  let nodeLinked = false;
+  for (let at = node.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) {
+    ancestors.set(at, nodeLinked);
+    if (at.nodeName === "A") nodeLinked = true;
+  }
   let mark: TurndownDomNode | null = null;
   let linked = false;
   for (let at = leaf.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) {
-    if (ancestors.has(at)) return { mark, linked };
+    const below = ancestors.get(at);
+    if (below !== undefined) return { mark, linked: linked || below };
     if (writesEdge(at)) [mark, linked] = [at, false];
     else if (at.nodeName === "A") linked = true;
   }
