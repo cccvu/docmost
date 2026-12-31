@@ -61,7 +61,7 @@ RUN chown -R node:node /app/apps/client/dist \
   && chown node:node /app/data/storage
 
 # CCC (wiki-v2 #1004, UPSTREAM_MODIFICATIONS.md): no setuid entry point into util-linux's mount code (Debian: no-dsa).
-# Purge `mount`, strip every setuid/setgid bit and assert both at build; bsdutils' `script` and coreutils' `cat` stay for
+# Purge `mount`, strip every setuid/setgid bit and assert each at build; bsdutils' `script` and coreutils' `cat` stay for
 # ECS Exec session logging (#563). It runs after the last apt-get install and before USER node.
 # No perl interpreter either: perl-base is purged because nothing in the runtime runs perl (wiki-v2 #1691).
 RUN dpkg --purge mount && dpkg --purge --force-remove-essential perl-base && dpkg --audit \
