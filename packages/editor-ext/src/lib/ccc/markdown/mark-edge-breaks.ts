@@ -34,6 +34,13 @@
  * the text escape escapes every one that could (literal-escape.ts). A highlight's trailing `=` each get a `<!---->`
  * (`endEquals`), and a following strike counts as its `~` (`neighbour`).
  *
+ * CCC #1700 — a `*` run with no `*` parent whose closer touches a sibling `*` run's opener (`**a *b****c*`, which marked
+ * reads as other runs) gets one `<!---->` after its closer (`neighbour`); touching runs inside a `*` run are written
+ * as tags (CCC #1624).
+ *
+ * CCC #1701 — a highlight whose written text holds a `==` the reader could close at (in text, a link label or a URL,
+ * where neither an escape nor a `<!---->` works) is written as `<mark>…</mark>` tags (`highlightStopsEarly`).
+ *
  * The mark rules are Turndown's `emphasis`, `strong` and `highlight` (@joplin/turndown 4.0.82) and the GFM plugin's
  * `strikethrough` with those changes, the sup/sub rules its `superscript` and `subscript`, and the break rule its
  * `lineBreak` with the heading case added; installed after the plugins so the strike rule wins. Linear.
@@ -110,6 +117,29 @@ export const STRIKE_WORD = /^[^\s\p{P}\p{S}]/u;
 export const HIGHLIGHT_WORD = /^[\p{L}\p{N}_=]/u;
 
 /**
+ * @internal What the rules below pass as the character beside a delimiter when it is not a text character, each read by
+ * the classes above as the written text would be. A spec pins what each does at an opener, a closer and a nested run.
+ */
+export const NEIGHBOUR = {
+  /** Whitespace: a sibling mark's edge space, written outside it. */
+  space: " ",
+  /** A break, `<!---->` or tag written after: punctuation. */
+  tagAfter: "<",
+  /** A break, `<!---->` or tag written before: punctuation. */
+  tagBefore: ">",
+  /** A backslash-escaped character (a written `\~` included): the reader takes it as punctuation. */
+  escaped: "\\",
+  /** A formula's `$`: punctuation. */
+  formula: "$",
+  /** A following sibling strike's `~~`: the `*` closer takes `~` as a letter, and `~` before `~~` makes a run of 3. */
+  strike: "~",
+  /** A following top-level sibling run's `*` opener, which would join a `*` closer's run (CCC #1700). */
+  star: "*",
+  /** The parent run's own delimiter, which a nested run's delimiter joins (`oneSided` only). */
+  joined: "joined",
+} as const;
+
+/**
  * @internal Whether the reader refuses `delimiter` as an opener after `before` with `first` the first character inside
  * it, and a boundary between `before` and the delimiter makes it open. `before` is "" at a token edge; both readers
  * look at its last UTF-16 unit only (an emoji's low surrogate is no punctuation). A `~` before `~~` makes a run of 3.
@@ -125,6 +155,7 @@ export function boundaryBefore(delimiter: string, before: string, first: string)
 /** @internal The closer's mirror of `boundaryBefore`: `last` is the last character inside, `after` the one after. */
 export function boundaryAfter(delimiter: string, last: string, after: string): boolean {
   if (!after) return false;
+  if (after === NEIGHBOUR.star) return delimiter[0] === "*";
   if (delimiter === "==") return HIGHLIGHT_WORD.test(after);
   if (delimiter === "~~" && after.startsWith("~")) return true;
   return DELIMITER_PUNCT.test(last) && (delimiter === "~~" ? STRIKE_WORD : STAR_WORD).test(after);
@@ -141,31 +172,48 @@ const STRIKES = new Set(["DEL", "S", "STRIKE"]);
 
 /**
  * The outermost mark around `leaf` that is no ancestor of `node`: the sibling run whose delimiter is written between
- * them. Climbs at most NESTED_DEPTH levels from either; null when there is none or the climb gives up.
+ * them (`linked`: a link around that mark or around `node`, below their common ancestor, whose `[` or `](…)` is
+ * written between them instead). Climbs at most NESTED_DEPTH levels from either; no mark when there is none or the
+ * climb gives up.
  */
-function siblingMark(node: TurndownDomNode, leaf: TurndownDomNode): TurndownDomNode | null {
-  const ancestors = new Set<TurndownDomNode>();
-  for (let at = node.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) ancestors.add(at);
-  let mark: TurndownDomNode | null = null;
-  for (let at = leaf.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) {
-    if (ancestors.has(at)) return mark;
-    if (writesEdge(at)) mark = at;
+function siblingMark(node: TurndownDomNode, leaf: TurndownDomNode): { mark: TurndownDomNode | null; linked: boolean } {
+  // Each ancestor of `node`, and whether a link sits between `node` and it.
+  const ancestors = new Map<TurndownDomNode, boolean>();
+  let nodeLinked = false;
+  for (let at = node.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) {
+    ancestors.set(at, nodeLinked);
+    if (at.nodeName === "A") nodeLinked = true;
   }
-  return null;
+  let mark: TurndownDomNode | null = null;
+  let linked = false;
+  for (let at = leaf.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) {
+    const below = ancestors.get(at);
+    if (below !== undefined) return { mark, linked: linked || below };
+    if (writesEdge(at)) [mark, linked] = [at, false];
+    else if (at.nodeName === "A") linked = true;
+  }
+  return { mark: null, linked: false };
 }
 
 /**
  * The raw character next to `node` in its block (`$` for a formula): "" at a block edge, a break or a parent's edge.
  * A following sibling strike gives `~`, which it writes first: the `*` closer takes `~` as a letter, though the struck
- * text may start with punctuation (CCC #1624). Elsewhere the raw character at most adds a harmless boundary.
+ * text may start with punctuation (CCC #1624). A top-level `*` run touching a sibling `*` run gives `*` forward, so the
+ * closer gets the one `<!---->`, and `>` backward, that `<!---->` (CCC #1700); a text `*` is written escaped.
+ * Elsewhere the raw character at most adds a harmless boundary.
  */
 function neighbour(node: MarkNode, forward: boolean): string {
   const leaf = adjacentLeaf(node, forward, { stopAt: writesEdge });
   if (!leaf) return "";
   const text = leaf.nodeType === TEXT_NODE ? leaf.nodeValue ?? "" : "";
-  const raw = isMathInline(leaf) ? "$" : forward ? codePointAt(text, 0) : text.slice(-1);
-  if (!forward || !raw || /^\s/.test(raw)) return raw;
-  return STRIKES.has(siblingMark(node, leaf)?.nodeName ?? "") ? "~" : raw;
+  const raw = isMathInline(leaf) ? NEIGHBOUR.formula : forward ? codePointAt(text, 0) : text.slice(-1);
+  if (!raw || /^\s/.test(raw) || (!forward && !STAR_MARKS.has(node.nodeName))) return raw;
+  const { mark, linked } = siblingMark(node, leaf);
+  const touches = mark && !linked && STAR_MARKS.has(mark.nodeName) && STAR_MARKS.has(node.nodeName);
+  if (touches && starAncestors(node)?.length === 0) return forward ? NEIGHBOUR.star : NEIGHBOUR.tagBefore;
+  if (!forward) return raw;
+  if (STRIKES.has(mark?.nodeName ?? "")) return NEIGHBOUR.strike;
+  return raw === "*" ? NEIGHBOUR.escaped : raw;
 }
 
 const codePointAt = (s: string, i: number): string => {
@@ -195,12 +243,26 @@ function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
   if (atStart) return codePointAt(inner, start);
   let slash = end - 2;
   while (slash >= start && inner[slash] === "\\") slash--;
-  return (end - 2 - slash) % 2 === 1 ? "\\" : codePointBefore(inner, end);
+  return (end - 2 - slash) % 2 === 1 ? NEIGHBOUR.escaped : codePointBefore(inner, end);
 }
 
 const STAR_MARKS = new Set(["EM", "I", "STRONG", "B"]);
 const starLength = (node: TurndownDomNode): number => (node.nodeName === "EM" || node.nodeName === "I" ? 1 : 2);
-const JOINED = "joined";
+
+/**
+ * The `*` runs around `node` up to its block or link, innermost first; null past NESTED_DEPTH levels (too deep to
+ * tell). One climb for both `nestedAsTags` and `neighbour`'s #1700 seam, so a touching run gets exactly one of them.
+ */
+function starAncestors(node: TurndownDomNode): TurndownDomNode[] | null {
+  const runs: TurndownDomNode[] = [];
+  let at = node.parentNode;
+  for (let level = 0; at && at.isBlock === false && at.nodeName !== "A"; at = at.parentNode, level++) {
+    if (level >= NESTED_DEPTH) return null;
+    if (STAR_MARKS.has(at.nodeName)) runs.push(at);
+  }
+  return runs;
+}
+const JOINED = NEIGHBOUR.joined;
 const isPlainSpan = (node: TurndownDomNode): boolean => node.nodeName === "SPAN" && !isMathInline(node);
 
 /**
@@ -233,7 +295,7 @@ function writtenNeighbour(node: TurndownDomNode, forward: boolean, ancestor: Tur
       level++;
       continue;
     }
-    if (writesEdge(next)) return flankedBySpace(at, next, forward) ? " " : null;
+    if (writesEdge(next)) return flankedBySpace(at, next, forward) ? NEIGHBOUR.space : null;
     for (; next && isPlainSpan(next) && level <= NESTED_DEPTH; level++) {
       at = next;
       next = forward ? next.firstChild : next.lastChild;
@@ -244,16 +306,16 @@ function writtenNeighbour(node: TurndownDomNode, forward: boolean, ancestor: Tur
       const text = at.nodeValue ?? "";
       if (!text) continue;
       const unit = forward ? codePointAt(text, 0) : text.slice(-1);
-      return forward && unit === "~" ? "\\" : unit;
+      return forward && unit === "~" ? NEIGHBOUR.escaped : unit;
     }
-    if (at.nodeName === "BR") return forward ? "<" : ">";
-    return isMathInline(at) && /\S/.test(at.textContent ?? "") ? "$" : null;
+    if (at.nodeName === "BR") return forward ? NEIGHBOUR.tagAfter : NEIGHBOUR.tagBefore;
+    return isMathInline(at) && /\S/.test(at.textContent ?? "") ? NEIGHBOUR.formula : null;
   }
   return null;
 }
 
-/** Whether a `*` run with `outside` beside it and `inside` within can only open (or only close) here. */
-const oneSided = (outside: string | null, inside: string): boolean =>
+/** @internal Whether a `*` run with `outside` beside it and `inside` within can only open (or only close) here. */
+export const oneSided = (outside: string | null, inside: string): boolean =>
   outside === JOINED ||
   (outside !== null && (/^\s/.test(outside) ? /^\S/.test(inside) : DELIMITER_PUNCT.test(outside) && STAR_WORD.test(inside)));
 
@@ -273,15 +335,11 @@ function nestedAsTags(
   after: string | null,
 ): boolean {
   if (!STAR_MARKS.has(node.nodeName) || delimiter[0] !== "*") return false;
-  let parent: TurndownDomNode | null = null;
-  let at = node.parentNode;
-  for (let level = 0; at && at.isBlock === false && at.nodeName !== "A"; at = at.parentNode, level++) {
-    if (level >= NESTED_DEPTH) return true;
-    if (!STAR_MARKS.has(at.nodeName)) continue;
-    if (parent || starLength(at) === starLength(node)) return true;
-    parent = at;
-  }
+  const runs = starAncestors(node);
+  if (runs === null || runs.length > 1) return true;
+  const parent = runs[0];
   if (!parent) return false;
+  if (starLength(parent) === starLength(node)) return true;
   const end = after ?? writtenNeighbour(node, true, parent);
   return (
     !oneSided(before ?? writtenNeighbour(node, false, parent), innerEdge(inner, delimiter, true)) ||
@@ -313,15 +371,50 @@ function endEquals(inner: string): string {
   return inner.slice(0, end) + `=${SEPARATOR}`.repeat(inner.length - end);
 }
 
+let highlightScanned = 0;
+/** @internal Test-only: the characters `highlightStopsEarly`'s loops have read since load. */
+export const highlightScannedChars = (): number => highlightScanned;
+
+/**
+ * @internal Whether the `==` reader could end a highlight early inside its written text `inner` (after `endEquals`): a
+ * run of exactly two `=` its closer search does not pass over as an escape (CCC #1701). It does not skip code spans or
+ * look at what follows the run, so it holds in some places the reader would not stop: there a highlight is still
+ * written as tags, which read back the same.
+ */
+export function highlightStopsEarly(inner: string): boolean {
+  for (let i = 0; i < inner.length; ) {
+    highlightScanned++;
+    if (inner[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (inner[i] !== "=") {
+      i++;
+      continue;
+    }
+    let end = i;
+    while (inner[end] === "=") end++;
+    highlightScanned += end - i;
+    if (end - i === 2) return true;
+    i = end;
+  }
+  return false;
+}
+
 /**
  * `delimiter + content + delimiter`, with the breaks at either edge written outside as `<br>`; only breaks: the breaks.
  * Given the mark's `node`, a delimiter the reader would refuse there gets a `<!---->` boundary outside it (CCC #1603),
- * and a nested `*` run that would not read back is written as tags (CCC #1624).
+ * and a nested `*` run that would not read back is written as tags (CCC #1624), as is a highlight holding a `==` the
+ * reader could take as its closer (CCC #1701).
  */
 export function wrapMarkContent(content: string, delimiter: string, br: string, node?: MarkNode): string {
   return outsideEdgeBreaks(content, br, (inner, breakBefore, breakAfter) => {
     if (!inner.trim()) return "";
-    if (delimiter === "==") inner = endEquals(inner);
+    if (delimiter === "==") {
+      const ended = endEquals(inner);
+      if (highlightStopsEarly(ended)) return `<mark>${inner}</mark>`;
+      inner = ended;
+    }
     const open =
       node &&
       !breakBefore &&
@@ -338,8 +431,8 @@ export function wrapMarkContent(content: string, delimiter: string, br: string, 
         node,
         inner,
         delimiter,
-        breakBefore || open ? ">" : node.flankingWhitespace?.leading ? " " : null,
-        breakAfter || close ? "<" : node.flankingWhitespace?.trailing ? " " : null,
+        breakBefore || open ? NEIGHBOUR.tagBefore : node.flankingWhitespace?.leading ? NEIGHBOUR.space : null,
+        breakAfter || close ? NEIGHBOUR.tagAfter : node.flankingWhitespace?.trailing ? NEIGHBOUR.space : null,
       )
     ) {
       const tag = node.nodeName === "EM" || node.nodeName === "I" ? "em" : "strong";

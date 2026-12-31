@@ -5,21 +5,28 @@
  * The reader (math-tokens.ts) opens a formula only at the start of an inline token or after an ASCII space, and closes
  * one only before a non-digit, so a hand-written `$` in prose (a price) stays text. `<!---->` is an inline token of its
  * own that the import drops, so it gives the `$` a token boundary and adds no text. It is written before the opener
- * unless the formula starts its block or follows a space, a hard break or another formula, so it never starts a line
- * (where it would open an HTML block); and after the closer when a digit or another formula follows, unless the
- * formula ends a mark or a link whose closing delimiter (`*`, `~~`, `==`, `</sup>`, `](…)`) comes first (#1606). A
- * formula holding only whitespace writes that whitespace, so it counts as text. Text `$` needs none: Turndown writes it
- * `\$`. Code is written as it is.
+ * unless the formula starts its block or follows a space, a hard break or another formula (the formula's own leading
+ * whitespace decides instead, below), so it never starts a line (where it would open an HTML block); and after the
+ * closer when a digit or another formula follows, unless the formula ends a mark or a link whose closing delimiter
+ * (`*`, `~~`, `==`, `</sup>`, `](…)`) comes first (#1606). A formula holding only whitespace writes that whitespace,
+ * so it counts as text. Text `$` needs none: Turndown writes it `\$`. Code is written as it is.
  *
  * CCC #1654 — whitespace at the edge of the formula's own text is written outside its `$` by Turndown (the node's
  * `flankingWhitespace`), so that whitespace, not the leaf beside it, decides: leading whitespace that ends in an ASCII
- * space needs no separator and any other (a no-break space) needs one after a leaf, none at the block's start (where
- * a trimmed line would start with it); trailing whitespace needs none.
+ * space needs no separator and any other (a no-break space) needs one; trailing whitespace needs none. At the block's
+ * start, only in a paragraph or a heading: their rules write that whitespace as a character reference (`&#xA0;`,
+ * CCC #1713), which keeps the separator off the line start. In any other block (direct HTML: a bare `<div>` or `<td>`)
+ * the reader may trim the whitespace there or keep it, so the separator is an empty `<span></span>` instead, which
+ * opens no HTML block at a line start. The same holds for whitespace written by leaves of their own before the formula
+ * (text, a blank formula, or a hard break) back to the block start.
  */
 import { escapeLabel, stockHref } from './literal-escape';
+import { WRITES_LEADING_REFERENCE } from './paragraph-markdown';
 import { type TurndownDomNode, adjacentLeaf, isMathInline } from './turndown-node';
 
 const SEPARATOR = '<!---->';
+/** The separator where it may start a line: an open tag followed by more than whitespace opens no HTML block. */
+const LINE_START_SEPARATOR = '<span></span>';
 const TEXT_NODE = 3;
 const WRITES_CLOSER = new Set(['EM', 'I', 'STRONG', 'B', 'DEL', 'S', 'STRIKE', 'MARK', 'SUP', 'SUB']);
 /** A parent that writes a closing delimiter right after its content: a mark, or a link Turndown keeps the href of. */
@@ -34,12 +41,34 @@ function textOf(leaf: TurndownDomNode): string | null {
   return null;
 }
 
-function needsSeparatorBefore(node: TurndownDomNode): boolean {
+/** Whether `node`'s block is written by the paragraph or heading rule, which writes a leading space as a reference. */
+function writesLeadingReference(node: TurndownDomNode): boolean {
+  let at = node.parentNode;
+  while (at !== null && at.isBlock === false) at = at.parentNode;
+  return at !== null && WRITES_LEADING_REFERENCE.has(at.nodeName);
+}
+
+/** Whether `leaf` and every leaf before it in its block write only whitespace (text, a blank formula, a hard break). */
+function blankFromBlockStart(leaf: TurndownDomNode): boolean {
+  for (let at: TurndownDomNode | null = leaf; at !== null; at = adjacentLeaf(at, false, { blankFormulas: true })) {
+    if (at.nodeName === 'BR') continue;
+    const text = textOf(at);
+    if (text === null || /\S/.test(text)) return false;
+  }
+  return true;
+}
+
+function separatorBefore(node: TurndownDomNode): string {
   const leading = node.flankingWhitespace?.leading;
   const leaf = adjacentLeaf(node, false, { blankFormulas: true });
-  if (leading) return !leading.endsWith(' ') && leaf !== null;
-  const text = leaf && textOf(leaf);
-  return text != null && !text.endsWith(' ');
+  if (leading) {
+    if (leading.endsWith(' ')) return '';
+  } else {
+    const text = leaf && textOf(leaf);
+    if (text == null || text.endsWith(' ')) return '';
+  }
+  if (leaf !== null && !blankFromBlockStart(leaf)) return SEPARATOR;
+  return writesLeadingReference(node) ? SEPARATOR : LINE_START_SEPARATOR;
 }
 
 function needsSeparatorAfter(node: TurndownDomNode): boolean {
@@ -58,7 +87,7 @@ export function mathInlineMarkdown(
   if (node.isCode) return `$${content}$`;
   const formula = `$${escapeLabel(content)}$`;
   return (
-    (needsSeparatorBefore(node) ? SEPARATOR : '') +
+    separatorBefore(node) +
     formula +
     (needsSeparatorAfter(node) ? SEPARATOR : '')
   );

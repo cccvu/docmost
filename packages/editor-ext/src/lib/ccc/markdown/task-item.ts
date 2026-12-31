@@ -20,6 +20,12 @@
  * whitespace, marked or not) is written as an empty `<!---->`: without it the next block would sit on the marker's line
  * (`- [ ] $$`) and read back as the item's text, and an empty to-do (`- [ ]`) would not read back as a task item.
  * Anything that follows goes after a blank line, as after a written paragraph.
+ *
+ * CCC #1709 — a bullet or ordered list item whose first paragraph wrote nothing gets an empty `<span></span>` first line
+ * (`withEmptyFirstParagraph`, called from upstream's `orderedListItem` rule): without one the next block sits on the
+ * marker's line and CommonMark ends the item before it, and a list whose first item is empty (`- ` then a line break)
+ * reads back as a paragraph. Not `<!---->`: at an item's start, without the to-do's `[ ]` before it, a comment opens an
+ * HTML block, which gives the item no paragraph, so the block after it reads back outside the list.
  */
 import { wroteNothing } from "./paragraph-markdown";
 
@@ -27,12 +33,33 @@ const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const LIST_LINE_RE = /^(?:[-+*]|\d+[.)]) /;
 const HTML_BLOCK_START_RE = /^\s*<\/?[A-Za-z]/;
 const EMPTY_FIRST_PARAGRAPH = "<!---->";
+const EMPTY_ITEM_PARAGRAPH = "<span></span>";
 
-/** Whether the item's content `<div>` (a direct child, found as `summaryOf` does) starts with such a paragraph. */
+const TEXT_NODE = 3;
+
+/**
+ * Whether the item's body starts with such a paragraph: a task item's content `<div>` (a direct child, found as
+ * `summaryOf` does), any other item itself. Whitespace-only text before it is passed over; other text comes first.
+ */
 function startsWithEmptyParagraph(item: Element): boolean {
-  const body = Array.from(item.children).find((child) => child.nodeName === "DIV");
-  const first = body?.firstElementChild;
-  return first?.nodeName === "P" && wroteNothing(first);
+  const body =
+    item.getAttribute("data-type") === "taskItem"
+      ? Array.from(item.children).find((child) => child.nodeName === "DIV")
+      : item;
+  for (let child = body?.firstChild ?? null; child !== null; child = child.nextSibling) {
+    if (child.nodeType === TEXT_NODE) {
+      if (/\S/.test(child.nodeValue ?? "")) return false;
+      continue;
+    }
+    return child.nodeName === "P" && wroteNothing(child);
+  }
+  return false;
+}
+
+/** A list item's converted content after an empty `<span></span>` first line when its first paragraph wrote nothing. */
+export function withEmptyFirstParagraph(content: string, item: Element): string {
+  if (!startsWithEmptyParagraph(item)) return content;
+  return content ? `${EMPTY_ITEM_PARAGRAPH}\n\n${content}` : EMPTY_ITEM_PARAGRAPH;
 }
 
 export function taskItemMarkdown(content: string, item: Element): string {

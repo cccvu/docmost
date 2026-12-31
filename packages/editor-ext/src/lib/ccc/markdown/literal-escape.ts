@@ -17,6 +17,9 @@
  *  - a node-start ordered list marker with `)` (`1) a`): Turndown escapes only `1. a`;
  *  - a `_` that could open emphasis and Turndown's escape missed (`escapeSkippedUnderscores`, `escapeUnderscoreRuns`):
  *    its pattern skips the next `_` in `__` or `_(_`, and a `_` at the end of a node (#1660).
+ *  - a third `:` in a row (`escapeColonRuns`, #1713): the callout reader cuts a paragraph at `:::type` anywhere in it and
+ *    closes at the next `:::`. Titles and destinations escape it too (`&#58;` in a destination); a bare URL holding
+ *    one is made a link (url-ends.ts).
  * Code is never escaped (Turndown skips code text nodes).
  *
  * A bare URL (`bareUrlSpans`) keeps its `==`, `~` and other characters: marked's GFM autolink takes the URL before
@@ -186,6 +189,10 @@ export function escapeUnderscoreRuns(text: string): string {
 const UNDERSCORE_AFTER = /^[\p{P}\p{Z}\p{S}]$/u;
 const SEPARATOR_CHAR = /^\p{Z}$/u;
 
+let skippedScanned = 0;
+/** @internal Test-only: the characters `escapeSkippedUnderscores`'s loops have read since load. */
+export const skippedScannedChars = (): number => skippedScanned;
+
 /**
  * Escapes every unescaped `_` that marked could read as an opener (CCC #1660): one after punctuation, a separator or a
  * symbol and not before a separator, as Turndown's escape means to. Its pattern consumes the characters around each `_`
@@ -206,6 +213,7 @@ export function escapeSkippedUnderscores(text: string): string {
   let slashes = 0;
   let tail = text.length;
   while (tail > 0 && /\s/.test(text[tail - 1])) tail--;
+  skippedScanned += 2 * text.length - tail; // the trailing-whitespace trim and the forward pass
   for (let i = 0; i < text.length; i++) {
     if (text[i] === "_" && slashes % 2 === 0 && (i + 1 >= tail || !SEPARATOR_CHAR.test(text[i + 1]))) {
       const low = text.charCodeAt(i - 1);
@@ -215,6 +223,7 @@ export function escapeSkippedUnderscores(text: string): string {
         while (run > from && text[run - 1] === "=") run--;
         let slashesBefore = 0;
         while (run - slashesBefore > from && text[run - slashesBefore - 1] === "\\") slashesBefore++;
+        skippedScanned += i - run + slashesBefore; // the backward `=` and `\` scans
         const equals = i - run >= 2 && slashesBefore % 2 === 0;
         out += equals ? `${text.slice(from, run)}\\${text.slice(run, i)}\\` : `${text.slice(from, i)}\\`;
         from = i;
@@ -225,9 +234,12 @@ export function escapeSkippedUnderscores(text: string): string {
   return out + text.slice(from);
 }
 
+/** Each `:` after two others, as `\:`, so escaped text writes no `:::` callout fence (CCC #1713; a bare URL is not escaped). */
+export const escapeColonRuns = (text: string): string => text.replace(/(?<=::):/g, "\\:");
+
 /** Each step skips a character an earlier one escaped (see `escapeSkippedUnderscores`), so none doubles a backslash. */
 const literal = (piece: string): string =>
-  escapeTildes(escapeHighlightOpeners(escapeUnderscoreRuns(escapeSkippedUnderscores(piece))));
+  escapeColonRuns(escapeTildes(escapeHighlightOpeners(escapeUnderscoreRuns(escapeSkippedUnderscores(piece)))));
 
 /**
  * A text node that starts like an ordered list marker with `)` (`1) a`) gets its `)` escaped, as Turndown's own escape
@@ -274,29 +286,30 @@ export function escapeLabel(text: string): string {
   return escapeEscapedLabel(stockEscape(text));
 }
 
-/** In a title: `\`, `"`, a backtick, a line ending, or a character reference's `&`. */
-const TITLE_SPECIAL = new RegExp(`[\\\\"\`\\r\\n]|&(?=${CHAR_REF_BODY})`, "g");
+/** In a title: `\`, `"`, a backtick, a line ending, a character reference's `&`, or a third `:` in a row. */
+const TITLE_SPECIAL = new RegExp(`[\\\\"\`\\r\\n]|&(?=${CHAR_REF_BODY})|(?<=::):`, "g");
 const TITLE_WRITTEN: Record<string, string> = { "&": "&amp;", "\n": "&#10;", "\r": "&#13;" };
 
 /**
  * A link or image title for a `"…"` title: `\`, `"` and a backtick backslash-escaped (a raw backtick would pair with a
  * later code span, CCC #1582), a character reference's `&` as `&amp;`, and a line ending as a character reference (a
  * raw one ends a heading line, and a blank line ends the paragraph, leaving the rest of the title as raw Markdown), so
- * the title reads back as written.
+ * the title reads back as written. A third `:` in a row is backslash-escaped too (`escapeColonRuns`).
  */
 export function escapeLinkTitle(title: string): string {
   return title.replace(TITLE_SPECIAL, (m) => TITLE_WRITTEN[m] ?? `\\${m}`);
 }
 
-/** In a destination: a backtick, `<`, a backslash, or a `&` an href decodes. */
-const DESTINATION_SPECIAL = new RegExp(`[\`<\\\\]|&(?=${DECODED_IN_HREF})`, "g");
-const DESTINATION_WRITTEN: Record<string, string> = { "`": "%60", "<": "%3C", "\\": "&#92;", "&": "&amp;" };
+/** In a destination: a backtick, `<`, a backslash, a `&` an href decodes, or a third `:` in a row. */
+const DESTINATION_SPECIAL = new RegExp(`[\`<\\\\]|&(?=${DECODED_IN_HREF})|(?<=::):`, "g");
+const DESTINATION_WRITTEN: Record<string, string> = { "`": "%60", "<": "%3C", "\\": "&#92;", "&": "&amp;", ":": "&#58;" };
 
 /**
  * A link or image destination that reads back as the same href: a backtick as `%60` (marked writes it so on read-back
  * anyway, and a raw one would pair with a later code span), `<` as `%3C` (marked's `encodeURI` writes that too, and a
  * raw one could open an autolink or a tag), a backslash as `&#92;` (a raw one escapes the next character, and `\\` or
- * `%5C` reads back as `%5C`), and a `&` the href would decode as `&amp;` (CCC #1620).
+ * `%5C` reads back as `%5C`), a `&` the href would decode as `&amp;` (CCC #1620), and a third `:` in a row as `&#58;`
+ * (CCC #1713; not `\:`, the label's escape: a label equal to its href would then be written bare, its `\` kept).
  */
 export function safeDestination(href: string): string {
   return href.replace(DESTINATION_SPECIAL, (m) => DESTINATION_WRITTEN[m]);
