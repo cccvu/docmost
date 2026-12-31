@@ -38,6 +38,9 @@
  * reads as other runs) gets one `<!---->` after its closer (`neighbour`); touching runs inside a `*` run are written
  * as tags (CCC #1624).
  *
+ * CCC #1701 — a highlight whose written text holds a `==` the reader could close at (in text, a link label or a URL,
+ * where neither an escape nor a `<!---->` works) is written as `<mark>…</mark>` tags (`highlightStopsEarly`).
+ *
  * The mark rules are Turndown's `emphasis`, `strong` and `highlight` (@joplin/turndown 4.0.82) and the GFM plugin's
  * `strikethrough` with those changes, the sup/sub rules its `superscript` and `subscript`, and the break rule its
  * `lineBreak` with the heading case added; installed after the plugins so the strike rule wins. Linear.
@@ -360,14 +363,43 @@ function endEquals(inner: string): string {
 }
 
 /**
+ * @internal Whether the `==` reader could end a highlight early inside its written text `inner` (after `endEquals`): a
+ * run of exactly two `=` its closer search does not pass over as an escape (CCC #1701). It does not skip code spans or
+ * look at what follows the run, so it holds in some places the reader would not stop: there a highlight is still
+ * written as tags, which read back the same.
+ */
+export function highlightStopsEarly(inner: string): boolean {
+  for (let i = 0; i < inner.length; ) {
+    if (inner[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (inner[i] !== "=") {
+      i++;
+      continue;
+    }
+    let end = i;
+    while (inner[end] === "=") end++;
+    if (end - i === 2) return true;
+    i = end;
+  }
+  return false;
+}
+
+/**
  * `delimiter + content + delimiter`, with the breaks at either edge written outside as `<br>`; only breaks: the breaks.
  * Given the mark's `node`, a delimiter the reader would refuse there gets a `<!---->` boundary outside it (CCC #1603),
- * and a nested `*` run that would not read back is written as tags (CCC #1624).
+ * and a nested `*` run that would not read back is written as tags (CCC #1624), as is a highlight holding a `==` the
+ * reader could take as its closer (CCC #1701).
  */
 export function wrapMarkContent(content: string, delimiter: string, br: string, node?: MarkNode): string {
   return outsideEdgeBreaks(content, br, (inner, breakBefore, breakAfter) => {
     if (!inner.trim()) return "";
-    if (delimiter === "==") inner = endEquals(inner);
+    if (delimiter === "==") {
+      const ended = endEquals(inner);
+      if (highlightStopsEarly(ended)) return `<mark>${inner}</mark>`;
+      inner = ended;
+    }
     const open =
       node &&
       !breakBefore &&
