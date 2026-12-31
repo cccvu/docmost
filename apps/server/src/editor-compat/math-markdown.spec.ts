@@ -380,8 +380,8 @@ describe('known limitations of Markdown math (#1445)', () => {
     for (let pass = 0; pass < 3; pass++) {
       current = roundTrip(current);
       expect(findAll(current, 'mathBlock')).toHaveLength(0);
-      expect(source(current, 'mathInline')).toBe('$ a + b % comment + c $');
-      expect(jsonToMarkdown(current)).toBe('| h   |\n| --- |\n| $\\$ a + b % comment + c \\$$ |');
+      expect(source(current, 'mathInline')).toBe('a + b % comment + c');
+      expect(jsonToMarkdown(current)).toBe('| h   |\n| --- |\n| $a + b % comment + c$ |');
     }
   });
 
