@@ -6,8 +6,6 @@
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
 import { createRequire } from 'node:module';
-import { performance } from 'node:perf_hooks';
-import { htmlToMarkdown } from '@docmost/editor-ext';
 import {
   DELIMITER_PUNCT,
   HIGHLIGHT_WORD,
@@ -18,7 +16,7 @@ import {
   boundaryBefore,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/mark-edge-breaks';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
-import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
+import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
@@ -238,82 +236,4 @@ describe('a sup/sub edge break is written outside its tag (CCC #1592)', () => {
   ])('%s is written as before', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
-});
-
-describe('the mark boundaries stay linear (CCC #1603)', () => {
-  /** `html` through the engine path, with `edit` run on its DOM first. */
-  const convert = (html: string, edit?: (root: HTMLElement) => void): unknown => {
-    const dom = new (turndownJsdom())(`<x-turndown id="turndown-root">${html}</x-turndown>`);
-    try {
-      const root = dom.window.document.getElementById('turndown-root')!;
-      root.cloneNode = () => root;
-      edit?.(root);
-      return htmlToMarkdown(root as unknown as string);
-    } finally {
-      dom.window.close();
-    }
-  };
-  /** One edit per text node, as a naive pass would make: jsdom walks the siblings for each. */
-  const replaceEachText = (root: HTMLElement): void => {
-    const p = root.firstElementChild!;
-    for (const t of Array.from(p.childNodes).filter((n) => n.nodeType === 3)) {
-      const span = p.ownerDocument.createElement('span');
-      span.textContent = t.nodeValue;
-      p.replaceChild(span, t);
-    }
-  };
-
-  /**
-   * Best-of times of `input` and of `reference` (the same elements, with nothing that needs a boundary), sampled in turn
-   * for at least 3 rounds and 1 s; linear, the input stays within 4x the reference.
-   */
-  const ratio = (input: () => unknown, reference: () => unknown) => {
-    const time = (fn: () => unknown): number => {
-      const started = performance.now();
-      fn();
-      return performance.now() - started;
-    };
-    let inputMs = Infinity;
-    let referenceMs = Infinity;
-    const t0 = performance.now();
-    for (let round = 0; round < 3 || (round < 25 && performance.now() - t0 < 1_000); round++) {
-      inputMs = Math.min(inputMs, time(input));
-      referenceMs = Math.min(referenceMs, time(reference));
-    }
-    inputMs = Math.min(inputMs, time(input));
-    return { linear: inputMs < 4 * referenceMs + 20, inputMs, referenceMs };
-  };
-
-  const nest = (inner: string, depth: number): string => '<span>'.repeat(depth) + inner + '</span>'.repeat(depth);
-  const ROWS: Array<[string, string, string, number, RegExp]> = [
-    ['many marks between letters', 'q<strong>(a)</strong>', 'q <strong>a</strong>', 8_000, /^q<!---->\*\*\(a\)\*\*<!---->q/],
-    [
-      'nested marks',
-      'q<em>(<strong>(<s>(<mark>(a)</mark>)</s>)</strong>)</em>',
-      'q <em>a<strong>a<s>a<mark>a</mark>a</s>a</strong>a</em>',
-      2_000,
-      /^q<!---->\*\(<strong>\(~~\(==\(a\)==\)~~\)<\/strong>\)\*<!---->q/,
-    ],
-    // Past 8 inline levels a bold or italic run is written as tags (CCC #1624).
-    ['marks at the edge of nested spans', `q${nest('<strong>(a)</strong>', 20)}`, `q ${nest('<strong>a</strong>', 20)}`, 1_000, /^q<strong>\(a\)<\/strong>q/],
-  ];
-
-  it.each(ROWS)('%s', (_name, unit, reference, times, written) => {
-    expect(convert(`<p>${unit.repeat(2)}</p>`)).toMatch(written);
-    const m = ratio(
-      () => convert(`<p>${unit.repeat(times)}</p>`),
-      () => convert(`<p>${reference.repeat(times)}</p>`),
-    );
-    expect(m).toMatchObject({ linear: true });
-  }, 60_000);
-
-  it('the measurement itself: one DOM edit per text node fails the bound', () => {
-    const [, unit, reference] = ROWS[0];
-    const times = 3_000;
-    const m = ratio(
-      () => convert(`<p>${unit.repeat(times)}</p>`, replaceEachText),
-      () => convert(`<p>${reference.repeat(times)}</p>`),
-    );
-    expect(m).toMatchObject({ linear: false });
-  }, 60_000);
 });

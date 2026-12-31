@@ -189,6 +189,10 @@ export function escapeUnderscoreRuns(text: string): string {
 const UNDERSCORE_AFTER = /^[\p{P}\p{Z}\p{S}]$/u;
 const SEPARATOR_CHAR = /^\p{Z}$/u;
 
+let skippedScanned = 0;
+/** @internal Test-only: the characters `escapeSkippedUnderscores`'s loops have read since load. */
+export const skippedScannedChars = (): number => skippedScanned;
+
 /**
  * Escapes every unescaped `_` that marked could read as an opener (CCC #1660): one after punctuation, a separator or a
  * symbol and not before a separator, as Turndown's escape means to. Its pattern consumes the characters around each `_`
@@ -209,6 +213,7 @@ export function escapeSkippedUnderscores(text: string): string {
   let slashes = 0;
   let tail = text.length;
   while (tail > 0 && /\s/.test(text[tail - 1])) tail--;
+  skippedScanned += 2 * text.length - tail; // the trailing-whitespace trim and the forward pass
   for (let i = 0; i < text.length; i++) {
     if (text[i] === "_" && slashes % 2 === 0 && (i + 1 >= tail || !SEPARATOR_CHAR.test(text[i + 1]))) {
       const low = text.charCodeAt(i - 1);
@@ -218,6 +223,7 @@ export function escapeSkippedUnderscores(text: string): string {
         while (run > from && text[run - 1] === "=") run--;
         let slashesBefore = 0;
         while (run - slashesBefore > from && text[run - slashesBefore - 1] === "\\") slashesBefore++;
+        skippedScanned += i - run + slashesBefore; // the backward `=` and `\` scans
         const equals = i - run >= 2 && slashesBefore % 2 === 0;
         out += equals ? `${text.slice(from, run)}\\${text.slice(run, i)}\\` : `${text.slice(from, i)}\\`;
         from = i;
