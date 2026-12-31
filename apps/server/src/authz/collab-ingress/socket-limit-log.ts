@@ -152,13 +152,23 @@ export class SocketLimitLog {
 /** The process-wide log every bound writes to. */
 export const collabSocketLimitLog = new SocketLimitLog();
 
+/** ws's error code for a frame over either of its part bounds, `maxFragments` and `maxBufferedChunks` (receiver.js). */
+export const WS_PARTS_ERROR_CODE = 'WS_ERR_TOO_MANY_BUFFERED_PARTS';
+
+/** Which part bound a WS_PARTS_ERROR_CODE error is: ws tells them apart only by its fixed message (receiver.js). */
+export function wsPartsBound(error: { message?: unknown }): 'fragments' | 'buffered_chunks' {
+  return error.message === 'Too many message fragments' ? 'fragments' : 'buffered_chunks';
+}
+
 /**
  * A collab ws client's `error` event (collaboration.module.ts, seam #227). ws emits it only for what the peer sent: a
  * frame past `maxPayload`, `maxFragments` or `maxBufferedChunks` (limits.ts), or any other protocol violation, so a
  * client controls how often it fires. Logged here, rate-limited, with ws's error code only (never its message or any
- * client bytes); ws closes the socket itself.
+ * client bytes), and for a part bound which one (`bound`, #1728); ws closes the socket itself.
  */
 export function logCollabSocketError(error: unknown, limitLog: SocketLimitLog = collabSocketLimitLog): void {
   const code = (error as { code?: unknown } | null)?.code;
-  limitLog.log('ws_error', { code: typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'unknown' });
+  const fields: Record<string, string> = { code: typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'unknown' };
+  if (code === WS_PARTS_ERROR_CODE) fields.bound = wsPartsBound(error as { message?: unknown });
+  limitLog.log('ws_error', fields);
 }

@@ -6,7 +6,7 @@
  * - ws answers every client ping (`autoPong`), and a client that pings without reading queues about 160 B of heap per
  *   6-byte ping (node:22, ws 8.23.4: socket-bytes.sizing.spec.ts), the gap socket-pong.ts closes on /collab (#810);
  * - ws accepts 16,384 fragments per message, its default (engine.io 6.6.13 passes its own 10,000 buffered-chunk bound,
- *   see REALTIME_MAX_BUFFERED_CHUNKS; collab caps both, limits.ts, #790);
+ *   see REALTIME_MAX_BUFFERED_CHUNKS; REALTIME_MAX_FRAGMENTS caps the fragments);
  * - anyone can open a socket: the gateway authenticates only after the namespace CONNECT;
  * - a failed auth (`client.emit('Unauthorized'); client.disconnect()` in ws.gateway.ts) leaves the engine.io connection
  *   open with no time limit, because a bare `disconnect()` leaves only the namespace. A client that then writes `'3'`
@@ -36,13 +36,14 @@ import type { Server, Socket } from 'socket.io';
 import { type ServerOptions, type WebSocket, WebSocketServer } from 'ws';
 import { JwtType } from '../../core/auth/dto/jwt-payload';
 import { COLLAB_WS_SERVER_OPTIONS } from '../collab-ingress/limits';
+import { WS_PARTS_ERROR_CODE, wsPartsBound } from '../collab-ingress/socket-limit-log';
 import { answerCollabPings } from '../collab-ingress/socket-pong';
 import { type AuthCookieEnv, readDocmostAuthCookie } from '../session-cookie/docmost-auth-cookie';
 
 /**
  * /socket.io's ws chunk bound (wiki-v2 #996): equal to engine.io 6.6.13's own `maxBufferedChunks` default, which
  * engine.io passes to its ws server. It counts the TCP reads ws holds for one unfinished frame, not WebSocket fragments
- * (`maxFragments`, 1024, stays). engine.io's `maxPayload` (1e6) arriving in 128-byte reads is about 7,813 reads, so an
+ * (REALTIME_MAX_FRAGMENTS, below). engine.io's `maxPayload` (1e6) arriving in 128-byte reads is about 7,813 reads, so an
  * honest message fits. REALTIME_WS_OPTIONS is spread last in RealtimeWsServer, so without this value /socket.io would
  * take collab's 65,536 (sized for collab's 8 MiB payload) and loosen engine.io's bound 6.5x. Because it overrides
  * engine.io's value, realtime-socket-bounds.spec.ts fails if an engine.io or ws upgrade ships a stock bound below it.
@@ -50,14 +51,23 @@ import { type AuthCookieEnv, readDocmostAuthCookie } from '../session-cookie/doc
 export const REALTIME_MAX_BUFFERED_CHUNKS = 10_000;
 
 /**
+ * /socket.io's ws fragment bound (#1728): the frames one message may arrive in. ws holds each non-final fragment as its
+ * own buffer (about 496 B resident past its payload, socket-bytes.sizing.spec.ts), so this caps that at about 32 KB a
+ * connection.
+ * Chromium splits a message into frames of about 64 KiB, so engine.io's `maxPayload` (1e6) arrives in at most 17; the
+ * cap is at least twice 1e6 / 64 KiB (collab-ws-fragments.spec.ts). Collab's 256 is sized for its 8 MiB payload.
+ */
+export const REALTIME_MAX_FRAGMENTS = 64;
+
+/**
  * The ws options /socket.io takes from /collab (limits.ts): no automatic pong (the one-in-flight pong below answers
- * instead), 1024 fragments per message (ws's default is 16,384), and deflate pinned off. Not
- * `maxPayload`: engine.io passes its own (`maxHttpBufferSize`, 1e6), which stays. The chunk bound is /socket.io's own
- * (REALTIME_MAX_BUFFERED_CHUNKS, above), not collab's 65,536.
+ * instead) and deflate pinned off. Not `maxPayload`: engine.io passes its own (`maxHttpBufferSize`, 1e6), which stays.
+ * The chunk and fragment bounds are /socket.io's own (REALTIME_MAX_BUFFERED_CHUNKS and REALTIME_MAX_FRAGMENTS, above),
+ * not collab's 65,536 and 256.
  */
 const REALTIME_WS_OPTIONS = {
   autoPong: COLLAB_WS_SERVER_OPTIONS.autoPong,
-  maxFragments: COLLAB_WS_SERVER_OPTIONS.maxFragments,
+  maxFragments: REALTIME_MAX_FRAGMENTS,
   maxBufferedChunks: REALTIME_MAX_BUFFERED_CHUNKS,
   perMessageDeflate: COLLAB_WS_SERVER_OPTIONS.perMessageDeflate,
 };
@@ -89,8 +99,6 @@ export class RealtimeWsServer extends WebSocketServer {
   }
 }
 
-/** ws's error code for a frame over either of its part bounds, `maxBufferedChunks` and `maxFragments` (receiver.js). */
-const WS_PARTS_ERROR_CODE = 'WS_ERR_TOO_MANY_BUFFERED_PARTS';
 /** The user each upgrade was admitted for, recorded by `hardenRealtimeServer`'s gate. */
 const admittedUsers = new WeakMap<IncomingMessage, string>();
 
@@ -101,7 +109,7 @@ const admittedUsers = new WeakMap<IncomingMessage, string>();
 function logPartsRefusal(ws: WebSocket, req: IncomingMessage): void {
   ws.once('error', (err: Error & { code?: string }) => {
     if (err.code !== WS_PARTS_ERROR_CODE) return;
-    const bound = err.message === 'Too many message fragments' ? 'fragments' : 'buffered_chunks';
+    const bound = wsPartsBound(err);
     logger.warn(
       `WS_SOCKET_BOUND bound=${bound} user=${admittedUsers.get(req) ?? 'unknown'}: ws refused a frame (${err.message}); the /socket.io connection was closed`,
     );

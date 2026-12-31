@@ -129,7 +129,7 @@ describe('#830 the /socket.io bounds in a real Nest boot (main.ts order)', () =>
   it('after listen, engine.io serves upgrades from RealtimeWsServer with the gateway-spread connectTimeout', () => {
     const wss = (rig.io.engine as any).ws;
     expect(wss).toBeInstanceOf(RealtimeWsServer);
-    expect(wss.options).toMatchObject({ autoPong: false, maxFragments: 1024, maxBufferedChunks: 10_000, perMessageDeflate: false, maxPayload: 1e6 });
+    expect(wss.options).toMatchObject({ autoPong: false, maxFragments: 64, maxBufferedChunks: 10_000, perMessageDeflate: false, maxPayload: 1e6 });
     expect(rig.io.connectTimeout()).toBe(10_000);
     // the upgrade gate's error listener covers its verifier only; an async allowRequest would run after it, uncovered
     expect(rig.io.engine.opts.allowRequest).toBeUndefined();

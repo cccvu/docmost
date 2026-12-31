@@ -7,6 +7,8 @@ import {
   COLLAB_OUTBOUND_BUFFER_FACTOR,
   COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES,
   COLLAB_PREAUTH_SOCKET_BYTES,
+  COLLAB_PREAUTH_SOCKETS,
+  COLLAB_PREAUTH_TOTAL_BYTES,
   COLLAB_SOCKET_TOTAL_BYTES,
   COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES,
   COLLAB_WS_SERVER_OPTIONS,
@@ -35,11 +37,19 @@ import {
  *   per 128 B TCP read held in a frame ws is assembling:
  *                            node 22    234.4   128 (the read)        (the other runs: 233.5, 233.8)
  *                            node 24    242.5   128
+ *   per non-final fragment ws holds in a message it is assembling (#1728; 2026-12-31, node 22 only):
+ *     1 B payload            node 22    224.9   0.8 (the payload)     20,480 to 102,400 fragments a run
+ *                                                                     (the other runs: 219.4 to 223.7 B of heap)
+ *       resident (rss), each run alone in a fresh process (`fragment <n>`), 102,400 fragments:
+ *         64 a socket 456.1, 256 a socket 468.7 / 485.3 / 495.8, 1024 a socket 523.8 B a fragment
+ *     64 KiB payload         node 22    -       65,600 (payload + 64)  1,024 fragments a run, whose heap reading
+ *                                                                     swings by up to 700 KB a run
  *
- * ws 8.23.1 (Node 22.23.5): the same costs (397.3 / 309.6 / 233.0, 155.3 B a pong). 8.23.4's receiver also copies each
- * non-final fragment into its own buffer and frees consumed reads once per parse loop; a 128 B read of one frame never
- * holds a fragment, so this table does not measure that copy (about 220 B of heap each, bounded by `maxFragments` and
- * outside both byte budgets; limits.ts, #1728).
+ * ws 8.23.1 (Node 22.23.5): the same costs (397.3 / 309.6 / 233.0, 155.3 B a pong). 8.23.4's receiver copies each
+ * non-final fragment into its own unpooled buffer (the fragment rows) and frees consumed reads once per parse loop. A
+ * copy's native backing store is in neither heapUsed nor arrayBuffers, so a fragment is taken at its resident cost:
+ * 495.8 B, the highest run at 256 (heap included; the 1 B row is the worst case, since a fragment's payload is charged
+ * as received bytes). It is outside both byte budgets and `maxFragments` bounds the count (limits.ts, #1728).
  * ws 8.21.0 on Node 22.23.5, for comparison: the same frame and read costs (397.3 / 309.6 / 232.8), and 206.0 B a
  * pong: ws 8.22.1 writes an empty frame in one write instead of two, so only the pong got cheaper. The pong row is
  * measured with `maxPendingAutoPongs: 0`, because ws >= 8.23 otherwise terminates a socket at 60 pending auto-pongs.
@@ -54,7 +64,7 @@ import {
 /** What the table above was measured on; the tripwire below goes red when either moves (#834). */
 const MEASURED_WS = '8.23.4';
 const MEASURED_IMAGE_NODE_MAJOR = 22;
-const MEASURED_NODE22 = { frameDistinct: 397.3 + 8.0, frameShared: 309.7 + 7.9, pong: 155.2 + 8.0, read: 234.4 };
+const MEASURED_NODE22 = { frameDistinct: 397.3 + 8.0, frameShared: 309.7 + 7.9, pong: 155.2 + 8.0, read: 234.4, fragment: 495.8 };
 const MEASURED_NODE24 = { frameDistinct: 421.1 + 7.9, frameShared: 325.6 + 7.9, pong: 163.2 + 9.2, read: 242.5 };
 const MiB = 1024 * 1024;
 
@@ -95,10 +105,22 @@ describe('#810 sizing: the byte accounting overheads cover the measured heap', (
     expect(COLLAB_SOCKET_TOTAL_BYTES - COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES).toBe(16 * MiB);
   });
 
+  it('#1728: the pre-auth pool with its uncounted fragment copies stays within a sixth of the memory outside the runtime caps at maxFragments; at 1024 it would not', () => {
+    const SOCKET_OBJECTS = 64 * 1024; // ws, Hocuspocus and timers per socket, as limits.ts budgets them
+    const SIXTH_OUTSIDE_CAPS = 1344 * MiB / 6; // limits.ts: everything outside a runtime cap shares 1344 MiB of the task
+    const envelope = (fragments: number) =>
+      COLLAB_PREAUTH_TOTAL_BYTES + COLLAB_PREAUTH_SOCKETS * (SOCKET_OBJECTS + fragments * MEASURED_NODE22.fragment);
+    expect(envelope(COLLAB_WS_SERVER_OPTIONS.maxFragments)).toBeLessThanOrEqual(SIXTH_OUTSIDE_CAPS); // about 222 MiB
+    expect(envelope(1024)).toBeGreaterThan(SIXTH_OUTSIDE_CAPS); // anti-vacuity: about 408 MiB at 1024 fragments
+    // one socket's copies (limits.ts: about 127 KB) and one account's 32 sockets (about 4.1 MB)
+    expect(COLLAB_WS_SERVER_OPTIONS.maxFragments * MEASURED_NODE22.fragment).toBeLessThan(128 * 1e3);
+    expect(COLLAB_CONNECTIONS_PER_USER * COLLAB_WS_SERVER_OPTIONS.maxFragments * MEASURED_NODE22.fragment).toBeLessThan(4.1 * 1e6);
+  });
+
   it('tripwire: the installed ws and the production image\'s Node major are the ones the table was measured on (#834)', () => {
     const rerun =
       'Re-run socket-bytes.sizing.bench.cjs (the docker command in this file\'s header) on the new version, then update the ' +
-      'table, MEASURED_NODE22/MEASURED_NODE24, COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES / COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES (limits.ts) ' +
+      'table, MEASURED_NODE22/MEASURED_NODE24 (and the fragment row behind limits.ts\'s pre-auth envelope), COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES / COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES (limits.ts) ' +
       'if the margins no longer hold, and MEASURED_WS / MEASURED_IMAGE_NODE_MAJOR here.';
     const ws = (JSON.parse(readFileSync(require.resolve('ws/package.json'), 'utf8')) as { version: string }).version;
     if (ws !== MEASURED_WS) throw new Error(`ws is ${ws}, the sizing table was measured on ws ${MEASURED_WS}. ${rerun}`);
@@ -115,6 +137,6 @@ describe('#810 sizing: the byte accounting overheads cover the measured heap', (
     const bench = readFileSync(join(__dirname, 'socket-bytes.sizing.bench.cjs'), 'utf8');
     expect(bench).toMatch(/net\.connect\(/);
     expect(bench).toMatch(/perMessageDeflate: false/);
-    for (const kind of ['outbound_shared', 'outbound_distinct', 'pong_auto', 'pong_off', 'inbound_read']) expect(bench).toContain(kind);
+    for (const kind of ['outbound_shared', 'outbound_distinct', 'pong_auto', 'pong_off', 'inbound_read', 'inbound_fragment']) expect(bench).toContain(kind);
   });
 });

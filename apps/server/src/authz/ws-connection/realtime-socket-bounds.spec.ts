@@ -13,11 +13,11 @@ import { JwtService } from '@nestjs/jwt';
 import { Server, type Socket } from 'socket.io';
 import { WebSocket, WebSocketServer } from 'ws';
 import { TokenService } from '../../core/auth/services/token.service';
-import { COLLAB_WS_SERVER_OPTIONS } from '../collab-ingress/limits';
 import {
   hardenRealtimeServer,
   REALTIME_GATEWAY_OPTIONS,
   REALTIME_MAX_BUFFERED_CHUNKS,
+  REALTIME_MAX_FRAGMENTS,
   REALTIME_OUTBOUND_QUEUE_CHARS,
   REALTIME_RELAY_BURST,
   REALTIME_RELAY_REFILL_PER_SEC,
@@ -345,14 +345,15 @@ describe('#830 the upgrade gate on a real socket.io server', () => {
 });
 
 describe('#830 ws transport bounds (RealtimeWsServer)', () => {
-  it('engine.io builds its ws server from RealtimeWsServer: one-in-flight pong, collab fragment cap, engine.io chunk cap and maxPayload', async () => {
+  it('engine.io builds its ws server from RealtimeWsServer: one-in-flight pong, its own fragment cap, engine.io chunk cap and maxPayload', async () => {
     const r = await rig({ hardened: true });
     const wss = (r.io.engine as any).ws as WebSocketServer;
     expect(wss).toBeInstanceOf(RealtimeWsServer);
     expect(REALTIME_MAX_BUFFERED_CHUNKS).toBe(10_000); // engine.io 6.6.13's own default (#996), not collab's 65,536
+    expect(REALTIME_MAX_FRAGMENTS).toBe(64); // #1728: sized for engine.io's 1e6 maxPayload, not collab's 256
     expect(wss.options).toMatchObject({
       autoPong: false,
-      maxFragments: COLLAB_WS_SERVER_OPTIONS.maxFragments,
+      maxFragments: REALTIME_MAX_FRAGMENTS,
       maxBufferedChunks: REALTIME_MAX_BUFFERED_CHUNKS,
       perMessageDeflate: false,
       maxPayload: 1e6, // engine.io's maxHttpBufferSize, not collab's 8 MiB
@@ -434,9 +435,9 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     return { closeCode: c.closeCode(), received };
   }
 
-  const MAX = COLLAB_WS_SERVER_OPTIONS.maxFragments;
+  const MAX = REALTIME_MAX_FRAGMENTS;
 
-  it('a message in 1025 fragments is refused (ws closes 1008, nothing delivered, one warn line); 1024 is received', async () => {
+  it(`a message in ${MAX + 1} fragments is refused (ws closes 1008, nothing delivered, one warn line); ${MAX} is received`, async () => {
     const log = warnings();
     try {
       const over = await sendFragments(true, MAX + 1);
@@ -471,7 +472,7 @@ describe('#830 ws transport bounds (RealtimeWsServer)', () => {
     }
   });
 
-  it('control: the stock engine accepts a message in 1025 fragments', async () => {
+  it(`control: the stock engine accepts a message in ${MAX + 1} fragments`, async () => {
     const over = await sendFragments(false, MAX + 1);
     expect(over.closeCode).toBeNull();
     expect(over.received).toEqual(['x'.repeat(MAX - 1)]);
