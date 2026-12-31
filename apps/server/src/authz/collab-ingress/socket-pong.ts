@@ -5,7 +5,7 @@
  *
  * ws answers every ping by default (`autoPong`), and a pong it cannot write yet waits in the socket's send buffer. A
  * client that pings without reading therefore queues one pong per 6-byte ping it sends: about 160 B of heap each on
- * node:22 and ws 8.23.1 (socket-bytes.sizing.spec.ts), outside every bound (pongs never pass through
+ * node:22 and ws 8.23.4 (socket-bytes.sizing.spec.ts), outside every bound (pongs never pass through
  * `BoundedCollabSocket`), so one unauthenticated socket's 9 MiB pre-auth allowance of pings is about 257 MB of heap
  * (ws 8.23's own cap, 60 pending automatic pongs, terminates a slow honest client instead: limits.ts).
  * COLLAB_WS_SERVER_OPTIONS turns `autoPong` off and this answers instead: a ping while no pong is in flight is answered
