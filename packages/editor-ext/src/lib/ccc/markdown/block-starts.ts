@@ -19,8 +19,9 @@
  * remembered (`closes`), and so, per lexed string, is finding none, so text that several passes reach is not searched
  * again.
  *
- * `blockStartBounds` also carries the bounds that share its pass record and lexer hook: the table and paragraph
- * tokenizers' (table-bounds.ts) and the emphasis and strikethrough tokenizers' (emphasis-bounds.ts).
+ * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads its pass record,
+ * and the paragraph tokenizer's (table-bounds.ts); and the emphasis and strikethrough tokenizers', which read the
+ * inline call frames of its lexer hook (emphasis-bounds.ts).
  */
 import type { MarkedExtension, Token } from 'marked';
 import { emphasisBounds } from './emphasis-bounds';

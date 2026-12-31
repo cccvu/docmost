@@ -174,6 +174,10 @@ describe('openers with no closer and refused tables stay linear (counted, not ti
     ['`~` and `~~` openers', (n: number) => '~a ~~b =\n'.repeat(n) + '~'],
     ['openers after a hidden run', (n: number) => '*__ *a__ =\n'.repeat(n)],
     ['`*` openers inside strikethrough', (n: number) => '~~' + '*a =\n'.repeat(n) + 'b~~'],
+    // Sibling calls with openers of their own, inside a string whose openers need its tables again after each.
+    // Mutation check: with `hold` releasing every enclosing call's tables, however long, the outer string reads its
+    // runs again after each sibling (work per character 10 -> 3,001 at n and 12,001 at 4n).
+    ['`_` openers between strong text with openers of its own', (n: number) => '_q **_a _a _a _a _a** '.repeat(n)],
     ['refused tables', (n: number) => 'p\n|a|b|\n|-|\n'.repeat(n)],
   ])('%s', (name, unit) => {
     const refusals = emphasisRefusals();
