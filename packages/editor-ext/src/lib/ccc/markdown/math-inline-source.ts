@@ -2,8 +2,9 @@
  * CCC #1554 — an inline formula's Markdown: `$…$`, with an empty HTML comment `<!---->` beside a `$` the reader would
  * not take as a delimiter. Fork-owned; used by the `mathInline` rule in markdown/utils/turndown.utils.ts.
  *
- * The reader (math-tokens.ts) opens a formula only at the start of an inline token or after an ASCII space, and closes
- * one only before a non-digit, so a hand-written `$` in prose (a price) stays text. `<!---->` is an inline token of its
+ * The reader (math-tokens.ts) opens a formula only at the start of an inline token or after an ASCII space, never at a
+ * `$` right after an unescaped `$`, and closes one only before a character that is neither a digit nor a `$`, so a
+ * hand-written `$` in prose (a price) stays text. `<!---->` is an inline token of its
  * own that the import drops, so it gives the `$` a token boundary and adds no text. It is written before the opener
  * unless the formula starts its block or follows a space, a hard break or another formula (the formula's own leading
  * whitespace decides instead, below), so it never starts a line (where it would open an HTML block); and after the

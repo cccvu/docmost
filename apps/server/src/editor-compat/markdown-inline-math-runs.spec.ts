@@ -11,11 +11,18 @@
  *
  * The tokenizer is also counted: each opener reads at most to the next `$` or the line's end, so the characters read
  * grow linearly with prose full of `$` runs, where a reader whose formula text may hold `$` reads to the line's end
- * from every opener (the control).
+ * from every opener (the control). The check for a `$` just before an opener reads one character of the run's text,
+ * not the previous token's `raw`, which marked grows by concatenation along a run of text (the control: reading it
+ * from every opener is quadratic).
  */
 import { createRequire } from 'node:module';
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
-import { inlineMathReadChars, matchInlineMath } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-tokens';
+import {
+  inlineMathBoundaryChecks,
+  inlineMathRawFallbacks,
+  inlineMathReadChars,
+  matchInlineMath,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/math-tokens';
 import { htmlToJson } from '../collaboration/collaboration.util';
 import { type Json, md } from './markdown-fixtures.testkit';
 
@@ -201,6 +208,62 @@ describe('the tokenizer reads each character a bounded number of times', () => {
     const smallRead = controlRead(openerCalls(small));
     const largeRead = controlRead(openerCalls(large));
     expect(largeRead / large.length).toBeGreaterThan(2 * 100); // far past the bound above
+    expect(largeRead / smallRead).toBeGreaterThan(12); // ~16x for 4x the input
+  });
+});
+
+/** Every `$` opener the real tokenizer saw after a token, with the length of that token's `raw`. */
+function rawBeforeOpeners(markdown: string): number[] {
+  const lengths: number[] = [];
+  const m = new Marked();
+  m.use({
+    extensions: [
+      {
+        ...mathInlineExtension,
+        tokenizer(this: { lexer: object }, src: string, tokens: Array<{ type: string; raw: string }>) {
+          const before = tokens[tokens.length - 1];
+          if (src.startsWith('$') && before !== undefined && before.type !== 'escape') lengths.push(before.raw.length);
+          return mathInlineExtension.tokenizer.call(this, src, tokens as never);
+        },
+      },
+    ],
+  });
+  m.parse(markdown);
+  return lengths;
+}
+
+describe('the character before an opener is read from the run, not from the previous token', () => {
+  const input = (n: number) => `- ${line(n)}`;
+
+  it('at n and 4n, the checks grow with n while reads of a token\'s `raw` stay at most one per inline run', () => {
+    const checks: number[] = [];
+    for (const n of [500, 2_000]) {
+      const [c, f, r] = [inlineMathBoundaryChecks(), inlineMathRawFallbacks(), inlineMathReadChars()];
+      const markdown = input(n);
+      md(markdown);
+      checks.push(inlineMathBoundaryChecks() - c);
+      expect(inlineMathRawFallbacks() - f).toBeLessThanOrEqual(1); // one list item, one inline run
+      expect((inlineMathReadChars() - r) / markdown.length).toBeLessThanOrEqual(2);
+    }
+    // Control: the input has `$` openers after a token throughout, in proportion to its length.
+    expect(checks[0]).toBeGreaterThan(1_000);
+    expect(checks[1]).toBeGreaterThan(3 * checks[0]);
+  });
+
+  it('a `raw` read is charged in full: a run lexed into an array that already holds a token', () => {
+    const [f, r] = [inlineMathRawFallbacks(), inlineMathReadChars()];
+    const before = { type: 'text', raw: 'x'.repeat(1_000) + '$', text: '' };
+    expect(matchInlineMath({}, '$y$', [before] as never)).toBeNull();
+    expect(inlineMathRawFallbacks() - f).toBe(1);
+    expect(inlineMathReadChars() - r).toBeGreaterThan(1_000);
+  });
+
+  it('control: reading the previous token\'s `raw` at every opener reads quadratically on the same input', () => {
+    const small = input(500);
+    const large = input(2_000);
+    const smallRead = rawBeforeOpeners(small).reduce((a, b) => a + b, 0);
+    const largeRead = rawBeforeOpeners(large).reduce((a, b) => a + b, 0);
+    expect(largeRead / large.length).toBeGreaterThan(100); // far past the bound above
     expect(largeRead / smallRead).toBeGreaterThan(12); // ~16x for 4x the input
   });
 });

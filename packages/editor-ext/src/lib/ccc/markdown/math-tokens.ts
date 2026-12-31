@@ -60,13 +60,25 @@ export const inlineMathReadChars = (): number => read;
  */
 const runText = new WeakMap<Token[], string>();
 
+let boundaryChecks = 0;
+let rawFallbacks = 0;
+/** @internal Test-only: the `$` openers checked for a `$` before them, and the checks that read a token's `raw`. */
+export const inlineMathBoundaryChecks = (): number => boundaryChecks;
+export const inlineMathRawFallbacks = (): number => rawFallbacks;
+
 /** Whether `src` starts right after a `$` that is not an `escape` token: the rest of a `$` run. */
 function afterDollar(src: string, tokens: Token[]): boolean {
   const before = tokens[tokens.length - 1];
   if (before === undefined || before.type === "escape") return false;
+  boundaryChecks++;
   const whole = runText.get(tokens);
   const at = whole === undefined ? -1 : whole.length - src.length - 1;
-  return at >= 0 ? whole!.charCodeAt(at) === 36 : before.raw.endsWith("$");
+  read++;
+  if (at >= 0) return whole!.charCodeAt(at) === 36;
+  // Only a run lexed into an array that already holds tokens starts after one: once per run, charged in full.
+  rawFallbacks++;
+  read += before.raw.length;
+  return before.raw.endsWith("$");
 }
 
 /** The inline formula at the start of `src` as `[raw, text]`, or null. `tokens` is the run's token array so far. */
