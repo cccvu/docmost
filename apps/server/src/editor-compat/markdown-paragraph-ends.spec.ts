@@ -8,8 +8,9 @@
  *  - the interrupt and setext text-end shapes are the installed marked's own (a marked bump that changes them fails);
  *  - a seeded sweep: the scan stops where marked's paragraph rule ends, and the setext-heading check reads text with
  *    no block opener as marked's own does, with controls showing the sweeps reach those shapes;
- *  - the characters scanned stay a constant per input character at n and 4n, with controls that grow with n: the
- *    paragraph ends the scan used to miss, and a reader with no per-string memo (`marked.lexer()` in a blockquote).
+ *  - the characters scanned stay a constant per input character at n and 4n, with controls that grow with n: a scan
+ *    that runs past a table or a bare list marker, and a reader with no per-string memo (`marked.lexer()` in a
+ *    blockquote).
  * Its own file, so its large inputs add to no other spec file's worker heap.
  */
 import { createRequire } from 'node:module';
@@ -18,8 +19,6 @@ import {
   HTML_TAGS,
   LIST_INTERRUPT,
   SETEXT_TEXT_ENDS,
-  TABLE_DELIMITER,
-  TABLE_HEADER,
   calloutCloserReadChars,
   closerReadChars,
   paragraphEndIndex,
@@ -27,6 +26,7 @@ import {
   setextScannedChars,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import { lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
+import { TABLE_DELIMITER, TABLE_HEADER } from '@docmost/editor-ext/dist/lib/ccc/markdown/table-bounds';
 
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
 const { Lexer, Marked, Tokenizer, marked } = fromEditorExt('marked');
@@ -80,8 +80,8 @@ const scanEnd = (text: string) => {
   const at = paragraphEndIndex(text.slice(1));
   return at === -1 ? text.length : at + 1;
 };
-/** The paragraph ends the scan stopped at before: no table, and a list item only with text on its first line. */
-const OLD_PARAGRAPH_END = new RegExp(
+/** The controls' narrower paragraph ends: no table, and a list item only with text on its first line. */
+const NARROW_PARAGRAPH_END = new RegExp(
   `^([^\\n]+(?:\\n(?!${[
     String.raw` *\n`,
     String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n|$)`,
@@ -100,8 +100,8 @@ describe('a seeded sweep against marked', () => {
     expect(off.slice(0, 5)).toEqual([]);
   });
 
-  it('control: the sweep holds paragraphs that the old paragraph ends ran past', () => {
-    const off = texts.filter((t) => paragraphEnd(OLD_PARAGRAPH_END, t) !== paragraphEnd(RULES.paragraph, t));
+  it('control: the sweep holds paragraphs that the narrower paragraph ends run past', () => {
+    const off = texts.filter((t) => paragraphEnd(NARROW_PARAGRAPH_END, t) !== paragraphEnd(RULES.paragraph, t));
     expect(off.length).toBeGreaterThan(1_000);
   });
 
@@ -157,12 +157,12 @@ const expectLinearCounts = (unit: (n: number) => string, n: number) => {
     expect(c.start + c.setext).toBeGreaterThan(0);
   }
 };
-/** What the old scan passed over, from the start of every top-level paragraph to its next old paragraph end. */
-const oldScanPerChar = (input: string) => {
+/** What a scan with the narrower ends passes over, from every top-level paragraph's start to its next such end. */
+const narrowScanPerChar = (input: string) => {
   let at = 0;
   let read = 0;
   for (const token of stock.lexer(input)) {
-    if (token.type === 'paragraph') read += paragraphEnd(OLD_PARAGRAPH_END, input.slice(at));
+    if (token.type === 'paragraph') read += paragraphEnd(NARROW_PARAGRAPH_END, input.slice(at));
     at += token.raw.length;
   }
   return read / input.length;
@@ -175,9 +175,9 @@ describe('the scans stay linear (counted, not timed)', () => {
     ['paragraphs, each ended by a table marked then refuses', (n: number) => 'p\n|a|b|\n|-|\n'.repeat(n)],
   ])('%s', (_, unit) => {
     expectLinearCounts(unit, 2_000);
-    // Control: the old paragraph ends let each paragraph's scan run to the end of the text.
-    expect(oldScanPerChar(unit(500))).toBeGreaterThan(100);
-    expect(oldScanPerChar(unit(2_000))).toBeGreaterThan(3 * oldScanPerChar(unit(500)));
+    // Control: the narrower paragraph ends let each paragraph's scan run to the end of the text.
+    expect(narrowScanPerChar(unit(500))).toBeGreaterThan(100);
+    expect(narrowScanPerChar(unit(2_000))).toBeGreaterThan(3 * narrowScanPerChar(unit(500)));
   }, 60_000);
 
   it.each([
@@ -199,8 +199,8 @@ describe('the scans stay linear (counted, not timed)', () => {
   }, 60_000);
 });
 
-// A cut beyond a paragraph end marked then refuses (the table's cell counts differ, the bare marker's item is empty)
-// merged the next paragraph back into the one before it. The fork's paragraphs now split as stock marked's do.
+// A cut is never made beyond a paragraph end marked then refuses (the table's cell counts differ, the bare marker's
+// item is empty), so the next paragraph never merges back into the one before it: paragraphs split as stock marked's.
 describe('no paragraph merges across an interrupt marked refuses', () => {
   const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}</div>`;
   const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info"><p>${x}</p>\n</div>`;
@@ -224,6 +224,9 @@ describe('what decides a setext heading', () => {
     ['- a\n  b $$x$$\n  ===', `<ul>\n<li>a<br>b ${INLINE('x')}<br>===</li>\n</ul>\n`],
     // An underline first, past a paragraph end that does not end the heading's text: marked's heading.
     ['a\n<div b\nc $$x$$ d\n===', `<h1>a<br>&lt;div b<br>c ${INLINE('x')} d</h1>\n`],
+    // A list marker and a tab end the paragraph but not the heading's text, so no cut is made there: stock's heading.
+    ['a\n*\t$$x$$\n===', '<h1>a<br>*\t$$x$$</h1>\n'],
+    ['a\n*\t:::info x::: y\n===', '<h1>a<br>*\t:::info x::: y</h1>\n'],
     ['- a\n  b\n  c\n  ===', '<ul>\n<li><h1>a<br>b<br>c</h1>\n</li>\n</ul>\n'],
     // A line or character that ends the text first: no heading.
     ['a\n<div b\n> c\n===', '<p>a</p>\n<div b\n> c\n==='],

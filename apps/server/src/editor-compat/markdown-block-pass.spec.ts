@@ -6,7 +6,7 @@
  * the production parser lexes with it, it is the only `provideLexer`, and it changes no token.
  * Fork-owned; it loads only the built editor-ext.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { markdownToHtml } from '@docmost/editor-ext';
@@ -84,8 +84,11 @@ describe('memos are kept per blockTokens call through the one provideLexer hook'
     expect(marked.defaults.hooks.provideLexer()).toBe(lexWithCallKeys);
   });
 
-  it('no other editor-ext or server source registers a provideLexer', () => {
-    const roots = [join(require.resolve('@docmost/editor-ext'), '../../src'), join(__dirname, '..')];
+  it('no other editor-ext, server or client source registers a provideLexer', () => {
+    // The client's Markdown paste uses the same global `marked`.
+    const client = join(__dirname, '../../../client/src');
+    expect(existsSync(join(client, 'main.tsx'))).toBe(true);
+    const roots = [join(require.resolve('@docmost/editor-ext'), '../../src'), join(__dirname, '..'), client];
     const found: string[] = [];
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -115,7 +118,7 @@ describe('memos are kept per blockTokens call through the one provideLexer hook'
     }
   }
 
-  // `marked.lexer()` skips hooks: the same parser with no call keys, its memos keyed as they were before them.
+  // `marked.lexer()` skips hooks: the same parser with no call keys or frames, its memos keyed by its fallbacks.
   it('20,000 seeded inputs lex to the same tokens with and without call keys', () => {
     const texts = [...inputs(1756, 20_000)];
     const off = texts.filter((t) => JSON.stringify(lexWithCallKeys(t, marked.defaults)) !== JSON.stringify(marked.lexer(t)));

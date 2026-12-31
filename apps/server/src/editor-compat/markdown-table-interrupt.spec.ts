@@ -1,25 +1,26 @@
 /**
  * A paragraph that a table ends reads only the table's header and delimiter row, with stock marked's tokens.
- * Fork-owned; the bound is the `paragraph` override in editor-ext `ccc/markdown/block-starts.ts` (`boundedParagraph`).
+ * Fork-owned; the bound is the `paragraph` override in editor-ext `ccc/markdown/table-bounds.ts` (`boundedParagraph`).
  *
  * marked's paragraph rule ends a paragraph at a GFM table through a negative lookahead holding the whole table rule,
  * rows included, so each paragraph's end check reads every line after a table that ends it (refused tables in a row
  * are quadratic). Pinned:
  *  - the installed rule's table interrupt ends with a rows group that may match nothing, and the bound removes exactly
  *    that group;
- *  - a seeded sweep of block shapes lexes to the same tokens with marked's own paragraph tokenizer;
+ *  - a seeded sweep of block shapes lexes to the same tokens with marked's own paragraph tokenizer, and, with no GFM
+ *    or pedantic, as stock marked, the bound leaving every paragraph to marked;
  *  - the paragraph rule's own matches plus what its table interrupt reads stay a constant per input character at n and
  *    4n on the production import path, while stock marked's grow with n.
  * Its own file, so its large inputs add to no other spec file's worker heap.
  */
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
+import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import {
   TABLE_DELIMITER,
   TABLE_HEADER,
-  blockStartBounds,
   boundedParagraph,
-} from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/table-bounds';
 import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
 import { lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
 import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/callout.marked';
@@ -66,6 +67,12 @@ describe('the table interrupt the bound shortens is marked 17\'s own', () => {
     // Group 1, the paragraph's text, comes before the interrupt.
     expect(PARAGRAPH.source.startsWith('^([^\\n]+(?:\\n(?!')).toBe(true);
   });
+
+  it('a rule of another shape leaves the paragraph to marked', () => {
+    // With no GFM table (no GFM, or pedantic), marked's table rule is a no-op object, not a regex.
+    expect(boundedParagraph(Lexer.rules.block.normal.paragraph, Lexer.rules.block.normal.table)).toBeNull();
+    expect(boundedParagraph(PARAGRAPH, /^ *x/)).toBeNull();
+  });
 });
 
 function* inputs(seed: number, count: number, pieces: string[], maxPieces: number) {
@@ -105,6 +112,18 @@ describe('a seeded sweep against marked\'s own paragraph tokenizer', () => {
   const bounded = parser(false);
   const stock = parser(true);
   const texts = [...inputs(53, 20_000, PIECES, 16)];
+
+  it.each([
+    ['no GFM', { gfm: false }],
+    ['pedantic', { pedantic: true }],
+  ])('with %s, 20,000 texts lex as in stock marked', (_, options) => {
+    const withBounds = new Marked(options, blockStartBounds);
+    const plain = new Marked(options);
+    const lex = (t: string) => JSON.stringify(lexWithCallKeys(t, withBounds.defaults));
+    const off = texts.filter((t) => lex(t) !== JSON.stringify(plain.lexer(t)));
+    expect(off.slice(0, 5)).toEqual([]);
+    expect(String(withBounds.parse('a\nb'))).toBe('<p>a\nb</p>\n');
+  });
 
   it('20,000 texts lex to the same tokens', () => {
     const off = texts.filter((t) => JSON.stringify(bounded(t)) !== JSON.stringify(stock(t)));

@@ -18,10 +18,14 @@
  * at least two characters after the type (#1712), so a bare `:::` cuts nothing. Per kind, the closer found is
  * remembered (`closes`), and so, per lexed string, is finding none, so text that several passes reach is not searched
  * again.
+ *
+ * `blockStartBounds` also carries the bounds that share its pass record and lexer hook: the table and paragraph
+ * tokenizers' (table-bounds.ts) and the emphasis and strikethrough tokenizers' (emphasis-bounds.ts).
  */
-import type { MarkedExtension, Rules, Token } from 'marked';
+import type { MarkedExtension, Token } from 'marked';
 import { emphasisBounds } from './emphasis-bounds';
 import { blockCallKey, callKeyHooks } from './lexer-calls';
+import { TABLE_DELIMITER, TABLE_HEADER, paragraphBounds, refusesTable } from './table-bounds';
 
 const BACKSLASH = 92;
 const NEWLINE = 10;
@@ -37,9 +41,6 @@ export const HTML_TAGS =
   'tr|track|ul';
 /** @internal marked 17's list item start that ends a paragraph, a bare marker included; a spec pins it. */
 export const LIST_INTERRUPT = String.raw` {0,3}(?:[*+-]|1[.)])[ \t]`;
-/** @internal marked 17's GFM table header line and delimiter row, which together end a paragraph; a spec pins them. */
-export const TABLE_HEADER = String.raw`[^\n ].*`;
-export const TABLE_DELIMITER = String.raw`(?:\| *)?:?-+:? *(?:\| *:?-+:? *)*(?:\| *)?`;
 /**
  * A GFM table as marked's paragraph sees it: the shape alone, cell counts unchecked, so a table its tokenizer then
  * refuses ends the paragraph too. `.` stops at U+2028 and U+2029, as in marked.
@@ -79,46 +80,6 @@ const UNDERLINE = String.raw` {0,3}(?:=+|-+) *(?:\n|$)`;
 const CANDIDATE = String.raw`\$\$+|:::(?=([a-zA-Z0-9]+)\s)`;
 /** A candidate, or a line break before a paragraph end (`p`) or a table (`t`). */
 const SCAN = new RegExp(String.raw`${CANDIDATE}|\n(?=(?:${PARAGRAPH_END})(?<p>)|${TABLE}(?<t>))`, 'g');
-/** A table's header line and delimiter row as marked's table rule reads them, without its rows. */
-const TABLE_HEAD = new RegExp(String.raw`^ *(${TABLE_HEADER})\n {0,3}(${TABLE_DELIMITER})(?:\n|$)`);
-/** Whether marked's table tokenizer refuses the table with this header line and delimiter row (its `splitCells`). */
-function tableRefused(header: string, delimiter: string, other: Rules['other']): boolean {
-  if (!other.tableDelimiter.test(delimiter)) return true;
-  const cells = header
-    .replace(other.findPipe, (_pipe: string, at: number, line: string) => {
-      let escaped = false;
-      for (let i = at - 1; i >= 0 && line[i] === '\\'; i--) escaped = !escaped;
-      return escaped ? '|' : ' |';
-    })
-    .split(other.splitPipe);
-  if (!cells[0].trim()) cells.shift();
-  if (cells.length > 0 && !cells.at(-1)?.trim()) cells.pop();
-  return cells.length !== delimiter.replace(other.tableAlignChars, '').split('|').length;
-}
-/**
- * @internal marked's paragraph rule with its table interrupt's rows group removed, or null when the installed rule
- * does not read as expected. The interrupt sits in a negative lookahead and its rows may match none, so after a
- * delimiter row `\n(rows)\n*|$` and `\n|$` match at the same places and the rule matches the same text; with the
- * rows, each paragraph's end check reads every line after a table that ends it. A spec pins the installed source.
- */
-const paragraphs = new WeakMap<RegExp, RegExp | null>();
-const TABLE_ROWS_FROM = String.raw` *(${TABLE_HEADER})\n {0,3}(${TABLE_DELIMITER})(?:\n(`;
-export function boundedParagraph(paragraph: RegExp, table: RegExp): RegExp | null {
-  let bounded = paragraphs.get(paragraph);
-  if (bounded !== undefined) return bounded;
-  bounded = null;
-  const rule = table.source;
-  const tail = String.raw`)\n*|$)`;
-  if (rule.startsWith(`^${TABLE_ROWS_FROM}`) && rule.endsWith(tail)) {
-    const [before, ...after] = paragraph.source.split(rule.slice(1));
-    if (after.length === 1) {
-      const head = TABLE_ROWS_FROM.slice(0, -'\\n('.length);
-      bounded = new RegExp(before + head + String.raw`\n|$)` + after[0], paragraph.flags);
-    }
-  }
-  paragraphs.set(paragraph, bounded);
-  return bounded;
-}
 /**
  * What decides a setext heading, in the order marked's `lheading` tries it at a line break: an underline (`u`), a line
  * that ends the heading's text (`x`), a paragraph end that does not (`p`) or a table (`t`); or a candidate, or a
@@ -128,6 +89,19 @@ const SETEXT_SCAN = new RegExp(
   String.raw`${CANDIDATE}|\n(?=${UNDERLINE}(?<u>)|(?:\s*?\n|${SETEXT_TEXT_ENDS})(?<x>)|(?:${PARAGRAPH_END})(?<p>)|${TABLE}(?<t>))|[\r\u2028\u2029](?<end>)`,
   'g',
 );
+/**
+ * The GFM `lheading` rule the scans above model. Under other options (no GFM, pedantic) marked's rule differs, and
+ * marked decides.
+ */
+const GFM_SETEXT =
+  String.raw`^(?!${SETEXT_TEXT_ENDS})((?:.|\n(?!\s*?\n|${SETEXT_TEXT_ENDS}))+?)\n {0,3}(=+|-+) *(?:\n+|$)`;
+const setextRules = new WeakMap<RegExp, boolean>();
+function isGfmSetext(rule: unknown): boolean {
+  if (!(rule instanceof RegExp)) return false;
+  let gfm = setextRules.get(rule);
+  if (gfm === undefined) setextRules.set(rule, (gfm = rule.source === GFM_SETEXT));
+  return gfm;
+}
 /** Past a paragraph end: only an underline (`u`) or the end of the heading's text decides. */
 const SETEXT_TAIL = new RegExp(
   String.raw`\n(?=${UNDERLINE}(?<u>)|\s*?\n|${SETEXT_TEXT_ENDS})|[\r\u2028\u2029]`,
@@ -407,11 +381,14 @@ export const calloutStart = (lexer: object, src: string): number =>
   blockStart(lexer, src, 'callout');
 
 /**
- * marked's setext-heading and table tokenizers, bounded (returning `false` falls back to marked's own; the setext
- * heading: `setextHeading`). No table starts mid-line, and one marked refuses by its cell counts is refused before its
- * rows are read. Its `blockPass` extension records each pass for these and the `start()`s, and matches nothing; its
- * `provideLexer` hook keys their memos by `blockTokens` call (`lexer-calls.ts`). It also carries the emphasis and
- * strikethrough bounds (`emphasis-bounds.ts`).
+ * Every bound the import parser registers in one `marked.use` (returning `false` falls back to marked's own):
+ *  - `lheading`: the GFM setext heading read up to its decision (`setextHeading`);
+ *  - `table`: no table starts mid-line, and one marked refuses by its cell counts is refused before its rows are read
+ *    (`refusesTable`, table-bounds.ts);
+ *  - `paragraph`: marked's paragraph rule without its table interrupt's rows (`paragraphBounds`, table-bounds.ts);
+ *  - `emStrong` and `del`: openers with no closer refused without scanning (emphasis-bounds.ts);
+ *  - the `blockPass` extension, which records each pass for these and the `start()`s and matches nothing;
+ *  - the `provideLexer` hook, which keys their memos by `blockTokens` and `inlineTokens` call (lexer-calls.ts).
  */
 export const blockStartBounds: MarkedExtension = {
   hooks: callKeyHooks,
@@ -428,16 +405,10 @@ export const blockStartBounds: MarkedExtension = {
   tokenizer: {
     ...emphasisBounds,
     lheading(src) {
+      if (!isGfmSetext(this.rules.block.lheading)) return false;
       return setextHeading(src, memoKey(this.lexer, src));
     },
-    paragraph(src) {
-      const rule = boundedParagraph(this.rules.block.paragraph, this.rules.block.table);
-      if (rule === null) return false;
-      const m = rule.exec(src);
-      if (m === null) return undefined;
-      const text = m[1].charAt(m[1].length - 1) === '\n' ? m[1].slice(0, -1) : m[1];
-      return { type: 'paragraph', raw: m[0], text, tokens: this.lexer.inline(text) };
-    },
+    ...paragraphBounds,
     table(src) {
       // Every pass consumes its token's `raw`, and a lone line break is appended to the previous `raw`, so the text
       // starts mid-line when the previous token does not end with one and is a block formula or callout. A cut is
@@ -450,10 +421,7 @@ export const blockStartBounds: MarkedExtension = {
         const afterBlock = last.type === 'mathBlock' || last.type === 'callout';
         if (midLine && (afterBlock || src.startsWith('$$') || src.startsWith(':::'))) return undefined;
       }
-      // marked matches a table's rows before it compares the header's and delimiter row's cell counts, so a refused
-      // table would read every line after it, again from each one.
-      const head = TABLE_HEAD.exec(src);
-      return head !== null && tableRefused(head[1], head[2], this.rules.other) ? undefined : false;
+      return refusesTable(src, this.rules.other) ? undefined : false;
     },
   },
 };
