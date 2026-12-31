@@ -173,13 +173,14 @@ d('jsonb number repair branches on real Postgres', () => {
     });
   });
 
-  it('the Node path leaves a heal-NULL page for its heal, unchanged and with no backup; once its image exists it repairs', async () => {
+  it('the Node path leaves a heal-NULL page for its heal at any size, unchanged and with no backup; once its image exists it repairs', async () => {
     const id = uuid(6);
     await insert('pages', id, `{"type":"doc","x":${nest(1000, OVER_NUMS)}}`); // too deep for the plpgsql walk
     await admin`insert into ccc_page_heal_image (page_id, image, row_sha, epoch) values (${id}, null, 'sha', 0)`;
     const before = await content('pages', id);
     await expect(job().repairRow('pages', id)).resolves.toBe('heal');
     await expect(job().repairInNode('pages', id)).resolves.toBe('heal');
+    await expect(job({ nodeTextMaxBytes: 1 }).repairInNode('pages', id)).resolves.toBe('heal'); // over the size cap too
     expect(await content('pages', id)).toBe(before);
     expect(await backups(id)).toHaveLength(0);
     await admin`update ccc_page_heal_image set image = '\\x00'::bytea where page_id = ${id}`;

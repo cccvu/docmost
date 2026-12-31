@@ -1,9 +1,8 @@
 // `jsonbTextExponentLength`: the exponent-form number text of a stored jsonb value, counted from jsonb's own text output
 // with no jsonpath and no parse. jsonb-number-repair.text-count.pg.spec.ts holds it equal to `jsonbExponentTextSql` on
 // real Postgres; these pin the rule, the string handling, depth and linearity without a database.
-import { JSONB_EXPONENT_TEXT_MAX, isExponentForm, pgNumberText } from './jsonb-number-budget';
+import { JSONB_EXPONENT_TEXT_MAX, isExponentForm, jsonbTextExponentLength, pgNumberText } from './jsonb-number-budget';
 import { NUMBER_SWEEP } from './jsonb-number-budget.testkit';
-import { jsonbTextExponentLength } from './jsonb-number-repair';
 
 /** The plain decimal Postgres stores for JavaScript's text of `n` (what `numeric` keeps of `1.5e-7`: `0.00000015`). */
 const plainDecimal = (n: number): string => {

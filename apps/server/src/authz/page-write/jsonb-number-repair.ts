@@ -22,9 +22,10 @@
  * whose restores all succeeded; a pass
  * that only repaired is followed at once by a verifying pass; anything else logs `JSONB_NUMBER_REPAIR_INCOMPLETE` and
  * the run repeats every `JSONB_REPAIR_RETRY_MS`. Each heal or unwalkable row a pass leaves logs
- * `JSONB_NUMBER_REPAIR_ROW_SKIPPED`; every failure logs its SQLSTATE. A failed id read (`SCAN_FAILED stage=ids`) skips
- * the rest of that table for the pass and counts as an error; a failed batch check (`stage=check`) is decided again one
- * id at a time and counts nothing by itself. Logs carry counts and ids only, never content.
+ * `JSONB_NUMBER_REPAIR_ROW_SKIPPED` (with `sqlstate` when its size read failed); every failure logs its SQLSTATE. A
+ * failed id read (`SCAN_FAILED stage=ids`) skips the rest of that table for the pass and counts as an error; a failed
+ * batch check (`stage=check`) is decided again one id at a time and counts nothing by itself. Logs carry counts and ids
+ * only, never content.
  */
 import {
   BeforeApplicationShutdown,
@@ -39,7 +40,12 @@ import { InjectKysely } from 'nestjs-kysely';
 import { sql, type RawBuilder } from 'kysely';
 import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { COMPACTION_ARM_DELAY_MS } from '../collab-ingress/doc-bounds';
-import { JSONB_EXPONENT_TEXT_MAX, jsonbOverBudgetSql, stringifyWithoutExponentNumbers } from './jsonb-number-budget';
+import {
+  JSONB_EXPONENT_TEXT_MAX,
+  jsonbOverBudgetSql,
+  jsonbTextExponentLength,
+  stringifyWithoutExponentNumbers,
+} from './jsonb-number-budget';
 import { installJsonbRepairAtBoot } from './jsonb-number-repair.installer';
 
 /** The marker's name in `ccc_data_repairs`. */
@@ -124,6 +130,11 @@ export const passClean = (p: JsonbRepairPass): boolean =>
 
 export type JsonbRepairOutcome = 'complete' | 'incomplete' | 'busy';
 export type JsonbRepairRowOutcome = 'repaired' | 'clean' | 'heal' | 'unwalkable' | 'busy' | 'error';
+interface NodeWalkResult {
+  outcome: JsonbRepairRowOutcome;
+  /** The SQLSTATE of a failed size read, when that is what left the row unwalkable. */
+  sizeSqlstate?: string;
+}
 
 @Injectable()
 export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestroy, BeforeApplicationShutdown {
@@ -323,23 +334,24 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
       for (const id of candidates) {
         p.found++;
         if (this.beforeRepair) await this.beforeRepair(table, id);
-        let outcome = await this.repairRow(table, id);
-        if (outcome === 'unwalkable') outcome = await this.repairInNode(table, id);
-        this.count(p, table, id, outcome);
+        const outcome = await this.repairRow(table, id);
+        if (outcome === 'unwalkable') this.count(p, table, id, await this.walkInNode(table, id));
+        else this.count(p, table, id, { outcome });
       }
       for (const id of nodeWalk) {
         if (this.beforeRepair) await this.beforeRepair(table, id);
-        const outcome = await this.repairInNode(table, id);
-        if (outcome !== 'clean') p.found++;
-        this.count(p, table, id, outcome);
+        const result = await this.walkInNode(table, id);
+        if (result.outcome !== 'clean') p.found++;
+        this.count(p, table, id, result);
       }
       if (ids.length < this.batchSize) return;
     }
   }
 
-  private count(p: JsonbRepairPass, table: JsonbRepairTable, id: string, outcome: JsonbRepairRowOutcome): void {
+  private count(p: JsonbRepairPass, table: JsonbRepairTable, id: string, { outcome, sizeSqlstate }: NodeWalkResult): void {
     if (outcome === 'heal' || outcome === 'unwalkable') {
-      this.logger.warn(`JSONB_NUMBER_REPAIR_ROW_SKIPPED table=${table} id=${id} reason=${outcome}`);
+      const code = sizeSqlstate === undefined ? '' : ` sqlstate=${sizeSqlstate}`;
+      this.logger.warn(`JSONB_NUMBER_REPAIR_ROW_SKIPPED table=${table} id=${id} reason=${outcome}${code}`);
     }
     if (outcome === 'repaired') p.repaired++;
     else if (outcome === 'heal') p.healSkipped++;
@@ -402,17 +414,24 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
 
   /**
    * A row too deep for the plpgsql walk (54001), repaired from its text in Node under the same lock, with the same
-   * backup. In order, under the lock: the SQL predicate's verdict (false: clean); the row's text size, read in Postgres
-   * (over `nodeTextMaxBytes`, or unreadable: unwalkable, and no text reaches this process); a heal-NULL page (heal);
-   * only then the text. A row too deep for the predicate too (jsonpath, about 10,000 levels) is decided from that text
-   * by `jsonbTextExponentLength`, never rewritten. Past the recursion limit of Node 22's `JSON.stringify` with a replacer
-   * (a few thousand levels) the row stays unwalkable. A number past a double's range is written as `null`.
+   * backup. In order, under the lock: the SQL predicate's verdict (false: clean); an over-budget heal-NULL page (heal,
+   * whatever its size); the row's text size, read in Postgres (over `nodeTextMaxBytes`, or unreadable: unwalkable, and
+   * no text reaches this process); only then the text. A row too deep for the predicate too (jsonpath, about 10,000
+   * levels) is decided from that text by `jsonbTextExponentLength`, never rewritten. Past the recursion limit of Node
+   * 22's `JSON.stringify` with a replacer (a few thousand levels) the row stays unwalkable. A number past a double's
+   * range is written as `null`.
    */
   async repairInNode(table: JsonbRepairTable, id: string): Promise<JsonbRepairRowOutcome> {
+    return (await this.walkInNode(table, id)).outcome;
+  }
+
+  /** `repairInNode`, plus the SQLSTATE of a failed size read (the row is then unwalkable). */
+  private async walkInNode(table: JsonbRepairTable, id: string): Promise<NodeWalkResult> {
     const t = sql.raw(table);
     const over = sql.raw(jsonbOverBudgetSql('content'));
+    let sizeSqlstate: string | undefined;
     try {
-      return await this.bounded(async (trx): Promise<JsonbRepairRowOutcome> => {
+      const outcome = await this.bounded(async (trx): Promise<JsonbRepairRowOutcome> => {
         const locked = await sql`select id from ${t} where id = ${id}::uuid for no key update`.execute(trx);
         if (locked.rows.length === 0) return 'clean';
         let verdict: boolean | null;
@@ -426,6 +445,10 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
           verdict = null;
         }
         if (verdict === false) return 'clean';
+        if (verdict === true && table === 'pages') {
+          const heal = await sql`select 1 as one from ccc_page_heal_image where page_id = ${id}::uuid and image is null`.execute(trx);
+          if (heal.rows.length > 0) return 'heal';
+        }
         let bytes: number;
         await sql`savepoint ccc_jsonb_size`.execute(trx);
         try {
@@ -438,13 +461,10 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
           if (code !== undefined && BUSY_SQLSTATES.has(code)) throw e;
           // Too large to write out as text at all (54000, XX000): too large for this walk too.
           await sql`rollback to savepoint ccc_jsonb_size`.execute(trx);
+          sizeSqlstate = code ?? 'none';
           return 'unwalkable';
         }
         if (!(bytes <= this.nodeTextMaxBytes)) return 'unwalkable';
-        if (verdict === true && table === 'pages') {
-          const heal = await sql`select 1 as one from ccc_page_heal_image where page_id = ${id}::uuid and image is null`.execute(trx);
-          if (heal.rows.length > 0) return 'heal';
-        }
         const { rows } = await sql<{ body: string | null }>`select content::text as body from ${t} where id = ${id}::uuid`.execute(trx);
         const body = rows[0]?.body;
         if (body === undefined || body === null) return 'clean';
@@ -467,8 +487,9 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
         `.execute(trx);
         return 'repaired';
       });
+      return { outcome, sizeSqlstate };
     } catch (e) {
-      return this.rowFailure(table, id, e);
+      return { outcome: this.rowFailure(table, id, e) };
     }
   }
 
@@ -554,69 +575,4 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
     }
     return out;
   }
-}
-
-const QUOTE = 0x22;
-const BACKSLASH = 0x5c;
-const MINUS = 0x2d;
-const DOT = 0x2e;
-const ZERO = 0x30;
-const isDigit = (c: number): boolean => c >= ZERO && c <= 0x39;
-/** A character that may not follow a plain-decimal number in jsonb text (`e`, `E`, `+`, `-`, `.`). */
-const notPlainAfter = (c: number): boolean => c === 0x65 || c === 0x45 || c === 0x2b || c === MINUS || c === DOT;
-
-/**
- * The total length of the exponent-form numbers in `text`, jsonb's own text output (`content::text`): what
- * `jsonbExponentTextSql` sums, counted with no jsonpath and no parse, so at any depth. jsonb writes a number in plain
- * decimal with no leading zero, so a number is exponent-form when its integer part has at least 22 digits
- * (|n| ≥ 1e21), or it is `0.` and at least six zeros followed by a non-zero digit (0 < |n| < 1e-6); its whole token
- * counts, sign and trailing zeros included. Strings (keys too) are skipped, escapes included. One pass, linear in the
- * length. Text that is not jsonb output (an unterminated string, a number not in plain decimal) counts as Infinity, so
- * a caller comparing it with the budget fails closed.
- */
-export function jsonbTextExponentLength(text: string): number {
-  const n = text.length;
-  let total = 0;
-  let i = 0;
-  while (i < n) {
-    const c = text.charCodeAt(i);
-    if (c === QUOTE) {
-      let from = i + 1;
-      for (;;) {
-        const q = text.indexOf('"', from);
-        if (q < 0) return Infinity;
-        let b = q - 1;
-        while (b > i && text.charCodeAt(b) === BACKSLASH) b--;
-        from = q + 1;
-        if ((q - 1 - b) % 2 === 0) break; // an even run of backslashes: this quote closes the string
-      }
-      i = from;
-    } else if (c === MINUS || isDigit(c)) {
-      const start = i;
-      if (c === MINUS) i++;
-      const intStart = i;
-      while (i < n && isDigit(text.charCodeAt(i))) i++;
-      const intDigits = i - intStart;
-      if (intDigits === 0) return Infinity;
-      let fractionZeros = 0;
-      let fractionNonZero = false;
-      if (i < n && text.charCodeAt(i) === DOT) {
-        i++;
-        const fractionStart = i;
-        while (i < n && text.charCodeAt(i) === ZERO) i++;
-        fractionZeros = i - fractionStart;
-        while (i < n && isDigit(text.charCodeAt(i))) {
-          fractionNonZero = true;
-          i++;
-        }
-        if (i === fractionStart) return Infinity;
-      }
-      if (i < n && notPlainAfter(text.charCodeAt(i))) return Infinity;
-      const zeroInteger = intDigits === 1 && text.charCodeAt(intStart) === ZERO;
-      if (intDigits >= 22 || (zeroInteger && fractionNonZero && fractionZeros >= 6)) total += i - start;
-    } else {
-      i++;
-    }
-  }
-  return total;
 }

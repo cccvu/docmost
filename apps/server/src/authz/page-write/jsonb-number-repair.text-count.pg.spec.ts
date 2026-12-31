@@ -1,8 +1,7 @@
 import * as postgres from 'postgres';
 import { mkReadModelPg, requirePg } from '../../service-bridge/read-model-pg.testkit';
-import { jsonbExponentTextSql } from './jsonb-number-budget';
+import { jsonbExponentTextSql, jsonbTextExponentLength } from './jsonb-number-budget';
 import { NUMBER_SWEEP } from './jsonb-number-budget.testkit';
-import { jsonbTextExponentLength } from './jsonb-number-repair';
 
 /**
  * `jsonbTextExponentLength` on jsonb's own text equals `jsonbExponentTextSql` (the jsonpath sum the scan and the
