@@ -32,7 +32,7 @@ import {
 /**
  * CCC spec (#830, ADR 0036) — NOT upstream Docmost code.
  *
- * The /socket.io bounds against a REAL socket.io 4.8.3 server (engine.io 6.6.13, ws 8.23.1) on a node http server, driven
+ * The /socket.io bounds against a REAL socket.io 4.8.3 server (engine.io 6.6.13, ws 8.23.4) on a node http server, driven
  * by raw TCP and ws clients that behave as an attacker would (never read, ping-flood, fragment, re-send CONNECT). Each
  * case runs once on the hardened server (REALTIME_GATEWAY_OPTIONS + hardenRealtimeServer, as the gateway and
  * RealtimeSocketBoundsModule build it) and, where it is meaningful, once on a stock server as a control that reproduces

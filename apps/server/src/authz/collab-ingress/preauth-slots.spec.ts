@@ -321,9 +321,9 @@ describe('#790 CollabPreAuthSlots', () => {
 
     it('is the same constant the post-auth budget charges, and covers a socket at maxBufferedChunks', () => {
       expect(OVH).toBe(288);
-      // a partial frame in 1-byte reads: ws holds up to maxBufferedChunks reads of about 233 B of heap each (about 15 MB,
+      // a partial frame in 1-byte reads: ws holds up to maxBufferedChunks reads of about 234 B of heap each (about 15 MB,
       // socket-bytes.sizing.spec.ts), now charged as more than that, so no slot holds read heap the total does not see
-      expect(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * (1 + OVH)).toBeGreaterThan(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * 233);
+      expect(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * (1 + OVH)).toBeGreaterThan(COLLAB_WS_SERVER_OPTIONS.maxBufferedChunks * 234.4);
     });
 
     it('an honest Auth split into tiny reads is never cut by its own cap: the per-socket count stays bytes only', () => {

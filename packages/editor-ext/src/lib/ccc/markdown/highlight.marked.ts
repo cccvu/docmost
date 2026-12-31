@@ -15,11 +15,10 @@
  *  - the search for a closer stops at the next `==` that could open a highlight itself, so `==a ==b==` highlights `b`.
  * The text inside is parsed as inline Markdown, so `==**bold** [link](…)==` keeps its marks.
  *
- * Linear time (review of PR 754): this runs on every Markdown write, import and paste, inside the one shared conversion
- * worker. `start()` returns the next `==` and lets the tokenizer decide, so it never rescans the rest of the text; the
- * closer search ends at the next possible opener, so no two failed searches cover the same text; and the character
- * before an opener is read without copying the text so far (`charBefore`). Before, every
- * unclosed opener rescanned to the end of the paragraph: 120 KB of `==a ` took 8 s.
+ * Linear time (review of PR 754, #1601): this runs on every Markdown write, import and paste, inside the one shared
+ * conversion worker. `start()` returns the next `==` and lets the tokenizer decide, and finds each `==` once per inline
+ * run (`highlightStart`); the closer search ends at the next possible opener, so no two failed searches cover the same
+ * text; and the character before an opener is read without copying the text so far (`charBefore`).
  */
 import type { Token, Tokens } from "marked";
 
@@ -214,18 +213,51 @@ function charBefore(src: string, earlier: string | undefined, tokens: Token[]): 
   return raw ? raw[raw.length - 1] : undefined;
 }
 
+/** Per lexer: the token array of the inline run its tokenizer last saw (`start()` then gets that text minus one character). */
+const lastRun = new WeakMap<object, Token[]>();
+/** Per inline run: the next `==` found by a scan, as a distance from the end (0: none to the end). */
+const nextPair = new WeakMap<Token[], { length: number; at: number }>();
+
+let startScanned = 0;
+/** @internal Test-only: the characters `start()`'s scans have read since load (a scan reads up to the end of its `==`). */
+export const startScannedChars = (): number => startScanned;
+
+/**
+ * `src.indexOf("==")`, or undefined, without rescanning. marked calls `start()` once per text segment of an inline run
+ * (with `breaks`, every line break starts one), always on a suffix of the same string, right after this tokenizer saw
+ * that suffix plus one character. A scan's answer is kept for the run as a distance from the end, so it stays valid
+ * for every later suffix that still holds that `==`; a suffix of text holding no `==` holds none either. Without a
+ * recorded run it scans plainly (same answer). Same pattern as `inlineMathStart` in math-tokens.ts.
+ */
+function highlightStart(lexer: object, src: string): number | undefined {
+  const tokens = lastRun.get(lexer);
+  const earlier = tokens && lastSrc.get(tokens);
+  const run =
+    earlier !== undefined && earlier.length === src.length + 1 && earlier.charCodeAt(1) === src.charCodeAt(0)
+      ? tokens
+      : undefined;
+  let memo = run && nextPair.get(run);
+  if (memo && src.length > memo.length) memo = undefined; // a longer text is a new run
+  if (memo && memo.at <= src.length) return memo.at === 0 ? undefined : src.length - memo.at;
+  const found = src.indexOf("==");
+  startScanned += found === -1 ? src.length : found + 2;
+  const at = found === -1 ? 0 : src.length - found;
+  if (run) nextPair.set(run, { length: memo?.length ?? src.length, at });
+  return found === -1 ? undefined : found;
+}
+
 export const highlightExtension = {
   name: "highlight",
   level: "inline" as const,
   // The next `==`, whether or not it opens: the tokenizer decides. Skipping non-openers here would rescan the rest of
   // the text on every call (marked calls this again after each code span, link, …), which is quadratic.
-  start(src: string): number | undefined {
-    const index = src.indexOf("==");
-    return index === -1 ? undefined : index;
+  start(this: { lexer: object }, src: string): number | undefined {
+    return highlightStart(this.lexer, src);
   },
   tokenizer(this: { lexer: { inlineTokens(src: string): Token[] } }, src: string, tokens: Token[]): HighlightToken | undefined {
     const earlier = lastSrc.get(tokens);
     lastSrc.set(tokens, src);
+    lastRun.set(this.lexer, tokens);
     if (!opensHere(src)) return undefined;
     if (!opensAfter(charBefore(src, earlier, tokens))) return undefined;
     const close = closingIndex(src, runsFor(tokens, src));
