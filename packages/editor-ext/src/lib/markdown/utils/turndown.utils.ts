@@ -3,7 +3,7 @@ import * as TurndownPluginGfm from '@joplin/turndown-plugin-gfm';
 import { getBasename } from './basename';
 import { stripTableColgroups } from '../../ccc/markdown/strip-colgroup'; // CCC #145
 import { collapseTableCellBreaks } from '../../ccc/markdown/table-row-breaks'; // CCC #145
-import { taskItemMarkdown } from '../../ccc/markdown/task-item'; // CCC #145
+import { taskItemMarkdown, withEmptyFirstParagraph } from '../../ccc/markdown/task-item'; // CCC #145, #1709
 import { summaryOf } from '../../ccc/markdown/turndown-node'; // CCC #145
 import { detailsContentMarkdown, detailsSummaryRule, summaryHtml } from '../../ccc/markdown/details'; // CCC #756, #1415
 import { installLiteralTextRules } from '../../ccc/markdown/literal-escape'; // CCC #756
@@ -86,6 +86,7 @@ function orderedListItem(turndownService: _TurndownService) {
       content = content
         .replace(/^\n+/, '')
         .replace(/\n+$/, '\n');
+      content = withEmptyFirstParagraph(content, node); // CCC #1709: an empty first paragraph keeps the next block in the item
 
       let prefix: string;
       if (parent.nodeName === 'OL') {
