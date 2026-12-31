@@ -156,12 +156,26 @@ describe('direct HTML: a formula after a no-break space at the start of a block 
     expect(findAll(page, 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
   });
 
-  // The same holds when the no-break space is a leaf of its own before the formula: text, or a formula of only it.
+  // The same holds when the no-break space is a leaf of its own before the formula (text, or a formula of only it),
+  // after a hard break that starts the block, and whether or not the formula's own text starts with one too; a
+  // non-blank leaf anywhere before it in the block keeps the separator.
+  const rest = ` b <code>&lt;img src=x onerror=alert(1)&gt;</code>`;
+  const div = (html: string): string => `<div data-type="callout" data-callout-type="info">${html}</div>`;
   it.each<[string, string, string]>([
-    ['text, at a bare callout div start', `<div data-type="callout" data-callout-type="info">${NBSP}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code></div>`, `:::info\n${tail}\n:::`],
-    ['text, at the bare root', `${NBSP}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code>`, `${NBSP}${tail}`],
-    ['a blank formula, at a bare callout div start', `<div data-type="callout" data-callout-type="info">${m(NBSP)}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code></div>`, `:::info\n${tail}\n:::`],
-    ['a blank formula, at the bare root', `${m(NBSP)}${m('x')} b <code>&lt;img src=x onerror=alert(1)&gt;</code>`, `${NBSP}${tail}`],
+    ['text, at a bare callout div start', div(`${NBSP}${m('x')}${rest}`), `:::info\n${tail}\n:::`],
+    ['text, at the bare root', `${NBSP}${m('x')}${rest}`, `${NBSP}${tail}`],
+    ['a blank formula, at a bare callout div start', div(`${m(NBSP)}${m('x')}${rest}`), `:::info\n${tail}\n:::`],
+    ['a blank formula, at the bare root', `${m(NBSP)}${m('x')}${rest}`, `${NBSP}${tail}`],
+    ['text, before a leading-space formula at a bare callout div start', div(`${NBSP}${m(`${NBSP}x`)}${rest}`), `:::info\n${tail}\n:::`],
+    ['text, before a leading-space formula at the bare root', `${NBSP}${m(`${NBSP}x`)}${rest}`, `${NBSP}${NBSP}${tail}`],
+    ['a blank formula, before a leading-space formula at a bare callout div start', div(`${m(NBSP)}${m(`${NBSP}x`)}${rest}`), `:::info\n${tail}\n:::`],
+    ['a blank formula, before a leading-space formula at the bare root', `${m(NBSP)}${m(`${NBSP}x`)}${rest}`, `${NBSP}${NBSP}${tail}`],
+    ['a hard break, then text, at a bare callout div start', div(`<br>${NBSP}${m('x')}${rest}`), `:::info\n${tail}\n:::`],
+    ['a hard break, then text, at the bare root', `<br>${NBSP}${m('x')}${rest}`, `  \n${NBSP}${tail}`],
+    ['a hard break, before a leading-space formula at a bare callout div start', div(`<br>${m(`${NBSP}x`)}${rest}`), `:::info\n${tail}\n:::`],
+    ['control: text before a blank formula, in a bare callout div', div(`a${m(NBSP)}${m('x')}${rest}`), `:::info\na${NBSP}<!---->${tail}\n:::`],
+    ['control: text before a blank formula, at the bare root', `a${m(NBSP)}${m('x')}${rest}`, `a${NBSP}<!---->${tail}`],
+    ['control: text before a blank mark, at the bare root', `a<em>${NBSP}</em>${m('x')}${rest}`, `a${NBSP}<!---->${tail}`],
   ])('a separate leaf: %s', (_name, html, markdown) => {
     const out = htmlToMarkdownReleasingDom(html);
     expect(out).toBe(markdown);
@@ -172,6 +186,14 @@ describe('direct HTML: a formula after a no-break space at the start of a block 
     const code = findAll(page, 'text').filter((t) => (t.marks ?? []).some((mark) => mark.type === 'code'));
     expect(code.map((t) => t.text)).toEqual([CODE]);
     expect(findAll(page, 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
+  });
+
+  // A hard break after text continues the paragraph, where the reader keeps the no-break spaces: without the separator
+  // the formula would read back as text.
+  it('control: after text and a hard break the separator stays', () => {
+    const out = htmlToMarkdownReleasingDom(`a<br>${NBSP}${NBSP}${m('x')}${rest}`);
+    expect(out).toBe(`a  \n${NBSP}${NBSP}<!---->${tail}`);
+    expect(findAll(read(out), 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
   });
 
   it('control: in a paragraph the separator stays, after the reference', () => {

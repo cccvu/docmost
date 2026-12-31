@@ -17,7 +17,8 @@
  * start, only in a paragraph or a heading: their rules write that whitespace as a character reference (`&#xA0;`,
  * CCC #1713), which keeps the separator off the line start. In any other block (direct HTML: a bare `<div>` or `<td>`)
  * none is written there, as the reader may trim the whitespace and leave the separator starting a line. The same holds
- * for whitespace written by leaves of their own before the formula (text, or a blank formula) back to the block start.
+ * for whitespace written by leaves of their own before the formula (text, a blank formula, or a hard break) back to the
+ * block start.
  */
 import { escapeLabel, stockHref } from './literal-escape';
 import { WRITES_LEADING_REFERENCE } from './paragraph-markdown';
@@ -45,9 +46,10 @@ function writesLeadingReference(node: TurndownDomNode): boolean {
   return at !== null && WRITES_LEADING_REFERENCE.has(at.nodeName);
 }
 
-/** Whether `leaf` and every leaf before it in its block write only whitespace (text, or a blank formula). */
+/** Whether `leaf` and every leaf before it in its block write only whitespace (text, a blank formula, a hard break). */
 function blankFromBlockStart(leaf: TurndownDomNode): boolean {
   for (let at: TurndownDomNode | null = leaf; at !== null; at = adjacentLeaf(at, false, { blankFormulas: true })) {
+    if (at.nodeName === 'BR') continue;
     const text = textOf(at);
     if (text === null || /\S/.test(text)) return false;
   }
@@ -57,7 +59,9 @@ function blankFromBlockStart(leaf: TurndownDomNode): boolean {
 function needsSeparatorBefore(node: TurndownDomNode): boolean {
   const leading = node.flankingWhitespace?.leading;
   const leaf = adjacentLeaf(node, false, { blankFormulas: true });
-  if (leading) return !leading.endsWith(' ') && (leaf !== null || writesLeadingReference(node));
+  if (leading) {
+    return !leading.endsWith(' ') && ((leaf !== null && !blankFromBlockStart(leaf)) || writesLeadingReference(node));
+  }
   const text = leaf && textOf(leaf);
   if (text == null || text.endsWith(' ')) return false;
   return !blankFromBlockStart(leaf) || writesLeadingReference(node);
