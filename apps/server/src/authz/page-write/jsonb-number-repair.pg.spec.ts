@@ -252,7 +252,7 @@ d('legacy jsonb number repair (#1493)', () => {
         expect(logs.some((l) => new RegExp(`^JSONB_NUMBER_REPAIR pass=1 table=${table} scanned=\\d+ repaired=\\d+$`).test(l))).toBe(true);
       }
       // the comments batch fails on the row too deep for jsonpath; each row left for the operator is named once
-      expect(logs).toContain('JSONB_NUMBER_REPAIR_SCAN_FAILED table=comments sqlstate=54001');
+      expect(logs).toContain('JSONB_NUMBER_REPAIR_SCAN_FAILED stage=check table=comments sqlstate=54001');
       expect(logs.filter((l) => l.startsWith('JSONB_NUMBER_REPAIR_ROW_SKIPPED'))).toEqual([
         `JSONB_NUMBER_REPAIR_ROW_SKIPPED table=comments id=${uuid(107)} reason=unwalkable`,
         `JSONB_NUMBER_REPAIR_ROW_SKIPPED table=pages id=${uuid(204)} reason=heal`,

@@ -7,7 +7,9 @@
  * fails on a `postgres(...)` call (through any default or namespace import of `postgres`, or a `require`) whose
  * options do not spread `STORABLE_JSONB_TYPES` into `types`, outside the reasoned allowlist below. It also fails on any
  * production use of node-postgres (`pg`, `pg/…`, `pg-pool`) or Kysely's `PostgresDialect`, whose jsonb serialization
- * this serializer does not reach.
+ * this serializer does not reach. A text parameter cast to jsonb in SQL (`${x}::text::jsonb`, `cast(${x} as text)::jsonb`,
+ * or the varchar/json forms) reaches the column as text and skips the serializer too: every such cast in a string or
+ * template segment of non-spec server source is held to the exact-count reasoned allowlist `TEXT_CAST_ALLOWED`.
  *
  * Run in CI via the `docmost-authz` job's jest glob (`… src/authz …`).
  */
@@ -170,5 +172,72 @@ describe('every postgres.js pool sends jsonb through the number-budget serialize
     expect(verdicts(`const pg = await import('postgres');`)).toEqual([false]);
     // Not a pool: a named import, another module's default, a call in a comment or a string.
     expect(verdicts(`import { PostgresError } from 'postgres';\nimport postgres from 'other';\npostgres(url);\n// postgres(url)\nconst s = 'postgres(url)';`)).toEqual([]);
+  });
+});
+
+/**
+ * Text-to-jsonb casts in non-spec server source: how many, and why each sends no user-controlled number (paths relative
+ * to src). A new one stores what it is given past the budget, so it sends a value through a jsonb parameter instead.
+ */
+const TEXT_CAST_ALLOWED: Record<string, number> = {
+  'authz/page-write/jsonb-number-repair.ts': 2, // the completion marker's own counts; a replacement already nulled by stringifyWithoutExponentNumbers
+  'authz/page-write/binding-seal.ts': 2, // server-built client ids and clocks (integers)
+  'database/repos/user/user.repo.ts': 1, // upstream: a fixed `pageEditMode` preference string
+};
+
+const TEXT_CASTS = [/::\s*(?:text|varchar|json)\s*::\s*jsonb\b/gi, /\bas\s+(?:text|varchar|json)\s*\)\s*::\s*jsonb\b/gi];
+
+/** Every text-to-jsonb cast in a string literal or a template's head, middle or tail segment of `text`, one per match. */
+const textCastsIn = (file: string, text: string): Array<{ file: string; line: number }> => {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const rel = relative(SRC_ROOT, file).split(sep).join('/');
+  const found: Array<{ file: string; line: number }> = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+      const hits = TEXT_CASTS.reduce((sum, re) => sum + (node.text.match(re)?.length ?? 0), 0);
+      for (let i = 0; i < hits; i++) found.push({ file: rel, line });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+};
+
+describe('no non-spec server source casts a text parameter to jsonb outside the reasoned allowlist', () => {
+  const casts = walk(SRC_ROOT, []).flatMap((f) => textCastsIn(f, readFileSync(f, 'utf8')));
+
+  it('every cast is in the allowlist', () => {
+    expect(casts.filter((c) => !(c.file in TEXT_CAST_ALLOWED))).toEqual([]);
+  });
+
+  it('the allowlist is not stale: each entry still holds exactly that many casts', () => {
+    const counts: Record<string, number> = {};
+    for (const c of casts) counts[c.file] = (counts[c.file] ?? 0) + 1;
+    expect(counts).toEqual(TEXT_CAST_ALLOWED);
+  });
+
+  it('is not vacuous: it flags each shape, per segment, and only those (#148)', () => {
+    const n = (src: string) => textCastsIn(join(SRC_ROOT, 'x.ts'), src).length;
+    expect(n('const q = sql`update t set c = ${v}::text::jsonb`;')).toBe(1); // a tail
+    expect(n('const q = sql`select ${a}::varchar::jsonb, ${b} where x`;')).toBe(1); // a middle
+    expect(n('const q = sql`insert into t values (cast(${v} as text)::jsonb)`;')).toBe(1);
+    expect(n('const q = sql`x ${v} AS JSON)::JSONB ${w} :: text :: jsonb`;')).toBe(2); // case and spacing
+    expect(n("const q = sql.raw('select $1::json::jsonb');")).toBe(1); // a string literal
+    expect(n('const q = `select $1::text::jsonb`;')).toBe(1); // a template with no substitution
+    expect(n('const q = sql`select ${a}::text::jsonb, ${b}::text::jsonb`;')).toBe(2);
+    // Not a cast to jsonb: a jsonb parameter, a cast to text, jsonb to text, a comment, an identifier.
+    expect(
+      n(
+        'const a = sql`update t set c = ${v}::jsonb`;\nconst b = sql`select c::jsonb::text, ${v}::text`;\n' +
+          '// ${v}::text::jsonb\nconst text_jsonb = 1;\nconst c = sql`select cast(${v} as jsonb)`;',
+      ),
+    ).toBe(0);
   });
 });

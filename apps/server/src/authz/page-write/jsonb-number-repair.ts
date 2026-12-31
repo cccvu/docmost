@@ -15,12 +15,16 @@
  * Not repaired, and counted as remaining:
  *   - a page whose heal row has a NULL image (its load rebuilds from `content`, verified against the digest of the
  *     content the store wrote; a rewrite would break that rebuild): its next open stores a bounded copy;
- *   - a row too deep for both the plpgsql walk (54001) and its Node fallback (`repairInNode`);
+ *   - a row too deep or too large for both the plpgsql walk (54001) and its Node fallback (`repairInNode`, which takes
+ *     at most `JSONB_REPAIR_NODE_TEXT_MAX_BYTES` of text);
  *   - a lock timeout, deadlock or statement timeout (`busy`).
- * The marker is written only by a pass that found nothing over budget and left nothing remaining or failed; a pass
+ * The marker is written only by a pass that found nothing over budget and left nothing remaining or failed, in a run
+ * whose restores all succeeded; a pass
  * that only repaired is followed at once by a verifying pass; anything else logs `JSONB_NUMBER_REPAIR_INCOMPLETE` and
  * the run repeats every `JSONB_REPAIR_RETRY_MS`. Each heal or unwalkable row a pass leaves logs
- * `JSONB_NUMBER_REPAIR_ROW_SKIPPED`; every failure logs its SQLSTATE. Logs carry counts and ids only, never content.
+ * `JSONB_NUMBER_REPAIR_ROW_SKIPPED`; every failure logs its SQLSTATE. A failed id read (`SCAN_FAILED stage=ids`) skips
+ * the rest of that table for the pass and counts as an error; a failed batch check (`stage=check`) is decided again one
+ * id at a time and counts nothing by itself. Logs carry counts and ids only, never content.
  */
 import {
   BeforeApplicationShutdown,
@@ -35,7 +39,7 @@ import { InjectKysely } from 'nestjs-kysely';
 import { sql, type RawBuilder } from 'kysely';
 import type { KyselyDB } from '@docmost/db/types/kysely.types';
 import { COMPACTION_ARM_DELAY_MS } from '../collab-ingress/doc-bounds';
-import { isExponentForm, jsonbOverBudgetSql, stringifyWithoutExponentNumbers } from './jsonb-number-budget';
+import { JSONB_EXPONENT_TEXT_MAX, jsonbOverBudgetSql, stringifyWithoutExponentNumbers } from './jsonb-number-budget';
 import { installJsonbRepairAtBoot } from './jsonb-number-repair.installer';
 
 /** The marker's name in `ccc_data_repairs`. */
@@ -68,6 +72,11 @@ export const JSONB_REPAIR_SWEEP_MS = 24 * 60 * 60 * 1000;
 export const JSONB_REPAIR_BACKUP_RETENTION_DAYS = 90;
 /** Passes per run: a repairing pass is followed by a verifying one; rows that keep appearing stop it here. */
 export const JSONB_REPAIR_MAX_PASSES = 3;
+/**
+ * The most text of one row `repairInNode` reads into this process (measured in Postgres before any of it is sent): twice
+ * the largest page document the collab store accepts. A larger row is left unwalkable for the operator.
+ */
+export const JSONB_REPAIR_NODE_TEXT_MAX_BYTES = 16 * 1024 * 1024;
 /** Edited row ids named per restore log line, and failed rows logged per restored table. */
 const RESTORE_REPORT_IDS = 20;
 
@@ -88,6 +97,8 @@ export interface JsonbRepairOptions {
   lockTimeoutMs?: number;
   statementTimeoutMs?: number;
   logger?: Pick<Logger, 'log' | 'warn' | 'error'>;
+  /** Spec seam for `JSONB_REPAIR_NODE_TEXT_MAX_BYTES`. */
+  nodeTextMaxBytes?: number;
   /** Spec seam: runs after the scan selected a row and before its repair transaction. */
   beforeRepair?: (table: JsonbRepairTable, id: string) => Promise<void>;
 }
@@ -125,6 +136,7 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
   private readonly batchSize: number;
   private readonly lockTimeoutMs: number;
   private readonly statementTimeoutMs: number;
+  private readonly nodeTextMaxBytes: number;
   private readonly beforeRepair?: JsonbRepairOptions['beforeRepair'];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -144,6 +156,7 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
     this.batchSize = o.batchSize ?? JSONB_REPAIR_SCAN_BATCH;
     this.lockTimeoutMs = o.lockTimeoutMs ?? 2000;
     this.statementTimeoutMs = o.statementTimeoutMs ?? 30_000;
+    this.nodeTextMaxBytes = o.nodeTextMaxBytes ?? JSONB_REPAIR_NODE_TEXT_MAX_BYTES;
     this.beforeRepair = o.beforeRepair;
   }
 
@@ -193,8 +206,8 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
         const { rows } = await sql<{ got: boolean }>`select pg_try_advisory_lock(${JSONB_REPAIR_RUN_LOCK_KEY}) as got`.execute(conn);
         if (rows[0]?.got !== true) return 'busy';
         try {
-          await this.restore();
-          const outcome = (await this.marked()) ? 'complete' : await this.repairToCompletion();
+          const restoreFailed = await this.restore();
+          const outcome = (await this.marked()) ? 'complete' : await this.repairToCompletion(restoreFailed);
           await this.sweep();
           return outcome;
         } finally {
@@ -216,11 +229,15 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
     return rows.length > 0;
   }
 
-  /** Passes until one is clean (then the marker) or one leaves something (INCOMPLETE). */
-  async repairToCompletion(): Promise<'complete' | 'incomplete'> {
+  /**
+   * Passes until one is clean (then the marker) or one leaves something (INCOMPLETE). A restore row that failed this
+   * run counts as an error of its first pass: marked, the epoch would never re-decide that row once it is restored.
+   */
+  async repairToCompletion(restoreFailed = 0): Promise<'complete' | 'incomplete'> {
     let last: JsonbRepairPass | null = null;
     for (let pass = 1; pass <= JSONB_REPAIR_MAX_PASSES; pass++) {
       last = await this.runPass(pass);
+      if (pass === 1) last.errors += restoreFailed;
       if (passClean(last)) {
         await sql`
           insert into ccc_data_repairs (name, epoch, detail)
@@ -269,7 +286,7 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
         );
         ids = rows.map((r) => r.id);
       } catch (e) {
-        this.logger.warn(`JSONB_NUMBER_REPAIR_SCAN_FAILED table=${table} sqlstate=${sqlstate(e) ?? 'none'}`);
+        this.logger.warn(`JSONB_NUMBER_REPAIR_SCAN_FAILED stage=ids table=${table} sqlstate=${sqlstate(e) ?? 'none'}`);
         p.errors++;
         return;
       }
@@ -286,7 +303,7 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
         candidates.push(...rows.map((r) => r.id));
       } catch (e) {
         // One bad row must not hide the others: decide each id on its own.
-        this.logger.warn(`JSONB_NUMBER_REPAIR_SCAN_FAILED table=${table} sqlstate=${sqlstate(e) ?? 'none'}`);
+        this.logger.warn(`JSONB_NUMBER_REPAIR_SCAN_FAILED stage=check table=${table} sqlstate=${sqlstate(e) ?? 'none'}`);
         for (const id of ids) {
           try {
             const rows = await this.readOnly(sql<{ id: string }>`select id::text as id from ${t} where id = ${id}::uuid and ${over}`);
@@ -385,21 +402,19 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
 
   /**
    * A row too deep for the plpgsql walk (54001), repaired from its text in Node under the same lock, with the same
-   * backup. It is rewritten on the SQL predicate's verdict, re-checked under the lock; a row too deep for that too
-   * (jsonpath, about 10,000 levels) is clean only when it holds no exponent-form number at all, checked without
-   * recursion (`holdsExponentNumber`). Past the recursion limit of Node 22's `JSON.stringify` with a replacer (a few
-   * thousand levels) the row stays unwalkable. A number past a double's range is written as `null`.
+   * backup. In order, under the lock: the SQL predicate's verdict (false: clean); the row's text size, read in Postgres
+   * (over `nodeTextMaxBytes`, or unreadable: unwalkable, and no text reaches this process); a heal-NULL page (heal);
+   * only then the text. A row too deep for the predicate too (jsonpath, about 10,000 levels) is decided from that text
+   * by `jsonbTextExponentLength`, never rewritten. Past the recursion limit of Node 22's `JSON.stringify` with a replacer
+   * (a few thousand levels) the row stays unwalkable. A number past a double's range is written as `null`.
    */
   async repairInNode(table: JsonbRepairTable, id: string): Promise<JsonbRepairRowOutcome> {
     const t = sql.raw(table);
     const over = sql.raw(jsonbOverBudgetSql('content'));
     try {
       return await this.bounded(async (trx): Promise<JsonbRepairRowOutcome> => {
-        const { rows } = await sql<{ body: string | null }>`
-          select content::text as body from ${t} where id = ${id}::uuid for no key update
-        `.execute(trx);
-        const body = rows[0]?.body;
-        if (body === undefined || body === null) return 'clean';
+        const locked = await sql`select id from ${t} where id = ${id}::uuid for no key update`.execute(trx);
+        if (locked.rows.length === 0) return 'clean';
         let verdict: boolean | null;
         await sql`savepoint ccc_jsonb_verdict`.execute(trx);
         try {
@@ -411,15 +426,32 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
           verdict = null;
         }
         if (verdict === false) return 'clean';
+        let bytes: number;
+        await sql`savepoint ccc_jsonb_size`.execute(trx);
+        try {
+          const res = await sql<{ bytes: string | number | null }>`
+            select octet_length(content::text) as bytes from ${t} where id = ${id}::uuid
+          `.execute(trx);
+          bytes = Number(res.rows[0]?.bytes ?? 0);
+        } catch (e) {
+          const code = sqlstate(e);
+          if (code !== undefined && BUSY_SQLSTATES.has(code)) throw e;
+          // Too large to write out as text at all (54000, XX000): too large for this walk too.
+          await sql`rollback to savepoint ccc_jsonb_size`.execute(trx);
+          return 'unwalkable';
+        }
+        if (!(bytes <= this.nodeTextMaxBytes)) return 'unwalkable';
+        if (verdict === true && table === 'pages') {
+          const heal = await sql`select 1 as one from ccc_page_heal_image where page_id = ${id}::uuid and image is null`.execute(trx);
+          if (heal.rows.length > 0) return 'heal';
+        }
+        const { rows } = await sql<{ body: string | null }>`select content::text as body from ${t} where id = ${id}::uuid`.execute(trx);
+        const body = rows[0]?.body;
+        if (body === undefined || body === null) return 'clean';
+        if (verdict === null) return jsonbTextExponentLength(body) <= JSONB_EXPONENT_TEXT_MAX ? 'clean' : 'unwalkable';
         let replacement: string | undefined;
         try {
-          const value: unknown = JSON.parse(body);
-          if (verdict === null) return holdsExponentNumber(value) ? 'unwalkable' : 'clean';
-          if (table === 'pages') {
-            const heal = await sql`select 1 as one from ccc_page_heal_image where page_id = ${id}::uuid and image is null`.execute(trx);
-            if (heal.rows.length > 0) return 'heal';
-          }
-          replacement = stringifyWithoutExponentNumbers(value);
+          replacement = stringifyWithoutExponentNumbers(JSON.parse(body));
         } catch (e) {
           if (e instanceof RangeError) return 'unwalkable';
           throw e;
@@ -442,9 +474,10 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
 
   /**
    * The configured restores of an epoch below the job's own: put back each backup row whose row still holds exactly
-   * what the repair wrote. Any other epoch is refused and logged.
+   * what the repair wrote. Any other epoch is refused and logged. Returns how many rows failed to restore.
    */
-  async restore(): Promise<void> {
+  async restore(): Promise<number> {
+    let failedTotal = 0;
     for (const r of this.restoreList) {
       if (!(r.epoch < this.epoch)) {
         this.logger.warn(`JSONB_NUMBER_REPAIR_RESTORE_REFUSED epoch=${r.epoch} current=${this.epoch}`);
@@ -489,6 +522,7 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
             }
           }
         }
+        failedTotal += failed;
         if (rows.length > 0) {
           this.logger.warn(
             `JSONB_NUMBER_REPAIR_RESTORE epoch=${r.epoch} table=${table} restored=${restored} edited=${edited.length} gone=${gone} failed=${failed}` +
@@ -497,6 +531,7 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
         }
       }
     }
+    return failedTotal;
   }
 
   /** Retention: backup rows past the restore window, and rows whose source row is gone. */
@@ -521,21 +556,67 @@ export class JsonbNumberRepair implements OnApplicationBootstrap, OnModuleDestro
   }
 }
 
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const MINUS = 0x2d;
+const DOT = 0x2e;
+const ZERO = 0x30;
+const isDigit = (c: number): boolean => c >= ZERO && c <= 0x39;
+/** A character that may not follow a plain-decimal number in jsonb text (`e`, `E`, `+`, `-`, `.`). */
+const notPlainAfter = (c: number): boolean => c === 0x65 || c === 0x45 || c === 0x2b || c === MINUS || c === DOT;
+
 /**
- * Whether a `JSON.parse` result holds an exponent-form number, walked with an explicit stack: as deep as `JSON.parse`
- * reads, where Node 22's `JSON.stringify` overflows at a few thousand levels.
+ * The total length of the exponent-form numbers in `text`, jsonb's own text output (`content::text`): what
+ * `jsonbExponentTextSql` sums, counted with no jsonpath and no parse, so at any depth. jsonb writes a number in plain
+ * decimal with no leading zero, so a number is exponent-form when its integer part has at least 22 digits
+ * (|n| ≥ 1e21), or it is `0.` and at least six zeros followed by a non-zero digit (0 < |n| < 1e-6); its whole token
+ * counts, sign and trailing zeros included. Strings (keys too) are skipped, escapes included. One pass, linear in the
+ * length. Text that is not jsonb output (an unterminated string, a number not in plain decimal) counts as Infinity, so
+ * a caller comparing it with the budget fails closed.
  */
-export function holdsExponentNumber(value: unknown): boolean {
-  const stack: unknown[] = [value];
-  while (stack.length > 0) {
-    const v = stack.pop();
-    if (typeof v === 'number') {
-      if (isExponentForm(v)) return true;
-    } else if (Array.isArray(v)) {
-      for (const x of v) stack.push(x);
-    } else if (v !== null && typeof v === 'object') {
-      for (const x of Object.values(v)) stack.push(x);
+export function jsonbTextExponentLength(text: string): number {
+  const n = text.length;
+  let total = 0;
+  let i = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === QUOTE) {
+      let from = i + 1;
+      for (;;) {
+        const q = text.indexOf('"', from);
+        if (q < 0) return Infinity;
+        let b = q - 1;
+        while (b > i && text.charCodeAt(b) === BACKSLASH) b--;
+        from = q + 1;
+        if ((q - 1 - b) % 2 === 0) break; // an even run of backslashes: this quote closes the string
+      }
+      i = from;
+    } else if (c === MINUS || isDigit(c)) {
+      const start = i;
+      if (c === MINUS) i++;
+      const intStart = i;
+      while (i < n && isDigit(text.charCodeAt(i))) i++;
+      const intDigits = i - intStart;
+      if (intDigits === 0) return Infinity;
+      let fractionZeros = 0;
+      let fractionNonZero = false;
+      if (i < n && text.charCodeAt(i) === DOT) {
+        i++;
+        const fractionStart = i;
+        while (i < n && text.charCodeAt(i) === ZERO) i++;
+        fractionZeros = i - fractionStart;
+        while (i < n && isDigit(text.charCodeAt(i))) {
+          fractionNonZero = true;
+          i++;
+        }
+        if (i === fractionStart) return Infinity;
+      }
+      if (i < n && notPlainAfter(text.charCodeAt(i))) return Infinity;
+      const zeroInteger = intDigits === 1 && text.charCodeAt(intStart) === ZERO;
+      if (intDigits >= 22 || (zeroInteger && fractionNonZero && fractionZeros >= 6)) total += i - start;
+    } else {
+      i++;
     }
   }
-  return false;
+  return total;
 }

@@ -63,10 +63,16 @@ export function pgNumberText(n: number): number {
 }
 
 /**
- * Any exponent-form number in a `JSON.stringify` output contains this; so can a string (base64, prose), which only
- * costs the exact pass below. No match means no exponent-form number.
+ * Every exponent-form number in a `JSON.stringify` output (no indent) starts the text or follows `[`, `:` or `,`, and
+ * reads `-?d(.ddd)?e±d`. A string can match too (`",1e+5"`), which only costs the exact pass below; a UUID or other hex
+ * id cannot, since its digits follow a quote, a hex digit or `-`. No match means no exponent-form number.
  */
-const EXPONENT_HINT = /\de[+-]\d/;
+const EXPONENT_HINT = /(?:^|[[:,])-?\d(?:\.\d+)?e[+-]\d/;
+
+/** True when `JSON.stringify` output `text` may hold an exponent-form number; false proves it holds none. */
+export function mayHoldExponentNumber(text: string): boolean {
+  return EXPONENT_HINT.test(text);
+}
 
 function countExponentText(value: unknown): number {
   let total = 0;
@@ -83,7 +89,7 @@ function countExponentText(value: unknown): number {
  */
 export function exponentNumberText(value: unknown): number {
   const text = JSON.stringify(value);
-  if (text === undefined || !EXPONENT_HINT.test(text)) return 0;
+  if (text === undefined || !mayHoldExponentNumber(text)) return 0;
   return countExponentText(value);
 }
 
@@ -106,7 +112,7 @@ const logger = new Logger('JsonbNumberBudget');
  */
 export function storableJsonbText(value: unknown): string | undefined {
   const text = JSON.stringify(value);
-  if (text === undefined || !EXPONENT_HINT.test(text)) return text;
+  if (text === undefined || !mayHoldExponentNumber(text)) return text;
   const chars = countExponentText(value);
   if (chars <= JSONB_EXPONENT_TEXT_MAX) return text;
   logger.warn(`JSONB_EXPONENT_NUMBERS_NULLED chars=${chars}`);

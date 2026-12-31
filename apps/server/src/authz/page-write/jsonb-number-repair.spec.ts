@@ -1,11 +1,11 @@
 import type { KyselyDB } from '@docmost/db/types/kysely.types';
+import { ValueNode, type RawBuilder } from 'kysely';
 import { COMPACTION_ARM_DELAY_MS } from '../collab-ingress/doc-bounds';
 import {
   JSONB_REPAIR_NAME,
   JSONB_REPAIR_RESTORE,
   JSONB_REPAIR_TABLES,
   JsonbNumberRepair,
-  holdsExponentNumber,
   passClean,
   passRemaining,
   type JsonbRepairPass,
@@ -37,39 +37,69 @@ describe('jsonb number repair (#1493)', () => {
     expect(passRemaining(pass({ healSkipped: 1, unwalkable: 2, busy: 3, errors: 4 }))).toBe(6);
   });
 
-  it('holdsExponentNumber finds an exponent-form number at any depth JSON.parse reads, never one in a string', () => {
-    const nest = (depth: number, inner: string) => JSON.parse('['.repeat(depth) + inner + ']'.repeat(depth)) as unknown;
-    expect(holdsExponentNumber(nest(20000, '1e308'))).toBe(true);
-    expect(holdsExponentNumber(nest(20000, '{"a":[1,-5e-324]}'))).toBe(true);
-    expect(holdsExponentNumber(nest(20000, '"1e308"'))).toBe(false);
-    expect(holdsExponentNumber(nest(20000, '[1e20, 0.000001, 0, -0, null, true, {"k": 12.5}]'))).toBe(false);
-    expect(holdsExponentNumber({ x: [1, { y: 1e21 }] })).toBe(true);
-  });
-
-  it('a failed scan batch and a failed per-id read each log their SQLSTATE; a busy id is busy, not an error', async () => {
+  /**
+   * A fake `readOnly` that answers by the query's shape, never by call order: the id read (`order by id limit`), the
+   * batch check (`= any(`) and the per-id check (keyed by its id parameter).
+   */
+  const scanWith = (answers: {
+    ids: () => Promise<unknown[]>;
+    batch: () => Promise<unknown[]>;
+    perId: Record<string, () => Promise<unknown[]>>;
+  }) => {
     const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
     const repair = new JsonbNumberRepair({} as KyselyDB, { logger });
-    const fail = (code: string) => Promise.reject(Object.assign(new Error(code), { code }));
-    const reads: Array<() => Promise<unknown[]>> = [
-      () => Promise.resolve([{ id: 'a' }, { id: 'b' }, { id: 'c' }]), // the id batch
-      () => fail('XX000'), // its predicate
-      () => fail('22003'), // id a
-      () => fail('55P03'), // id b
-      () => Promise.resolve([]), // id c: under budget
-    ];
+    const seen: string[] = [];
     const internals = repair as unknown as {
-      readOnly: () => Promise<unknown[]>;
+      readOnly: (q: RawBuilder<unknown>) => Promise<unknown[]>;
       scanTable: (table: string, p: JsonbRepairPass) => Promise<void>;
     };
-    internals.readOnly = () => (reads.shift() as () => Promise<unknown[]>)();
+    let idReads = 0;
+    internals.readOnly = (q) => {
+      const node = q.toOperationNode();
+      const text = node.sqlFragments.join('?');
+      const values = node.parameters.flatMap((x) => (ValueNode.is(x) ? [x.value] : []));
+      if (/order by id limit/.test(text)) {
+        seen.push('ids');
+        return idReads++ === 0 ? answers.ids() : Promise.resolve([]);
+      }
+      if (/= any\(/.test(text)) {
+        seen.push('batch');
+        return answers.batch();
+      }
+      const id = values.find((v): v is string => typeof v === 'string' && v in answers.perId);
+      if (/where id = \?::uuid and/.test(text) && id !== undefined) {
+        seen.push(`id:${id}`);
+        return answers.perId[id]();
+      }
+      throw new Error(`unexpected query: ${text}`);
+    };
+    return { internals, logger, seen };
+  };
+  const fail = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }));
+
+  it('a failed batch check (stage=check) and a failed per-id read each log their SQLSTATE; a busy id is busy, not an error', async () => {
+    const { internals, logger, seen } = scanWith({
+      ids: () => Promise.resolve([{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
+      batch: fail('XX000'),
+      perId: { a: fail('22003'), b: fail('55P03'), c: () => Promise.resolve([]) }, // c: under budget
+    });
     const p = pass({ scanned: 0 });
     await internals.scanTable('comments', p);
-    expect(reads).toHaveLength(0);
+    expect(seen.slice().sort()).toEqual(['batch', 'id:a', 'id:b', 'id:c', 'ids']);
     expect(logger.warn.mock.calls.map((c) => c[0])).toEqual([
-      'JSONB_NUMBER_REPAIR_SCAN_FAILED table=comments sqlstate=XX000',
+      'JSONB_NUMBER_REPAIR_SCAN_FAILED stage=check table=comments sqlstate=XX000',
       'JSONB_NUMBER_REPAIR_ROW_FAILED table=comments id=a sqlstate=22003',
     ]);
     expect([p.scanned, p.found, p.errors, p.busy]).toEqual([3, 0, 1, 1]);
+  });
+
+  it('a failed id read (stage=ids) skips the rest of the table and counts one error', async () => {
+    const { internals, logger, seen } = scanWith({ ids: fail('57014'), batch: fail('XX000'), perId: {} });
+    const p = pass({ scanned: 0 });
+    await internals.scanTable('pages', p);
+    expect(seen).toEqual(['ids']);
+    expect(logger.warn.mock.calls.map((c) => c[0])).toEqual(['JSONB_NUMBER_REPAIR_SCAN_FAILED stage=ids table=pages sqlstate=57014']);
+    expect([p.scanned, p.found, p.errors, p.busy]).toEqual([0, 0, 1, 0]);
   });
 
   describe('arming and shutdown', () => {
