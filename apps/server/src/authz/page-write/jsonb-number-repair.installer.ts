@@ -4,7 +4,8 @@
  * Installs what the legacy jsonb number repair (jsonb-number-repair.ts) needs in Docmost's own database, in the
  * `heal-image.installer.ts` shape: a boot installer rather than a Kysely migration (no upstream file changes), idempotent
  * and advisory-locked so every boot, process and replica may run it, and FAIL-CLOSED (bounded retry, then the boot
- * throws).
+ * throws): it only creates new objects, so a failure is a broken database or DDL, best seen at deploy, not hidden in a
+ * background retry.
  *
  *   ccc_jsonb_null_exponent_numbers(jsonb) → jsonb
  *       the value with every exponent-form number (the predicate of `JSONB_EXPONENT_PATH`) replaced by `null`; array

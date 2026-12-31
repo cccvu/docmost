@@ -32,6 +32,71 @@ export function jsonbExponentTextSql(column: string): string {
   return `(SELECT coalesce(sum(length(v::text)), 0) FROM jsonb_path_query(${column}, '${JSONB_EXPONENT_PATH}') AS v)`;
 }
 
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const MINUS = 0x2d;
+const DOT = 0x2e;
+const ZERO = 0x30;
+const isDigit = (c: number): boolean => c >= ZERO && c <= 0x39;
+/** A character that may not follow a plain-decimal number in jsonb text (`e`, `E`, `+`, `-`, `.`). */
+const notPlainAfter = (c: number): boolean => c === 0x65 || c === 0x45 || c === 0x2b || c === MINUS || c === DOT;
+
+/**
+ * The total length of the exponent-form numbers in `text`, jsonb's own text output (`content::text`): what
+ * `jsonbExponentTextSql` sums, counted with no jsonpath and no parse, so at any depth. jsonb writes a number in plain
+ * decimal with no leading zero, so a number is exponent-form when its integer part has at least 22 digits
+ * (|n| ≥ 1e21), or it is `0.` and at least six zeros followed by a non-zero digit (0 < |n| < 1e-6); its whole token
+ * counts, sign and trailing zeros included. Strings (keys too) are skipped, escapes included. One pass, linear in the
+ * length. Text that is not jsonb output (an unterminated string, a number not in plain decimal) counts as Infinity, so
+ * a caller comparing it with the budget fails closed.
+ */
+export function jsonbTextExponentLength(text: string): number {
+  const n = text.length;
+  let total = 0;
+  let i = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === QUOTE) {
+      let from = i + 1;
+      for (;;) {
+        const q = text.indexOf('"', from);
+        if (q < 0) return Infinity;
+        let b = q - 1;
+        while (b > i && text.charCodeAt(b) === BACKSLASH) b--;
+        from = q + 1;
+        if ((q - 1 - b) % 2 === 0) break; // an even run of backslashes: this quote closes the string
+      }
+      i = from;
+    } else if (c === MINUS || isDigit(c)) {
+      const start = i;
+      if (c === MINUS) i++;
+      const intStart = i;
+      while (i < n && isDigit(text.charCodeAt(i))) i++;
+      const intDigits = i - intStart;
+      if (intDigits === 0) return Infinity;
+      let fractionZeros = 0;
+      let fractionNonZero = false;
+      if (i < n && text.charCodeAt(i) === DOT) {
+        i++;
+        const fractionStart = i;
+        while (i < n && text.charCodeAt(i) === ZERO) i++;
+        fractionZeros = i - fractionStart;
+        while (i < n && isDigit(text.charCodeAt(i))) {
+          fractionNonZero = true;
+          i++;
+        }
+        if (i === fractionStart) return Infinity;
+      }
+      if (i < n && notPlainAfter(text.charCodeAt(i))) return Infinity;
+      const zeroInteger = intDigits === 1 && text.charCodeAt(intStart) === ZERO;
+      if (intDigits >= 22 || (zeroInteger && fractionNonZero && fractionZeros >= 6)) total += i - start;
+    } else {
+      i++;
+    }
+  }
+  return total;
+}
+
 /** SQL: true when jsonb column `column` is over the budget. `@?` stops at the first match, so a clean row is cheap. */
 export function jsonbOverBudgetSql(column: string): string {
   return `(${column} @? '${JSONB_EXPONENT_PATH}' AND ${jsonbExponentTextSql(column)} > ${JSONB_EXPONENT_TEXT_MAX})`;
@@ -63,10 +128,19 @@ export function pgNumberText(n: number): number {
 }
 
 /**
- * Any exponent-form number in a `JSON.stringify` output contains this; so can a string (base64, prose), which only
- * costs the exact pass below. No match means no exponent-form number.
+ * Every exponent-form number in a `JSON.stringify` output (no indent) starts the text or follows `[`, `:` or `,`, and
+ * reads `-?d(.ddd)?e±d`. A string can match too (`",1e+5"`), which only costs the exact pass below; a UUID or other hex
+ * id cannot, since its digits follow a quote, a hex digit or `-`. No match means no exponent-form number.
  */
-const EXPONENT_HINT = /\de[+-]\d/;
+const EXPONENT_HINT = /(?:^|[[:,])-?\d(?:\.\d+)?e[+-]\d/;
+
+/**
+ * True when `text`, the output of `JSON.stringify` with no indent, may hold an exponent-form number; false proves it
+ * holds none. Indented or other JSON text can hide one from it.
+ */
+export function mayHoldExponentNumber(text: string): boolean {
+  return EXPONENT_HINT.test(text);
+}
 
 function countExponentText(value: unknown): number {
   let total = 0;
@@ -83,7 +157,7 @@ function countExponentText(value: unknown): number {
  */
 export function exponentNumberText(value: unknown): number {
   const text = JSON.stringify(value);
-  if (text === undefined || !EXPONENT_HINT.test(text)) return 0;
+  if (text === undefined || !mayHoldExponentNumber(text)) return 0;
   return countExponentText(value);
 }
 
@@ -106,7 +180,7 @@ const logger = new Logger('JsonbNumberBudget');
  */
 export function storableJsonbText(value: unknown): string | undefined {
   const text = JSON.stringify(value);
-  if (text === undefined || !EXPONENT_HINT.test(text)) return text;
+  if (text === undefined || !mayHoldExponentNumber(text)) return text;
   const chars = countExponentText(value);
   if (chars <= JSONB_EXPONENT_TEXT_MAX) return text;
   logger.warn(`JSONB_EXPONENT_NUMBERS_NULLED chars=${chars}`);
