@@ -6,11 +6,12 @@ import { processCpuMs, RemoteClient, syncFrame } from './collab-ingress.testkit'
 import { attachReplicaLog } from './exact-replica-registry';
 import { SocketLimitLog } from './socket-limit-log';
 import { CollabUpdateGuard, type GuardDocument } from './update-guard';
-import { openWorkWindow, type WorkBounds, type WorkClock } from './work-clock';
+import { gcPauses, openWorkWindow, type WorkBounds, type WorkClock } from './work-clock';
 
 /**
  * Live's own apply on the real clocks (thread CPU, the v8 GC profiler): the live-cost backstop still blames a frame whose
- * live apply really burns CPU, and blames no one for a full GC pause inside live's apply.
+ * live apply really burns CPU, and blames no one for a full GC inside live's apply, including the part of a major GC's
+ * main-thread work the profiler does not report (#1662).
  */
 const SERVER = '\u0000server'; // update-guard.ts: a rebuild charged to no one
 const N1_BURN_MS = 250;
@@ -71,15 +72,22 @@ function harness() {
 
 describe('the live-cost backstop on the real clocks', () => {
   it(`N1: a real ${N1_BURN_MS} ms CPU burn inside live's apply of a tiny frame is still blamed, and the next frame rebuilds`, () => {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
     const h = harness();
     h.send('a', 'x'); // builds the shadow
+    gc(); // no major cycle in flight: the burn's short-lived garbage meets young GCs only, which keep a lower bound (#1662)
     h.duringNextLiveApply(() => {
       const until = processCpuMs() + N1_BURN_MS;
       let spin = 0;
       while (processCpuMs() < until) spin++;
       expect(spin).toBeGreaterThan(0);
     });
+    const profiler = new v8.GCProfiler();
+    profiler.start();
     h.send('a', 'y');
+    // the windows saw no major GC: one would zero a lower bound and fail the blame below for a reason not N1's
+    expect({ majorGcInWindows: gcPauses(profiler.stop()?.statistics ?? []).major }).toEqual({ majorGcInWindows: false });
     const [shadow, live] = h.windows.slice(-2);
     expect(live.lo).toBeGreaterThan(4 * shadow.hi + 50); // the work clock kept the burn as work
     expect(h.liveCost()).toHaveLength(1);
@@ -88,6 +96,29 @@ describe('the live-cost backstop on the real clocks', () => {
     h.send('b', 'z');
     expect(h.guard.shadowOf(h.live)).not.toBe(before); // rebuilt (and verified) before it was used again
     expect(h.guard.shadowDirtiedBy(h.live)).toBeNull();
+  });
+
+  it('N3: a full GC inside live\'s apply, followed by main-thread work its profiler never reported, blames no one and still re-verifies', () => {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    const h = harness();
+    h.send('a', 'x'); // builds the shadow
+    // The tail of a major GC that V8 runs on the main thread outside the pause it reports (marking steps, the finishing
+    // burst before the pause): injected as a real CPU burn right after a real full GC.
+    h.duringNextLiveApply(() => {
+      gc();
+      const until = processCpuMs() + N1_BURN_MS;
+      while (processCpuMs() < until);
+    });
+    h.send('a', 'y');
+    const [shadow, live] = h.windows.slice(-2);
+    expect(live.hi).toBeGreaterThan(4 * shadow.lo + 50); // the overrun is still seen
+    expect(live.lo).toBe(0); // but no part of it is provably the frame's
+    expect(h.liveCost()).toEqual([]);
+    expect(h.guard.shadowDirtiedBy(h.live)).toBe(SERVER); // re-verified, the rebuild charged to no one
+    const before = h.guard.shadowOf(h.live);
+    h.send('b', 'z');
+    expect(h.guard.shadowOf(h.live)).not.toBe(before); // rebuilt (and verified) before it was used again
   });
 
   it('N2: a real full GC pause inside live\'s apply blames no one', () => {
@@ -117,6 +148,7 @@ describe('the live-cost backstop on the real clocks', () => {
       // the raw CPU span of live's apply would have tripped the old rule; its least work does not trip this one
       expect(pause).toBeGreaterThan(4 * shadow.hi + 50);
       expect(live.lo).toBeLessThanOrEqual(4 * shadow.hi + 50);
+      expect(live.lo).toBe(0); // a major GC in the window: no lower bound
     } finally {
       ballast.length = 0;
       gc();

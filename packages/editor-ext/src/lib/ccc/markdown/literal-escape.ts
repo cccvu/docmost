@@ -1,6 +1,6 @@
 /**
- * CCC #756, #1587, #1588, #1589, #1591, #1594, #1620 — text written so a Markdown read-back gives it back unchanged. Fork-owned; installed in
- * markdown/utils/turndown.utils.ts.
+ * CCC #756, #1587, #1588, #1589, #1591, #1594, #1620, #1660 — text written so a Markdown read-back gives it back
+ * unchanged. Fork-owned; installed in markdown/utils/turndown.utils.ts.
  *
  * Turndown escapes Markdown syntax in each text node (`service.escape`, which this module wraps), then writes a `<…>`
  * pair as `&lt;…&gt;`. The wrapper adds to the escape's output, in one linear pass per node:
@@ -14,7 +14,9 @@
  *    finds nothing. A `&` that starts a character reference (marked's pattern) is written `\&`, or `&amp;` in a bare URL,
  *    where a backslash would stay literal: marked would otherwise decode it (`&lt;` read back as `<`). In a bare URL,
  *    which marked writes as an unescaped href, so is any `&` an href decodes (`&copy/`, `&#169`; CCC #1620).
- *  - a node-start ordered list marker with `)` (`1) a`): Turndown escapes only `1. a`.
+ *  - a node-start ordered list marker with `)` (`1) a`): Turndown escapes only `1. a`;
+ *  - a `_` that could open emphasis and Turndown's escape missed (`escapeSkippedUnderscores`, `escapeUnderscoreRuns`):
+ *    its pattern skips the next `_` in `__` or `_(_`, and a `_` at the end of a node (#1660).
  * Code is never escaped (Turndown skips code text nodes).
  *
  * A bare URL (`bareUrlSpans`) keeps its `==`, `~` and other characters: marked's GFM autolink takes the URL before
@@ -165,7 +167,67 @@ export function escapeMarkup(text: string, urls: readonly number[] = []): string
   return from === 0 ? text : out + text.slice(from);
 }
 
-const literal = (piece: string): string => escapeTildes(escapeHighlightOpeners(piece));
+/**
+ * Escapes every `_` of a run that has one escaped (CCC #1660): Turndown's escape skips the `_` right after one it
+ * escaped, which marked then reads as emphasis. An untouched run (`a_b`) stays. Split on each doubled backslash, so
+ * every backslash left in a piece escapes what follows it. Linear.
+ *
+ * @internal exported for the spec
+ */
+export function escapeUnderscoreRuns(text: string): string {
+  if (!text.includes("\\_")) return text;
+  return text
+    .split("\\\\")
+    .map((piece) => piece.replace(/[\\_]+/g, (run) => (run.includes("\\_") ? run.replace(/\\?_/g, "\\_") : run)))
+    .join("\\\\");
+}
+
+/** What Turndown's `_` escape takes before a `_` it escapes: punctuation, a separator or a symbol. */
+const UNDERSCORE_AFTER = /^[\p{P}\p{Z}\p{S}]$/u;
+const SEPARATOR_CHAR = /^\p{Z}$/u;
+
+/**
+ * Escapes every unescaped `_` that marked could read as an opener (CCC #1660): one after punctuation, a separator or a
+ * symbol and not before a separator, as Turndown's escape means to. Its pattern consumes the characters around each `_`
+ * it escapes, so it skips the next one in `_(_x`, and it leaves a `_` at the end of a text node, which the next node
+ * may follow with punctuation (`a (_` then `<!---->`), a lone `_` included. A `_` followed only by whitespace counts as
+ * at its node's end: a mark's edge whitespace is written outside its delimiter or tag (`<em>(a _</em> b_`). A `_` after
+ * a letter or digit cannot open, so it stays. A `==` run before an added backslash is escaped too (`a\==\_`): the `==`
+ * closer rule in highlight.marked.ts (`closingIndex`) closes before a non-word character. Both this and
+ * `escapeHighlightOpeners` skip a `==` run after an odd number of backslashes, so neither doubles the other's escape.
+ * Linear.
+ *
+ * @internal exported for the spec
+ */
+export function escapeSkippedUnderscores(text: string): string {
+  if (!text.includes("_")) return text;
+  let out = "";
+  let from = 0;
+  let slashes = 0;
+  let tail = text.length;
+  while (tail > 0 && /\s/.test(text[tail - 1])) tail--;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "_" && slashes % 2 === 0 && (i + 1 >= tail || !SEPARATOR_CHAR.test(text[i + 1]))) {
+      const low = text.charCodeAt(i - 1);
+      const before = i >= 2 && low >= 0xdc00 && low <= 0xdfff ? text.slice(i - 2, i) : text[i - 1];
+      if (i === 0 || UNDERSCORE_AFTER.test(before)) {
+        let run = i;
+        while (run > from && text[run - 1] === "=") run--;
+        let slashesBefore = 0;
+        while (run - slashesBefore > from && text[run - slashesBefore - 1] === "\\") slashesBefore++;
+        const equals = i - run >= 2 && slashesBefore % 2 === 0;
+        out += equals ? `${text.slice(from, run)}\\${text.slice(run, i)}\\` : `${text.slice(from, i)}\\`;
+        from = i;
+      }
+    }
+    slashes = text[i] === "\\" ? slashes + 1 : 0;
+  }
+  return out + text.slice(from);
+}
+
+/** Each step skips a character an earlier one escaped (see `escapeSkippedUnderscores`), so none doubles a backslash. */
+const literal = (piece: string): string =>
+  escapeTildes(escapeHighlightOpeners(escapeUnderscoreRuns(escapeSkippedUnderscores(piece))));
 
 /**
  * A text node that starts like an ordered list marker with `)` (`1) a`) gets its `)` escaped, as Turndown's own escape
@@ -175,8 +237,9 @@ export const escapeParenListMarker = (escaped: string): string => escaped.replac
 
 /**
  * Text after Turndown's escape: the literal escapes outside bare URLs, then `escapeMarkup` over the whole node (a pair
- * may span a URL). The literal escapes look only backwards, and a URL span ends at a space, `<` or the end, so escaping
- * the pieces equals escaping the whole outside the URLs.
+ * may span a URL). The literal escapes look only backwards (the `_` step also one character ahead, and escapes a `_`
+ * at a piece's end), and a URL span ends at a space, `<` or the end, so escaping the pieces equals escaping the whole
+ * outside the URLs, but for a `_` right before a URL, which is escaped.
  */
 function escapeEscapedText(escapedText: string): string {
   const escaped = escapeParenListMarker(escapedText);

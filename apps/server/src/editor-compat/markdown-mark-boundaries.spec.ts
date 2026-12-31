@@ -93,7 +93,8 @@ describe('a mark next to a letter keeps its delimiters (CCC #1603)', () => {
     ['a final . before a letter (closer only)', '<p>q<strong>a.</strong>q</p>', 'q**a.**<!---->q'],
     ['an escaped ~ first inside', '<p>q<strong>~a</strong></p>', 'q<!---->**\\~a**'],
     ['a highlight between letters', '<p>q<mark>a</mark>q</p>', 'q<!---->==a==<!---->q'],
-    ['a highlight before _', '<p>q<mark>(a)</mark>_</p>', 'q<!---->==(a)==<!---->_'],
+    // A `_` alone in its text node is escaped: what follows it is unknown there (CCC #1660).
+    ['a highlight before _', '<p>q<mark>(a)</mark>_</p>', 'q<!---->==(a)==<!---->\\_'],
     ['a highlight after =', '<p>a=<mark>b</mark></p>', 'a=<!---->==b=='],
     ['in a heading', '<h2>q<strong>(a)</strong>q</h2>', '## q<!---->**(a)**<!---->q'],
     ['in a table cell', cell('q<strong>(a)</strong>q'), tableMarkdown('q<!---->**(a)**<!---->q')],
@@ -105,7 +106,8 @@ describe('a mark next to a letter keeps its delimiters (CCC #1603)', () => {
   // The walker stops at a parent mark: the reader reads a mark's content as a run of its own.
   it.each<[string, string, string]>([
     ['italic inside bold', '<p>q<strong><em>(a)</em></strong>q</p>', 'q<!---->***(a)***<!---->q'],
-    ['italic inside bold, mid-run', '<p>q<strong>x<em>(a)</em>y</strong>q</p>', 'q**x<!---->*(a)*<!---->y**q'],
+    // A nested run that can both open and close is written as tags (CCC #1624).
+    ['italic inside bold, mid-run', '<p>q<strong>x<em>(a)</em>y</strong>q</p>', 'q**x<em>(a)</em>y**q'],
     // The schema writes bold outside a highlight and a strike: its first character is the inner `=`.
     ['a highlight inside bold', '<p>q<strong><mark>(a)</mark></strong>q</p>', 'q<!---->**==(a)==**<!---->q'],
     ['a highlight inside strike', '<p>q<s><mark>a</mark></s>q</p>', 'q<!---->~~==a==~~<!---->q'],
@@ -290,9 +292,10 @@ describe('the mark boundaries stay linear (CCC #1603)', () => {
       'q<em>(<strong>(<s>(<mark>(a)</mark>)</s>)</strong>)</em>',
       'q <em>a<strong>a<s>a<mark>a</mark>a</s>a</strong>a</em>',
       2_000,
-      /^q<!---->\*\(\*\*\(~~\(==\(a\)==\)~~\)\*\*\)\*<!---->q/,
+      /^q<!---->\*\(<strong>\(~~\(==\(a\)==\)~~\)<\/strong>\)\*<!---->q/,
     ],
-    ['marks at the edge of nested spans', `q${nest('<strong>(a)</strong>', 20)}`, `q ${nest('<strong>a</strong>', 20)}`, 1_000, /^q<!---->\*\*\(a\)\*\*<!---->q/],
+    // Past 8 inline levels a bold or italic run is written as tags (CCC #1624).
+    ['marks at the edge of nested spans', `q${nest('<strong>(a)</strong>', 20)}`, `q ${nest('<strong>a</strong>', 20)}`, 1_000, /^q<strong>\(a\)<\/strong>q/],
   ];
 
   it.each(ROWS)('%s', (_name, unit, reference, times, written) => {

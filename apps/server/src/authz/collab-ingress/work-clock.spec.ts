@@ -1,17 +1,19 @@
 import * as v8 from 'v8';
 import { liveCostVerdict } from './update-guard';
-import { UNBOUNDED_WORK, createWorkClock, openWorkWindow, realWorkSources, workBounds, type GcMeter, type WorkBounds, type WorkSources } from './work-clock';
+import * as vm from 'vm';
+import { UNBOUNDED_WORK, createWorkClock, gcPauses, openWorkWindow, realWorkSources, workBounds, type GcMeter, type WorkBounds, type WorkSources } from './work-clock';
 
 /**
  * The work clock's bounds (`lo ≤ work ≤ hi`) and the live-cost verdict on them. A simulated thread runs one window's
  * protocol step by step, and a GC pause (CPU `g` plus `p` preempted inside it, reported as its wall time `g + p`) or a
- * wait (wall only) lands in any gap between the steps or inside the work; then the real profiler, on real pauses.
+ * wait (wall only) lands in any gap between the steps or inside the work; then the real profiler, on real pauses. A major
+ * pause may also carry a `tail`: main-thread GC CPU the profiler does not report (#1662).
  */
 
 /** The window's protocol, in order: a pause or wait at gap `k` lands just before step `k` (10: after the last). */
 const STEPS = ['outer.start', 'wall0', 'cpu0', 'inner.start', 'work', 'inner.stop', 'cpu1', 'wall1', 'outer.stop'] as const;
 const GAPS = STEPS.length + 1;
-type Pause = { gap: number; g: number; p: number };
+type Pause = { gap: number; g: number; p: number; tail?: number; major?: boolean };
 type Wait = { gap: number; ms: number };
 type Scenario = { work: number; pauses: readonly Pause[]; waits: readonly Wait[] };
 
@@ -20,15 +22,18 @@ function simulate({ work, pauses, waits }: Scenario): WorkBounds {
   let cpu = 1_000;
   let wall = 5_000;
   let step = 0;
-  const running = new Set<{ total: number }>();
+  const running = new Set<{ total: number; major: boolean }>();
   /** Everything that lands in gaps up to and including `gap`, once. */
   let landed = 0;
   const land = (gap: number) => {
     for (; landed <= gap; landed++) {
       for (const pause of pauses.filter((x) => x.gap === landed)) {
-        cpu += pause.g;
-        wall += pause.g + pause.p;
-        for (const meter of running) meter.total += pause.g + pause.p;
+        cpu += pause.g + (pause.tail ?? 0);
+        wall += pause.g + pause.p + (pause.tail ?? 0);
+        for (const meter of running) {
+          meter.total += pause.g + pause.p; // the tail is never reported
+          meter.major ||= pause.major === true;
+        }
       }
       for (const wait of waits.filter((x) => x.gap === landed)) wall += wait.ms;
     }
@@ -44,10 +49,10 @@ function simulate({ work, pauses, waits }: Scenario): WorkBounds {
     gcMeter: () => {
       const which = meters.length === 0 ? 'outer' : 'inner';
       meters.push(which);
-      const meter = { total: 0 };
+      const meter = { total: 0, major: false };
       return {
         start: () => (at(`${which}.start`), running.add(meter)),
-        stop: () => (at(`${which}.stop`), running.delete(meter), meter.total),
+        stop: () => (at(`${which}.stop`), running.delete(meter), { ms: meter.total, major: meter.major }),
       };
     },
   };
@@ -61,7 +66,15 @@ function simulate({ work, pauses, waits }: Scenario): WorkBounds {
   return bounds;
 }
 
-const PAUSES = [0.5, 30, 300].flatMap((g) => [0, 20, 200].map((p) => ({ g, p })));
+/** Young pauses, every size; then major ones, whose main-thread work the profiler partly misses (`tail`). */
+const PAUSES: Omit<Pause, 'gap'>[] = [
+  ...[0.5, 30, 300].flatMap((g) => [0, 20, 200].map((p) => ({ g, p }))),
+  ...[
+    { g: 0.5, p: 0, tail: 300 },
+    { g: 300, p: 0, tail: 200 },
+    { g: 30, p: 200, tail: 500 },
+  ].map((x) => ({ ...x, major: true })),
+];
 /** No pause and no wait, one pause in each gap of each size, one wait in each gap, and each pause beside each wait. */
 function scenarios(work: number): Scenario[] {
   const pauses: Pause[][] = [[], ...Array.from({ length: GAPS }, (_, gap) => PAUSES.map((x) => [{ gap, ...x }])).flat()];
@@ -107,6 +120,15 @@ describe('work bounds on a simulated thread', () => {
   it('a preempted pause is netted only up to the wait the window measured', () => {
     // a 300 ms pause, 200 ms of it preempted: the profiler reports 500
     expect(simulate({ work: 20, pauses: [{ gap: STEPS.indexOf('work'), g: 300, p: 200 }], waits: [] })).toEqual({ lo: 0, hi: 20 });
+  });
+
+  it('a major GC the outer profiler saw leaves no lower bound: its unreported main-thread work is no one\'s (#1662)', () => {
+    const work = STEPS.indexOf('work');
+    // 40 ms of pause reported, 250 ms more of its main-thread work not: lo is 0, hi still holds the work
+    expect(simulate({ work: 20, pauses: [{ gap: work, g: 40, p: 0, tail: 250, major: true }], waits: [] })).toEqual({ lo: 0, hi: 270 });
+    // with no tail too, and wherever the outer profiler saw it
+    expect(simulate({ work: 20, pauses: [{ gap: work, g: 40, p: 0, major: true }], waits: [] })).toEqual({ lo: 0, hi: 20 });
+    expect(simulate({ work: 20, pauses: [{ gap: STEPS.indexOf('cpu0'), g: 40, p: 0, major: true }], waits: [] })).toEqual({ lo: 0, hi: 20 });
   });
 });
 
@@ -167,6 +189,18 @@ describe('workBounds', () => {
     expect(workBounds(10, 10, 500, 500)).toEqual({ lo: 0, hi: 0 });
     expect(workBounds(-3, 0, 0, 0)).toEqual({ lo: 0, hi: 0 }); // a clock that stepped back
     expect(workBounds(100, 100, 10, 40)).toEqual({ lo: 90, hi: 90 }); // inner > outer (bookkeeping): hi never under lo
+    expect(workBounds(100, 100, 30, 30, true)).toEqual({ lo: 0, hi: 70 }); // a major GC: no lower bound
+  });
+});
+
+describe('gcPauses: the v8 meter\'s reading of its profiler\'s rows (#1662)', () => {
+  const row = (gcType: string, cost: number) => ({ gcType, cost }); // cost in µs
+  it('young collections are not major; a major or an unknown event type is; ms sums every row', () => {
+    expect(gcPauses([])).toEqual({ ms: 0, major: false });
+    expect(gcPauses([row('Scavenge', 1_500), row('MinorMarkSweep', 500)])).toEqual({ ms: 2, major: false });
+    for (const gcType of ['MarkSweepCompact', 'IncrementalMarking', 'ProcessWeakCallbacks', 'SomeFutureType', '']) {
+      expect({ gcType, ...gcPauses([row('Scavenge', 1_000), row(gcType, 3_000)]) }).toEqual({ gcType, ms: 4, major: true });
+    }
   });
 });
 
@@ -176,7 +210,7 @@ describe('the work clock degrades, never throws', () => {
     let cpu = 0;
     let wall = 0;
     const log: string[] = [];
-    const meter = (name: string): GcMeter => ({ start: () => log.push(`${name} start`), stop: () => (log.push(`${name} stop`), pause) });
+    const meter = (name: string): GcMeter => ({ start: () => log.push(`${name} start`), stop: () => (log.push(`${name} stop`), { ms: pause, major: false }) });
     let n = 0;
     return {
       log,
@@ -199,9 +233,11 @@ describe('the work clock degrades, never throws', () => {
       throw new Error('boom');
     };
     for (const meter of [
-      { start: boom, stop: () => 5 },
+      { start: boom, stop: () => ({ ms: 5, major: false }) },
       { start: () => undefined, stop: boom },
-      { start: () => undefined, stop: () => NaN },
+      { start: () => undefined, stop: () => ({ ms: NaN, major: false }) },
+      { start: () => undefined, stop: () => ({ ms: 5 }) as never }, // no major flag
+      { start: () => undefined, stop: () => ({ ms: 5, major: 'yes' }) as never },
     ]) {
       expect(createWorkClock(scripted({ gcMeter: () => meter }).sources)().close()).toEqual({ lo: 10, hi: 10 });
     }
@@ -261,7 +297,14 @@ describe('this runtime', () => {
       ...realWorkSources,
       gcMeter: () => {
         const meter = gcMeter();
-        return { start: meter.start, stop: () => (totals.unshift(meter.stop()), totals[0]) };
+        return {
+          start: meter.start,
+          stop: () => {
+            const seen = meter.stop();
+            totals.unshift(seen.ms);
+            return seen;
+          },
+        };
       },
     });
     let seen = 0;
@@ -280,6 +323,40 @@ describe('this runtime', () => {
       expect(keep).toHaveLength(0);
     }
     expect(seen).toBeGreaterThan(0);
+  });
+
+  it('a full GC inside a window is reported major, and leaves no lower bound (#1662)', () => {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    const stops: { ms: number; major: boolean }[] = [];
+    const gcMeter = realWorkSources.gcMeter!;
+    const clock = createWorkClock({
+      ...realWorkSources,
+      gcMeter: () => {
+        const meter = gcMeter();
+        return { start: meter.start, stop: () => (stops.push(meter.stop()), stops[stops.length - 1]) };
+      },
+    });
+    const window = clock();
+    gc();
+    const { lo, hi } = window.close();
+    expect(stops).toHaveLength(2); // the inner and the outer profiler both saw it
+    for (const seen of stops) expect({ major: seen.major, paused: seen.ms > 0 }).toEqual({ major: true, paused: true });
+    expect(lo).toBe(0);
+    expect(hi).toBeGreaterThanOrEqual(0);
+  });
+
+  it('a window with young GCs only reports pauses that are not major, so they keep a lower bound', () => {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    gc(); // no major cycle in flight, and nothing the loop allocates survives to grow the old generation
+    const meter = realWorkSources.gcMeter!();
+    meter.start();
+    let sink: unknown = null;
+    for (let i = 0; i < 2_000_000; i++) sink = { i, s: `x${i}` }; // short-lived garbage: scavenges only
+    const seen = meter.stop();
+    expect(sink).not.toBeNull();
+    expect({ paused: seen.ms > 0, major: seen.major }).toEqual({ paused: true, major: false }); // anti-vacuity: a GC ran
   });
 
   it('the process clock answers a plain window: 0 <= lo <= hi', () => {
