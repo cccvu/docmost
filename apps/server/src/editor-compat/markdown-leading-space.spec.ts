@@ -100,6 +100,7 @@ describe('a leading no-break space before a formula keeps the formula (#1713)', 
   it.each<[string, Json, string, Json]>([
     ['in a to-do', doc(todo(para(inline(`${NBSP}x`), text(' tail')))), '- [ ] &#xA0;<!---->$x$ tail', doc(todo(para(text(NBSP), inline('x'), text(' tail'))))],
     ['at the page start', doc(para(inline(`${NBSP}x`), text(' b'))), '&#xA0;<!---->$x$ b', doc(para(text(NBSP), inline('x'), text(' b')))],
+    ['in a heading', doc(heading(inline(`${NBSP}x`), text(' b'))), '## &#xA0;<!---->$x$ b', doc(heading(text(NBSP), inline('x'), text(' b')))],
   ])('inside the formula, %s', (_name, page, markdown, want) => {
     roundTrips(page, markdown, want);
   });

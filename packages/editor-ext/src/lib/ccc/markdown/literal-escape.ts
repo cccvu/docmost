@@ -234,7 +234,7 @@ export function escapeSkippedUnderscores(text: string): string {
   return out + text.slice(from);
 }
 
-/** Each `:` after two others, as `\:`, so text never writes the `:::` of a callout fence (CCC #1713). */
+/** Each `:` after two others, as `\:`, so escaped text writes no `:::` callout fence (CCC #1713; a bare URL is not escaped). */
 export const escapeColonRuns = (text: string): string => text.replace(/(?<=::):/g, "\\:");
 
 /** Each step skips a character an earlier one escaped (see `escapeSkippedUnderscores`), so none doubles a backslash. */
