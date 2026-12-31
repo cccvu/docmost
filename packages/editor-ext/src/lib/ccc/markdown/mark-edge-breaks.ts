@@ -209,8 +209,8 @@ function neighbour(node: MarkNode, forward: boolean): string {
   const raw = isMathInline(leaf) ? NEIGHBOUR.formula : forward ? codePointAt(text, 0) : text.slice(-1);
   if (!raw || /^\s/.test(raw) || (!forward && !STAR_MARKS.has(node.nodeName))) return raw;
   const { mark, linked } = siblingMark(node, leaf);
-  if (mark && !linked && STAR_MARKS.has(mark.nodeName) && STAR_MARKS.has(node.nodeName) && !inStarRun(node))
-    return forward ? NEIGHBOUR.star : NEIGHBOUR.tagBefore;
+  const touches = mark && !linked && STAR_MARKS.has(mark.nodeName) && STAR_MARKS.has(node.nodeName);
+  if (touches && starAncestors(node)?.length === 0) return forward ? NEIGHBOUR.star : NEIGHBOUR.tagBefore;
   if (!forward) return raw;
   if (STRIKES.has(mark?.nodeName ?? "")) return NEIGHBOUR.strike;
   return raw === "*" ? NEIGHBOUR.escaped : raw;
@@ -249,12 +249,18 @@ function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
 const STAR_MARKS = new Set(["EM", "I", "STRONG", "B"]);
 const starLength = (node: TurndownDomNode): number => (node.nodeName === "EM" || node.nodeName === "I" ? 1 : 2);
 
-/** Whether `node` sits in a `*` run, or too deep to tell: `nestedAsTags`'s climb, to a block or a link. */
-function inStarRun(node: TurndownDomNode): boolean {
+/**
+ * The `*` runs around `node` up to its block or link, innermost first; null past NESTED_DEPTH levels (too deep to
+ * tell). One climb for both `nestedAsTags` and `neighbour`'s #1700 seam, so a touching run gets exactly one of them.
+ */
+function starAncestors(node: TurndownDomNode): TurndownDomNode[] | null {
+  const runs: TurndownDomNode[] = [];
   let at = node.parentNode;
-  for (let level = 0; at && at.isBlock === false && at.nodeName !== "A"; at = at.parentNode, level++)
-    if (level >= NESTED_DEPTH || STAR_MARKS.has(at.nodeName)) return true;
-  return false;
+  for (let level = 0; at && at.isBlock === false && at.nodeName !== "A"; at = at.parentNode, level++) {
+    if (level >= NESTED_DEPTH) return null;
+    if (STAR_MARKS.has(at.nodeName)) runs.push(at);
+  }
+  return runs;
 }
 const JOINED = NEIGHBOUR.joined;
 const isPlainSpan = (node: TurndownDomNode): boolean => node.nodeName === "SPAN" && !isMathInline(node);
@@ -329,15 +335,11 @@ function nestedAsTags(
   after: string | null,
 ): boolean {
   if (!STAR_MARKS.has(node.nodeName) || delimiter[0] !== "*") return false;
-  let parent: TurndownDomNode | null = null;
-  let at = node.parentNode;
-  for (let level = 0; at && at.isBlock === false && at.nodeName !== "A"; at = at.parentNode, level++) {
-    if (level >= NESTED_DEPTH) return true;
-    if (!STAR_MARKS.has(at.nodeName)) continue;
-    if (parent || starLength(at) === starLength(node)) return true;
-    parent = at;
-  }
+  const runs = starAncestors(node);
+  if (runs === null || runs.length > 1) return true;
+  const parent = runs[0];
   if (!parent) return false;
+  if (starLength(parent) === starLength(node)) return true;
   const end = after ?? writtenNeighbour(node, true, parent);
   return (
     !oneSided(before ?? writtenNeighbour(node, false, parent), innerEdge(inner, delimiter, true)) ||
