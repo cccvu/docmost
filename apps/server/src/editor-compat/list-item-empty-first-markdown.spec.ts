@@ -1,11 +1,6 @@
 /**
  * CCC #1709: a bullet or ordered list item whose first paragraph is written as nothing keeps the blocks after it in the
- * item. Fork-owned; the writer is editor-ext `ccc/markdown/task-item.ts` (`withEmptyFirstParagraph`), called from the
- * `orderedListItem` rule.
- *
- * Without a first line the next block sits on the marker's line (`- $$`), and CommonMark ends the item there: the block
- * reads back outside the list. The item's first line is an empty `<span></span>`; a to-do keeps its `<!---->` (#1600),
- * which at a plain item's start would open an HTML block and give the item no paragraph.
+ * item. Fork-owned; the writer, and why, is editor-ext `ccc/markdown/task-item.ts` (`withEmptyFirstParagraph`).
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area. Run in CI via the `docmost-authz` job's jest glob
  * (`src/editor-compat`).

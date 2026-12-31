@@ -1,9 +1,7 @@
 /**
- * CCC #1713: text that holds `:::` reads back as text, not as a callout. Fork-owned; the writer is editor-ext
- * `ccc/markdown/literal-escape.ts` (text, labels, titles, destinations) with `ccc/markdown/url-ends.ts` (bare URLs).
- *
- * The callout reader cuts a paragraph at `:::type` and whitespace anywhere in it and closes at the first `:::` after
- * it, so a third colon in a row is written `\:`.
+ * CCC #1713: text that holds `:::` reads back as text, not as a callout, and its known limits. Fork-owned; the writer,
+ * and why, is editor-ext `ccc/markdown/literal-escape.ts` (`escapeColonRuns`: text, labels, titles, destinations) with
+ * `ccc/markdown/url-ends.ts` (bare URLs).
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
@@ -144,6 +142,33 @@ describe('known limitations (#1713)', () => {
     const out = jsonToMarkdown(page);
     expect(out).toBe('a :::info b');
     expect(shape(read(out))).toContain('hardBreak');
+  });
+
+  // A bare URL over url-ends.ts's `MAX_URL` is left as text and the escape skips it, so its `:::` is written as it is.
+  describe('a bare URL over 2048 characters holding `:::`', () => {
+    const LONG = `https://e.x/${'a'.repeat(2100)}`;
+    const linked = text(LONG, link(LONG));
+    const br: Json = { type: 'hardBreak' };
+    it.each<[string, Json, string, Json]>([
+      ['one paragraph: a hard break before the `:::`', doc(para(text(`${LONG}:::info b`))), `${LONG}:::info b`, doc(para(linked, br, text(':::info b')))],
+      [
+        'before an escaped closer: no callout',
+        doc(para(text(`${LONG}:::info`)), para(text('x')), para(text(':::'))),
+        `${LONG}:::info\n\nx\n\n::\\:`,
+        doc(para(linked, br, text(':::info')), para(text('x')), para(text(':::'))),
+      ],
+      ['after an escaped opener', doc(para(text(':::info')), para(text('x')), para(text(`${LONG}:::`))), `::\\:info\n\nx\n\n${LONG}:::`, doc(para(text(':::info')), para(text('x')), para(linked, text(':::')))],
+      [
+        'opener and closer both in such URLs: a callout, their `:::info` and `:::` lost',
+        doc(para(text(`${LONG}:::info`)), para(text('x')), para(text(`${LONG}:::`))),
+        `${LONG}:::info\n\nx\n\n${LONG}:::`,
+        doc(para(linked), callout(para(text('x')), para(linked))),
+      ],
+    ])('%s', (_name, page, markdown, want) => {
+      const out = jsonToMarkdown(page);
+      expect(out).toBe(markdown);
+      expect(shape(read(out))).toEqual(shape(want));
+    });
   });
 
   it('a colon after a mark is written as it is', () => {
