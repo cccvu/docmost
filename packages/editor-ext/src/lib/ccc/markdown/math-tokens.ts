@@ -4,15 +4,17 @@
  *
  * marked calls an extension's `start()` on the rest of the text once per text segment, and its tokenizer at every
  * token boundary, always with a suffix of the same string, and it calls the tokenizer just before `start()` with that
- * string plus one character. The reader is linear: `start()` never runs the formula regex (it returns the next
- * candidate, kept for the run, and the tokenizer decides), and a failed formula marks the rest of its line as holding
- * no closer, so no later opener on that line scans it again (same pattern as highlight.marked.ts). It reads Markdown as
- * the plain rule it replaces (editor-compat `math-tokens.differential.spec.ts`).
+ * string plus one character. The reader is linear: `start()` never reads a formula (it returns the next candidate, kept
+ * for the run, and the tokenizer decides), and a formula's text holds no unescaped `$`, so an opener reads at most up to
+ * the next `$` or the line's end. `start()` reads as a plain scan (editor-compat `math-tokens.differential.spec.ts`).
+ *
+ * A `$` run is a delimiter only whole: a run of one opens `$…$` (no whitespace just inside either `$`), a run of two
+ * opens `$$…$$` (whitespace allowed there, as in a block formula, which the Markdown writer puts in a table cell as
+ * `$$ … $$`), and the closer is a run of the same length followed by neither a digit nor a `$`. A formula's text is not
+ * only whitespace. A run of three or more, the rest of a run (a `$` right after an unescaped `$`) and a lone `$$` stay
+ * text, so a price or a `$$$` in prose is not a formula (editor-compat `markdown-inline-math-runs.spec.ts`).
  */
 import type { Token } from "marked";
-
-/** An inline formula: a backslash and the character after it are one unit, so an escaped `\$` never closes it. */
-export const inlineMathRegex = /^\$(?!\s)((?:\\.|[^\\\n\r\u2028\u2029])+?)(?<!\s)\$(?!\d)/;
 
 /** Per lexer: the inline text and token array its `mathInline` tokenizer last saw (`start()` then gets that text minus its first character). */
 const lastInline = new WeakMap<object, { src: string; tokens: Token[] }>();
@@ -41,26 +43,49 @@ export function inlineMathStart(lexer: object, src: string): number | undefined 
   return at === 0 ? undefined : src.length - at;
 }
 
-/**
- * Per inline run (marked's token array for it): the part of a line known to hold no closing `$`, as distances from the
- * end of the text (valid for every later suffix). Whether a `$` closes depends only on its own position (a unit
- * boundary, not after a space, not before a digit), so if no closer follows one opener up to the line's end, none
- * follows a later opener on that line either.
- */
-const noCloser = new WeakMap<Token[], { length: number; from: number; to: number }>();
-const LINE_END = /[\n\r\u2028\u2029]/;
+/** A formula's text: a backslash and the character after it are one unit (an escaped `\$` never closes it), no `$`, one line. */
+const FORMULA_TEXT = /(?:\\.|[^\\$\n\r\u2028\u2029])*/y;
+const SPACE = /\s/;
+const NOT_SPACE = /\S/;
+const DIGIT_OR_DOLLAR = /[\d$]/;
 
-/** `inlineMathRegex` on `src`, skipping a scan that an earlier failed opener on the same line already covers. */
-export function matchInlineMath(lexer: object, src: string, tokens: Token[]): RegExpExecArray | null {
+let read = 0;
+/** @internal Test-only: the characters the tokenizer has read since load (run, formula text and closer). */
+export const inlineMathReadChars = (): number => read;
+
+/**
+ * Per inline run: its whole text (the tokenizer's first `src`; later ones are suffixes of it). The character before a
+ * token boundary is read from it, not from the previous token's `raw`: marked grows a text token's `raw` by
+ * concatenation, and reading its end flattens it each time, which is quadratic on a long run of text tokens.
+ */
+const runText = new WeakMap<Token[], string>();
+
+/** Whether `src` starts right after a `$` that is not an `escape` token: the rest of a `$` run. */
+function afterDollar(src: string, tokens: Token[]): boolean {
+  const before = tokens[tokens.length - 1];
+  if (before === undefined || before.type === "escape") return false;
+  const whole = runText.get(tokens);
+  const at = whole === undefined ? -1 : whole.length - src.length - 1;
+  return at >= 0 ? whole!.charCodeAt(at) === 36 : before.raw.endsWith("$");
+}
+
+/** The inline formula at the start of `src` as `[raw, text]`, or null. `tokens` is the run's token array so far. */
+export function matchInlineMath(lexer: object, src: string, tokens: Token[]): [string, string] | null {
   lastInline.set(lexer, { src, tokens });
+  if (!runText.has(tokens)) runText.set(tokens, src);
   if (src.charCodeAt(0) !== 36) return null;
-  let zone = noCloser.get(tokens);
-  if (zone && src.length > zone.length) zone = undefined; // a longer text is a new run
-  if (zone && src.length < zone.from && src.length > zone.to) return null;
-  const match = inlineMathRegex.exec(src);
-  if (!match && src.length > 1 && !/\s/.test(src[1])) {
-    const end = src.search(LINE_END);
-    noCloser.set(tokens, { length: zone?.length ?? src.length, from: src.length, to: end === -1 ? 0 : src.length - end });
-  }
-  return match;
+  read++;
+  if (afterDollar(src, tokens)) return null;
+  const run = src.charCodeAt(1) !== 36 ? 1 : src.charCodeAt(2) !== 36 ? 2 : 3;
+  read += run - 1;
+  if (run === 3) return null;
+  FORMULA_TEXT.lastIndex = run;
+  const end = run + FORMULA_TEXT.exec(src)![0].length;
+  const closed = src.startsWith(run === 1 ? "$" : "$$", end);
+  read += end - run + (closed ? run + 1 : 1);
+  if (!closed || !NOT_SPACE.test(src.slice(run, end))) return null;
+  if (run === 1 && (SPACE.test(src[1]) || SPACE.test(src[end - 1]))) return null;
+  const after = src[end + run];
+  if (after !== undefined && DIGIT_OR_DOLLAR.test(after)) return null;
+  return [src.slice(0, end + run), src.slice(run, end)];
 }

@@ -4,14 +4,14 @@ import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
 import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
 import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
-import { inlineMathRegex } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-tokens';
 
 /**
  * CCC editor-compat test — NOT upstream Docmost code (#1445, #1601, #1602).
  *
- * The linear `start()`s and tokenizers read Markdown exactly as the plain rules they replace:
- *  - inline math (editor-ext `ccc/markdown/math-tokens.ts`) opens at a `$` at the start or after a space where
- *    `inlineMathRegex` matches (upstream's rule, at its true index);
+ * The linear `start()`s read Markdown exactly as the plain rules they replace:
+ *  - inline math's `start()` (editor-ext `ccc/markdown/math-tokens.ts`) returns the first `$` at the start or after a
+ *    space, as a plain scan of the text it is given, though it keeps its answer for the inline run (the tokenizer
+ *    decides whether a formula opens there: `markdown-inline-math-runs.spec.ts`);
  *  - block math's `start()` (`ccc/markdown/block-starts.ts`) shares one scan with the callout `start()` and stops at
  *    the paragraph end; the plain reader searches to the end of the text, which cuts in the same place because marked's
  *    paragraph ends there anyway. Block math starts at the first `$$` that is not escaped, not part of a run of three
@@ -32,17 +32,14 @@ const parser = (block: Ext, inline: Ext, highlight: Ext = highlightExtension) =>
   return (s: string): string => String(m.parse(s));
 };
 
+/** The real tokenizer with a plain inline `start()`, `shift` characters late. */
 const plainInline = (shift: number): Ext => ({
   ...mathInlineExtension,
   start(src: string) {
     for (let i = src.indexOf('$'); i !== -1; i = src.indexOf('$', i + 1)) {
-      if ((i === 0 || src[i - 1] === ' ') && inlineMathRegex.test(src.slice(i))) return i + shift;
+      if (i === 0 || src[i - 1] === ' ') return i + shift;
     }
     return undefined;
-  },
-  tokenizer(src: string) {
-    const m = inlineMathRegex.exec(src);
-    return m ? { type: 'mathInline', raw: m[0], text: m[1]?.trim() } : undefined;
   },
 });
 const seen = new WeakMap<object, string>();
@@ -125,7 +122,7 @@ const differences = (a: (s: string) => string, b: (s: string) => string) => {
 describe('math Markdown readers match the plain rules they replace (#1445)', () => {
   const real = parser(mathBlockExtension, mathInlineExtension);
 
-  it('inline: 20,000 seeded inputs read the same', () => {
+  it('inline start(): 20,000 seeded inputs read as with a plain scan', () => {
     expect(differences(real, parser(mathBlockExtension, plainInline(0))).slice(0, 5)).toEqual([]);
   });
 
