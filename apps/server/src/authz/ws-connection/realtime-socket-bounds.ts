@@ -52,7 +52,8 @@ export const REALTIME_MAX_BUFFERED_CHUNKS = 10_000;
 
 /**
  * /socket.io's ws fragment bound (#1728): the frames one message may arrive in. ws holds each non-final fragment as its
- * own buffer (about 225 B of heap past its payload, socket-bytes.sizing.spec.ts), so this caps that per connection.
+ * own buffer (about 496 B resident past its payload, socket-bytes.sizing.spec.ts), so this caps that at about 32 KB a
+ * connection.
  * Chromium splits a message into frames of about 64 KiB, so engine.io's `maxPayload` (1e6) arrives in at most 17; the
  * cap is at least twice 1e6 / 64 KiB (collab-ws-fragments.spec.ts). Collab's 256 is sized for its 8 MiB payload.
  */

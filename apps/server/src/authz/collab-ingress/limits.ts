@@ -66,13 +66,13 @@ export const COLLAB_PREAUTH_TOTAL_BYTES = 128 * 1024 * 1024;
  * at most COLLAB_PREAUTH_TOTAL_BYTES of received bytes and per-read heap (their pre-auth queues and partial frames are
  * made of those bytes, and ws holds about 234 B of heap per read of a partial frame, charged 288; #810), their
  * objects (ws, Hocuspocus, timers: budgeted at 64 KiB each) and, charged nowhere, ws's copies of a partial message's
- * non-final fragments (up to `maxFragments`, about 225 B of heap each and about 64 B of ArrayBuffer per 64 KiB of
- * payload on ws 8.23.4, taken as 289 B a fragment: about 74 KB a socket; socket-bytes.sizing.spec.ts, #1728).
- * So at most 128 MiB + 512 x (64 KiB + 74 KB) = about 196 MiB, under 200 MiB, part native (the bytes) and part V8 heap
- * (the reads, the objects, the fragment copies). The task is 5120 MiB and its per-runtime caps sum to 3776 MiB
- * (docmost heap 1024, its converter's data cap 1536 + a 192 MiB idle spare, platform 512, SpiceDB 512; ecs.tf,
- * check-infra-config §27), so everything outside a cap (Buffers, ws, stacks, code) shares the remaining 1344 MiB: all
- * native, this bound takes about a seventh of it; all heap, about a fifth of docmost's 1 GiB.
+ * non-final fragments (up to `maxFragments`, about 496 B resident each past the payload on ws 8.23.4, about 225 B of
+ * it heap and the rest the copy's native backing store: about 127 KB a socket; socket-bytes.sizing.spec.ts, #1728).
+ * So at most 128 MiB + 512 x (64 KiB + 127 KB) = about 222 MiB, part native (the bytes, the fragment copies' backing
+ * stores) and part V8 heap (the reads, the objects, the fragment copies). The task is 5120 MiB and its per-runtime caps
+ * sum to 3776 MiB (docmost heap 1024, its converter's data cap 1536 + a 192 MiB idle spare, platform 512, SpiceDB 512;
+ * ecs.tf, check-infra-config §27), so everything outside a cap (Buffers, ws, stacks, code) shares the remaining
+ * 1344 MiB: all native, this bound takes about a sixth of it; all heap, about a fifth of docmost's 1 GiB.
  *
  * Holding the pool: at the WAF's 2000 requests per 5 minutes per address (its rate rules cover both the proxied and the
  * direct path), one address can burst the whole pool about four times a window (silent sockets hold
@@ -177,7 +177,7 @@ export const COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288;
  * frames (`bufferedAmount` plus COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES a frame, a payload shared by several sockets
  * counted once) and, once it is authenticated, its inbound partial frame (the bytes since its last message plus
  * COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES a read); ws's copies of a partial message's non-final fragments are not counted
- * (up to `maxFragments` a socket, at most about 74 KB, so 2.4 MB for one account's 32 sockets; #1728). Past it every
+ * (up to `maxFragments` a socket, at most about 127 KB, so 4.1 MB for one account's 32 sockets; #1728). Past it every
  * socket is re-sampled and, if the total is still over, the sockets holding the most (their fair share of a shared
  * payload) are terminated until it is back to COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES (`socket_total_bytes`), so the
  * clients filling it lose their own largest sockets.

@@ -3,7 +3,7 @@
 // to run it), and behind limits.ts's fragment figures (#1728). Heap per frame ws queues for a client that never reads, per
 // pong ws's autoPong queues, per TCP read ws holds while it assembles a frame, and per non-final fragment ws holds while
 // it assembles a message, all on a REAL loopback TCP socket.
-// Usage: node --expose-gc socket-bytes.sizing.bench.cjs <ws package dir>
+// Usage: node --expose-gc socket-bytes.sizing.bench.cjs <ws package dir> [fragment <n>]
 const WS = require(process.argv[2]);
 const net = require('net');
 const N = 100000;
@@ -143,6 +143,9 @@ async function inboundFragments(size, n, total) {
   const out = {
     kind: 'inbound_fragment', size, fragments: n, sockets: k,
     heapPerFragment: per(m0, m1, 'heapUsed', n * k), arrayBuffersPerFragment: per(m0, m1, 'arrayBuffers', n * k),
+    // each copy is an unpooled Buffer whose native backing store is in neither heapUsed nor arrayBuffers; rss only reads
+    // true as the first run of a fresh process (the `fragment <n>` mode), since earlier runs leave freed pages resident
+    rssPerFragment: per(m0, m1, 'rss', n * k),
     heapPerSocket: Math.round((m1.heapUsed - m0.heapUsed) / k), arrayBuffersPerSocket: Math.round((m1.arrayBuffers - m0.arrayBuffers) / k),
   };
   for (const p of pairs) p.client.destroy(), p.ws.terminate();
@@ -151,7 +154,12 @@ async function inboundFragments(size, n, total) {
 }
 (async () => {
   console.log(JSON.stringify({ node: process.version, ws: require(process.argv[2] + '/package.json').version }));
-  const fragments = [[1, 20480], [65536, 1024]].flatMap(([size, total]) => [64, 256, 1024].map((n) => () => inboundFragments(size, n, total)));
+  if (process.argv[3] === 'fragment') {
+    // `<ws dir> fragment <n>`: only the 1 B row at `n` fragments a socket, in this fresh process, for its rss
+    console.log(JSON.stringify(await inboundFragments(1, +process.argv[4], 102400)));
+    process.exit(0);
+  }
+  const fragments = [[1, 102400], [65536, 1024]].flatMap(([size, total]) => [64, 256, 1024].map((n) => () => inboundFragments(size, n, total)));
   for (const run of [() => outbound(true, 50), () => outbound(false, 50), () => outbound(true, 2048), () => outbound(false, 2048), () => pongs(true), () => pongs(false), () => inbound(128, 4000), ...fragments]) {
     console.log(JSON.stringify(await run()));
   }

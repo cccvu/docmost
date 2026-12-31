@@ -103,6 +103,23 @@ describe('#790 ws limits through the collab ws adapter', () => {
     expect(received).toEqual([]);
   });
 
+  it('#1728: a maxPayload message split as Chromium splits it (64 KiB frames) is received through the adapter', async () => {
+    const msg = frameOf(COLLAB_MAX_PAYLOAD_BYTES);
+    const frames = [msg.subarray(0, 1000)];
+    for (let at = 1000; at < msg.length; at += 64 * 1024) frames.push(msg.subarray(at, at + 64 * 1024));
+    expect(frames).toHaveLength(129);
+    const client = new WebSocket(url);
+    await new Promise((r, j) => client.once('open', r).once('error', j));
+    let code: number | null = null;
+    client.on('close', (c) => (code = c)).on('error', () => undefined);
+    frames.forEach((f, i) => client.send(f, { binary: true, fin: i === frames.length - 1 }));
+    const end = performance.now() + 15_000;
+    while (received.length === 0 && code === null && performance.now() < end) await new Promise((r) => setTimeout(r, 10));
+    client.terminate();
+    expect(code).toBeNull();
+    expect(received).toEqual([COLLAB_MAX_PAYLOAD_BYTES]);
+  }, 20_000);
+
   it('sizing: a page holding near PAGE_MAX_YDOC_BYTES_CEILING of content, re-sent by a client as one update, fits', async () => {
     // a document of paragraphs of text, the shape the editor writes, up to the ceiling less a 16 KiB margin
     const doc = new Y.Doc();
