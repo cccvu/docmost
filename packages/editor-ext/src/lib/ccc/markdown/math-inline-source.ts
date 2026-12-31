@@ -13,8 +13,9 @@
  *
  * CCC #1654 — whitespace at the edge of the formula's own text is written outside its `$` by Turndown (the node's
  * `flankingWhitespace`), so that whitespace, not the leaf beside it, decides: leading whitespace that ends in an ASCII
- * space needs no separator and any other (a no-break space) needs one after a leaf, none at the block's start (where
- * a trimmed line would start with it); trailing whitespace needs none.
+ * space needs no separator and any other (a no-break space) needs one, at the block's start too: there the paragraph
+ * and heading rules write that whitespace as a character reference (`&#xA0;`, CCC #1713), so the separator never
+ * starts a line; trailing whitespace needs none.
  */
 import { escapeLabel, stockHref } from './literal-escape';
 import { type TurndownDomNode, adjacentLeaf, isMathInline } from './turndown-node';
@@ -36,8 +37,8 @@ function textOf(leaf: TurndownDomNode): string | null {
 
 function needsSeparatorBefore(node: TurndownDomNode): boolean {
   const leading = node.flankingWhitespace?.leading;
+  if (leading) return !leading.endsWith(' ');
   const leaf = adjacentLeaf(node, false, { blankFormulas: true });
-  if (leading) return !leading.endsWith(' ') && leaf !== null;
   const text = leaf && textOf(leaf);
   return text != null && !text.endsWith(' ');
 }
