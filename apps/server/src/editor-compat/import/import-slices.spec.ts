@@ -38,7 +38,7 @@ import { FileImportTaskService } from '../../integrations/import/services/file-i
 import { encodeFilePath } from '../../integrations/import/utils/import.utils';
 import { importPageLevels, type ImportLevelPage } from './import-page-levels';
 import { IMPORT_SLICE_UNITS, ImportSlicer, NATIVE_SORT_MAX, sortSliced } from './import-slices';
-import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, type StallReport, withinStallBudget } from './main-thread-stall.testkit';
+import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, type StallReport, WITHIN_BUDGET, withinStallBudget } from './main-thread-stall.testkit';
 import { NotionFolderIndex } from './notion-folder-index';
 
 jest.setTimeout(120_000);
@@ -200,7 +200,7 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
       return built.stall;
     };
     if (!STALL_MEASURABLE) await measure();
-    else expect(await withinStallBudget(async () => (await measure())!, 150)).toBe('within budget');
+    else expect(await withinStallBudget(async () => (await measure())!, 150)).toBe(WITHIN_BUDGET);
     return built;
   }
 

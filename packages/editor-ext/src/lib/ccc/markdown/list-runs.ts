@@ -5,7 +5,8 @@
  * A task list holds only task items and a bullet or ordered list only plain items, so a list mixing the two would
  * otherwise make each plain item an empty to-do (or each task item an empty numbered item). Each maximal run of task
  * items is a task list, ordered or not (a task list has no ordered form); each run of plain items is a `<ul>`, or an
- * `<ol>` numbered from its first item's place in the list. A list of one kind is one list, as before.
+ * `<ol>` numbered from its first item's place in the list. A list of one kind is one list; a numbered to-do list is a
+ * task list without numbers.
  */
 import type { Tokens } from "marked";
 

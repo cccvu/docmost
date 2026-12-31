@@ -3,7 +3,8 @@
  *
  * The schema holds only one kind per list (a task list holds task items, a bullet or ordered list plain items), so the
  * reader writes each run of same-kind items as its own list (editor-ext `ccc/markdown/list-runs.ts`): no plain item
- * becomes an empty to-do, and an ordered run keeps its numbering. A list of one kind reads as before.
+ * becomes an empty to-do, and an ordered run keeps its numbering. A list of one kind is one list; a numbered to-do list
+ * is a task list without numbers.
  *
  * Run in CI via the `docmost-authz` job's jest glob (`src/editor-compat`).
  */
@@ -175,7 +176,7 @@ describe('a list mixing task and plain items reads each item by its own kind (#1
   });
 });
 
-describe('a list of one kind reads as before (#1710)', () => {
+describe('a list of one kind is one list (#1710)', () => {
   it.each([
     ['- a\n- b', UL(LI('a') + LI('b'))],
     ['* a\n* b', UL(LI('a') + LI('b'))],

@@ -36,7 +36,7 @@ import { checkAttachmentsReply, maxImportUploads } from './import-replies';
 import { v7 } from 'uuid';
 import { sanitizeFileName } from '../../common/helpers/utils';
 import { runImportRefs } from './import-refs';
-import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, withinStallBudget } from './main-thread-stall.testkit';
+import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, WITHIN_BUDGET, withinStallBudget } from './main-thread-stall.testkit';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
 import { buildAttachmentCandidates, resolveRelativeAttachmentPath } from '../../integrations/import/utils/import.utils';
@@ -615,7 +615,7 @@ describe('the references come from the DOM the pass loads; the engine only looks
     // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it. The stall
     // nets out waits for a CPU and GC pauses (main-thread-stall.testkit.ts, wiki-v2 #1119, #1743); the raw wall-clock
     // delay keeps the kit's backstop.
-    expect(await withinStallBudget(run, 250)).toBe('within budget');
+    expect(await withinStallBudget(run, 250)).toBe(WITHIN_BUDGET);
   }, 120_000);
 });
 

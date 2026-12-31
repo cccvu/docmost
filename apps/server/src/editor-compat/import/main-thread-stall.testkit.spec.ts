@@ -1,6 +1,6 @@
 /**
  * wiki-v2 #1119: the stall kit's arithmetic and its refusals, on a scripted clock and run-queue counter (the live
- * detector cases are in import-main-thread-latency.spec.ts).
+ * detector cases are in import-main-thread-latency.spec.ts, the GC-netting ones in main-thread-stall.gc.spec.ts).
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

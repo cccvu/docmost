@@ -257,7 +257,12 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
       const started = performance.now();
       // the most the pass's own work could be: GC pauses netted out (main-thread-stall.testkit.ts, wiki-v2 #1743)
       const monitor = startStallMonitor({ keepOverMs: 0 });
-      work();
+      try {
+        work();
+      } catch (e) {
+        monitor.stop();
+        throw e;
+      }
       const { maxWorkHiMs, gaps } = monitor.stop();
       const wallMs = performance.now() - started;
       const gap = gaps.reduce<LoopGap | undefined>((worst, g) => (!worst || g.workHiMs > worst.workHiMs ? g : worst), undefined);

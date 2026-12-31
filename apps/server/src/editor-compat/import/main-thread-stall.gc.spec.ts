@@ -2,7 +2,7 @@
  * wiki-v2 #1743: the stall kit nets garbage-collection pauses out of a gap as the collab live-cost check does
  * (work-clock.ts `workBounds`): per gap, at most and at least how much of the stall was the gap's own work, and a budget
  * verdict that re-measures while those two straddle the budget. Scripted cases pin the arithmetic; live ones pin that a
- * real hold still fails and that a GC pause alone no longer does.
+ * real hold fails and that a gap of only a GC pause passes.
  */
 import * as v8 from 'node:v8';
 import * as vm from 'node:vm';
@@ -204,6 +204,15 @@ describe('wiki-v2 #1743: withinStallBudget re-measures an undecided verdict, and
     expect(r.verdict.match(/^attempt \d undecided/gm)).toEqual(['attempt 1 undecided', 'attempt 2 undecided', 'attempt 3 undecided']);
   });
 
+  it('refuses an attempts count that is not a positive integer, before measuring', async () => {
+    for (const attempts of [0, 1.5]) {
+      let calls = 0;
+      const measure = () => (calls++, PASS);
+      await expect(withinStallBudget(measure, 150, attempts, () => undefined)).rejects.toThrow(`withinStallBudget: attempts must be a positive integer, got ${attempts}`);
+      expect(calls).toBe(0);
+    }
+  });
+
   it('undecided then a fail stops at the fail, listing both attempts', async () => {
     const r = await run([UNDECIDED, FAIL, PASS]);
     expect([r.calls, r.logs.length]).toEqual([2, 1]);
@@ -288,15 +297,14 @@ live('wiki-v2 #1743: on the live probe and GC meter', () => {
     const keep: Array<{ i: number; n: unknown; s: string }> = (ballast.heap = []);
     for (let k = 0; k < 4_000_000; k++) keep.push({ i: k, n: k ? keep[k - 1] : null, s: `x${k % 1000}` });
     try {
-      const meter = realWorkSources.gcMeter!();
-      meter.start();
-      gc();
-      const pause = meter.stop().ms;
-      expect(pause).toBeGreaterThan(30); // a budget of half of it is still a real budget
-      const budget = pause / 2;
+      const gcOnly = () => around(() => gc(), 2); // a short interval: an idle gap's sleep counts as stall too
+      // the budget on the same clock as the raw figures it must fail: a reference GC's own raw stall, run-queue wait out
+      const reference = (await gcOnly()).maxStallMs;
+      expect(reference).toBeGreaterThan(30); // a budget of half of it is still a real budget
+      const budget = reference / 2;
       const raws: number[] = [];
       const verdict = await withinStallBudget(async () => {
-        const r = await around(() => gc(), 2); // a short interval: an idle gap's sleep counts as stall too
+        const r = await gcOnly();
         raws.push(r.maxStallMs);
         return r;
       }, budget);

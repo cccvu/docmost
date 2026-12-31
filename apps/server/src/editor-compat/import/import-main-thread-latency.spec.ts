@@ -14,10 +14,11 @@
  * WHAT IS MEASURED. A stall is an event-loop gap minus ALL the time the thread waited in the run queue for a CPU
  * (wiki-v2 #1119), whoever held the CPU: another process, a CPU quota, or the engine's own converter child, which runs
  * at the engine's priority on purpose (below it, an honest import near its conversion deadline is killed under
- * contention). Synchronous CPU, blocking waits and hypervisor steal still count; GC pauses do not: a figure here is
- * the most a gap's own work could be (the stall minus the GC pause outside the run-queue wait, wiki-v2 #1743), for R
- * and the cases alike. A case's figure is the largest one while it was in flight: an upper bound that also sees the
- * other cases' slices (the "gaps" lines say whose).
+ * contention). Synchronous CPU, blocking waits and hypervisor steal still count, and every figure here, R's and the
+ * cases' alike, is the most a gap's own work could have been: the stall minus the part of its GC pauses that run-queue
+ * wait does not explain (wiki-v2 #1743), so on a loaded host a pause can still count in full. A case's figure is the
+ * largest one while it was in flight: an upper bound that also sees the other cases' slices (the "gaps" lines say
+ * whose).
  *
  * WHY THE BUDGET IS CALIBRATED PER RUN. A bounded slice (e.g. a dense page's `to-json` reply deserialized and handled
  * here) costs several times more on slower or shared CI hosts than on a laptop, so no absolute budget holds on every
@@ -553,8 +554,9 @@ const fixedVerdict = (s: StallReport) =>
   `fixed verdict: ${s.maxWorkHiMs.toFixed(0)} ms × ${FIXED_FACTOR} = ${(s.maxWorkHiMs * FIXED_FACTOR).toFixed(0)} ms ${s.maxWorkHiMs * FIXED_FACTOR < SLICE_BUDGET_MS ? '<' : '≥'} ${SLICE_BUDGET_MS} ms`;
 
 /**
- * `budgetMs`: the calibrated budget for the import cases, BASE_BUDGET_MS for the detector cases. One-shot on the work
- * upper bound (the run is not repeatable), so a GC pause never counts and a hold beside one still does.
+ * `budgetMs`: the calibrated budget for the import cases, BASE_BUDGET_MS for the detector cases. One-shot (the run is
+ * not repeatable) against the most the gap's own work could have been: the stall minus the part of its GC pauses not
+ * explained by run-queue wait.
  */
 function stallVerdict(s: StallReport, budgetMs: number, c?: Calibration): string {
   if (s.maxWorkHiMs < budgetMs) return 'within budget';

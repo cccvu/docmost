@@ -16,7 +16,7 @@
  * lower one, and is re-measured while they straddle it (`withinStallBudget`).
  */
 import { readFileSync } from 'node:fs';
-import { type GcMeter, realWorkSources } from '../../authz/collab-ingress/work-clock';
+import { type GcMeter, realWorkSources, workBounds } from '../../authz/collab-ingress/work-clock';
 
 const SCHEDSTAT = '/proc/thread-self/schedstat';
 
@@ -116,12 +116,12 @@ export interface StallReport {
   gaps: LoopGap[];
 }
 
-/** A gap's work bounds from its stall, run-queue wait and GC pauses (all ms). Run-queue wait that overlaps a pause is never subtracted twice. */
+/** A gap's work bounds from its stall, run-queue wait and GC pauses (all ms), by `workBounds`: run-queue wait that overlaps a pause is never subtracted twice. */
 export function gapWorkBounds(stallMs: number, runqMs: number, gcMs: number, majorGc: boolean): { workHiMs: number; workLoMs: number } {
-  return {
-    workHiMs: Math.max(0, stallMs - Math.max(0, gcMs - runqMs)),
-    workLoMs: majorGc ? 0 : Math.max(0, stallMs - gcMs),
-  };
+  // the stall plays the CPU span and the run-queue wait the window's wait; the one meter sits inside the read pair, so
+  // its pauses are both the outer and the inner total
+  const { lo, hi } = workBounds(stallMs, stallMs + Math.max(0, runqMs), gcMs, gcMs, majorGc);
+  return { workHiMs: hi, workLoMs: lo };
 }
 
 /**
