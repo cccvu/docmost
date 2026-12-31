@@ -15,6 +15,7 @@ import {
   closerReadChars,
   mathCutsReturned,
   scannedChars,
+  setextScannedChars,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
@@ -31,16 +32,16 @@ const expectCloserReadOnce = (before: number, input: string, read = closerReadCh
 };
 
 /**
- * Converts `input` once and bounds the scan deterministically: its position passes over each character at most twice
+ * Converts `input` once and bounds the scans deterministically: together they pass over each character at most twice
  * (lheading, then the shared start()), and the `$$` and callout closer searches read each at most once. It does not
  * count the regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
  */
 const scanned = (input: string): string => {
-  const before = scannedChars();
+  const before = scannedChars() + setextScannedChars();
   const closerBefore = closerReadChars();
   const calloutBefore = calloutCloserReadChars();
   const html = md(input);
-  const perChar = (scannedChars() - before) / input.length;
+  const perChar = (scannedChars() + setextScannedChars() - before) / input.length;
   expect(perChar).toBeGreaterThan(0);
   expect(perChar).toBeLessThanOrEqual(2);
   expectCloserReadOnce(closerBefore, input);
@@ -111,29 +112,24 @@ describe('block math and callout cuts stay linear', () => {
     expect(mathBlocks(html)).toBe(10_000);
   });
 
-  // Passes that stop short of a `$$` reach it again: a list item is read line by line, and a table ends a paragraph
-  // where the scan does not (#1717). Outside a blockquote the closer search reads each character once however often
-  // a `$$` is reached, and a list item's lines get no cut to scan for. The scan itself still rereads these shapes, so they are not timed
-  // (#1717, #1718).
+  // Passes that stop short of a `$$` reach it again: a list item is read line by line. The closer search reads each
+  // character once however often a `$$` is reached, a list item's lines get no cut to scan for, and the setext-heading
+  // check reads the item once (markdown-paragraph-ends.spec.ts counts these shapes at two sizes).
   it.each([
     ['a list item, no closer', '- a\n' + '  b\n'.repeat(2_000) + '  $$ ' + '$ '.repeat(20_000), 0],
     ['a list item, closer', '- a\n' + '  b\n'.repeat(2_000) + '  $$ ' + '$ '.repeat(20_000) + '$$', 1],
     ['a nested list item', '- a\n  - b\n' + '    c\n'.repeat(2_000) + '    $$ ' + '$ '.repeat(20_000), 0],
-  ])('%s: no math cut, and the closer search reads each character once', (_, input, blocks) => {
-    const before = closerReadChars();
+  ])('%s: no math cut, and the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
     const cuts = mathCutsReturned();
-    expect(mathBlocks(md(input))).toBe(blocks);
+    expect(mathBlocks(scanned(input))).toBe(blocks);
     expect(mathCutsReturned() - cuts).toBe(0);
-    expectCloserReadOnce(before, input);
   });
 
   it.each([
     ['closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000) + '$$', 1],
     ['no closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000), 0],
-  ])('paragraphs ended by tables, %s: the closer search reads each character once', (_, input, blocks) => {
-    const before = closerReadChars();
-    expect(mathBlocks(md(input))).toBe(blocks);
-    expectCloserReadOnce(before, input);
+  ])('paragraphs ended by tables, %s: the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
+    expect(mathBlocks(scanned(input))).toBe(blocks);
   });
 
   // One long line: a quantifier that could split a run two ways backtracks with the square of the line's length.

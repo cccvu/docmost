@@ -2,17 +2,22 @@
  * CCC #1606 — the block `start()`s and the bounded table tokenizer (editor-ext `ccc/markdown/block-starts.ts`) read
  * each block pass from `blockStartBounds`'s own extension, not from the math-block tokenizer: the reading holds with
  * either extension missing and in either registration order, and a parser without `blockStartBounds` throws.
+ * Its memos are kept per `blockTokens` call through the `provideLexer` hook it carries (`ccc/markdown/lexer-calls.ts`):
+ * the production parser lexes with it, it is the only `provideLexer`, and it changes no token.
  * Fork-owned; it loads only the built editor-ext.
  */
+import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { markdownToHtml } from '@docmost/editor-ext';
 import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { keyedCalls, lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
 import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
 import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/callout.marked';
 import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-block.marked';
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
 
-const { Marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
+const { Marked, marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
 
 type Ext = Record<string, unknown>;
 const ALL: Ext[] = [calloutExtension, mathBlockExtension, mathInlineExtension, highlightExtension];
@@ -66,5 +71,59 @@ describe('block cuts read their pass from blockStartBounds alone (#1606)', () =>
     expect(() => parser(ALL, 'none')(String.raw`\$$x$$ y`)).toThrow(/blockStartBounds is not registered/);
     expect(() => parser([calloutExtension], 'none')('p :::info x::: b')).toThrow(/blockStartBounds is not registered/);
     expect(() => parser([mathBlockExtension], 'none')('a b')).toThrow(/blockStartBounds is not registered/);
+  });
+});
+
+describe('memos are kept per blockTokens call through the one provideLexer hook', () => {
+  it('the production parser (the import path\'s markdownToHtml) lexes with call keys', () => {
+    const before = keyedCalls();
+    markdownToHtml('> a\nb\n\n- c\n  d');
+    expect(keyedCalls() - before).toBeGreaterThanOrEqual(4);
+    // marked keeps the last provideLexer registered: block parsing must still get this one.
+    expect(marked.defaults.hooks.block).toBe(true);
+    expect(marked.defaults.hooks.provideLexer()).toBe(lexWithCallKeys);
+  });
+
+  it('no other editor-ext or server source registers a provideLexer', () => {
+    const roots = [join(require.resolve('@docmost/editor-ext'), '../../src'), join(__dirname, '..')];
+    const found: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'node_modules' && entry.name !== 'dist') walk(full);
+        } else if (/\.tsx?$/.test(entry.name) && !/\.spec\.ts$/.test(entry.name)) {
+          // A definition (`provideLexer(` or `provideLexer:`), not a mention in a comment.
+          if (/provideLexer\s*[(:]/.test(readFileSync(full, 'utf8'))) found.push(entry.name);
+        }
+      }
+    };
+    roots.forEach(walk);
+    expect(found).toEqual(['lexer-calls.ts']);
+  });
+
+  const PIECES = ['\n', '\n', '\n\n', ' ', '  ', 'a', 'b c', '> ', '>', '- ', '  - ', '1. ', '* ', '|a|b|', '|-|', '|-|-|',
+    ':-', '===', '---', '$$', '$', '$$$', '\\', ':::info ', ':::', 'x', '    ', '```'];
+  function* inputs(seed: number, count: number) {
+    let s = seed;
+    const next = () => (s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff) / 0x80000000;
+    for (let n = 0; n < count; n++) {
+      let text = '';
+      const len = 1 + Math.floor(next() * 30);
+      for (let k = 0; k < len; k++) text += PIECES[Math.floor(next() * PIECES.length)];
+      yield text;
+    }
+  }
+
+  // `marked.lexer()` skips hooks: the same parser with no call keys, its memos keyed as they were before them.
+  it('20,000 seeded inputs lex to the same tokens with and without call keys', () => {
+    const texts = [...inputs(1756, 20_000)];
+    const off = texts.filter((t) => JSON.stringify(lexWithCallKeys(t, marked.defaults)) !== JSON.stringify(marked.lexer(t)));
+    expect(off.slice(0, 5)).toEqual([]);
+    // Control: the sweep holds blockquotes with lazy lines, whose chunks only call keys tell apart.
+    const lazy = texts.filter((t) =>
+      marked.lexer(t).some((b: { type: string; raw: string }) => b.type === 'blockquote' && /\n(?! {0,3}>)/.test(b.raw)),
+    );
+    expect(lazy.length).toBeGreaterThan(500);
   });
 });
