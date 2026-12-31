@@ -1,10 +1,10 @@
 /**
  * CCC realtime integration — NOT upstream Docmost code (wiki-v2 #830, ADR 0036).
  *
- * The bounds on the /socket.io server (socket.io 4.8.3 → engine.io 6.6.13 → ws 8.23.1), the notifications and tree-event
+ * The bounds on the /socket.io server (socket.io 4.8.3 → engine.io 6.6.13 → ws 8.23.4), the notifications and tree-event
  * socket. With ws's and socket.io's defaults alone (#830):
  * - ws answers every client ping (`autoPong`), and a client that pings without reading queues about 160 B of heap per
- *   6-byte ping (node:22, ws 8.23.1: socket-bytes.sizing.spec.ts), the gap socket-pong.ts closes on /collab (#810);
+ *   6-byte ping (node:22, ws 8.23.4: socket-bytes.sizing.spec.ts), the gap socket-pong.ts closes on /collab (#810);
  * - ws accepts 16,384 fragments per message, its default (engine.io 6.6.13 passes its own 10,000 buffered-chunk bound,
  *   see REALTIME_MAX_BUFFERED_CHUNKS; collab caps both, limits.ts, #790);
  * - anyone can open a socket: the gateway authenticates only after the namespace CONNECT;

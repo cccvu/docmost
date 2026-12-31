@@ -19,7 +19,7 @@
  *   total is back under, so a client that fills the budget loses its own largest sockets, not the honest small ones.
  *   The total also charges each read COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES (#810), the heap ws holds per read while it
  *   assembles a frame, the same constant the post-auth byte budget charges (socket-bytes.ts): without it a socket that
- *   delivers a partial frame in tiny TCP reads holds up to `maxBufferedChunks` (65,536) reads of about 230 B of heap
+ *   delivers a partial frame in tiny TCP reads holds up to `maxBufferedChunks` (65,536) reads of about 234 B of heap
  *   each, about 15 MB, counted as the 64 KiB of bytes it carried. The charge never leaves the socket before it is
  *   released (a frame ws completed no longer holds its reads, so it over-counts, the safe direction), and it is NOT
  *   added to the per-socket count: one socket's cap stays bytes only, so an honest Auth, however its reads are split,
