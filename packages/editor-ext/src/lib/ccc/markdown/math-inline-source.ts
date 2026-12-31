@@ -5,17 +5,18 @@
  * The reader (math-tokens.ts) opens a formula only at the start of an inline token or after an ASCII space, and closes
  * one only before a non-digit, so a hand-written `$` in prose (a price) stays text. `<!---->` is an inline token of its
  * own that the import drops, so it gives the `$` a token boundary and adds no text. It is written before the opener
- * unless the formula starts its block or follows a space, a hard break or another formula, so it never starts a line
- * (where it would open an HTML block); and after the closer when a digit or another formula follows, unless the
- * formula ends a mark or a link whose closing delimiter (`*`, `~~`, `==`, `</sup>`, `](…)`) comes first (#1606). A
- * formula holding only whitespace writes that whitespace, so it counts as text. Text `$` needs none: Turndown writes it
- * `\$`. Code is written as it is.
+ * unless the formula starts its block or follows a space, a hard break or another formula (the formula's own leading
+ * whitespace decides instead, below), so it never starts a line (where it would open an HTML block); and after the
+ * closer when a digit or another formula follows, unless the formula ends a mark or a link whose closing delimiter
+ * (`*`, `~~`, `==`, `</sup>`, `](…)`) comes first (#1606). A formula holding only whitespace writes that whitespace,
+ * so it counts as text. Text `$` needs none: Turndown writes it `\$`. Code is written as it is.
  *
  * CCC #1654 — whitespace at the edge of the formula's own text is written outside its `$` by Turndown (the node's
  * `flankingWhitespace`), so that whitespace, not the leaf beside it, decides: leading whitespace that ends in an ASCII
- * space needs no separator and any other (a no-break space) needs one, at the block's start too: there the paragraph
- * and heading rules write that whitespace as a character reference (`&#xA0;`, CCC #1713), so the separator never
- * starts a line; trailing whitespace needs none.
+ * space needs no separator and any other (a no-break space) needs one; trailing whitespace needs none. At the block's
+ * start, only in a paragraph or a heading: their rules write that whitespace as a character reference (`&#xA0;`,
+ * CCC #1713), which keeps the separator off the line start. In any other block (direct HTML: a bare `<div>` or `<td>`)
+ * none is written there, as the reader may trim the whitespace and leave the separator starting a line.
  */
 import { escapeLabel, stockHref } from './literal-escape';
 import { type TurndownDomNode, adjacentLeaf, isMathInline } from './turndown-node';
@@ -35,10 +36,18 @@ function textOf(leaf: TurndownDomNode): string | null {
   return null;
 }
 
+const WRITES_LEADING_REFERENCE = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+/** Whether `node`'s block is written by the paragraph or heading rule, which writes a leading space as a reference. */
+function writesLeadingReference(node: TurndownDomNode): boolean {
+  let at = node.parentNode;
+  while (at !== null && at.isBlock === false) at = at.parentNode;
+  return at !== null && WRITES_LEADING_REFERENCE.has(at.nodeName);
+}
+
 function needsSeparatorBefore(node: TurndownDomNode): boolean {
   const leading = node.flankingWhitespace?.leading;
-  if (leading) return !leading.endsWith(' ');
   const leaf = adjacentLeaf(node, false, { blankFormulas: true });
+  if (leading) return !leading.endsWith(' ') && (leaf !== null || writesLeadingReference(node));
   const text = leaf && textOf(leaf);
   return text != null && !text.endsWith(' ');
 }

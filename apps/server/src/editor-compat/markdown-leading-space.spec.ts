@@ -1,15 +1,13 @@
 /**
  * CCC #1713: whitespace that starts a paragraph or a heading (a no-break space, an ideographic space) reads back as
- * written. Fork-owned; the writer is editor-ext `ccc/markdown/paragraph-markdown.ts`, with
- * `ccc/markdown/math-inline-source.ts` for a formula after it.
- *
- * The reader trims such a character at the page start, a callout's start, a heading's edges and a table cell's edges,
- * and a to-do marker followed by one (`- [ ] ` + U+00A0) is not a to-do. The writer gives it as a character reference
- * (`&#xA0;`), which no trim touches.
+ * written, and the known limits of a trailing one. Fork-owned; the writer, and why, is editor-ext
+ * `ccc/markdown/paragraph-markdown.ts` (`leadingSpaceReference`), with `ccc/markdown/math-inline-source.ts` for a
+ * formula after it.
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
+import { htmlToMarkdownReleasingDom } from './html-to-markdown';
 import { type Json, doc, findAll, md, para, text } from './markdown-fixtures.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
@@ -104,5 +102,62 @@ describe('a leading no-break space before a formula keeps the formula (#1713)', 
     ['at the page start', doc(para(inline(`${NBSP}x`), text(' b'))), '&#xA0;<!---->$x$ b', doc(para(text(NBSP), inline('x'), text(' b')))],
   ])('inside the formula, %s', (_name, page, markdown, want) => {
     roundTrips(page, markdown, want);
+  });
+});
+
+describe('known limitation: a trailing no-break space (#1713)', () => {
+  // Only a leading one is written as a reference. A trailing one is dropped where the block ends its page, a callout
+  // or a table cell, and the reader trims it at a heading's end and moves it out of a list item.
+  it.each<[string, Json, string, Json]>([
+    ['the last paragraph of the page', doc(para(text(`a${NBSP}`))), 'a', doc(para(text('a')))],
+    ['a paragraph before another, kept', doc(para(text(`a${NBSP}`)), para(text('b'))), `a${NBSP}\n\nb`, doc(para(text(`a${NBSP}`)), para(text('b')))],
+    ['a heading', doc(heading(text(`a${NBSP}`)), para(text('b'))), `## a${NBSP}\n\nb`, doc(heading(text('a')), para(text('b')))],
+    ['the last paragraph of a callout', doc(callout(para(text(`a${NBSP}`))), para(text('b'))), ':::info\na\n:::\n\nb', doc(callout(para(text('a'))), para(text('b')))],
+    ['a table cell', doc(table(para(text('h')), para(text(`a${NBSP}`)))), '| h   |\n| --- |\n| a   |', doc(table(para(text('h')), para(text('a'))))],
+    [
+      'a list item before a paragraph: it reads back as a paragraph of its own after the list',
+      doc(bullet(para(text(`a${NBSP}`))), para(text('b'))),
+      `- a${NBSP}\n\nb`,
+      doc(bullet(para(text('a'))), para(text(NBSP)), para(text('b'))),
+    ],
+  ])('%s', (_name, page, markdown, want) => {
+    const out = jsonToMarkdown(page);
+    expect(out).toBe(markdown);
+    expect(shape(read(out))).toEqual(shape(want));
+    expect(runs(read(out))).toEqual(runs(want));
+  });
+});
+
+describe('direct HTML: a formula after a no-break space at the start of a block that is not a paragraph or heading (#1713)', () => {
+  // Only the paragraph and heading rules write the leading space as `&#xA0;`, so elsewhere no `<!---->` goes before the
+  // formula: the reader may trim the space, and a `<!---->` at a line start opens an HTML block, the rest of the line
+  // read as raw HTML. Where it trims the space, the formula still reads back but the space does not.
+  const m = (src: string): string => `<span data-type="mathInline" data-katex="true">${src}</span>`;
+  const CODE = '<img src=x onerror=alert(1)>';
+  const line = `${m(`${NBSP}x`)} b <code>&lt;img src=x onerror=alert(1)&gt;</code>`;
+  const tail = `$x$ b \`${CODE}\``;
+  it.each<[string, string, string]>([
+    ['a bare callout div', `<div data-type="callout" data-callout-type="info">${line}</div>`, `:::info\n${tail}\n:::`],
+    ['a bare div', `<div>${line}</div>`, `${NBSP}${tail}`],
+    ['the bare root', line, `${NBSP}${tail}`],
+    ['a bare table cell', `<table><tbody><tr><th>h</th></tr><tr><td>${line}</td></tr></tbody></table>`, `| h   |\n| --- |\n| ${tail} |`],
+    ['a bare list item', `<ul><li>${line}</li></ul>`, `- ${NBSP}${tail}`],
+    ['a bare blockquote', `<blockquote>${line}</blockquote>`, `> ${NBSP}${tail}`],
+  ])('%s', (_name, html, markdown) => {
+    const out = htmlToMarkdownReleasingDom(html);
+    expect(out).toBe(markdown);
+    expect(out).not.toMatch(/^\s*<!---->/m);
+    expect(md(out)).not.toMatch(/<img/i);
+    const page = read(out);
+    expect(findAll(page, 'image')).toHaveLength(0);
+    const code = findAll(page, 'text').filter((t) => (t.marks ?? []).some((mark) => mark.type === 'code'));
+    expect(code.map((t) => t.text)).toEqual([CODE]);
+    expect(findAll(page, 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
+  });
+
+  it('control: in a paragraph the separator stays, after the reference', () => {
+    const out = htmlToMarkdownReleasingDom(`<p>${line}</p>`);
+    expect(out).toBe(`&#xA0;<!---->${tail}`);
+    expect(findAll(read(out), 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
   });
 });
