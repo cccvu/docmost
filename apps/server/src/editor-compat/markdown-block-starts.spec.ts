@@ -11,6 +11,7 @@ import { expectLinear, measure } from './markdown-linearity.testkit';
 import { createRequire } from 'node:module';
 import {
   HTML_TAGS,
+  calloutCloserReadChars,
   closerReadChars,
   mathCutsReturned,
   scannedChars,
@@ -25,23 +26,25 @@ const INLINE = (x: string) =>
   `<span data-type="mathInline" data-katex="true">${x}</span>`;
 
 /** The closer search reads each character at most once per input (`input` is what was converted). */
-const expectCloserReadOnce = (before: number, input: string) => {
-  expect((closerReadChars() - before) / input.length).toBeLessThanOrEqual(1);
+const expectCloserReadOnce = (before: number, input: string, read = closerReadChars) => {
+  expect((read() - before) / input.length).toBeLessThanOrEqual(1);
 };
 
 /**
  * Converts `input` once and bounds the scan deterministically: its position passes over each character at most twice
- * (lheading, then the shared start()), and the `$$` closer search reads each at most once. It does not count the
- * regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
+ * (lheading, then the shared start()), and the `$$` and callout closer searches read each at most once. It does not
+ * count the regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
  */
 const scanned = (input: string): string => {
   const before = scannedChars();
   const closerBefore = closerReadChars();
+  const calloutBefore = calloutCloserReadChars();
   const html = md(input);
   const perChar = (scannedChars() - before) / input.length;
   expect(perChar).toBeGreaterThan(0);
   expect(perChar).toBeLessThanOrEqual(2);
   expectCloserReadOnce(closerBefore, input);
+  expectCloserReadOnce(calloutBefore, input, calloutCloserReadChars);
   return html;
 };
 const mathBlocks = (html: string) => html.match(/data-type="mathBlock"/g)?.length ?? 0;
@@ -236,10 +239,14 @@ describe('where a block cut lands (CCC #1551)', () => {
     );
   });
 
-  it('no table starts right after a failed cut on the same line', () => {
-    // A callout opener with no closing `:::` still cuts, and marked merges the rest back with a line break.
+  it('an unclosed callout opener cuts nothing (CCC #1712)', () => {
+    expect(md('a :::info b')).toBe('<p>a :::info b</p>\n');
+    expect(md('> a :::info b\n\n'.repeat(2))).toBe(
+      '<blockquote>\n<p>a :::info b</p>\n</blockquote>\n'.repeat(2),
+    );
+    // With no cut, a table interrupts the paragraph as in stock marked.
     expect(md('p\nq :::info b | c\n|---|---|')).toBe(
-      '<p>p<br>q<br>:::info b | c<br>|---|---|</p>\n',
+      '<p>p</p>\n<table>\n<thead>\n<tr>\n<th>q :::info b</th>\n<th>c</th>\n</tr>\n</thead>\n</table>\n',
     );
   });
 
