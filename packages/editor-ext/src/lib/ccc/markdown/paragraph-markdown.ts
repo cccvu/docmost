@@ -79,10 +79,18 @@ export function headingRule(stock: HeadingRule): HeadingRule {
   };
 }
 
+let tagEscapeScanned = 0;
+/**
+ * @internal Test-only: the steps `escapeTagsAcrossBreaks` has taken since load: its main loop's positions, the
+ * characters `codeSpans`, `unescapedAt` and `opensHtmlBlock` read, and `codeSpans`' backtick runs.
+ */
+export const tagEscapeScannedSteps = (): number => tagEscapeScanned;
+
 /** A `<` that starts a paragraph line (after up to 3 spaces) and opens an HTML block of types 1–6. */
 function opensHtmlBlock(text: string, at: number): boolean {
   let k = at;
   while (k > 0 && at - k < 3 && text[k - 1] === " ") k--;
+  tagEscapeScanned += at - k;
   if (k > 0 && text[k - 1] !== "\n") return false;
   BLOCK_START.lastIndex = at;
   return BLOCK_START.test(text);
@@ -92,6 +100,7 @@ function opensHtmlBlock(text: string, at: number): boolean {
 function unescapedAt(text: string, at: number): boolean {
   let k = at;
   while (k > 0 && text[k - 1] === "\\") k--;
+  tagEscapeScanned += at - k;
   return (at - k) % 2 === 0;
 }
 
@@ -107,12 +116,15 @@ function codeSpans(text: string): Uint8Array {
   const inside = new Uint8Array(text.length);
   const starts: number[] = [];
   const lengths: number[] = [];
-  for (let i = text.indexOf("`"); i !== -1; ) {
+  let i = text.indexOf("`");
+  tagEscapeScanned += i === -1 ? text.length : i;
+  while (i !== -1) {
     let j = i;
     while (text[j] === "`") j++;
     starts.push(i);
     lengths.push(j - i);
     i = text.indexOf("`", j);
+    tagEscapeScanned += (i === -1 ? text.length : i) - starts[starts.length - 1] + 1; // the run, the gap, the run's pairing
   }
   const skip = starts.map((s) => (unescapedAt(text, s) ? 0 : 1));
   const closer = new Int32Array(starts.length).fill(NONE);
@@ -126,6 +138,7 @@ function codeSpans(text: string): Uint8Array {
     const c = closer[r];
     if (c === NONE) continue;
     inside.fill(1, starts[r] + skip[r], starts[c] + lengths[c]);
+    tagEscapeScanned += starts[c] + lengths[c] - starts[r] - skip[r];
     r = c;
   }
   return inside;
@@ -227,6 +240,7 @@ export function escapeTagsAcrossBreaks(content: string, hasInlineCode: boolean, 
   const broken = new Uint8Array(HISTORY * STATES);
   const at = (q: number, state: number): number => (q % HISTORY) * STATES + state;
   for (let p = n - 1; p >= 0; p--) {
+    tagEscapeScanned++;
     const ch = content[p];
     const brLength = brLengthAt(p);
     const isBreak = ch === "\n" || brLength > 0;

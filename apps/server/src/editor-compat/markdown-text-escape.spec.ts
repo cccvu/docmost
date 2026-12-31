@@ -6,7 +6,6 @@
  */
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { performance } from 'node:perf_hooks';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import {
   escapeLabel,
@@ -308,17 +307,115 @@ describe("escapeMarkup closes a > exactly where Turndown's pair step would", () 
   });
 });
 
+/** The source of Turndown's text-node pair step, `replacement.replace(/<(.+?)>/g, '&lt;$1&gt;')`. */
+const PAIR_STEP = '<(.+?)>';
+/** What `.` does not match without the `s` flag. */
+const LINE_END = /^[\n\r\u2028\u2029]$/;
+
+/**
+ * The characters the pair step's search reads in `text`, and where it matches. From each `<` it tries, it reads to the
+ * first `>` after at least one character (a match: the search resumes after the `>`) or to the line end (no match: it
+ * resumes at the next character). Many unclosed `<` on one line read the rest of the line each: the quadratic term.
+ * Linear: the next `>` and the next line end are precomputed right to left.
+ */
+function pairStepCost(text: string): { cost: number; matches: number[] } {
+  const n = text.length;
+  const nextGt = new Int32Array(n + 2).fill(n);
+  const nextEnd = new Int32Array(n + 2).fill(n);
+  for (let k = n - 1; k >= 0; k--) {
+    nextGt[k] = text[k] === '>' ? k : nextGt[k + 1];
+    nextEnd[k] = LINE_END.test(text[k]) ? k : nextEnd[k + 1];
+  }
+  let cost = 0;
+  const matches: number[] = [];
+  for (let i = text.indexOf('<'); i !== -1; ) {
+    const gt = nextGt[i + 2];
+    const end = nextEnd[i + 1];
+    if (gt < end) {
+      cost += gt + 1 - i;
+      matches.push(i);
+      i = text.indexOf('<', gt + 1);
+    } else {
+      cost += end - i;
+      i = text.indexOf('<', i + 1);
+    }
+  }
+  return { cost, matches };
+}
+
+/** `fn()` with every pair-step `replace` counted: the calls and the `pairStepCost` of their strings; restored after. */
+function countingPairStep<T>(fn: () => T): { result: T; calls: number; cost: number } {
+  const replace = String.prototype.replace;
+  let calls = 0;
+  let cost = 0;
+  String.prototype.replace = function (this: string, pattern: unknown, ...rest: unknown[]): string {
+    if (typeof pattern === 'object' && pattern !== null && (pattern as RegExp).source === PAIR_STEP) {
+      calls++;
+      cost += pairStepCost(String(this)).cost;
+    }
+    return (replace as (...args: unknown[]) => string).call(this, pattern, ...rest);
+  } as typeof replace;
+  try {
+    const result = fn();
+    return { result, calls, cost };
+  } finally {
+    String.prototype.replace = replace;
+  }
+}
+
+describe('the pair-step cost measure', () => {
+  it.each<[string, string, number, number[]]>([
+    ['no <', 'a > b', 0, []],
+    ['a closed pair', '<a>', 3, [0]],
+    ['an empty pair (.+? takes the first >)', '<>', 2, []],
+    ['a pair holding a >', '<>>', 3, [0]],
+    ['unclosed < on one line, each to the end', '< < <', 5 + 3 + 1, []],
+    ['a pair split by a line end', '<a\n>', 2, []],
+    ['a closed, an unclosed, then a closed one over lines', '<a>b<c\n<d>', 3 + 2 + 3, [0, 7]],
+    ['each line terminator', '<\r>< \u2028>< \u2029>', 1 + 2 + 2, []],
+  ])('%s', (_name, text, cost, matches) => {
+    expect(pairStepCost(text)).toEqual({ cost, matches });
+  });
+
+  it('matches where the pair step does, on random text', () => {
+    let seed = 1589;
+    const random = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return (seed >>> 16) % n;
+    };
+    const alphabet = ['<', '<', '>', '>', 'a', ' ', '\n', '\r', '\u2028'];
+    for (let i = 0; i < 20_000; i++) {
+      const s = Array.from({ length: random(24) }, () => alphabet[random(alphabet.length)]).join('');
+      const want = [...s.matchAll(/<(.+?)>/g)].map((m) => m.index);
+      expect([s, pairStepCost(s).matches]).toEqual([s, want]);
+    }
+  });
+});
+
 describe('the text escape stays linear (CCC #1588, #1589)', () => {
   const escapeHtml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const asText = (s: string): unknown => htmlToMarkdown(`<p>${escapeHtml(s)}</p>`);
   const asLabel = (s: string): unknown => htmlToMarkdown(`<p><a href="https://e.x">${escapeHtml(s)}</a></p>`);
 
-  it("htmlToMarkdown('a < ' × 80 000) runs far under the stock pair step's seconds", () => {
-    htmlToMarkdown('a < '); // warm
-    const start = performance.now();
-    const markdown = htmlToMarkdown('a < '.repeat(80_000));
-    expect(performance.now() - start).toBeLessThan(1000);
+  // Measured by what the pair step reads, never by time: the count is exact, so load cannot move it.
+  it("htmlToMarkdown('a < ' × 80 000): the pair step reads at most the input once", () => {
+    const input = 'a < '.repeat(80_000);
+    const { result: markdown, calls, cost } = countingPairStep(() => htmlToMarkdown(input));
+    if (calls === 0) throw new Error('no pair step seen: re-check this count against the installed Turndown');
+    expect(cost).toBeLessThanOrEqual(input.length);
     expect(markdown.startsWith('a &lt; a &lt; ')).toBe(true);
+  });
+
+  it('the measurement itself: the stock pair step on unclosed < reads quadratically', () => {
+    const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
+    // jest's require (not fromEditorExt's), so its code runs in the realm whose String.prototype is counted.
+    const Turndown = require(fromEditorExt.resolve('@joplin/turndown')) as new () => { turndown(html: string): string };
+    const stock = new Turndown();
+    const costOf = (times: number): number =>
+      countingPairStep(() => stock.turndown(`<p>${escapeHtml('a < '.repeat(times))}</p>`)).cost;
+    const [c1, c2, c4] = [1_000, 2_000, 4_000].map(costOf);
+    expect((c4 - c2) / (c2 - c1)).toBeGreaterThan(3);
+    expect(c4).toBeGreaterThan(100 * 'a < '.length * 4_000);
   });
 
   // Turndown's own pair step on many unclosed `<` is the quadratic shape these rows are for.

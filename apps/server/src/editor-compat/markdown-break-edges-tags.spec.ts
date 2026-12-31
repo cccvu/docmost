@@ -6,7 +6,6 @@
  * left as written. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
 import { createRequire } from 'node:module';
-import { performance } from 'node:perf_hooks';
 import { markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
@@ -208,6 +207,7 @@ interface ParagraphMarkdownModule {
   paragraphMarkdown(content: string, node: HTMLElement, br: string): string;
   headingMarkdown(content: string, node: HTMLElement): string;
   BLOCK_TAG_NAMES: readonly string[];
+  tagEscapeScannedSteps(): number;
 }
 
 describe('the paragraph and heading tag escape (CCC #1582)', () => {
@@ -512,51 +512,85 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
     }
   });
 
-  const N = 200_000;
+  // Linear by step count, never by time: the counter (`tagEscapeScannedSteps`) is exact, so load cannot move it. It
+  // counts the main loop's positions and the characters `codeSpans`, `unescapedAt` and `opensHtmlBlock` read. Not
+  // counted: built-ins whose work is constant per call (`startsWith` with a constant, a one-character regex test, the
+  // sticky `BLOCK_START`, whose longest alternative is a fixed length) or linear once per call (`includes`, the final
+  // slices, which are disjoint).
+  const growth = ([s1, s2, s4]: number[], [l1, l2, l4]: number[]): number =>
+    (2 * ((s4 - s2) / (l4 - l2))) / ((s2 - s1) / (l2 - l1));
+  // Per character: 1 main-loop step; at most 1 backslash or space walked back (each run of them precedes one `<` or
+  // backtick); in `codeSpans`, 1 scanned, 1/2 for its runs (two runs have a character between them) and at most 1 filled
+  // (spans are disjoint). So 4.5.
+  const MAX_STEPS_PER_CHAR = 5;
+  const MAX_GROWTH = 2.1;
+  const FLAGS: [boolean, boolean][] = [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ];
+  const stepsOf = (content: string, hasInlineCode: boolean, heading: boolean): number => {
+    const { escapeTagsAcrossBreaks, tagEscapeScannedSteps } = mod();
+    const before = tagEscapeScannedSteps();
+    escapeTagsAcrossBreaks(content, hasInlineCode, heading);
+    return tagEscapeScannedSteps() - before;
+  };
+
+  const N = 2_000;
   const distinctRuns = (count: number): string =>
     Array.from({ length: count }, (_v, k) => `${'`'.repeat(k + 1)}<a\n`).join('');
-  it.each<[string, string]>([
-    ['repeated <a', '<a'.repeat(N * 2)],
-    ['repeated <a and a space', '<a '.repeat(N)],
-    ['repeated <a and a break', '<a<br>'.repeat(N)],
-    ['repeated <a, a newline, then one closer', `${'<a \n'.repeat(N)}>`],
-    ['repeated double quotes', `<a ${'"'.repeat(N * 3)}`],
-    ['repeated quoted openers', '<a "'.repeat(N)],
-    ['alternating quoted openers', `<a '<a "`.repeat(N)],
-    ['repeated <br>', '<br>'.repeat(N)],
-    ['a long attribute run', `<a ${'x="1" '.repeat(N)}`],
-    ['a long quoted run of breaks', `<a x="${'<br>'.repeat(N)}"`],
-    ['repeated quoted <br> in tags', '<a x="<br>" '.repeat(N / 2)],
-    ['repeated names before a <br>', '<abc<br>'.repeat(N / 2)],
-    ['one long tag name', `<${'a'.repeat(N * 2)}\n>`],
-    ['one long closing tag name', `</${'a:'.repeat(N)}\n>`],
-    ['repeated unclosed <!--', 'a<!--\n'.repeat(N)],
-    ['repeated <!-- with one closer', `${'<!-- '.repeat(N)}\n-->`],
-    ['repeated <?', 'a<?\n'.repeat(N)],
-    ['repeated <![CDATA[', 'a<![CDATA[\n'.repeat(N / 2)],
-    ['repeated <!a', 'a<!a \n'.repeat(N)],
-    ['repeated < and a backtick', `${'<a '.repeat(N)}\``],
-    ['repeated <!-- and backticks', '<!--`\n-->'.repeat(N / 2)],
-    ['repeated code spans holding <a', '`<a`<a\n'.repeat(N / 2)],
-    ['alternating backtick runs of 1 and 2', '`<a``<a\n'.repeat(N / 2)],
-    ['repeated escaped backticks', '\\`<a \n'.repeat(N / 2)],
-    ['backtick runs of distinct lengths', distinctRuns(600)],
-    ['backtick runs of distinct lengths, then their closers', distinctRuns(400) + distinctRuns(400)],
-    ['repeated bare URLs before <', 'https://e.x<b '.repeat(N / 2)],
-    ['one long bare URL run', `${'https://a.'.repeat(N / 2)}<b\n>`],
-    ['repeated backslashes before <', `${'\\'.repeat(N)}<a\n`.repeat(3)],
-    ['repeated backslashes before a backtick', `${'\\'.repeat(N)}\`<a\n`.repeat(3)],
-  ])('%s runs in under 1 s', (_name, content) => {
-    const { escapeTagsAcrossBreaks } = mod();
-    for (const [hasInlineCode, heading] of [
-      [false, false],
-      [true, false],
-      [false, true],
-      [true, true],
-    ]) {
-      const start = performance.now();
-      escapeTagsAcrossBreaks(content, hasInlineCode, heading);
-      expect(performance.now() - start).toBeLessThan(1000);
+  it.each<[string, (n: number) => string]>([
+    ['repeated <a', (n) => '<a'.repeat(n * 2)],
+    ['repeated <a and a space', (n) => '<a '.repeat(n)],
+    ['repeated <a and a break', (n) => '<a<br>'.repeat(n)],
+    ['repeated <a, a newline, then one closer', (n) => `${'<a \n'.repeat(n)}>`],
+    ['repeated double quotes', (n) => `<a ${'"'.repeat(n * 3)}`],
+    ['repeated quoted openers', (n) => '<a "'.repeat(n)],
+    ['alternating quoted openers', (n) => `<a '<a "`.repeat(n)],
+    ['repeated <br>', (n) => '<br>'.repeat(n)],
+    ['a long attribute run', (n) => `<a ${'x="1" '.repeat(n)}`],
+    ['a long quoted run of breaks', (n) => `<a x="${'<br>'.repeat(n)}"`],
+    ['repeated quoted <br> in tags', (n) => '<a x="<br>" '.repeat(n / 2)],
+    ['repeated names before a <br>', (n) => '<abc<br>'.repeat(n / 2)],
+    ['one long tag name', (n) => `<${'a'.repeat(n * 2)}\n>`],
+    ['one long closing tag name', (n) => `</${'a:'.repeat(n)}\n>`],
+    ['repeated unclosed <!--', (n) => 'a<!--\n'.repeat(n)],
+    ['repeated <!-- with one closer', (n) => `${'<!-- '.repeat(n)}\n-->`],
+    ['repeated <?', (n) => 'a<?\n'.repeat(n)],
+    ['repeated <![CDATA[', (n) => 'a<![CDATA[\n'.repeat(n / 2)],
+    ['repeated <!a', (n) => 'a<!a \n'.repeat(n)],
+    ['repeated < and a backtick', (n) => `${'<a '.repeat(n)}\``],
+    ['repeated <!-- and backticks', (n) => '<!--`\n-->'.repeat(n / 2)],
+    ['repeated code spans holding <a', (n) => '`<a`<a\n'.repeat(n / 2)],
+    ['alternating backtick runs of 1 and 2', (n) => '`<a``<a\n'.repeat(n / 2)],
+    ['repeated escaped backticks', (n) => '\\`<a \n'.repeat(n / 2)],
+    ['backtick runs of distinct lengths', (n) => distinctRuns(n / 20)],
+    ['backtick runs of distinct lengths, then their closers', (n) => distinctRuns(n / 20) + distinctRuns(n / 20)],
+    ['repeated bare URLs before <', (n) => 'https://e.x<b '.repeat(n / 2)],
+    ['one long bare URL run', (n) => `${'https://a.'.repeat(n / 2)}<b\n>`],
+    ['repeated backslashes before <', (n) => `${'\\'.repeat(n)}<a\n`.repeat(3)],
+    ['repeated backslashes before a backtick', (n) => `${'\\'.repeat(n)}\`<a\n`.repeat(3)],
+  ])('%s takes linear steps', (_name, build) => {
+    const contents = [N, 2 * N, 4 * N].map(build);
+    const lengths = contents.map((c) => c.length);
+    const failures: string[] = [];
+    for (const [hasInlineCode, heading] of FLAGS) {
+      const steps = contents.map((c) => stepsOf(c, hasInlineCode, heading));
+      const flags = `code=${hasInlineCode} heading=${heading}`;
+      if (steps.some((s, k) => s > MAX_STEPS_PER_CHAR * lengths[k])) failures.push(`${flags}: ${steps} steps for ${lengths}`);
+      if (!(growth(steps, lengths) <= MAX_GROWTH)) failures.push(`${flags}: growth ${growth(steps, lengths)}`);
     }
+    expect(failures).toEqual([]);
+  });
+
+  it('the measurement itself: the escape over every prefix grows quadratically', () => {
+    const over = (m: number): number => {
+      const content = '<a '.repeat(m);
+      let steps = 0;
+      for (let end = 1; end <= content.length; end++) steps += stepsOf(content.slice(0, end), true, false);
+      return steps;
+    };
+    expect(growth([over(100), over(200), over(400)], [300, 600, 1200])).toBeGreaterThan(3);
   });
 });
