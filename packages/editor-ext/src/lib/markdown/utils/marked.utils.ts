@@ -4,23 +4,13 @@ import { mathBlockExtension } from "./math-block.marked";
 import { mathInlineExtension } from "./math-inline.marked";
 import { highlightExtension } from "../../ccc/markdown/highlight.marked"; // CCC #145
 import { blockStartBounds } from "../../ccc/markdown/block-starts"; // CCC #1551
+import { renderListRuns } from "../../ccc/markdown/list-runs"; // CCC #1710
 
 marked.use({
   renderer: {
-    list({ ordered, start, items }) {
-      let body = "";
-      for (const item of items) {
-        body += this.listitem(item);
-      }
-
-      if (ordered) {
-        const startAttr = start !== 1 ? ` start="${start}"` : "";
-        return `<ol${startAttr}>\n${body}</ol>\n`;
-      }
-
-      const isTaskList = items.some((item) => item.task);
-      const dataType = isTaskList ? ' data-type="taskList"' : "";
-      return `<ul${dataType}>\n${body}</ul>\n`;
+    list(token) {
+      // CCC #1710: a list holds one kind of item, so each run of task or plain items is its own list
+      return renderListRuns(token, (item) => this.listitem(item));
     },
     listitem({ tokens, task: isTask, checked: isChecked }) {
       const text = this.parser.parse(tokens);

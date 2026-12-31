@@ -6,16 +6,17 @@
  * marked clips a paragraph at the first block `start()` index and reads the rest again from the cut, so every bound
  * here keeps a cut from rescanning the text ahead of it:
  *  - one scan finds the next candidate of either kind, shared by both `start()`s, and stops where the paragraph ends
- *    (only a `$$` candidate's search for its closer reads past it, below);
+ *    (only a candidate's search for its closer reads past it, below);
  *  - where marked uses no cut (`state.top` false: a list item's lines, until a nested list ends), the `start()`s scan
  *    nothing;
- *  - a callout candidate is only an opener its tokenizer can read (`:::type` then whitespace): a bare `:::` cuts nothing;
  *  - marked's setext-heading tokenizer reads only up to the line holding the next candidate, and its table tokenizer
- *    does not start in the middle of a line (after a block formula or callout, or after a cut).
- * Block math cuts only where the block-math tokenizer then matches (#1445, #1602): at the first `$$` that is not
- * backslash-escaped, not part of a run of three or more `$`, and followed by a closing `$$`. A refused cut would merge
- * back into the paragraph with a line break. The closer found is remembered (`closes`), and so, outside a blockquote,
- * is finding none, so text that several passes reach is not searched again.
+ *    does not start in the middle of a line (after a block formula or callout).
+ * A block cuts only where its tokenizer then matches, as a refused cut would merge back into the paragraph with a line
+ * break: block math at the first `$$` that is not backslash-escaped, not part of a run of three or more `$`, and
+ * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
+ * at least two characters after the type (#1712), so a bare `:::` cuts nothing. Per kind, the closer found is
+ * remembered (`closes`), and so, outside a blockquote, is finding none, so text that several passes reach is not
+ * searched again.
  */
 import { Tokenizer } from 'marked';
 import type { MarkedExtension, Token } from 'marked';
@@ -45,7 +46,8 @@ const PARAGRAPH_END = [
   String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*\n)|~{3,}(?!~))[^\n$:]*\n`,
   String.raw`<\/?(?:${HTML_TAGS})(?: +|\n|\/?>)|<(?:script|pre|style|textarea|!--)`,
 ].join('|');
-const CANDIDATE = String.raw`\$\$+|:::(?=[a-zA-Z0-9]+\s)`;
+/** A `$` run, or a callout opener with its type captured (the only group in the scans). */
+const CANDIDATE = String.raw`\$\$+|:::(?=([a-zA-Z0-9]+)\s)`;
 /** A candidate, or a line break before a paragraph end. */
 const SCAN = new RegExp(String.raw`${CANDIDATE}|\n(?=${PARAGRAPH_END})`, 'g');
 /** As `SCAN`, and also a line break before a setext underline, which ends a setext heading's text. */
@@ -66,25 +68,37 @@ interface Candidate {
  */
 let scanned = 0;
 export const scannedChars = (): number => scanned;
-/** @internal Test-only: the characters the closer search has read since load. */
-let closerRead = 0;
-export const closerReadChars = (): number => closerRead;
 /** @internal Test-only: the math cuts the `start()`s have returned since load. */
 let mathCuts = 0;
 export const mathCutsReturned = (): number => mathCuts;
+/** @internal Test-only: the callout cuts the `start()`s have returned since load. */
+let calloutCuts = 0;
+export const calloutCutsReturned = (): number => calloutCuts;
 
-/**
- * The last closing `$$` found, as a distance from the end of the text (0: none yet). Text is lexed as suffixes of one
- * string, so a later pass that reaches the same `$$` finds the same closer at the same distance. It is checked against
- * the text before it is used, so any text may share it: a stale entry costs one search, never a wrong answer.
- */
-let closerFromEnd = 0;
-/**
- * Per block-lexing input (its token array): how far from the end no `$$` starts, once a search found none. Passes that
- * stop short of a `$$` reach it again (a list item is read line by line). Unlike a closer, an absence cannot be checked
- * against the text, so it is kept only for an array that holds one string (`inputKey`).
- */
-const noCloserFromEnd = new WeakMap<object, number>();
+/** One kind's closer search and what it remembers. */
+interface Closer {
+  needle: string;
+  /**
+   * The last closer found, as a distance from the end of the text (0: none yet). Text is lexed as suffixes of one
+   * string, so a later pass that reaches the same opener finds the same closer at the same distance. It is checked
+   * against the text before it is used, so any text may share it: a stale entry costs one search, never a wrong answer.
+   */
+  fromEnd: number;
+  /**
+   * Per block-lexing input (its token array): how far from the end no closer starts, once a search found none. Passes
+   * that stop short of an opener reach it again (a list item is read line by line). Unlike a closer, an absence cannot
+   * be checked against the text, so it is kept only for an array that holds one string (`inputKey`).
+   */
+  none: WeakMap<object, number>;
+  /** Test-only: the characters searched since load. */
+  read: number;
+}
+const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
+const CALLOUT: Closer = { needle: ':::', fromEnd: 0, none: new WeakMap(), read: 0 };
+/** @internal Test-only: the characters the `$$` closer search has read since load. */
+export const closerReadChars = (): number => MATH.read;
+/** @internal Test-only: the characters the callout closer search has read since load. */
+export const calloutCloserReadChars = (): number => CALLOUT.read;
 
 /**
  * The pass's token array if marked lexes one string with it: the document's (`lexer.tokens`) or a list item's (a fresh
@@ -98,24 +112,21 @@ function inputKey(lexer: object, src: string): object | undefined {
   return pass.tokens === tokens || state?.top === false ? pass.tokens : undefined;
 }
 
-/** Whether a `$$` starts at or after `from`: the block-math tokenizer's closer for a `$$` at `from - 3`. */
-function closes(src: string, from: number, input: object | undefined): boolean {
-  if (input !== undefined && src.length - from <= (noCloserFromEnd.get(input) ?? -1)) return false;
-  const known = src.length - closerFromEnd;
-  if (
-    closerFromEnd >= 2 &&
-    known >= from &&
-    src.charCodeAt(known) === DOLLAR &&
-    src.charCodeAt(known + 1) === DOLLAR
-  )
-    return true;
-  const found = src.indexOf('$$', from);
-  closerRead += (found === -1 ? src.length : found + 2) - from;
+/**
+ * Whether `c`'s closer starts at or after `from`: for a `$$` at `from - 3`, the block-math tokenizer's closer; for a
+ * `:::type` at `from - 5 - type.length`, the callout tokenizer's.
+ */
+function closes(c: Closer, src: string, from: number, input: object | undefined): boolean {
+  if (input !== undefined && src.length - from <= (c.none.get(input) ?? -1)) return false;
+  const known = src.length - c.fromEnd;
+  if (c.fromEnd >= c.needle.length && known >= from && src.startsWith(c.needle, known)) return true;
+  const found = src.indexOf(c.needle, from);
+  c.read += found === -1 ? Math.max(0, src.length - from) : found + c.needle.length - from;
   if (found === -1) {
-    if (input !== undefined) noCloserFromEnd.set(input, Math.max(noCloserFromEnd.get(input) ?? -1, src.length - from));
+    if (input !== undefined) c.none.set(input, Math.max(c.none.get(input) ?? -1, src.length - from));
     return false;
   }
-  closerFromEnd = src.length - found;
+  c.fromEnd = src.length - found;
   return true;
 }
 
@@ -125,7 +136,8 @@ function closes(src: string, from: number, input: object | undefined): boolean {
  * backslashes its first `$` is escaped text (a `$` before an inline formula is written `\$$x$`) and the rest must be
  * exactly `$$`; a run right after a `$` (the tail of a run that starts before `from` or before `src`) opens nothing.
  * `before` is the character just before `src`, for a run that reaches its start. A `$$` opens only if a closing `$$`
- * starts at least one character after it, as the tokenizer requires (`closes`; `input` keys its memo of no closer).
+ * starts at least one character after it, and a `:::type` only if a `:::` starts at least two characters after the
+ * type, as their tokenizers require (`closes`; `input` keys its memo of no closer).
  */
 function nextCandidate(
   src: string,
@@ -139,16 +151,20 @@ function nextCandidate(
     const i = m.index;
     scanned += i + 1 - from;
     if (m[0] === '\n') return undefined;
-    if (m[0] === ':::') return { at: i, kind: 'callout' };
-    let slashes = 0;
-    while (slashes < i && src.charCodeAt(i - slashes - 1) === BACKSLASH)
-      slashes++;
-    if (slashes === i && before === BACKSLASH) slashes++;
-    const escaped = slashes % 2;
-    const prev = i > 0 ? src.charCodeAt(i - 1) : before;
-    const at = i + escaped;
-    if (prev !== DOLLAR && m[0].length - escaped === 2 && closes(src, at + 3, input))
-      return { at, kind: 'math' };
+    const type = m[1];
+    if (type !== undefined) {
+      if (closes(CALLOUT, src, i + 5 + type.length, input)) return { at: i, kind: 'callout' };
+    } else {
+      let slashes = 0;
+      while (slashes < i && src.charCodeAt(i - slashes - 1) === BACKSLASH)
+        slashes++;
+      if (slashes === i && before === BACKSLASH) slashes++;
+      const escaped = slashes % 2;
+      const prev = i > 0 ? src.charCodeAt(i - 1) : before;
+      const at = i + escaped;
+      if (prev !== DOLLAR && m[0].length - escaped === 2 && closes(MATH, src, at + 3, input))
+        return { at, kind: 'math' };
+    }
     scanned += m[0].length - 1;
     from = scan.lastIndex;
   }
@@ -192,6 +208,7 @@ function blockStart(lexer: object, src: string, kind: Kind): number {
   const found = scan.found;
   if (found === undefined || found.kind !== kind) return -1;
   if (kind === 'math') mathCuts++;
+  else calloutCuts++;
   return found.at;
 }
 
@@ -228,8 +245,9 @@ export const blockStartBounds: MarkedExtension = {
     },
     table(src) {
       // Every pass consumes its token's `raw`, and a lone line break is appended to the previous `raw`, so the text
-      // starts mid-line when the previous token does not end with one and is a block formula or callout, or is the
-      // paragraph a cut ended (the text then starts at the opener). A blockquote's next lazy chunk starts a line.
+      // starts mid-line when the previous token does not end with one and is a block formula or callout. A cut is
+      // made only where its block's tokenizer then matches, so an opener here is a fail-safe for a refused one. A
+      // blockquote's next lazy chunk starts a line.
       const pass = blockPass.get(this.lexer);
       if (pass === undefined || pass.src !== src || pass.tokens.length === 0)
         return false;

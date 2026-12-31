@@ -1,6 +1,6 @@
 /**
  * wiki-v2 #1119: the stall kit's arithmetic and its refusals, on a scripted clock and run-queue counter (the live
- * detector cases are in import-main-thread-latency.spec.ts).
+ * detector cases are in import-main-thread-latency.spec.ts, the GC-netting ones in main-thread-stall.gc.spec.ts).
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,7 +37,7 @@ describe('wiki-v2 #1119: the stall kit', () => {
   it('a stall is the gap minus the run-queue wait in it, and the gap is reported with both and its CPU time', () => {
     const r = oneGap([...pair(0, 1_000, 2_000), ...pair(600, 1_450, 2_120)]);
     expect(r.maxStallMs).toBeCloseTo(150, 6);
-    expect(r.gaps).toEqual([{ wallMs: 600, runqMs: 450, stallMs: 150, cpuMs: 120, endMs: 600 }]);
+    expect(r.gaps).toEqual([{ wallMs: 600, runqMs: 450, stallMs: 150, cpuMs: 120, gcMs: 0, majorGc: false, workHiMs: 150, workLoMs: 150, endMs: 600 }]);
   });
 
   it('a gap with no run-queue wait is all stall', () => {
