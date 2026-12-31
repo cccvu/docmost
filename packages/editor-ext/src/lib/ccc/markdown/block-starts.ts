@@ -19,7 +19,8 @@
  * remembered (`closes`), and so, per lexed string, is finding none, so text that several passes reach is not searched
  * again.
  */
-import type { MarkedExtension, Token } from 'marked';
+import type { MarkedExtension, Rules, Token } from 'marked';
+import { emphasisBounds } from './emphasis-bounds';
 import { blockCallKey, callKeyHooks } from './lexer-calls';
 
 const BACKSLASH = 92;
@@ -78,6 +79,22 @@ const UNDERLINE = String.raw` {0,3}(?:=+|-+) *(?:\n|$)`;
 const CANDIDATE = String.raw`\$\$+|:::(?=([a-zA-Z0-9]+)\s)`;
 /** A candidate, or a line break before a paragraph end (`p`) or a table (`t`). */
 const SCAN = new RegExp(String.raw`${CANDIDATE}|\n(?=(?:${PARAGRAPH_END})(?<p>)|${TABLE}(?<t>))`, 'g');
+/** A table's header line and delimiter row as marked's table rule reads them, without its rows. */
+const TABLE_HEAD = new RegExp(String.raw`^ *(${TABLE_HEADER})\n {0,3}(${TABLE_DELIMITER})(?:\n|$)`);
+/** Whether marked's table tokenizer refuses the table with this header line and delimiter row (its `splitCells`). */
+function tableRefused(header: string, delimiter: string, other: Rules['other']): boolean {
+  if (!other.tableDelimiter.test(delimiter)) return true;
+  const cells = header
+    .replace(other.findPipe, (_pipe: string, at: number, line: string) => {
+      let escaped = false;
+      for (let i = at - 1; i >= 0 && line[i] === '\\'; i--) escaped = !escaped;
+      return escaped ? '|' : ' |';
+    })
+    .split(other.splitPipe);
+  if (!cells[0].trim()) cells.shift();
+  if (cells.length > 0 && !cells.at(-1)?.trim()) cells.pop();
+  return cells.length !== delimiter.replace(other.tableAlignChars, '').split('|').length;
+}
 /**
  * What decides a setext heading, in the order marked's `lheading` tries it at a line break: an underline (`u`), a line
  * that ends the heading's text (`x`), a paragraph end that does not (`p`) or a table (`t`); or a candidate, or a
@@ -367,8 +384,10 @@ export const calloutStart = (lexer: object, src: string): number =>
 
 /**
  * marked's setext-heading and table tokenizers, bounded (returning `false` falls back to marked's own; the setext
- * heading: `setextHeading`). No table starts mid-line. Its `blockPass` extension records each pass for these and the
- * `start()`s, and matches nothing; its `provideLexer` hook keys their memos by `blockTokens` call (`lexer-calls.ts`).
+ * heading: `setextHeading`). No table starts mid-line, and one marked refuses by its cell counts is refused before its
+ * rows are read. Its `blockPass` extension records each pass for these and the `start()`s, and matches nothing; its
+ * `provideLexer` hook keys their memos by `blockTokens` call (`lexer-calls.ts`). It also carries the emphasis and
+ * strikethrough bounds (`emphasis-bounds.ts`).
  */
 export const blockStartBounds: MarkedExtension = {
   hooks: callKeyHooks,
@@ -383,6 +402,7 @@ export const blockStartBounds: MarkedExtension = {
     },
   ],
   tokenizer: {
+    ...emphasisBounds,
     lheading(src) {
       return setextHeading(src, memoKey(this.lexer, src));
     },
@@ -392,14 +412,16 @@ export const blockStartBounds: MarkedExtension = {
       // made only where its block's tokenizer then matches, so an opener here is a fail-safe for a refused one. A
       // blockquote's next lazy chunk starts a line.
       const pass = blockPass.get(this.lexer);
-      if (pass === undefined || pass.src !== src || pass.tokens.length === 0)
-        return false;
-      const last = pass.tokens[pass.tokens.length - 1];
-      if (last.raw.charCodeAt(last.raw.length - 1) === NEWLINE) return false;
-      const afterBlock = last.type === 'mathBlock' || last.type === 'callout';
-      return afterBlock || src.startsWith('$$') || src.startsWith(':::')
-        ? undefined
-        : false;
+      if (pass !== undefined && pass.src === src && pass.tokens.length > 0) {
+        const last = pass.tokens[pass.tokens.length - 1];
+        const midLine = last.raw.charCodeAt(last.raw.length - 1) !== NEWLINE;
+        const afterBlock = last.type === 'mathBlock' || last.type === 'callout';
+        if (midLine && (afterBlock || src.startsWith('$$') || src.startsWith(':::'))) return undefined;
+      }
+      // marked matches a table's rows before it compares the header's and delimiter row's cell counts, so a refused
+      // table would read every line after it, again from each one.
+      const head = TABLE_HEAD.exec(src);
+      return head !== null && tableRefused(head[1], head[2], this.rules.other) ? undefined : false;
     },
   },
 };
