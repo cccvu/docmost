@@ -9,8 +9,11 @@
  * regex; per opener length (mod 3 for emphasis, exact for strikethrough) prefix sums and suffix minima then decide.
  * The emphasis regex's first branch is the one exception: right after the opener, `__…*…__` (or `**…_…**`) hides
  * its single run, checked per opener. A match that reads otherwise leaves every opener of that string to marked.
+ * marked decides a string's first few openers itself, and the tables of nested calls are held so that they total at
+ * most twice the longest string (`hold`), so the bound adds at most a constant factor to marked's time and memory.
  */
 import type { TokenizerObject } from 'marked';
+import { inlineCallFrames } from './lexer-calls';
 
 const NONE = 0;
 const CLOSES = 1;
@@ -38,18 +41,63 @@ interface Runs {
   sums: { prefix: Int32Array; min: Int32Array }[];
 }
 
-interface Entry {
-  masked: string;
+/** What one masked string holds once its runs are read. */
+interface Tables {
   runs: (Runs | undefined)[];
   /** Positions of every `*` and `_`, for the hidden-run check. */
   specials?: Int32Array;
+  /** Typed-array cells held. */
+  cells: number;
 }
+
+/** One masked string: the one an inline call reads (or, with no call frames, the one a run of calls reads). */
+interface Entry {
+  masked: string;
+  /** Openers of this string left to marked so far; its runs are read only past `MARKED_DECIDES_FIRST`. */
+  deferred: number;
+  tables?: Tables;
+  /** Live while `chain[depth] === key`, for the chain `entryOf` returns with it. */
+  key: object;
+  depth: number;
+}
+
+/** Per lexer. */
+interface LexerState {
+  /** With no call frames: the masked strings of the inline calls in progress, longest first. */
+  sorted: Entry[];
+  /** The entries holding tables, outermost first, each at most half as long as the one before it. */
+  held: Entry[];
+  cells: number;
+}
+
+/**
+ * @internal The openers of each masked string marked decides before its runs are read: a string with a few openers
+ * never builds tables, and building them costs no more than marked's own scans from those openers did.
+ */
+export const MARKED_DECIDES_FIRST = 4;
 
 /** @internal Test-only: the masked characters read to build runs, and the openers refused, since load. */
 let readChars = 0;
 let refused = 0;
 export const emphasisReadChars = (): number => readChars;
 export const emphasisRefusals = (): number => refused;
+/** @internal Test-only: the most table cells one lexer held at once since `resetEmphasisPeakCells()`. */
+let peakCells = 0;
+export const emphasisPeakCells = (): number => peakCells;
+export const resetEmphasisPeakCells = (): void => {
+  peakCells = 0;
+};
+
+function addCells(state: LexerState, tables: Tables, cells: number) {
+  tables.cells += cells;
+  state.cells += cells;
+  if (state.cells > peakCells) peakCells = state.cells;
+}
+
+function release(state: LexerState, entry: Entry) {
+  state.cells -= entry.tables?.cells ?? 0;
+  entry.tables = undefined;
+}
 
 const stickies = new WeakMap<RegExp, RegExp>();
 function sticky(closer: RegExp): RegExp {
@@ -145,16 +193,34 @@ function lowerBound(a: Int32Array, n: number, v: number): number {
   return lo;
 }
 
+const states = new WeakMap<object, LexerState>();
+type Found = { entry: Entry; chain: readonly object[] };
+/** Per `inlineTokens` frame (`lexer-calls.ts`): its masked string's entry. */
+const byFrame = new WeakMap<object, Entry>();
+
 /**
- * Per lexer: the masked strings of the inline calls in progress, longest first. A nested call's text is shorter than
- * its caller's, so returning to the caller finds its entry again instead of reading its runs anew.
+ * The entry for `masked` and the chain its liveness is read from, or undefined when `masked` is not the current call's
+ * (left to marked). With call frames, one entry per inline call, live exactly as long as the call. Without them, the
+ * masked strings in progress, longest first: a nested call's text is shorter than its caller's, so returning to the
+ * caller finds its entry again instead of reading its runs anew.
  */
-const entries = new WeakMap<object, Entry[]>();
-function entryOf(lexer: object, masked: string): Entry {
-  let stack = entries.get(lexer);
-  if (stack === undefined) entries.set(lexer, (stack = []));
+function entryOf(state: LexerState, lexer: object, masked: string): Found | undefined {
+  const frames = inlineCallFrames(lexer);
+  if (frames !== undefined) {
+    const depth = frames.length - 1;
+    if (depth < 0) return undefined;
+    let entry = byFrame.get(frames[depth]);
+    if (entry === undefined) {
+      entry = { masked, deferred: 0, key: frames[depth], depth };
+      byFrame.set(frames[depth], entry);
+    } else if (entry.masked !== masked) {
+      return undefined;
+    }
+    return { entry, chain: frames };
+  }
+  const stack = state.sorted;
   const top = stack[stack.length - 1];
-  if (top !== undefined && top.masked === masked) return top;
+  if (top !== undefined && top.masked === masked) return { entry: top, chain: stack };
   let lo = 0;
   let hi = stack.length;
   while (lo < hi) {
@@ -164,32 +230,57 @@ function entryOf(lexer: object, masked: string): Entry {
   }
   const same = stack[lo];
   if (same !== undefined && same.masked === masked) {
+    // An equal string from another call: keep this one, so the next lookups compare by identity, not by characters.
     same.masked = masked;
     stack.length = lo + 1;
-    return same;
+    return { entry: same, chain: stack };
   }
   stack.length = lo;
-  const entry: Entry = { masked, runs: [] };
+  const entry: Entry = { masked, deferred: 0, key: {}, depth: lo };
+  entry.key = entry;
   stack.push(entry);
-  return entry;
+  return { entry, chain: stack };
+}
+
+/**
+ * Gives `entry` tables to fill. Entries of calls that have ended are released first. Then, if the nearest entry still
+ * holding tables (an enclosing call's) is less than twice as long, it is released: what the held tables cover halves
+ * from one to the next, so they total at most twice the longest string, at any nesting depth. A released entry reads
+ * its runs again if marked asks it about another opener; that costs at most twice the nested call that released it.
+ */
+function hold(state: LexerState, entry: Entry, chain: readonly object[]): Tables {
+  const held = state.held;
+  for (let top = held.at(-1); top !== undefined; top = held.at(-1)) {
+    if (top.depth < entry.depth && chain[top.depth] === top.key) break;
+    release(state, top);
+    held.pop();
+  }
+  const outer = held.at(-1);
+  if (outer !== undefined && outer.masked.length < 2 * entry.masked.length) {
+    release(state, outer);
+    held.pop();
+  }
+  held.push(entry);
+  return (entry.tables = { runs: [], cells: 0 });
 }
 
 /**
  * The single run marked's closer regex hides from `at` with its first branch, `PP…D…PP` (P the partner, D the
  * delimiter), or -1.
  */
-function hidesFirstRun(entry: Entry, d: Delimiter, at: number): number {
+function hidesFirstRun(state: LexerState, entry: Entry, tables: Tables, d: Delimiter, at: number): number {
   const m = entry.masked;
-  if (entry.specials === undefined) {
+  if (tables.specials === undefined) {
     const found: number[] = [];
     for (let i = 0; i < m.length; i++) {
       const c = m.charCodeAt(i);
       if (c === 42 || c === 95) found.push(i);
     }
     readChars += m.length;
-    entry.specials = Int32Array.from(found);
+    tables.specials = Int32Array.from(found);
+    addCells(state, tables, found.length);
   }
-  const sp = entry.specials;
+  const sp = tables.specials;
   const k = lowerBound(sp, sp.length, at);
   if (k + 4 >= sp.length) return -1;
   const p = d.partner;
@@ -209,14 +300,29 @@ function findsNoCloser(
   maskedSrc: string,
   size: number,
   d: Delimiter,
-  closer: RegExp,
+  closer: unknown,
 ): boolean {
   if (!(closer instanceof RegExp)) return false;
   const variant = d === TILDE ? size : size % 3;
   if (d === TILDE && size !== 1 && size !== 2) return false;
-  const entry = entryOf(lexer, maskedSrc);
-  let runs = entry.runs[d.slot];
-  if (runs === undefined) entry.runs[d.slot] = runs = readRuns(maskedSrc, d, closer);
+  let state = states.get(lexer);
+  if (state === undefined) states.set(lexer, (state = { sorted: [], held: [], cells: 0 }));
+  const found = entryOf(state, lexer, maskedSrc);
+  if (found === undefined) return false;
+  const { entry, chain } = found;
+  let tables = entry.tables;
+  if (tables === undefined) {
+    if (entry.deferred < MARKED_DECIDES_FIRST) {
+      entry.deferred++;
+      return false;
+    }
+    tables = hold(state, entry, chain);
+  }
+  let runs = tables.runs[d.slot];
+  if (runs === undefined) {
+    tables.runs[d.slot] = runs = readRuns(maskedSrc, d, closer);
+    addCells(state, tables, 4 * runs.count);
+  }
   if (runs.unknown) return false;
   const from = Math.max(0, maskedSrc.length + size - src.length);
   let j = lowerBound(runs.start, runs.count, from);
@@ -224,23 +330,33 @@ function findsNoCloser(
   if (j < runs.count && runs.start[j] === from) j++;
   else if (j < runs.count && runs.before[j] < from) return false;
   if (d !== TILDE && j < runs.count) {
-    const hidden = hidesFirstRun(entry, d, from);
+    const hidden = hidesFirstRun(state, entry, tables, d, from);
     if (hidden !== -1) {
       if (runs.start[j] !== hidden) return false;
       j++;
     }
   }
-  const sums = (runs.sums[variant] ??= sumsOf(runs, d, variant));
+  let sums = runs.sums[variant];
+  if (sums === undefined) {
+    runs.sums[variant] = sums = sumsOf(runs, d, variant);
+    addCells(state, tables, 2 * (runs.count + 1));
+  }
   return sums.min[j] > sums.prefix[j] - size;
 }
 
-/** `tokenizer` overrides for `marked.use`: undefined refuses the opener as marked would, false leaves it to marked. */
+/**
+ * `tokenizer` overrides for `marked.use`: undefined refuses the opener as marked would, false leaves it to marked (also
+ * when a rule they read is missing or not a regex).
+ */
 export const emphasisBounds: TokenizerObject = {
   emStrong(src, maskedSrc, prevChar = '') {
     const { inline, other } = this.rules;
-    const m = inline.emStrongLDelim.exec(src);
-    if (!m || !(m[1] || m[2] || m[3] || m[4]) || (m[4] && prevChar.match(other.unicodeAlphaNumeric))) return false;
-    if ((m[1] || m[3]) && prevChar && !inline.punctuation.exec(prevChar)) return false;
+    const { emStrongLDelim, punctuation } = inline;
+    const alnum = other.unicodeAlphaNumeric;
+    if (!(emStrongLDelim instanceof RegExp && punctuation instanceof RegExp && alnum instanceof RegExp)) return false;
+    const m = emStrongLDelim.exec(src);
+    if (!m || !(m[1] || m[2] || m[3] || m[4]) || (m[4] && prevChar.match(alnum))) return false;
+    if ((m[1] || m[3]) && prevChar && !punctuation.exec(prevChar)) return false;
     const star = m[0][0] === '*';
     const closer = star ? inline.emStrongRDelimAst : inline.emStrongRDelimUnd;
     const size = [...m[0]].length - 1;
@@ -250,9 +366,11 @@ export const emphasisBounds: TokenizerObject = {
   },
   del(src, maskedSrc, prevChar = '') {
     const { inline } = this.rules;
-    const m = inline.delLDelim.exec(src);
+    const { delLDelim, punctuation } = inline;
+    if (!(delLDelim instanceof RegExp && punctuation instanceof RegExp)) return false;
+    const m = delLDelim.exec(src);
     if (!m) return false;
-    if (m[1] && prevChar && !inline.punctuation.exec(prevChar)) return false;
+    if (m[1] && prevChar && !punctuation.exec(prevChar)) return false;
     const size = [...m[0]].length - 1;
     if (!findsNoCloser(this.lexer, src, maskedSrc, size, TILDE, inline.delRDelim)) return false;
     refused++;

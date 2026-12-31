@@ -9,17 +9,22 @@
  *  - seeded sweeps: token trees are stock's and a refused opener or table is one stock refuses too, with controls that
  *    the sweeps reach refusals and stock's closers; rows pin a run the first branch hides;
  *  - stock's closer and table regex work plus the bound's own reads stay a constant per input character at n and 4n
- *    on the production import path, while stock alone grows with n.
+ *    on the production import path, while stock alone grows with n;
+ *  - the run tables nested emphasis holds at once stay a constant per input character at n and 4n, while one table
+ *    per nested call would grow with n.
  * Its own file, so its large inputs add to no other spec file's worker heap.
  */
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
 import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import {
-  emphasisBounds,
+  MARKED_DECIDES_FIRST,
+  emphasisPeakCells,
   emphasisReadChars,
   emphasisRefusals,
+  resetEmphasisPeakCells,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/emphasis-bounds';
+import { lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
 
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
 const { Lexer, Marked, Tokenizer } = fromEditorExt('marked');
@@ -46,6 +51,8 @@ const INLINE_PIECES = ['*', '*', '**', '***', '_', '_', '__', '___', '~', '~', '
   ' ', '\n', '\t', '\u00a0', '.', ',', '!', '(', ')', '"', '-', '=', '`', '``', '`c*`', '`_`', '[x](y)', '[*](_)', '[r]',
   '[x]', '<b>', '</b>', '<', '\\', '\\*', '\\_', '\\~', 'é', '\u{1d11e}', '\\\u{1d11e}', '\u{1f600}', '|'];
 const withDefinition = (t: string, i: number) => (i % 7 === 0 ? `[r]: /u\n\n${t}` : t);
+/** Openers marked closes, so that the text after them in the same paragraph is decided by the bound. */
+const PRIMED = '*p* '.repeat(MARKED_DECIDES_FIRST);
 
 describe('the closer regexes\' first branch is the installed marked\'s', () => {
   it.each([
@@ -79,21 +86,32 @@ function checkedInstance() {
       return real;
     };
   instance.use({ tokenizer: { emStrong: both('emStrong'), del: both('del'), table: both('table') } });
-  return { instance, tally };
+  // With and without call frames: `marked.lexer()` skips the `provideLexer` hook.
+  const lex = (t: string) => {
+    instance.lexer(t);
+    lexWithCallKeys(t, instance.defaults);
+  };
+  return { lex, tally };
 }
+/** Tokens with and without call frames, which must both be stock's. */
+const lexBoth = (t: string) => JSON.stringify([bounded.lexer(t), lexWithCallKeys(t, bounded.defaults)]);
+const lexStock = (t: string) => JSON.stringify([stock.lexer(t), stock.lexer(t)]);
 
 describe('a seeded sweep against stock marked', () => {
   const short = [...inputs(41, 20_000, INLINE_PIECES, 24)].map(withDefinition);
   const long = [...inputs(43, 1_000, INLINE_PIECES, 400)].map(withDefinition);
+  // The first openers of each paragraph are marked's: primed texts put the swept ones past them.
+  const primed = (texts: string[]) => texts.map((t) => t.replace(/^(\[r\]: \/u\n\n)?/, `$1${PRIMED}`));
 
   it.each([
     ['20,000 short texts', short],
     ['1,000 long texts', long],
-  ])('%s: tokens are stock\'s, and every refusal is one stock makes', (_, texts) => {
-    const off = texts.filter((t) => JSON.stringify(bounded.lexer(t)) !== JSON.stringify(stock.lexer(t)));
+  ])('%s: tokens are stock\'s, and every refusal is one stock makes', (_, unprimed) => {
+    const texts = [...unprimed, ...primed(unprimed)];
+    const off = texts.filter((t) => lexBoth(t) !== lexStock(t));
     expect(off.slice(0, 5)).toEqual([]);
-    const { instance, tally } = checkedInstance();
-    for (const t of texts) instance.lexer(t);
+    const { lex, tally } = checkedInstance();
+    for (const t of texts) lex(t);
     expect(tally.unsound).toBe(0);
     // Controls: the sweep reaches refusals and openers stock closes.
     expect(tally.refused).toBeGreaterThan(texts.length / 4);
@@ -103,7 +121,8 @@ describe('a seeded sweep against stock marked', () => {
   it('a run hidden by the closer regex\'s first branch is skipped, as in marked', () => {
     // `*` then `__ *a__`: marked's first branch hides the `*` before `a`, so the last `*` closes the opener.
     for (const t of ['*__ *a__ b*', '_** _a** b_', '*__x*y__ z', 'q *__ *a__ b* r']) {
-      expect(JSON.stringify(bounded.lexer(t))).toBe(JSON.stringify(stock.lexer(t)));
+      expect(lexBoth(t)).toBe(lexStock(t));
+      expect(lexBoth(PRIMED + t)).toBe(lexStock(PRIMED + t));
     }
     expect(stock.lexer('*__ *a__ b*')[0].tokens[0].type).toBe('em');
   });
@@ -115,10 +134,10 @@ describe('a seeded sweep against stock marked', () => {
   const tables = [...inputs(47, 20_000, TABLE_PIECES, 12)];
 
   it('20,000 table-shaped texts: tokens are stock\'s, and every refused table is one stock refuses', () => {
-    const off = tables.filter((t) => JSON.stringify(bounded.lexer(t)) !== JSON.stringify(stock.lexer(t)));
+    const off = tables.filter((t) => lexBoth(t) !== lexStock(t));
     expect(off.slice(0, 5)).toEqual([]);
-    const { instance, tally } = checkedInstance();
-    for (const t of tables) instance.lexer(t);
+    const { lex, tally } = checkedInstance();
+    for (const t of tables) lex(t);
     expect(tally.tableUnsound).toBe(0);
     expect(tally.tableRefused).toBeGreaterThan(5_000);
     expect(tables.filter((t) => stock.lexer(t).some((k: { type: string }) => k.type === 'table')).length)
@@ -154,6 +173,7 @@ describe('openers with no closer and refused tables stay linear (counted, not ti
     ['`**` and `***` openers', (n: number) => '**a ***b =\n'.repeat(n) + '*'],
     ['`~` and `~~` openers', (n: number) => '~a ~~b =\n'.repeat(n) + '~'],
     ['openers after a hidden run', (n: number) => '*__ *a__ =\n'.repeat(n)],
+    ['`*` openers inside strikethrough', (n: number) => '~~' + '*a =\n'.repeat(n) + 'b~~'],
     ['refused tables', (n: number) => 'p\n|a|b|\n|-|\n'.repeat(n)],
   ])('%s', (name, unit) => {
     const refusals = emphasisRefusals();
@@ -168,7 +188,54 @@ describe('openers with no closer and refused tables stay linear (counted, not ti
   it('the production import path carries the bounds', () => {
     const refusals = emphasisRefusals();
     md('*a\n'.repeat(10) + '*');
-    expect(emphasisRefusals() - refusals).toBe(10);
+    expect(emphasisRefusals() - refusals).toBe(10 - MARKED_DECIDES_FIRST);
     expect(md('*a* ~~b~~ |c|')).toBe(stock.parse('*a* ~~b~~ |c|'));
+  });
+});
+
+/** Nested emphasis whose every level has openers with no closer, so each level reads its runs. */
+const nested = (n: number) => ('*a ' + '_x '.repeat(MARKED_DECIDES_FIRST + 1)).repeat(n) + ' b*'.repeat(n);
+
+describe('run tables held at once stay linear at any nesting depth (counted, not timed)', () => {
+  /** The most run-table cells held at once converting `input`, per input character. */
+  const peakPerChar = (input: string) => {
+    resetEmphasisPeakCells();
+    expect(md(input)).toBe(stock.parse(input));
+    return emphasisPeakCells() / input.length;
+  };
+
+  it('nested emphasis at n and 4n levels', () => {
+    const peaks = [100, 400].map((n) => peakPerChar(nested(n)));
+    expect(peaks[0]).toBeGreaterThan(0);
+    for (const p of peaks) expect(p).toBeLessThanOrEqual(3);
+  });
+
+  // Control: a table for every nested call in progress (what each level's runs would hold if every level kept its
+  // own) grows with the depth. Mutation check: without `hold`'s release of an enclosing call's tables less than twice
+  // as long, the peak above follows this control.
+  it('control: the inline calls in progress at once cover text that grows with n per input character', () => {
+    const covered = (input: string) => {
+      const inline = Lexer.prototype.inlineTokens;
+      let live = 0;
+      let most = 0;
+      Lexer.prototype.inlineTokens = function (this: unknown, src: string, tokens?: unknown[]) {
+        live += src.length;
+        most = Math.max(most, live);
+        try {
+          return inline.call(this, src, tokens);
+        } finally {
+          live -= src.length;
+        }
+      };
+      try {
+        md(input);
+      } finally {
+        Lexer.prototype.inlineTokens = inline;
+      }
+      return most / input.length;
+    };
+    const small = covered(nested(100));
+    expect(small).toBeGreaterThan(30);
+    expect(covered(nested(400))).toBeGreaterThan(3 * small);
   });
 });

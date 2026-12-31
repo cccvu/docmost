@@ -1,5 +1,7 @@
 /**
- * A key per `blockTokens` call, for memos about the one string a call lexes (`block-starts.ts`). Fork-owned.
+ * A key per `blockTokens` call, for memos about the one string a call lexes (`block-starts.ts`), and a frame per
+ * `inlineTokens` call, for what the emphasis bounds keep about the one masked string a call reads
+ * (`emphasis-bounds.ts`). Fork-owned.
  *
  * Every text a block tokenizer or `start()` sees is a suffix of the string its `blockTokens` call lexes, so a memo kept
  * as a distance from that string's end holds for every later pass of the call. Neither the token array nor
@@ -19,6 +21,8 @@ export const keyedCalls = (): number => keyed;
 class CallKeyedLexer extends Lexer {
   /** One key per active `blockTokens` call, innermost last. */
   readonly calls: object[] = [];
+  /** One frame per active `inlineTokens` call, innermost last. */
+  readonly inlineCalls: object[] = [];
 
   blockTokens(src: string, tokens?: Token[], lastParagraphClipped?: boolean): Token[];
   blockTokens(src: string, tokens?: TokensList, lastParagraphClipped?: boolean): TokensList;
@@ -29,6 +33,15 @@ class CallKeyedLexer extends Lexer {
       return super.blockTokens(src, tokens as Token[], lastParagraphClipped);
     } finally {
       this.calls.pop();
+    }
+  }
+
+  inlineTokens(src: string, tokens?: Token[]): Token[] {
+    this.inlineCalls.push({});
+    try {
+      return super.inlineTokens(src, tokens);
+    } finally {
+      this.inlineCalls.pop();
     }
   }
 }
@@ -48,4 +61,12 @@ export const callKeyHooks: HooksObject = {
 export function blockCallKey(lexer: object): object | undefined {
   if (!(lexer instanceof CallKeyedLexer)) return undefined;
   return lexer.calls[lexer.calls.length - 1];
+}
+
+/**
+ * The frames of the `inlineTokens` calls now running on `lexer`, innermost last, or undefined when it was not made by
+ * `lexWithCallKeys`. Each frame lives exactly as long as its call.
+ */
+export function inlineCallFrames(lexer: object): readonly object[] | undefined {
+  return lexer instanceof CallKeyedLexer ? lexer.inlineCalls : undefined;
 }
