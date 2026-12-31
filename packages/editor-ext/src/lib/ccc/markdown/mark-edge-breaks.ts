@@ -110,6 +110,27 @@ export const STRIKE_WORD = /^[^\s\p{P}\p{S}]/u;
 export const HIGHLIGHT_WORD = /^[\p{L}\p{N}_=]/u;
 
 /**
+ * @internal What the rules below pass as the character beside a delimiter when it is not a text character, each read by
+ * the classes above as the written text would be. A spec pins what each does at an opener, a closer and a nested run.
+ */
+export const NEIGHBOUR = {
+  /** Whitespace: a sibling mark's edge space, written outside it. */
+  space: " ",
+  /** A break, `<!---->` or tag written after: punctuation. */
+  tagAfter: "<",
+  /** A break, `<!---->` or tag written before: punctuation. */
+  tagBefore: ">",
+  /** A backslash-escaped character (a written `\~` included): the reader takes it as punctuation. */
+  escaped: "\\",
+  /** A formula's `$`: punctuation. */
+  formula: "$",
+  /** A following sibling strike's `~~`: the `*` closer takes `~` as a letter, and `~` before `~~` makes a run of 3. */
+  strike: "~",
+  /** The parent run's own delimiter, which a nested run's delimiter joins (`oneSided` only). */
+  joined: "joined",
+} as const;
+
+/**
  * @internal Whether the reader refuses `delimiter` as an opener after `before` with `first` the first character inside
  * it, and a boundary between `before` and the delimiter makes it open. `before` is "" at a token edge; both readers
  * look at its last UTF-16 unit only (an emoji's low surrogate is no punctuation). A `~` before `~~` makes a run of 3.
@@ -163,9 +184,9 @@ function neighbour(node: MarkNode, forward: boolean): string {
   const leaf = adjacentLeaf(node, forward, { stopAt: writesEdge });
   if (!leaf) return "";
   const text = leaf.nodeType === TEXT_NODE ? leaf.nodeValue ?? "" : "";
-  const raw = isMathInline(leaf) ? "$" : forward ? codePointAt(text, 0) : text.slice(-1);
+  const raw = isMathInline(leaf) ? NEIGHBOUR.formula : forward ? codePointAt(text, 0) : text.slice(-1);
   if (!forward || !raw || /^\s/.test(raw)) return raw;
-  return STRIKES.has(siblingMark(node, leaf)?.nodeName ?? "") ? "~" : raw;
+  return STRIKES.has(siblingMark(node, leaf)?.nodeName ?? "") ? NEIGHBOUR.strike : raw;
 }
 
 const codePointAt = (s: string, i: number): string => {
@@ -195,12 +216,12 @@ function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
   if (atStart) return codePointAt(inner, start);
   let slash = end - 2;
   while (slash >= start && inner[slash] === "\\") slash--;
-  return (end - 2 - slash) % 2 === 1 ? "\\" : codePointBefore(inner, end);
+  return (end - 2 - slash) % 2 === 1 ? NEIGHBOUR.escaped : codePointBefore(inner, end);
 }
 
 const STAR_MARKS = new Set(["EM", "I", "STRONG", "B"]);
 const starLength = (node: TurndownDomNode): number => (node.nodeName === "EM" || node.nodeName === "I" ? 1 : 2);
-const JOINED = "joined";
+const JOINED = NEIGHBOUR.joined;
 const isPlainSpan = (node: TurndownDomNode): boolean => node.nodeName === "SPAN" && !isMathInline(node);
 
 /**
@@ -233,7 +254,7 @@ function writtenNeighbour(node: TurndownDomNode, forward: boolean, ancestor: Tur
       level++;
       continue;
     }
-    if (writesEdge(next)) return flankedBySpace(at, next, forward) ? " " : null;
+    if (writesEdge(next)) return flankedBySpace(at, next, forward) ? NEIGHBOUR.space : null;
     for (; next && isPlainSpan(next) && level <= NESTED_DEPTH; level++) {
       at = next;
       next = forward ? next.firstChild : next.lastChild;
@@ -244,16 +265,16 @@ function writtenNeighbour(node: TurndownDomNode, forward: boolean, ancestor: Tur
       const text = at.nodeValue ?? "";
       if (!text) continue;
       const unit = forward ? codePointAt(text, 0) : text.slice(-1);
-      return forward && unit === "~" ? "\\" : unit;
+      return forward && unit === "~" ? NEIGHBOUR.escaped : unit;
     }
-    if (at.nodeName === "BR") return forward ? "<" : ">";
-    return isMathInline(at) && /\S/.test(at.textContent ?? "") ? "$" : null;
+    if (at.nodeName === "BR") return forward ? NEIGHBOUR.tagAfter : NEIGHBOUR.tagBefore;
+    return isMathInline(at) && /\S/.test(at.textContent ?? "") ? NEIGHBOUR.formula : null;
   }
   return null;
 }
 
-/** Whether a `*` run with `outside` beside it and `inside` within can only open (or only close) here. */
-const oneSided = (outside: string | null, inside: string): boolean =>
+/** @internal Whether a `*` run with `outside` beside it and `inside` within can only open (or only close) here. */
+export const oneSided = (outside: string | null, inside: string): boolean =>
   outside === JOINED ||
   (outside !== null && (/^\s/.test(outside) ? /^\S/.test(inside) : DELIMITER_PUNCT.test(outside) && STAR_WORD.test(inside)));
 
@@ -338,8 +359,8 @@ export function wrapMarkContent(content: string, delimiter: string, br: string, 
         node,
         inner,
         delimiter,
-        breakBefore || open ? ">" : node.flankingWhitespace?.leading ? " " : null,
-        breakAfter || close ? "<" : node.flankingWhitespace?.trailing ? " " : null,
+        breakBefore || open ? NEIGHBOUR.tagBefore : node.flankingWhitespace?.leading ? NEIGHBOUR.space : null,
+        breakAfter || close ? NEIGHBOUR.tagAfter : node.flankingWhitespace?.trailing ? NEIGHBOUR.space : null,
       )
     ) {
       const tag = node.nodeName === "EM" || node.nodeName === "I" ? "em" : "strong";
