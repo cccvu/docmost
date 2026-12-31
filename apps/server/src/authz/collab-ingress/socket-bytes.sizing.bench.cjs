@@ -1,7 +1,8 @@
 // CCC collab integration — NOT upstream Docmost code (#810, ADR 0036). Not a test: the measurement behind
 // COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES and COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES (socket-bytes.sizing.spec.ts says how
-// to run it). Heap per frame ws queues for a client that never reads, per pong ws's autoPong queues, and per TCP read
-// ws holds while it assembles a frame, all on a REAL loopback TCP socket.
+// to run it), and behind limits.ts's fragment figures (#1728). Heap per frame ws queues for a client that never reads, per
+// pong ws's autoPong queues, per TCP read ws holds while it assembles a frame, and per non-final fragment ws holds while
+// it assembles a message, all on a REAL loopback TCP socket.
 // Usage: node --expose-gc socket-bytes.sizing.bench.cjs <ws package dir>
 const WS = require(process.argv[2]);
 const net = require('net');
@@ -102,9 +103,56 @@ async function inbound(size, chunks) {
   s.done();
   return out;
 }
+/** One masked data frame with FIN clear (the first carries the binary opcode, the rest are continuations), zero mask. */
+function fragmentFrame(first, size) {
+  const len = size < 126 ? [size] : size < 65536 ? [126, size >> 8, size & 0xff] : [127, 0, 0, 0, 0, (size >>> 24) & 0xff, (size >> 16) & 0xff, (size >> 8) & 0xff, size & 0xff];
+  return Buffer.concat([Buffer.from([first ? 0x02 : 0x00, 0x80 | len[0], ...len.slice(1), 0, 0, 0, 0]), Buffer.alloc(size)]);
+}
+async function inboundFragments(size, n, total) {
+  // `n` non-final fragments of one message held on each of `k` sockets (receiver.js copies each fragment into its own
+  // buffer and keeps it until the message ends), `k` chosen so the run holds about `total` fragments
+  const k = Math.ceil(total / n);
+  const wss = await serverWith({ maxPayload: n * size + 1, maxFragments: n });
+  const pairs = [];
+  for (let i = 0; i < k; i++) {
+    const conn = new Promise((r) => wss.once('connection', r));
+    const client = await pausedClient(wss.address().port);
+    client.setNoDelay(true);
+    pairs.push({ client, ws: await conn });
+  }
+  const held = () => pairs.reduce((a, p) => a + p.ws._receiver._fragments.length, 0);
+  await sleep(500); // the previous run's sockets finish closing before the baseline
+  const m0 = mem();
+  const batch = Math.max(1, Math.floor((256 * 1024) / (size + 14)));
+  for (const { client } of pairs) {
+    for (let i = 0; i < n; i += batch) {
+      const frames = [];
+      for (let j = i; j < Math.min(n, i + batch); j++) frames.push(fragmentFrame(j === 0, size));
+      client.write(Buffer.concat(frames));
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+  const deadline = performance.now() + 60000;
+  while (held() < n * k) {
+    if (performance.now() > deadline) throw new Error(`inboundFragments(${size}, ${n}): only ${held()} of ${n * k} fragments held in 60 s`);
+    await sleep(10);
+  }
+  await sleep(50);
+  if (held() !== n * k || pairs.some((p) => p.ws.readyState !== 1)) throw new Error(`inboundFragments(${size}, ${n}): held ${held()} of ${n * k}`);
+  const m1 = mem();
+  const out = {
+    kind: 'inbound_fragment', size, fragments: n, sockets: k,
+    heapPerFragment: per(m0, m1, 'heapUsed', n * k), arrayBuffersPerFragment: per(m0, m1, 'arrayBuffers', n * k),
+    heapPerSocket: Math.round((m1.heapUsed - m0.heapUsed) / k), arrayBuffersPerSocket: Math.round((m1.arrayBuffers - m0.arrayBuffers) / k),
+  };
+  for (const p of pairs) p.client.destroy(), p.ws.terminate();
+  wss.close();
+  return out;
+}
 (async () => {
   console.log(JSON.stringify({ node: process.version, ws: require(process.argv[2] + '/package.json').version }));
-  for (const run of [() => outbound(true, 50), () => outbound(false, 50), () => outbound(true, 2048), () => outbound(false, 2048), () => pongs(true), () => pongs(false), () => inbound(128, 4000)]) {
+  const fragments = [[1, 20480], [65536, 1024]].flatMap(([size, total]) => [64, 256, 1024].map((n) => () => inboundFragments(size, n, total)));
+  for (const run of [() => outbound(true, 50), () => outbound(false, 50), () => outbound(true, 2048), () => outbound(false, 2048), () => pongs(true), () => pongs(false), () => inbound(128, 4000), ...fragments]) {
     console.log(JSON.stringify(await run()));
   }
   process.exit(0);

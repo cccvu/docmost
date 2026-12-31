@@ -145,6 +145,20 @@ describe('#790 logCollabSocketError (the collab module\'s ws client error listen
     logCollabSocketError(null, limitLog);
     expect(warn.mock.calls.map((c) => c[0])).toEqual(Array(3).fill('COLLAB_SOCKET_LIMIT {"limit":"ws_error","code":"unknown"}'));
   });
+
+  it('#1728: a part-bound error names its bound from ws\'s fixed message (fragments or buffered_chunks), never the message', () => {
+    const warn = jest.fn();
+    const limitLog = new SocketLimitLog({ warn });
+    const parts = (message: string) => Object.assign(new RangeError(message), { code: 'WS_ERR_TOO_MANY_BUFFERED_PARTS' });
+    logCollabSocketError(parts('Too many message fragments'), limitLog);
+    logCollabSocketError(parts('Too many buffered chunks'), limitLog);
+    logCollabSocketError(Object.assign(new RangeError('Too many message fragments'), { code: 'WS_ERR_INVALID_OPCODE' }), limitLog);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      'COLLAB_SOCKET_LIMIT {"limit":"ws_error","code":"WS_ERR_TOO_MANY_BUFFERED_PARTS","bound":"fragments"}',
+      'COLLAB_SOCKET_LIMIT {"limit":"ws_error","code":"WS_ERR_TOO_MANY_BUFFERED_PARTS","bound":"buffered_chunks"}',
+      'COLLAB_SOCKET_LIMIT {"limit":"ws_error","code":"WS_ERR_INVALID_OPCODE"}',
+    ]);
+  });
 });
 
 describe('#790 SocketLimitLog', () => {
