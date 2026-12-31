@@ -13,11 +13,12 @@
  * The link is the URL as marked reads it (`markedUrl`: marked's own tokenizer, trim included) with the href marked writes
  * for it, character references left as they are; the trimmed tail stays text. A URL is made a link only when it would
  * not read back: a `<` right after it in its text node, or, when it ends the node, a next leaf glued to it
- * (`gluedAfter`); or a character in it the escape changes (`stockEscape`). Text Turndown writes as code, a link label
- * (marked never autolinks there), a toggle title (inline HTML) and math are skipped. The search is one walk, and each
- * parent of such a URL is rebuilt once (`wrapAll`), so the pass is linear. marked's trim is quadratic on a long
- * trailing run, so a URL over `MAX_URL` characters is not read by it: a glued one is marked with `URL_END` instead, and
- * `urlEndRule` (literal-escape.ts) ends it with `<!---->`; one only the escape changes is left as text.
+ * (`gluedAfter`); or a character in it the escape changes (`stockEscape`, and `escapeColonRuns` for a `:::`, CCC #1713).
+ * Text Turndown writes as code, a link label (marked never autolinks there), a toggle title (inline HTML) and math are
+ * skipped. The search is one walk, and each parent of such a URL is rebuilt once (`wrapAll`), so the pass is linear.
+ * marked's trim is quadratic on a long trailing run, so a URL over `MAX_URL` characters is not read by it: a glued one
+ * is marked with `URL_END` instead, and `urlEndRule` (literal-escape.ts) ends it with `<!---->`; one only the escape
+ * changes is left as text.
  *
  * Input forms as in math-block-source.ts: a DOM node (the engine) is searched first and cloned only when a URL is
  * wrapped, which the engine's root makes a no-op; a string is parsed the way Turndown parses it in a browser, and
@@ -25,7 +26,7 @@
  */
 
 import { Lexer, Tokenizer, marked } from "marked";
-import { URL_END, bareUrlSpans, gluedAfter, stockEscape } from "./literal-escape";
+import { URL_END, bareUrlSpans, escapeColonRuns, gluedAfter, stockEscape } from "./literal-escape";
 import type { TurndownRoot } from "./math-block-source";
 import type { TurndownDomNode } from "./turndown-node";
 
@@ -97,7 +98,7 @@ function urlLinks(text: DomNode): UrlLink[] {
       if (glued) links.push([start, end, null]);
       continue;
     }
-    if (!glued && stockEscape(span) === span) continue;
+    if (!glued && escapeColonRuns(stockEscape(span)) === span) continue;
     const read = markedUrl(span);
     if (read !== null) links.push([start, start + read.url.length, read.href]);
   }
