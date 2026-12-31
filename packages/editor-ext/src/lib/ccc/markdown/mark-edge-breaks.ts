@@ -371,6 +371,10 @@ function endEquals(inner: string): string {
   return inner.slice(0, end) + `=${SEPARATOR}`.repeat(inner.length - end);
 }
 
+let highlightScanned = 0;
+/** @internal Test-only: the characters `highlightStopsEarly`'s loops have read since load. */
+export const highlightScannedChars = (): number => highlightScanned;
+
 /**
  * @internal Whether the `==` reader could end a highlight early inside its written text `inner` (after `endEquals`): a
  * run of exactly two `=` its closer search does not pass over as an escape (CCC #1701). It does not skip code spans or
@@ -379,6 +383,7 @@ function endEquals(inner: string): string {
  */
 export function highlightStopsEarly(inner: string): boolean {
   for (let i = 0; i < inner.length; ) {
+    highlightScanned++;
     if (inner[i] === "\\") {
       i += 2;
       continue;
@@ -389,6 +394,7 @@ export function highlightStopsEarly(inner: string): boolean {
     }
     let end = i;
     while (inner[end] === "=") end++;
+    highlightScanned += end - i;
     if (end - i === 2) return true;
     i = end;
   }

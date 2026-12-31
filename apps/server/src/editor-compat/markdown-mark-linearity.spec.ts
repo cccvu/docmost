@@ -1,17 +1,22 @@
 /**
- * CCC #1603, #1624, #1706 — the mark rules (editor-ext `ccc/markdown/mark-edge-breaks.ts`) and the `_` escape
- * (`escapeSkippedUnderscores`, literal-escape.ts) stay linear, by operation count, never by time.
+ * CCC #1603, #1624, #1700, #1701, #1706 — the mark rules (editor-ext `ccc/markdown/mark-edge-breaks.ts`) and the `_`
+ * escape (`escapeSkippedUnderscores`, literal-escape.ts) stay linear, by operation count, never by time.
  *
  * The count is every call the conversion makes to an accessor or method of its window's DOM prototypes (a string or
- * node list returned counts its length too), plus the characters the `_` escape's loops read. Each row is converted at
- * n, 2n and 4n units: the growth ratio (ops(4n) − ops(2n)) / (ops(2n) − ops(n)) is 2 for linear work and 4 for
- * quadratic. The count is exact, so load cannot move it.
+ * node list returned counts its length too), plus the characters the `_` escape's and `highlightStopsEarly`'s loops
+ * read. Each row is converted at n, 2n and 4n units: the growth ratio (ops(4n) − ops(2n)) / (ops(2n) − ops(n)) is 2 for
+ * linear work and 4 for quadratic. The count is exact, so load cannot move it.
+ * Not counted: work inside built-in string, array and regex methods, and jsdom's internals.
  */
 import { htmlToMarkdown } from '@docmost/editor-ext';
 import {
   escapeSkippedUnderscores,
   skippedScannedChars,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
+import {
+  highlightScannedChars,
+  highlightStopsEarly,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/mark-edge-breaks';
 import { turndownJsdom } from './html-to-markdown';
 
 const MAX_GROWTH = 2.1;
@@ -80,12 +85,13 @@ function count(html: string, extra?: (root: HTMLElement) => void): Count {
     const root = dom.window.document.getElementById('turndown-root')!;
     root.cloneNode = () => root;
     const ops = new Map<string, number>();
-    const scannedBefore = skippedScannedChars();
+    const scannedChars = (): number => skippedScannedChars() + highlightScannedChars();
+    const scannedBefore = scannedChars();
     const markdown = counting(dom.window as DomWindow, ops, () => {
       extra?.(root);
       return htmlToMarkdown(root as unknown as string);
     });
-    const scanned = skippedScannedChars() - scannedBefore;
+    const scanned = scannedChars() - scannedBefore;
     return { markdown, dom: [...ops.values()].reduce((a, b) => a + b, 0), scanned, ops };
   } finally {
     dom.window.close();
@@ -95,9 +101,9 @@ function count(html: string, extra?: (root: HTMLElement) => void): Count {
 /** (c − b) / (b − a): 2 for linear growth over n, 2n, 4n, 4 for quadratic; NaN when nothing grew. */
 const growth = (a: number, b: number, c: number): number => (b === a && c === b ? NaN : (c - b) / (b - a));
 
-/** Each counter's growth over `unit` repeated n, 2n and 4n times in one paragraph. */
-function measure(unit: string, n: number, extra?: (root: HTMLElement) => void) {
-  const [a, b, c] = [n, 2 * n, 4 * n].map((k) => count(`<p>${unit.repeat(k)}</p>`, extra));
+/** Each counter's growth over `unit` repeated n, 2n and 4n times in one paragraph, between `open` and `close`. */
+function measure(unit: string, n: number, extra?: (root: HTMLElement) => void, [open, close] = ['', '']) {
+  const [a, b, c] = [n, 2 * n, 4 * n].map((k) => count(`<p>${open}${unit.repeat(k)}${close}</p>`, extra));
   const perUnit = (key: string): number => ((b.ops.get(key) ?? 0) - (a.ops.get(key) ?? 0)) / n;
   return {
     markdown: a.markdown,
@@ -118,7 +124,7 @@ function measure(unit: string, n: number, extra?: (root: HTMLElement) => void) {
 const nest = (inner: string, depth: number): string => '<span>'.repeat(depth) + inner + '</span>'.repeat(depth);
 
 describe('the mark rules stay linear, by operation count (CCC #1706)', () => {
-  // [name, unit, n, written output showing the rule under test ran, whether the `_` escape reads the unit]
+  // [name, unit, n, written output showing the rule under test ran, whether a counted string loop reads the unit]
   const ROWS: Array<[string, string, number, RegExp, boolean]> = [
     ['many marks between letters', 'q<strong>(a)</strong>', 400, /^q<!---->\*\*\(a\)\*\*<!---->q/, false],
     [
@@ -155,14 +161,28 @@ describe('the mark rules stay linear, by operation count (CCC #1706)', () => {
       false,
     ],
     ['an italic in an italic', 'q <em>(a <em>(b)</em> c)</em> ', 200, /<em>\(b\)<\/em>/, false],
+    // Touching top-level `*` runs get a `<!---->` between them (`neighbour`, `siblingMark`, `starAncestors`).
+    ['touching sibling runs', '<strong>a</strong><em>b</em>', 400, /^\*\*a\*\*<!---->\*b\*<!---->\*\*a\*\*/, false],
+    [
+      'touching sibling runs, nested and through spans',
+      `${nest('<strong>a <em>b</em></strong>', 3)}${nest('<em>c</em>', 3)}`,
+      200,
+      /^\*\*a \*b\*\*\*<!---->\*c\*<!---->\*\*a/,
+      false,
+    ],
+    // One highlight n units long whose `==` comes last: `highlightStopsEarly` reads it all, then writes tags.
+    ['a long highlight holding ==', 'a=b ', 1_000, /^<mark>a=b a=b .*c==d<\/mark>$/, true],
     // One text node n units long: `escapeSkippedUnderscores` reads it in one pass.
     ['a long `_` run', '_', 1_500, /^\\_\\_/, true],
     ['`_` after `=` and backslashes', 'a _=_(_ \\\\_=_', 1_000, /^a \\_=\\_\(_ /, true],
     ['`_` at the edge of marks', 'a (==_<em>_(b)==_</em>_ ', 200, /\\==\\_<!---->\*/, true],
   ];
 
-  it.each(ROWS)('%s', (_name, unit, n, written, scans) => {
-    const m = measure(unit, n);
+  // The HTML around a row's repeated units.
+  const AROUND: Record<string, [string, string]> = { 'a long highlight holding ==': ['<mark>', 'c==d</mark>'] };
+
+  it.each(ROWS)('%s', (name, unit, n, written, scans) => {
+    const m = measure(unit, n, undefined, AROUND[name]);
     const linear = m.dom <= MAX_GROWTH && (Number.isNaN(m.scanned) || m.scanned <= MAX_GROWTH);
     if (!linear) {
       throw new Error(`want each growth ratio <= ${MAX_GROWTH}, got ${JSON.stringify({ ...m, markdown: undefined })}`);
@@ -188,6 +208,15 @@ describe('the mark rules stay linear, by operation count (CCC #1706)', () => {
       const before = skippedScannedChars();
       for (let end = 1; end <= k; end++) escapeSkippedUnderscores('(_'.repeat(end));
       return skippedScannedChars() - before;
+    };
+    expect(growth(scannedOver(100), scannedOver(200), scannedOver(400))).toBeGreaterThan(3);
+  });
+
+  it('the measurement itself: `highlightStopsEarly` over every prefix grows quadratically', () => {
+    const scannedOver = (k: number): number => {
+      const before = highlightScannedChars();
+      for (let end = 1; end <= k; end++) highlightStopsEarly('a='.repeat(end));
+      return highlightScannedChars() - before;
     };
     expect(growth(scannedOver(100), scannedOver(200), scannedOver(400))).toBeGreaterThan(3);
   });
