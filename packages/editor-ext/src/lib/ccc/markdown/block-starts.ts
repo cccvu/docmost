@@ -96,6 +96,30 @@ function tableRefused(header: string, delimiter: string, other: Rules['other']):
   return cells.length !== delimiter.replace(other.tableAlignChars, '').split('|').length;
 }
 /**
+ * @internal marked's paragraph rule with its table interrupt's rows group removed, or null when the installed rule
+ * does not read as expected. The interrupt sits in a negative lookahead and its rows may match none, so after a
+ * delimiter row `\n(rows)\n*|$` and `\n|$` match at the same places and the rule matches the same text; with the
+ * rows, each paragraph's end check reads every line after a table that ends it. A spec pins the installed source.
+ */
+const paragraphs = new WeakMap<RegExp, RegExp | null>();
+const TABLE_ROWS_FROM = String.raw` *(${TABLE_HEADER})\n {0,3}(${TABLE_DELIMITER})(?:\n(`;
+export function boundedParagraph(paragraph: RegExp, table: RegExp): RegExp | null {
+  let bounded = paragraphs.get(paragraph);
+  if (bounded !== undefined) return bounded;
+  bounded = null;
+  const rule = table.source;
+  const tail = String.raw`)\n*|$)`;
+  if (rule.startsWith(`^${TABLE_ROWS_FROM}`) && rule.endsWith(tail)) {
+    const [before, ...after] = paragraph.source.split(rule.slice(1));
+    if (after.length === 1) {
+      const head = TABLE_ROWS_FROM.slice(0, -'\\n('.length);
+      bounded = new RegExp(before + head + String.raw`\n|$)` + after[0], paragraph.flags);
+    }
+  }
+  paragraphs.set(paragraph, bounded);
+  return bounded;
+}
+/**
  * What decides a setext heading, in the order marked's `lheading` tries it at a line break: an underline (`u`), a line
  * that ends the heading's text (`x`), a paragraph end that does not (`p`) or a table (`t`); or a candidate, or a
  * character that `.` does not match, which also ends the text (`end`).
@@ -405,6 +429,14 @@ export const blockStartBounds: MarkedExtension = {
     ...emphasisBounds,
     lheading(src) {
       return setextHeading(src, memoKey(this.lexer, src));
+    },
+    paragraph(src) {
+      const rule = boundedParagraph(this.rules.block.paragraph, this.rules.block.table);
+      if (rule === null) return false;
+      const m = rule.exec(src);
+      if (m === null) return undefined;
+      const text = m[1].charAt(m[1].length - 1) === '\n' ? m[1].slice(0, -1) : m[1];
+      return { type: 'paragraph', raw: m[0], text, tokens: this.lexer.inline(text) };
     },
     table(src) {
       // Every pass consumes its token's `raw`, and a lone line break is appended to the previous `raw`, so the text

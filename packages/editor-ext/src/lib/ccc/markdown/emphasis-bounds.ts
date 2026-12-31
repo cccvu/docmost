@@ -174,7 +174,10 @@ function entryOf(lexer: object, masked: string): Entry {
   return entry;
 }
 
-/** Whether marked's closer regex, from `at`, starts with its first branch: `PP…D…PP` (P the partner, D the delimiter). */
+/**
+ * The single run marked's closer regex hides from `at` with its first branch, `PP…D…PP` (P the partner, D the
+ * delimiter), or -1.
+ */
 function hidesFirstRun(entry: Entry, d: Delimiter, at: number): number {
   const m = entry.masked;
   if (entry.specials === undefined) {
