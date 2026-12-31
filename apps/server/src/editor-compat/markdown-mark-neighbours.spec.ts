@@ -21,6 +21,7 @@ describe('the neighbour stand-ins (CCC #1603, #1624)', () => {
       escaped: '\\',
       formula: '$',
       strike: '~',
+      star: '*',
       joined: 'joined',
     });
   });
@@ -36,6 +37,8 @@ describe('the neighbour stand-ins (CCC #1603, #1624)', () => {
     ['formula', false, false, false, false, false],
     // The `*` closer takes `~` as a letter; `~` before `~~` would make a run of 3.
     ['strike', false, true, false, true, false],
+    // Passed only after a `*` closer (never before an opener): a sibling `*` run would join it.
+    ['star', true, true, true, false, false],
   ])('%s at a delimiter', (category, beforeStar, afterStar, afterStrong, afterStrike, afterHighlight) => {
     const c = NEIGHBOUR[category];
     expect([
@@ -56,6 +59,8 @@ describe('the neighbour stand-ins (CCC #1603, #1624)', () => {
     ['formula', true, false],
     // A letter to the `*` rules: the nested-run walk never passes it (a sibling strike is an unknown neighbour there).
     ['strike', false, false],
+    // Never passed to the nested-run walk.
+    ['star', true, false],
     ['joined', true, true],
   ])('%s beside a nested run', (category, letterInside, punctuationInside) => {
     const c = NEIGHBOUR[category];

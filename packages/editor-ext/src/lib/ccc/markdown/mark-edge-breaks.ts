@@ -34,6 +34,10 @@
  * the text escape escapes every one that could (literal-escape.ts). A highlight's trailing `=` each get a `<!---->`
  * (`endEquals`), and a following strike counts as its `~` (`neighbour`).
  *
+ * CCC #1700 — a `*` run with no `*` parent whose closer touches a sibling `*` run's opener (`**a *b****c*`, which marked
+ * reads as other runs) gets one `<!---->` after its closer (`neighbour`); touching runs inside a `*` run are written
+ * as tags (CCC #1624).
+ *
  * The mark rules are Turndown's `emphasis`, `strong` and `highlight` (@joplin/turndown 4.0.82) and the GFM plugin's
  * `strikethrough` with those changes, the sup/sub rules its `superscript` and `subscript`, and the break rule its
  * `lineBreak` with the heading case added; installed after the plugins so the strike rule wins. Linear.
@@ -126,6 +130,8 @@ export const NEIGHBOUR = {
   formula: "$",
   /** A following sibling strike's `~~`: the `*` closer takes `~` as a letter, and `~` before `~~` makes a run of 3. */
   strike: "~",
+  /** A following top-level sibling run's `*` opener, which would join a `*` closer's run (CCC #1700). */
+  star: "*",
   /** The parent run's own delimiter, which a nested run's delimiter joins (`oneSided` only). */
   joined: "joined",
 } as const;
@@ -146,6 +152,7 @@ export function boundaryBefore(delimiter: string, before: string, first: string)
 /** @internal The closer's mirror of `boundaryBefore`: `last` is the last character inside, `after` the one after. */
 export function boundaryAfter(delimiter: string, last: string, after: string): boolean {
   if (!after) return false;
+  if (after === NEIGHBOUR.star) return delimiter[0] === "*";
   if (delimiter === "==") return HIGHLIGHT_WORD.test(after);
   if (delimiter === "~~" && after.startsWith("~")) return true;
   return DELIMITER_PUNCT.test(last) && (delimiter === "~~" ? STRIKE_WORD : STAR_WORD).test(after);
@@ -162,31 +169,41 @@ const STRIKES = new Set(["DEL", "S", "STRIKE"]);
 
 /**
  * The outermost mark around `leaf` that is no ancestor of `node`: the sibling run whose delimiter is written between
- * them. Climbs at most NESTED_DEPTH levels from either; null when there is none or the climb gives up.
+ * them (`linked`: inside a link, whose `[` or `](…)` is written between them instead). Climbs at most NESTED_DEPTH
+ * levels from either; no mark when there is none or the climb gives up.
  */
-function siblingMark(node: TurndownDomNode, leaf: TurndownDomNode): TurndownDomNode | null {
+function siblingMark(node: TurndownDomNode, leaf: TurndownDomNode): { mark: TurndownDomNode | null; linked: boolean } {
   const ancestors = new Set<TurndownDomNode>();
   for (let at = node.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) ancestors.add(at);
   let mark: TurndownDomNode | null = null;
+  let linked = false;
   for (let at = leaf.parentNode, level = 0; at && level <= NESTED_DEPTH; at = at.parentNode, level++) {
-    if (ancestors.has(at)) return mark;
-    if (writesEdge(at)) mark = at;
+    if (ancestors.has(at)) return { mark, linked };
+    if (writesEdge(at)) [mark, linked] = [at, false];
+    else if (at.nodeName === "A") linked = true;
   }
-  return null;
+  return { mark: null, linked: false };
 }
 
 /**
  * The raw character next to `node` in its block (`$` for a formula): "" at a block edge, a break or a parent's edge.
  * A following sibling strike gives `~`, which it writes first: the `*` closer takes `~` as a letter, though the struck
- * text may start with punctuation (CCC #1624). Elsewhere the raw character at most adds a harmless boundary.
+ * text may start with punctuation (CCC #1624). A top-level `*` run touching a sibling `*` run gives `*` forward, so the
+ * closer gets the one `<!---->`, and `>` backward, that `<!---->` (CCC #1700); a text `*` is written escaped.
+ * Elsewhere the raw character at most adds a harmless boundary.
  */
 function neighbour(node: MarkNode, forward: boolean): string {
   const leaf = adjacentLeaf(node, forward, { stopAt: writesEdge });
   if (!leaf) return "";
   const text = leaf.nodeType === TEXT_NODE ? leaf.nodeValue ?? "" : "";
   const raw = isMathInline(leaf) ? NEIGHBOUR.formula : forward ? codePointAt(text, 0) : text.slice(-1);
-  if (!forward || !raw || /^\s/.test(raw)) return raw;
-  return STRIKES.has(siblingMark(node, leaf)?.nodeName ?? "") ? NEIGHBOUR.strike : raw;
+  if (!raw || /^\s/.test(raw) || (!forward && !STAR_MARKS.has(node.nodeName))) return raw;
+  const { mark, linked } = siblingMark(node, leaf);
+  if (mark && !linked && STAR_MARKS.has(mark.nodeName) && STAR_MARKS.has(node.nodeName) && !inStarRun(node))
+    return forward ? NEIGHBOUR.star : NEIGHBOUR.tagBefore;
+  if (!forward) return raw;
+  if (STRIKES.has(mark?.nodeName ?? "")) return NEIGHBOUR.strike;
+  return raw === "*" ? NEIGHBOUR.escaped : raw;
 }
 
 const codePointAt = (s: string, i: number): string => {
@@ -221,6 +238,14 @@ function innerEdge(inner: string, delimiter: string, atStart: boolean): string {
 
 const STAR_MARKS = new Set(["EM", "I", "STRONG", "B"]);
 const starLength = (node: TurndownDomNode): number => (node.nodeName === "EM" || node.nodeName === "I" ? 1 : 2);
+
+/** Whether `node` sits in a `*` run, or too deep to tell: `nestedAsTags`'s climb, to a block or a link. */
+function inStarRun(node: TurndownDomNode): boolean {
+  let at = node.parentNode;
+  for (let level = 0; at && at.isBlock === false && at.nodeName !== "A"; at = at.parentNode, level++)
+    if (level >= NESTED_DEPTH || STAR_MARKS.has(at.nodeName)) return true;
+  return false;
+}
 const JOINED = NEIGHBOUR.joined;
 const isPlainSpan = (node: TurndownDomNode): boolean => node.nodeName === "SPAN" && !isMathInline(node);
 

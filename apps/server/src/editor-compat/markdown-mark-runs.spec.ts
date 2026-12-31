@@ -128,8 +128,9 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
     ['italic between punctuation, letters inside', '<p><strong>a (<em>b</em>) c</strong></p>', '**a (*b*) c**'],
     ['italic after a space, joined to the closer', '<p><strong>a, <em>(b)</em></strong></p>', '**a, *(b)***'],
     ['italic joined to the opener, a space after', '<p><strong><em>(b)</em> c</strong></p>', '***(b)* c**'],
-    // The schema writes bold outside italic: italic around bold as the engine writes it.
-    ['shape A as the engine writes it', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the* ***“Act”****, then* y'],
+    // The schema writes bold outside italic: italic around bold as the engine writes it. The bold's closer touches the
+    // next italic's opener, so a `<!---->` goes between them (CCC #1700).
+    ['shape A as the engine writes it', '<p>x <em>the <strong>“Act”</strong>, then</em> y</p>', 'x *the* ***“Act”***<!---->*, then* y'],
     ['a formula before a word', `<p><strong>a ${m('x')}<em>b</em> c</strong></p>`, '**a $x$*b* c**'],
   ])('keeps *: %s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);
