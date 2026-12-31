@@ -25,7 +25,9 @@ export const COLLAB_MAX_PAYLOAD_BYTES = PAGE_MAX_YDOC_BYTES_CEILING;
  */
 export const COLLAB_WS_SERVER_OPTIONS: ServerOptions & { maxFragments: number; maxBufferedChunks: number } = {
   maxPayload: COLLAB_MAX_PAYLOAD_BYTES,
-  maxFragments: 1024, // a browser sends each message as one frame
+  // Chromium splits a message into frames of about 64 KiB, so a maxPayload message can arrive in maxPayload / 64 KiB + 1
+  // frames; the cap is at least twice maxPayload / 64 KiB (collab-ws-fragments.spec.ts, #1728)
+  maxFragments: 256,
   maxBufferedChunks: 65_536, // one maxPayload message in 128-byte TCP reads
   // #810: ws's own pong answers every ping, and a client that pings without reading queues a pong per 6-byte ping
   // (about 160 B of heap each on ws 8.23.4, invisible to every bound). The bounds answer pings themselves, one pong in
@@ -64,12 +66,13 @@ export const COLLAB_PREAUTH_TOTAL_BYTES = 128 * 1024 * 1024;
  * at most COLLAB_PREAUTH_TOTAL_BYTES of received bytes and per-read heap (their pre-auth queues and partial frames are
  * made of those bytes, and ws holds about 234 B of heap per read of a partial frame, charged 288; #810), their
  * objects (ws, Hocuspocus, timers: budgeted at 64 KiB each) and, charged nowhere, ws's copies of a partial message's
- * non-final fragments (up to `maxFragments`, about 220 B of heap each on ws 8.23.4, so about 225 KB a socket; #1728).
- * So at most 128 MiB + 512 x (64 KiB + 225 KB) = about 270 MiB, part native (the bytes) and part V8 heap (the reads,
- * the objects, the fragment copies). The task is 5120 MiB and its per-runtime caps sum to 3776 MiB
- * (docmost heap 1024, its converter's data cap 1536 + a 192 MiB idle spare, platform 512, SpiceDB 512; ecs.tf,
- * check-infra-config §27), so everything outside a cap (Buffers, ws, stacks, code) shares the remaining 1344 MiB: all
- * native, this bound takes about a fifth of it; all heap, about a quarter of docmost's 1 GiB.
+ * non-final fragments (up to `maxFragments`, about 496 B resident each past the payload on ws 8.23.4, about 225 B of
+ * it heap and the rest the copy's native backing store: about 127 KB a socket; socket-bytes.sizing.spec.ts, #1728).
+ * So at most 128 MiB + 512 x (64 KiB + 127 KB) = about 222 MiB, part native (the bytes, the fragment copies' backing
+ * stores) and part V8 heap (the reads, the objects, the fragment copies). The task is 5120 MiB and its per-runtime caps
+ * sum to 3776 MiB (docmost heap 1024, its converter's data cap 1536 + a 192 MiB idle spare, platform 512, SpiceDB 512;
+ * ecs.tf, check-infra-config §27), so everything outside a cap (Buffers, ws, stacks, code) shares the remaining
+ * 1344 MiB: all native, this bound takes about a sixth of it; all heap, about a fifth of docmost's 1 GiB.
  *
  * Holding the pool: at the WAF's 2000 requests per 5 minutes per address (its rate rules cover both the proxied and the
  * direct path), one address can burst the whole pool about four times a window (silent sockets hold
@@ -174,10 +177,10 @@ export const COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES = 288;
  * frames (`bufferedAmount` plus COLLAB_OUTBOUND_FRAME_OVERHEAD_BYTES a frame, a payload shared by several sockets
  * counted once) and, once it is authenticated, its inbound partial frame (the bytes since its last message plus
  * COLLAB_INBOUND_CHUNK_OVERHEAD_BYTES a read); ws's copies of a partial message's non-final fragments are not counted
- * (up to `maxFragments` a socket, about 220 B of heap each on ws 8.23.4; #1728). Past it every socket is re-sampled
- * and, if the total is still over, the sockets holding the most (their fair share of a shared payload) are terminated
- * until it is back to COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES (`socket_total_bytes`), so the clients filling it lose their
- * own largest sockets.
+ * (up to `maxFragments` a socket, at most about 127 KB, so 4.1 MB for one account's 32 sockets; #1728). Past it every
+ * socket is re-sampled and, if the total is still over, the sockets holding the most (their fair share of a shared
+ * payload) are terminated until it is back to COLLAB_SOCKET_TOTAL_LOW_WATER_BYTES (`socket_total_bytes`), so the
+ * clients filling it lose their own largest sockets.
  * The per-socket bounds alone let one account's 32 sockets hold 32 x (16 MiB out + an 8 MiB inbound frame) and their
  * per-frame heap, past docmost's 1 GiB heap; this caps every account together. What it counts is partly native (the
  * payloads and reads) and partly V8 heap (the per-frame and per-read overheads): all heap, it is an eighth of the 1 GiB
