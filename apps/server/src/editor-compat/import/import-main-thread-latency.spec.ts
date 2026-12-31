@@ -31,11 +31,11 @@
  * WHAT STILL FAILS IT. An outcome other than the case's expected one (completed, 422 `content_too_complex`, or a
  * worded failed task); a stall over the budget (a pass not linear in its bounded input, or a whole conversion run on
  * this thread); a raw `monitorEventLoopDelay` delay over the backstop scaled by the same factor, which bounds what the
- * run-queue subtraction discounts; a host past the cap (it never passes silently); a main heap past its bound; an
- * engine that no longer converts afterwards. A pass over one page that stops yielding can still stay under the budget
- * here: content-rules.spec.ts and import-format-engine.spec.ts pin that slicing. Every run also proves the scaled
- * budget can fail on this host (the self-test), and the detector cases flag a 450 ms CPU hold and a 450 ms blocking
- * wait against the unscaled base. Linux only: elsewhere the cases are skipped, saying why.
+ * run-queue subtraction and the GC netting discount; a host past the cap (it never passes silently); a main heap past
+ * its bound; an engine that no longer converts afterwards. A pass over one page that stops yielding can still stay
+ * under the budget here: content-rules.spec.ts and import-format-engine.spec.ts pin that slicing. Every run also
+ * proves the scaled budget can fail on this host (the self-test), and the detector cases flag a 450 ms CPU hold and a
+ * 450 ms blocking wait against the unscaled base. Linux only: elsewhere the cases are skipped, saying why.
  *
  * RUN. Default: a representative subset (each kind of input once, ~1 min). `IMPORT_LATENCY_FULL=1` adds the heaviest
  * cases (a Notion export at the 10,000-page cap, and one of 49,998 archive entries — just under the extractor's
