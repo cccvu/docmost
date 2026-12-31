@@ -4,65 +4,9 @@
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
-import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
-import { htmlToMarkdownReleasingDom } from './html-to-markdown';
-import { type Json, findAll, md } from './markdown-fixtures.testkit';
+import { expectRoundTrip, matrixMisreads } from './markdown-round-trip.testkit';
 
-const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
 const m = (src: string): string => `<span data-type="mathInline" data-katex="true">${src}</span>`;
-const noStrayComment = (markdown: string): void =>
-  expect(md(markdown).replace(/<!---->/g, '')).not.toMatch(/<!--|&lt;!--/);
-
-/**
- * Each paragraph's and heading's text (a hard break as a newline) and the marks of each run of non-space characters,
- * sorted (a link with its href). A space at a mark's edge is written outside it (CCC #1502), so a space's marks are not
- * compared.
- */
-const paragraphs = (page: Json): string[] =>
-  [...findAll(page, 'paragraph'), ...findAll(page, 'heading')].map((p) => {
-    let text = '';
-    const runs: string[] = [];
-    for (const n of p.content ?? []) {
-      const value = n.type === 'text' ? n.text! : n.type === 'hardBreak' ? '\n' : `[${n.type}]`;
-      text += value;
-      const marks = (n.marks ?? [])
-        .map((m) => (m.type === 'link' ? `link=${m.attrs!.href as string}` : m.type))
-        .sort()
-        .join(',');
-      for (const word of value.split(/\s+/).filter(Boolean)) {
-        const key = `[${marks}]`;
-        const last = runs[runs.length - 1];
-        if (last?.endsWith(key)) runs[runs.length - 1] = last.slice(0, -key.length) + word + key;
-        else runs.push(word + key);
-      }
-    }
-    return JSON.stringify([text, runs]);
-  })
-    // A table reads back with an empty paragraph on each side.
-    .filter((p) => p !== '["",[]]');
-
-/**
- * `html` is written as `markdown` (by the engine path, or with `direct` by Turndown on `html` itself), and three round
- * trips (`markdownToHtml`, `htmlToJson`, export) read back `expected` (by default `html`) each time and write `later` (by
- * default `markdown`; with `direct`, the engine's first export) each time.
- */
-const expectRoundTrip = (
-  html: string,
-  markdown: string,
-  { expected = html, direct = false, later }: { expected?: string; direct?: boolean; later?: string } = {},
-): void => {
-  const want = paragraphs(htmlToJson(expected) as Json);
-  const written = [direct ? htmlToMarkdownReleasingDom(html) : jsonToMarkdown(htmlToJson(html))];
-  for (let pass = 0; pass < 3; pass++) {
-    noStrayComment(written[pass]);
-    const current = read(written[pass]);
-    expect(paragraphs(current)).toEqual(want);
-    written.push(jsonToMarkdown(current));
-  }
-  expect(written[0]).toBe(markdown);
-  const rest = written.slice(1);
-  expect(rest).toEqual(rest.map(() => later ?? (direct ? rest[0] : markdown)));
-};
 
 describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
   // A nested run that can both open and close is written as tags: marked's rule of 3 refused the outer run.
@@ -196,16 +140,8 @@ describe('a nested * / ** run reads back with its marks (CCC #1624)', () => {
             html.push(`<p>x${before}<${outer}>${left}<${inner}>${content}</${inner}>${right}</${outer}>${after}y</p>`);
           }
     expect(cases).toHaveLength(200);
-    const source = html.join('');
-    const want = paragraphs(htmlToJson(source) as Json);
-    const written = [htmlToMarkdownReleasingDom(source)];
-    for (let pass = 0; pass < 3; pass++) {
-      noStrayComment(written[pass]);
-      const page = read(written[pass]);
-      const got = paragraphs(page);
-      expect(cases.filter((_c, i) => got[i] !== want[i])).toEqual([]);
-      written.push(jsonToMarkdown(page));
-    }
+    const { wrong, written } = matrixMisreads(cases, html.join(''));
+    expect(wrong).toEqual([]);
     // A hard break loses its mark on the first read-back (CCC #1502), so the Markdown is stable from the second export.
     expect(written[3]).toBe(written[2]);
   });

@@ -1,6 +1,6 @@
 /**
  * CCC #1624 — the Markdown round trip the mark-run specs check, read back by the real reader (`markdownToHtml`, then
- * `htmlToJson`). Test-only (`.testkit.ts`); markdown-mark-runs.spec.ts keeps its own copy.
+ * `htmlToJson`). Test-only (`.testkit.ts`).
  */
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom } from './html-to-markdown';
