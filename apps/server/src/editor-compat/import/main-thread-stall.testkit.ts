@@ -5,12 +5,18 @@
  * a shared or loaded host, the engine's own converter child and threads, or a CPU quota. A stall here is the
  * wall-clock time minus that run-queue wait: field 2 of /proc/thread-self/schedstat, the CALLING thread (/proc/self
  * is the thread-group leader, not a worker thread). Synchronous CPU, synchronous I/O, sleeps and waits
- * (Atomics.wait, futexes) and garbage collection still count: the thread is running or sleeping then, not waiting in
- * the run queue. Hypervisor steal also still counts (the guest kernel sees the thread as running). Linux only: it
- * throws rather than fall back to wall-clock time.
+ * (Atomics.wait, futexes) still count: the thread is running or sleeping then, not waiting in the run queue.
+ * Hypervisor steal also still counts (the guest kernel sees the thread as running). Linux only: it throws rather than
+ * fall back to wall-clock time.
+ *
+ * A garbage-collection pause is no part of a gap's own work, so a v8 GC profiler runs per gap and each gap carries
+ * bounds on its work, as the collab live-cost check's `workBounds` does (work-clock.ts, wiki-v2 #1743): at most the
+ * stall minus the part of the pause outside the run-queue wait, at least the stall minus the whole pause, and no lower
+ * bound after a major GC (its main-thread work is not all reported). A budget passes on the upper bound, fails on the
+ * lower one, and is re-measured while they straddle it (`withinStallBudget`).
  */
 import { readFileSync } from 'node:fs';
-import { PerformanceObserver } from 'node:perf_hooks';
+import { type GcMeter, realWorkSources } from '../../authz/collab-ingress/work-clock';
 
 const SCHEDSTAT = '/proc/thread-self/schedstat';
 
@@ -86,65 +92,122 @@ export interface LoopGap {
   stallMs: number;
   /** This thread's on-CPU time in the gap; stallMs − cpuMs is the time it was blocked (I/O, a lock, a GC helper). */
   cpuMs: number;
-  /** Garbage-collection pauses that overlap the gap (a kept gap from a live monitor only). */
-  gcMs?: number;
+  /** Garbage-collection pauses inside the gap, as its meter saw them (0 with no meter). */
+  gcMs: number;
+  /** Whether the meter saw a major (non-young) GC event in the gap. */
+  majorGc: boolean;
+  /** At most this much of the stall was the gap's own work: stallMs − max(0, gcMs − runqMs). */
+  workHiMs: number;
+  /** At least this much: stallMs − gcMs, or 0 when the gap saw a major GC. */
+  workLoMs: number;
   /** The clock at the gap's end. */
   endMs: number;
   note?: string;
 }
 
 export interface StallReport {
+  /** The largest raw stall. */
   maxStallMs: number;
+  /** The largest upper bound on a gap's own work. */
+  maxWorkHiMs: number;
+  /** The largest lower bound on a gap's own work. */
+  maxWorkLoMs: number;
   /** The gaps whose wall-clock time exceeded `keepOverMs`, in order. */
   gaps: LoopGap[];
+}
+
+/** A gap's work bounds from its stall, run-queue wait and GC pauses (all ms). Run-queue wait that overlaps a pause is never subtracted twice. */
+export function gapWorkBounds(stallMs: number, runqMs: number, gcMs: number, majorGc: boolean): { workHiMs: number; workLoMs: number } {
+  return {
+    workHiMs: Math.max(0, stallMs - Math.max(0, gcMs - runqMs)),
+    workLoMs: majorGc ? 0 : Math.max(0, stallMs - gcMs),
+  };
 }
 
 /**
  * Samples the event loop every `intervalMs` until `stop()`, which takes a last sample, so the gaps cover the whole
  * window even if the timer never fired. `note` annotates each kept gap; `probe` replaces the live clock and schedstat
- * in the kit's own spec; `attributeGc` (default: with the live probe) adds the GC pauses inside each kept gap.
+ * in the kit's own specs; `gcMeter` (default: v8's GC profiler with the live probe, none with a scripted one) is
+ * started after each read pair and stopped before the next, so each gap's pauses are its own.
  */
 export function startStallMonitor(
-  opts: { intervalMs?: number; keepOverMs?: number; note?: () => string; probe?: StallProbe; attributeGc?: boolean } = {},
+  opts: { intervalMs?: number; keepOverMs?: number; note?: () => string; probe?: StallProbe; gcMeter?: GcMeter | null } = {},
 ): { stop(): StallReport } {
-  const { intervalMs = 10, keepOverMs = 100, note, probe = LIVE_PROBE, attributeGc = !opts.probe } = opts;
-  const report: StallReport = { maxStallMs: 0, gaps: [] };
-  const gcs: Array<{ start: number; end: number }> = [];
-  const gcObserver = attributeGc ? new PerformanceObserver((list) => collectGc(list.getEntries())) : undefined;
-  const collectGc = (entries: Array<{ startTime: number; duration: number }>) => {
-    for (const e of entries) gcs.push({ start: e.startTime, end: e.startTime + e.duration });
-  };
-  gcObserver?.observe({ entryTypes: ['gc'] });
+  const { intervalMs = 10, keepOverMs = 100, note, probe = LIVE_PROBE } = opts;
+  const meter = opts.gcMeter !== undefined ? opts.gcMeter : opts.probe ? null : (realWorkSources.gcMeter?.() ?? null);
+  const report: StallReport = { maxStallMs: 0, maxWorkHiMs: 0, maxWorkLoMs: 0, gaps: [] };
   let last = readPair(probe);
-  const sample = () => {
+  meter?.start();
+  const sample = (restart: boolean) => {
+    const gc = meter ? meter.stop() : { ms: 0, major: false };
     const cur = readPair(probe);
+    if (restart) meter?.start();
     const wallMs = cur.nowMs - last.nowMs;
     const runqMs = (cur.runqNs - last.runqNs) / 1e6;
     const cpuMs = (cur.cpuNs - last.cpuNs) / 1e6;
-    const gap: LoopGap = { wallMs, runqMs, stallMs: Math.max(0, wallMs - runqMs), cpuMs, endMs: cur.nowMs };
+    const stallMs = Math.max(0, wallMs - runqMs);
+    const gap: LoopGap = { wallMs, runqMs, stallMs, cpuMs, gcMs: gc.ms, majorGc: gc.major, ...gapWorkBounds(stallMs, runqMs, gc.ms, gc.major), endMs: cur.nowMs };
     report.maxStallMs = Math.max(report.maxStallMs, gap.stallMs);
+    report.maxWorkHiMs = Math.max(report.maxWorkHiMs, gap.workHiMs);
+    report.maxWorkLoMs = Math.max(report.maxWorkLoMs, gap.workLoMs);
     if (gap.wallMs > keepOverMs) report.gaps.push(note ? { ...gap, note: note() } : gap);
     last = cur;
   };
-  const timer = setInterval(sample, intervalMs);
+  const timer = setInterval(() => sample(true), intervalMs);
   return {
     stop() {
       clearInterval(timer);
-      sample();
-      if (gcObserver) {
-        collectGc(gcObserver.takeRecords());
-        gcObserver.disconnect();
-        for (const g of report.gaps) {
-          const from = g.endMs - g.wallMs;
-          g.gcMs = gcs.reduce((sum, c) => sum + Math.max(0, Math.min(c.end, g.endMs) - Math.max(c.start, from)), 0);
-        }
-      }
+      sample(false);
       return report;
     },
   };
 }
 
+const ms = (n: number) => Math.round(n);
+
 export function describeGap(g: LoopGap): string {
-  const gc = g.gcMs === undefined ? '' : `, GC ${Math.round(g.gcMs)} ms`;
-  return `${Math.round(g.wallMs)} ms gap (run-queue wait ${Math.round(g.runqMs)} ms, stall ${Math.round(g.stallMs)} ms: on CPU ${Math.round(g.cpuMs)} ms${gc}) ending at +${Math.round(g.endMs)} ms${g.note ? `, ${g.note}` : ''}`;
+  return (
+    `${ms(g.wallMs)} ms gap (run-queue wait ${ms(g.runqMs)} ms, stall ${ms(g.stallMs)} ms: on CPU ${ms(g.cpuMs)} ms, ` +
+    `${g.gcMs > 0 || g.majorGc ? `GC ${ms(g.gcMs)} ms ${g.majorGc ? 'major' : 'young'}` : 'no GC'}, work ${ms(g.workLoMs)}–${ms(g.workHiMs)} ms) ending at +${ms(g.endMs)} ms${g.note ? `, ${g.note}` : ''}`
+  );
+}
+
+export type StallVerdict = 'pass' | 'fail' | 'undecided';
+
+/** 'pass' when no gap's work can reach the budget, 'fail' when some gap's work surely did, else 'undecided'. */
+export function stallBudgetVerdict(r: Pick<StallReport, 'maxWorkHiMs' | 'maxWorkLoMs'>, budgetMs: number): StallVerdict {
+  if (r.maxWorkHiMs < budgetMs) return 'pass';
+  return r.maxWorkLoMs >= budgetMs ? 'fail' : 'undecided';
+}
+
+export const WITHIN_BUDGET = 'within budget';
+
+const bounds = (r: StallReport) => `work at most ${ms(r.maxWorkHiMs)} ms, at least ${ms(r.maxWorkLoMs)} ms, raw stall ${ms(r.maxStallMs)} ms`;
+
+/**
+ * Measures until a verdict: `WITHIN_BUDGET` on the first pass; on a fail, or after `attempts` undecided measurements, a
+ * message listing every attempt and its gaps. Each undecided attempt logs one `STALL_UNDECIDED` line. `measure` must
+ * redo the work from scratch (a cached result would make a retry vacuous).
+ */
+export async function withinStallBudget(
+  measure: () => StallReport | Promise<StallReport>,
+  budgetMs: number,
+  attempts = 3,
+  log: (line: string) => void = (line) => process.stdout.write(`${line}\n`),
+): Promise<string> {
+  if (!(Number.isInteger(attempts) && attempts >= 1)) throw new Error(`withinStallBudget: attempts must be a positive integer, got ${attempts}`);
+  const seen: Array<{ verdict: StallVerdict; report: StallReport }> = [];
+  for (let i = 1; i <= attempts; i++) {
+    const report = await measure();
+    const verdict = stallBudgetVerdict(report, budgetMs);
+    seen.push({ verdict, report });
+    if (verdict === 'pass') return WITHIN_BUDGET;
+    if (verdict === 'fail') break;
+    log(`STALL_UNDECIDED attempt ${i} of ${attempts}: budget ${ms(budgetMs)} ms, ${bounds(report)}`);
+  }
+  const head =
+    seen[seen.length - 1].verdict === 'fail'
+      ? `over budget ${ms(budgetMs)} ms on attempt ${seen.length} of ${attempts}:`
+      : `over budget ${ms(budgetMs)} ms: undecided on all ${attempts} attempts:`;
+  return [head, ...seen.flatMap(({ verdict, report }, i) => [`attempt ${i + 1} ${verdict}: ${bounds(report)}`, ...report.gaps.map((g) => `  ${describeGap(g)}`)])].join('\n');
 }

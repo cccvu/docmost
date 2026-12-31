@@ -252,16 +252,16 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
     // is colwidth) and then a second pass on the normalized result, where every first-row cell takes the colwidth skip
     // (a zip page's second pass, #1305).
     const REPS = 5;
-    type Pass = { stallMs: number; wallMs: number; gap?: LoopGap };
+    type Pass = { workMs: number; wallMs: number; gap?: LoopGap };
     const measure = (work: () => void): Pass => {
       const started = performance.now();
-      // no GC term: Node reports a synchronous pass's GC entries only after the event loop turns, so it would read 0
-      const monitor = startStallMonitor({ keepOverMs: 0, attributeGc: false });
+      // the most the pass's own work could be: GC pauses netted out (main-thread-stall.testkit.ts, wiki-v2 #1743)
+      const monitor = startStallMonitor({ keepOverMs: 0 });
       work();
-      const { maxStallMs, gaps } = monitor.stop();
+      const { maxWorkHiMs, gaps } = monitor.stop();
       const wallMs = performance.now() - started;
-      const gap = gaps.reduce<LoopGap | undefined>((worst, g) => (!worst || g.stallMs > worst.stallMs ? g : worst), undefined);
-      return { stallMs: maxStallMs, wallMs, gap };
+      const gap = gaps.reduce<LoopGap | undefined>((worst, g) => (!worst || g.workHiMs > worst.workHiMs ? g : worst), undefined);
+      return { workMs: maxWorkHiMs, wallMs, gap };
     };
     const walks: Pass[] = [];
     const freshNorms: Pass[] = [];
@@ -282,16 +282,16 @@ describe('wiki-v2 issue 1055: table widths through the import entry point, and t
       repeatNorms.push(measure(() => normalizeTableColumnWidths($, $.root())));
       expect($('[colwidth]').length).toBe(LEVELS);
     }
-    const fastest = (passes: Pass[]) => passes.reduce((best, p) => (p.stallMs < best.stallMs ? p : best));
+    const fastest = (passes: Pass[]) => passes.reduce((best, p) => (p.workMs < best.workMs ? p : best));
     const minWalk = fastest(walks);
     // The walk is floored at 1 ms for the bound, so a walk that rounds to 0 ms does not demand a 0 ms normalization.
     const verdict = (label: string, norms: Pass[]): string => {
       const minNorm = fastest(norms);
       const minNormWall = Math.min(...norms.map((p) => p.wallMs));
-      const ratio = minNorm.stallMs / Math.max(minWalk.stallMs, 1);
+      const ratio = minNorm.workMs / Math.max(minWalk.workMs, 1);
       if (ratio < 10 && minNormWall < RAW_WALL_BACKSTOP_MS) return 'within budget';
       return [
-        `fastest ${label} ${minNorm.stallMs.toFixed(1)} ms vs fastest walk ${minWalk.stallMs.toFixed(1)} ms: ratio ${ratio.toFixed(1)} (bound 10, walk floored at 1 ms); fastest ${label} raw wall ${minNormWall.toFixed(1)} ms (backstop ${RAW_WALL_BACKSTOP_MS} ms)`,
+        `fastest ${label} ${minNorm.workMs.toFixed(1)} ms vs fastest walk ${minWalk.workMs.toFixed(1)} ms: ratio ${ratio.toFixed(1)} (bound 10, walk floored at 1 ms); fastest ${label} raw wall ${minNormWall.toFixed(1)} ms (backstop ${RAW_WALL_BACKSTOP_MS} ms)`,
         `walk: ${minWalk.gap ? describeGap(minWalk.gap) : 'no gap recorded'}`,
         `${label}: ${minNorm.gap ? describeGap(minNorm.gap) : 'no gap recorded'}`,
       ].join('\n');

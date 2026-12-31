@@ -31,11 +31,12 @@ import { attachmentPathKeys, type ImportPageAttachment, resolveAttachmentPath } 
 import { candidateSubset, keyFilterOf } from './attachment-engine';
 import { ImportBoundError, importHtmlBoundDetail } from './bounded-html';
 import { importBoundReply } from './import-bounds';
+import { IMPORT_SLICE_UNITS, ImportSlicer } from './import-slices';
 import { checkAttachmentsReply, maxImportUploads } from './import-replies';
 import { v7 } from 'uuid';
 import { sanitizeFileName } from '../../common/helpers/utils';
 import { runImportRefs } from './import-refs';
-import { describeGap, RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor } from './main-thread-stall.testkit';
+import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, withinStallBudget } from './main-thread-stall.testkit';
 import { resolveInternalLinkPath } from './internal-link-path';
 import { unwrapScanStats } from './paragraph-unwrap';
 import { buildAttachmentCandidates, resolveRelativeAttachmentPath } from '../../integrations/import/utils/import.utils';
@@ -584,25 +585,38 @@ describe('the references come from the DOM the pass loads; the engine only looks
 
   if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
   (STALL_MEASURABLE ? it : it.skip)('a 250,000-entry map: the filter build and the lookups never hold the event loop for long', async () => {
-    const map = new Map<string, string>();
-    for (let i = 0; i < 250_000; i++) map.set(`dir/sub/${i}-${'x'.repeat(40)}.png`, `/abs/${i}`);
-    const keys = [...map.keys()];
-    const delay = monitorEventLoopDelay({ resolution: 1 });
+    const N = 250_000;
     const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    delay.enable();
-    const stalls = startStallMonitor({ intervalMs: 1 });
-    await settle(5); // the sampling timers are running before the work starts
-    await keyFilterOf(map);
-    const subset = await candidateSubset(keys, map);
-    await settle(20); // and sample once more after it ends
-    const stall = stalls.stop();
-    delay.disable();
-    expect(subset).toHaveLength(250_000);
+    // One measured run on a FRESH map: keyFilterOf caches a filter per map, so a re-run on the same map would build nothing.
+    const run = async () => {
+      const map = new Map<string, string>();
+      for (let i = 0; i < N; i++) map.set(`dir/sub/${i}-${'x'.repeat(40)}.png`, `/abs/${i}`);
+      const keys = [...map.keys()];
+      const slicers = { filter: new ImportSlicer(), lookups: new ImportSlicer() };
+      const delay = monitorEventLoopDelay({ resolution: 1 });
+      delay.enable();
+      const stalls = startStallMonitor({ intervalMs: 1 });
+      await settle(5); // the sampling timers are running before the work starts
+      await keyFilterOf(map, slicers.filter);
+      const subset = await candidateSubset(keys, map, slicers.lookups);
+      await settle(20); // and sample once more after it ends
+      const stall = stalls.stop();
+      delay.disable();
+      expect(subset).toHaveLength(N);
+      // the primary checks: operation counts (each loop one unit per entry, paused every slice)
+      for (const s of Object.values(slicers)) {
+        expect(s.total).toBe(N);
+        expect(s.maxSlice).toBeLessThanOrEqual(IMPORT_SLICE_UNITS);
+        expect(s.pauses).toBeGreaterThanOrEqual(Math.ceil(N / IMPORT_SLICE_UNITS) - 1);
+      }
+      expect(delay.max / 1e6).toBeLessThan(RAW_WALL_BACKSTOP_MS);
+      return stall;
+    };
     // A few ms a slice on a laptop; the bound leaves room for a slow runner, and an unsliced run fails it. The stall
-    // nets out waits for a CPU (main-thread-stall.testkit.ts, wiki-v2 #1119); the raw wall-clock delay keeps the kit's backstop.
-    expect(stall.maxStallMs < 250 ? 'within budget' : [`max stall ${stall.maxStallMs.toFixed(0)} ms ≥ 250 ms:`, ...stall.gaps.map(describeGap)].join('\n')).toBe('within budget');
-    expect(delay.max / 1e6).toBeLessThan(RAW_WALL_BACKSTOP_MS);
-  }, 60_000);
+    // nets out waits for a CPU and GC pauses (main-thread-stall.testkit.ts, wiki-v2 #1119, #1743); the raw wall-clock
+    // delay keeps the kit's backstop.
+    expect(await withinStallBudget(run, 250)).toBe('within budget');
+  }, 120_000);
 });
 
 describe('the resolver is upstream’s resolveRelativeAttachmentPath', () => {

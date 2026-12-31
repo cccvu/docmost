@@ -9,8 +9,8 @@
  *     with a metadata file, never runs more than a slice's budget of units between two turns of the event loop
  *     (`maxSlice`, an operation count) and pauses as often as its work requires (`pauses`); the exact-total test pins
  *     that every loop is charged. Those are the primary checks. The longest main-thread stall between two samples
- *     (main-thread-stall.testkit.ts: wall-clock time minus run-queue wait, with a wide margin over a slice's ~10 ms) is a
- *     backstop only: at the 10,000-page cap an unsliced step takes about 100 ms, under its bound, so it cannot catch a
+ *     (main-thread-stall.testkit.ts: wall-clock time minus run-queue wait, GC pauses netted out and re-measured while
+ *     undecided, wiki-v2 #1743; a wide margin over a slice's ~10 ms) is a backstop only: at the 10,000-page cap an unsliced step takes about 100 ms, under its bound, so it cannot catch a
  *     missing slice on its own (wiki-v2 issue 1080). A concurrent ticker's raw gap keeps the kit's wall-clock backstop.
  * The archive's files are synthetic: the file system helpers are stubbed, so only the tree build runs.
  */
@@ -38,7 +38,7 @@ import { FileImportTaskService } from '../../integrations/import/services/file-i
 import { encodeFilePath } from '../../integrations/import/utils/import.utils';
 import { importPageLevels, type ImportLevelPage } from './import-page-levels';
 import { IMPORT_SLICE_UNITS, ImportSlicer, NATIVE_SORT_MAX, sortSliced } from './import-slices';
-import { describeGap, RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, type StallReport } from './main-thread-stall.testkit';
+import { RAW_WALL_BACKSTOP_MS, STALL_MEASURABLE, STALL_SKIP_REASON, startStallMonitor, type StallReport, withinStallBudget } from './main-thread-stall.testkit';
 import { NotionFolderIndex } from './notion-folder-index';
 
 jest.setTimeout(120_000);
@@ -188,13 +188,22 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
     ticking = false;
     return { slicer, maxGapMs, stall: stalls?.stop() ?? null };
   }
-  /** The stall backstop (wall-clock minus run-queue wait, so a loaded host's CPU waits are not charged), then the raw one. */
-  const expectNoLongHold = ({ maxGapMs, stall }: { maxGapMs: number; stall: StallReport | null }) => {
-    if (stall) {
-      expect(stall.maxStallMs < 150 ? 'within budget' : [`max stall ${stall.maxStallMs.toFixed(0)} ms ≥ 150 ms:`, ...stall.gaps.map(describeGap)].join('\n')).toBe('within budget');
-    }
-    expect(maxGapMs).toBeLessThan(RAW_WALL_BACKSTOP_MS);
-  };
+  /**
+   * Runs the tree build, re-run (a fresh slicer each time) while the stall backstop is undecided (wall-clock minus
+   * run-queue wait, GC netted out: wiki-v2 #1743); every run also keeps the raw backstop. Returns the last run.
+   */
+  async function treeBuildWithoutLongHold(source: string): Promise<{ slicer: ImportSlicer }> {
+    let built!: Awaited<ReturnType<typeof treeBuild>>;
+    const measure = async () => {
+      built = await treeBuild(source);
+      expect(built.maxGapMs).toBeLessThan(RAW_WALL_BACKSTOP_MS);
+      return built.stall;
+    };
+    if (!STALL_MEASURABLE) await measure();
+    else expect(await withinStallBudget(async () => (await measure())!, 150)).toBe('within budget');
+    return built;
+  }
+
   if (!STALL_MEASURABLE) console.info(STALL_SKIP_REASON);
 
   // wiki-v2 issue 1035: sized to the 10,000-page cap (8,400 page files + 800 placeholders = 9,200 pages); a larger tree
@@ -208,11 +217,9 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
       mockFiles.list.push(path.join(EXTRACT, `P${i}`, `C ${hex32(i + 10_000_000)}.html`));
       if (i % 10 === 0) mockFiles.list.push(path.join(EXTRACT, `Only${i}`, `Deep`, `D ${hex32(i + 20_000_000)}.html`));
     }
-    const built = await treeBuild('notion');
-    const { slicer } = built;
+    const { slicer } = await treeBuildWithoutLongHold('notion');
     expect(slicer.maxSlice).toBeLessThanOrEqual(IMPORT_SLICE_UNITS + 64); // a slice, plus at most one page's path walk
     expect(slicer.pauses).toBeGreaterThan((10 * n) / IMPORT_SLICE_UNITS); // every step's loops paused
-    expectNoLongHold(built);
   });
 
   it('counts one unit per page (or per path segment walked) in every loop of the tree build', async () => {
@@ -260,13 +267,11 @@ describe('FileImportTaskService.processGenericImport runs its tree build in slic
       pages[encodeFilePath(rel)] = { position: `a${(i * 7919) % n}` };
     }
     mockFiles.metadata = { source: 'docmost', pages };
-    const built = await treeBuild('generic');
-    const { slicer } = built;
+    const { slicer } = await treeBuildWithoutLongHold('generic');
     expect(slicer.maxSlice).toBeLessThanOrEqual(IMPORT_SLICE_UNITS + 64);
     // wiki-v2 issue 1080: the tree build's other loops charge about 13 units per page, and the sliced sort of the one
     // 9,999-page bucket about 4.6 more (n for its runs, ~2.6n merging its five runs, n copying back): about 86 pauses.
     // A sort that charged nothing (a native sort of the whole bucket) would leave about 63.
     expect(slicer.pauses).toBeGreaterThan((15 * n) / IMPORT_SLICE_UNITS);
-    expectNoLongHold(built);
   });
 });
