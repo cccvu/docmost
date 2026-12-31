@@ -16,15 +16,17 @@
  * space needs no separator and any other (a no-break space) needs one; trailing whitespace needs none. At the block's
  * start, only in a paragraph or a heading: their rules write that whitespace as a character reference (`&#xA0;`,
  * CCC #1713), which keeps the separator off the line start. In any other block (direct HTML: a bare `<div>` or `<td>`)
- * none is written there, as the reader may trim the whitespace and leave the separator starting a line. The same holds
- * for whitespace written by leaves of their own before the formula (text, a blank formula, or a hard break) back to the
- * block start.
+ * the reader may trim the whitespace there or keep it, so the separator is an empty `<span></span>` instead, which
+ * opens no HTML block at a line start. The same holds for whitespace written by leaves of their own before the formula
+ * (text, a blank formula, or a hard break) back to the block start.
  */
 import { escapeLabel, stockHref } from './literal-escape';
 import { WRITES_LEADING_REFERENCE } from './paragraph-markdown';
 import { type TurndownDomNode, adjacentLeaf, isMathInline } from './turndown-node';
 
 const SEPARATOR = '<!---->';
+/** The separator where it may start a line: an open tag followed by more than whitespace opens no HTML block. */
+const LINE_START_SEPARATOR = '<span></span>';
 const TEXT_NODE = 3;
 const WRITES_CLOSER = new Set(['EM', 'I', 'STRONG', 'B', 'DEL', 'S', 'STRIKE', 'MARK', 'SUP', 'SUB']);
 /** A parent that writes a closing delimiter right after its content: a mark, or a link Turndown keeps the href of. */
@@ -56,15 +58,17 @@ function blankFromBlockStart(leaf: TurndownDomNode): boolean {
   return true;
 }
 
-function needsSeparatorBefore(node: TurndownDomNode): boolean {
+function separatorBefore(node: TurndownDomNode): string {
   const leading = node.flankingWhitespace?.leading;
   const leaf = adjacentLeaf(node, false, { blankFormulas: true });
   if (leading) {
-    return !leading.endsWith(' ') && ((leaf !== null && !blankFromBlockStart(leaf)) || writesLeadingReference(node));
+    if (leading.endsWith(' ')) return '';
+  } else {
+    const text = leaf && textOf(leaf);
+    if (text == null || text.endsWith(' ')) return '';
   }
-  const text = leaf && textOf(leaf);
-  if (text == null || text.endsWith(' ')) return false;
-  return !blankFromBlockStart(leaf) || writesLeadingReference(node);
+  if (leaf !== null && !blankFromBlockStart(leaf)) return SEPARATOR;
+  return writesLeadingReference(node) ? SEPARATOR : LINE_START_SEPARATOR;
 }
 
 function needsSeparatorAfter(node: TurndownDomNode): boolean {
@@ -83,7 +87,7 @@ export function mathInlineMarkdown(
   if (node.isCode) return `$${content}$`;
   const formula = `$${escapeLabel(content)}$`;
   return (
-    (needsSeparatorBefore(node) ? SEPARATOR : '') +
+    separatorBefore(node) +
     formula +
     (needsSeparatorAfter(node) ? SEPARATOR : '')
   );

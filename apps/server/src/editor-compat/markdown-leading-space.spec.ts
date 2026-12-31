@@ -130,20 +130,22 @@ describe('known limitation: a trailing no-break space (#1713)', () => {
 });
 
 describe('direct HTML: a formula after a no-break space at the start of a block that is not a paragraph or heading (#1713)', () => {
-  // Only the paragraph and heading rules write the leading space as `&#xA0;`, so elsewhere no `<!---->` goes before the
-  // formula: the reader may trim the space, and a `<!---->` at a line start opens an HTML block, the rest of the line
-  // read as raw HTML. Where it trims the space, the formula still reads back but the space does not.
+  // Only the paragraph and heading rules write the leading space as `&#xA0;`, so elsewhere the reader may trim the space
+  // (at the page start, in a callout or a table cell) or keep it (it opens a formula after one but not after two). The
+  // separator there is `<span></span>`: a `<!---->` at a line start opens an HTML block, the rest of the line read as
+  // raw HTML. Where the reader trims the space, the formula still reads back but the space does not.
   const m = (src: string): string => `<span data-type="mathInline" data-katex="true">${src}</span>`;
   const CODE = '<img src=x onerror=alert(1)>';
   const line = `${m(`${NBSP}x`)} b <code>&lt;img src=x onerror=alert(1)&gt;</code>`;
   const tail = `$x$ b \`${CODE}\``;
+  const span = `<span></span>${tail}`;
   it.each<[string, string, string]>([
-    ['a bare callout div', `<div data-type="callout" data-callout-type="info">${line}</div>`, `:::info\n${tail}\n:::`],
-    ['a bare div', `<div>${line}</div>`, `${NBSP}${tail}`],
-    ['the bare root', line, `${NBSP}${tail}`],
-    ['a bare table cell', `<table><tbody><tr><th>h</th></tr><tr><td>${line}</td></tr></tbody></table>`, `| h   |\n| --- |\n| ${tail} |`],
-    ['a bare list item', `<ul><li>${line}</li></ul>`, `- ${NBSP}${tail}`],
-    ['a bare blockquote', `<blockquote>${line}</blockquote>`, `> ${NBSP}${tail}`],
+    ['a bare callout div', `<div data-type="callout" data-callout-type="info">${line}</div>`, `:::info\n${span}\n:::`],
+    ['a bare div', `<div>${line}</div>`, `${NBSP}${span}`],
+    ['the bare root', line, `${NBSP}${span}`],
+    ['a bare table cell', `<table><tbody><tr><th>h</th></tr><tr><td>${line}</td></tr></tbody></table>`, `| h   |\n| --- |\n| ${span} |`],
+    ['a bare list item', `<ul><li>${line}</li></ul>`, `- ${NBSP}${span}`],
+    ['a bare blockquote', `<blockquote>${line}</blockquote>`, `> ${NBSP}${span}`],
   ])('%s', (_name, html, markdown) => {
     const out = htmlToMarkdownReleasingDom(html);
     expect(out).toBe(markdown);
@@ -157,22 +159,28 @@ describe('direct HTML: a formula after a no-break space at the start of a block 
   });
 
   // The same holds when the no-break space is a leaf of its own before the formula (text, or a formula of only it),
-  // after a hard break that starts the block, and whether or not the formula's own text starts with one too; a
-  // non-blank leaf anywhere before it in the block keeps the separator.
+  // after a hard break that starts the block, in a block after another (where the reader keeps the spaces), and whether
+  // or not the formula's own text starts with one too; a non-blank leaf anywhere before it in the block keeps `<!---->`.
   const rest = ` b <code>&lt;img src=x onerror=alert(1)&gt;</code>`;
   const div = (html: string): string => `<div data-type="callout" data-callout-type="info">${html}</div>`;
   it.each<[string, string, string]>([
-    ['text, at a bare callout div start', div(`${NBSP}${m('x')}${rest}`), `:::info\n${tail}\n:::`],
-    ['text, at the bare root', `${NBSP}${m('x')}${rest}`, `${NBSP}${tail}`],
-    ['a blank formula, at a bare callout div start', div(`${m(NBSP)}${m('x')}${rest}`), `:::info\n${tail}\n:::`],
-    ['a blank formula, at the bare root', `${m(NBSP)}${m('x')}${rest}`, `${NBSP}${tail}`],
-    ['text, before a leading-space formula at a bare callout div start', div(`${NBSP}${m(`${NBSP}x`)}${rest}`), `:::info\n${tail}\n:::`],
-    ['text, before a leading-space formula at the bare root', `${NBSP}${m(`${NBSP}x`)}${rest}`, `${NBSP}${NBSP}${tail}`],
-    ['a blank formula, before a leading-space formula at a bare callout div start', div(`${m(NBSP)}${m(`${NBSP}x`)}${rest}`), `:::info\n${tail}\n:::`],
-    ['a blank formula, before a leading-space formula at the bare root', `${m(NBSP)}${m(`${NBSP}x`)}${rest}`, `${NBSP}${NBSP}${tail}`],
-    ['a hard break, then text, at a bare callout div start', div(`<br>${NBSP}${m('x')}${rest}`), `:::info\n${tail}\n:::`],
-    ['a hard break, then text, at the bare root', `<br>${NBSP}${m('x')}${rest}`, `  \n${NBSP}${tail}`],
-    ['a hard break, before a leading-space formula at a bare callout div start', div(`<br>${m(`${NBSP}x`)}${rest}`), `:::info\n${tail}\n:::`],
+    ['text, at a bare callout div start', div(`${NBSP}${m('x')}${rest}`), `:::info\n${span}\n:::`],
+    ['text, at the bare root', `${NBSP}${m('x')}${rest}`, `${NBSP}${span}`],
+    ['a blank formula, at a bare callout div start', div(`${m(NBSP)}${m('x')}${rest}`), `:::info\n${span}\n:::`],
+    ['a blank formula, at the bare root', `${m(NBSP)}${m('x')}${rest}`, `${NBSP}${span}`],
+    ['text, before a leading-space formula at a bare callout div start', div(`${NBSP}${m(`${NBSP}x`)}${rest}`), `:::info\n${span}\n:::`],
+    ['text, before a leading-space formula at the bare root', `${NBSP}${m(`${NBSP}x`)}${rest}`, `${NBSP}${NBSP}${span}`],
+    ['a blank formula, before a leading-space formula at a bare callout div start', div(`${m(NBSP)}${m(`${NBSP}x`)}${rest}`), `:::info\n${span}\n:::`],
+    ['a blank formula, before a leading-space formula at the bare root', `${m(NBSP)}${m(`${NBSP}x`)}${rest}`, `${NBSP}${NBSP}${span}`],
+    ['a hard break, then text, at a bare callout div start', div(`<br>${NBSP}${m('x')}${rest}`), `:::info\n${span}\n:::`],
+    ['a hard break, then text, at the bare root', `<br>${NBSP}${m('x')}${rest}`, `  \n${NBSP}${span}`],
+    ['a hard break, before a leading-space formula at a bare callout div start', div(`<br>${m(`${NBSP}x`)}${rest}`), `:::info\n${span}\n:::`],
+    ['text, before a leading-space formula in a bare div after a paragraph', `<p>p</p><div>${NBSP}${m(`${NBSP}x`)}${rest}</div>`, `p\n\n${NBSP}${NBSP}${span}`],
+    ['a blank formula, before a leading-space formula in a bare div after a paragraph', `<p>p</p><div>${m(NBSP)}${m(`${NBSP}x`)}${rest}</div>`, `p\n\n${NBSP}${NBSP}${span}`],
+    ['text, before a leading-space formula in a bare list item after a paragraph', `<p>p</p><ul><li>${NBSP}${m(`${NBSP}x`)}${rest}</li></ul>`, `p\n\n- ${NBSP}${NBSP}${span}`],
+    ['text, before a leading-space formula in a bare blockquote after a paragraph', `<p>p</p><blockquote>${NBSP}${m(`${NBSP}x`)}${rest}</blockquote>`, `p\n\n> ${NBSP}${NBSP}${span}`],
+    ['a hard break and two spaces, in a bare div after a paragraph', `<p>p</p><div><br>${NBSP}${NBSP}${m('x')}${rest}</div>`, `p\n\n  \n${NBSP}${NBSP}${span}`],
+    ['a formula with two leading spaces, in a bare div after a paragraph', `<p>p</p><div>${m(`${NBSP}${NBSP}x`)}${rest}</div>`, `p\n\n${NBSP}${NBSP}${span}`],
     ['control: text before a blank formula, in a bare callout div', div(`a${m(NBSP)}${m('x')}${rest}`), `:::info\na${NBSP}<!---->${tail}\n:::`],
     ['control: text before a blank formula, at the bare root', `a${m(NBSP)}${m('x')}${rest}`, `a${NBSP}<!---->${tail}`],
     ['control: text before a blank mark, at the bare root', `a<em>${NBSP}</em>${m('x')}${rest}`, `a${NBSP}<!---->${tail}`],
@@ -193,6 +201,12 @@ describe('direct HTML: a formula after a no-break space at the start of a block 
   it('control: after text and a hard break the separator stays', () => {
     const out = htmlToMarkdownReleasingDom(`a<br>${NBSP}${NBSP}${m('x')}${rest}`);
     expect(out).toBe(`a  \n${NBSP}${NBSP}<!---->${tail}`);
+    expect(findAll(read(out), 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
+  });
+
+  it('an image, then a no-break space, before a leading-space formula in a bare div after a paragraph', () => {
+    const out = htmlToMarkdownReleasingDom(`<p>p</p><div><img src="a.png">${NBSP}${m(`${NBSP}x`)}${rest}</div>`);
+    expect(out).toBe(`p\n\n![](a.png)${NBSP}${NBSP}${span}`);
     expect(findAll(read(out), 'mathInline').map((n) => n.attrs?.text)).toEqual(['x']);
   });
 
