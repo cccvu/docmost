@@ -1,0 +1,166 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import * as ts from 'typescript';
+
+/**
+ * FITNESS — the comment list and the trash list keep their content bounds wired at their upstream seams.
+ *
+ * The bounds live in CCC code (`authz/comment-resolution/comment-list-columns.ts`, `authz/page-list/trash-content.ts`),
+ * but they take effect only through three upstream call sites, which an upstream bump or a merge can silently undo:
+ *   - `PageRepo.getDeletedPagesInSpace` selects no `content` (the service reads it within the byte budget);
+ *   - `PageService.getDeletedSpacePages` calls `attachTrashContent` on the repo's result BEFORE
+ *     `filterAccessiblePageIds`, so every row it returns was read before its access decision;
+ *   - `CommentRepo.findPageComments` selects its columns with `selectBoundedCommentColumns`, never `selectAll`.
+ * The anti-vacuity block runs each checker over mutated copies and requires each to go red.
+ */
+const SRC = join(__dirname, '..', '..');
+const PAGE_REPO = join(SRC, 'database', 'repos', 'page', 'page.repo.ts');
+const PAGE_SERVICE = join(SRC, 'core', 'page', 'services', 'page.service.ts');
+const COMMENT_REPO = join(SRC, 'database', 'repos', 'comment', 'comment.repo.ts');
+
+function findMethod(text: string, cls: string, name: string): { file: ts.SourceFile; method?: ts.MethodDeclaration } {
+  const file = ts.createSourceFile('x.ts', text, ts.ScriptTarget.Latest, true);
+  let method: ts.MethodDeclaration | undefined;
+  const visit = (n: ts.Node) => {
+    if (ts.isClassDeclaration(n) && n.name?.text === cls) {
+      for (const m of n.members) if (ts.isMethodDeclaration(m) && m.name.getText(file) === name) method = m;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(file);
+  return { file, method };
+}
+
+/** Every call in `root` whose callee is `<something>.<name>` or `<name>`, in source order. */
+function calls(root: ts.Node, name: string): ts.CallExpression[] {
+  const out: ts.CallExpression[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n)) {
+      const e = n.expression;
+      const callee = ts.isPropertyAccessExpression(e) ? e.name.text : ts.isIdentifier(e) ? e.text : '';
+      if (callee === name) out.push(n);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(root);
+  return out;
+}
+
+const mentionsContent = (c: ts.CallExpression): boolean => {
+  let hit = false;
+  const visit = (n: ts.Node) => {
+    if (ts.isStringLiteralLike(n) && /^(pages\.)?content$/.test(n.text)) hit = true;
+    ts.forEachChild(n, visit);
+  };
+  c.arguments.forEach(visit);
+  return hit;
+};
+
+export function trashRepoViolations(text: string): string[] {
+  const { method } = findMethod(text, 'PageRepo', 'getDeletedPagesInSpace');
+  if (!method?.body) return ['PageRepo.getDeletedPagesInSpace not found: re-seat the trash content bound'];
+  const out: string[] = [];
+  if (!calls(method.body, 'executeWithCursorPagination').length) out.push('getDeletedPagesInSpace no longer paginates');
+  for (const name of ['select', 'selectAll']) {
+    for (const c of calls(method.body, name)) {
+      if (name === 'selectAll' || mentionsContent(c)) out.push(`getDeletedPagesInSpace selects content: ${c.getText()}`);
+    }
+  }
+  return out;
+}
+
+export function trashServiceViolations(text: string): string[] {
+  const { method } = findMethod(text, 'PageService', 'getDeletedSpacePages');
+  if (!method?.body) return ['PageService.getDeletedSpacePages not found: re-seat the trash content bound'];
+  const out: string[] = [];
+  const repo = calls(method.body, 'getDeletedPagesInSpace');
+  const attach = calls(method.body, 'attachTrashContent');
+  const filter = calls(method.body, 'filterAccessiblePageIds');
+  if (repo.length !== 1) out.push(`expected one getDeletedPagesInSpace call, found ${repo.length}`);
+  if (attach.length !== 1) out.push(`expected one attachTrashContent call, found ${attach.length}`);
+  if (filter.length !== 1) out.push(`expected one filterAccessiblePageIds call, found ${filter.length}`);
+  if (out.length) return out;
+  if (!(repo[0].getStart() < attach[0].getStart() && attach[0].getStart() < filter[0].getStart())) {
+    out.push('the order must be getDeletedPagesInSpace, then attachTrashContent, then filterAccessiblePageIds');
+  }
+  // Its result must become the listed rows: `result = await attachTrashContent(this.db, result, …)`.
+  const stmt = attach[0].parent?.parent;
+  const assigned =
+    stmt &&
+    ts.isAwaitExpression(attach[0].parent) &&
+    ts.isBinaryExpression(stmt) &&
+    stmt.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    stmt.left.getText() === 'result' &&
+    attach[0].arguments[1]?.getText() === 'result';
+  if (!assigned) out.push('attachTrashContent must take and replace `result`: result = await attachTrashContent(this.db, result, …)');
+  return out;
+}
+
+export function commentListViolations(text: string): string[] {
+  const { method } = findMethod(text, 'CommentRepo', 'findPageComments');
+  if (!method?.body) return ['CommentRepo.findPageComments not found: re-seat the comment content bound'];
+  const out: string[] = [];
+  const bounded = calls(method.body, '$call').filter((c) => c.arguments[0]?.getText() === 'selectBoundedCommentColumns');
+  if (bounded.length !== 1) out.push(`expected one $call(selectBoundedCommentColumns), found ${bounded.length}`);
+  if (calls(method.body, 'selectAll').length) out.push('findPageComments uses selectAll');
+  for (const c of calls(method.body, 'select')) if (mentionsContent(c)) out.push(`findPageComments selects content: ${c.getText()}`);
+  return out;
+}
+
+describe('list content bounds stay wired at their upstream seams', () => {
+  const repo = readFileSync(PAGE_REPO, 'utf8');
+  const service = readFileSync(PAGE_SERVICE, 'utf8');
+  const comments = readFileSync(COMMENT_REPO, 'utf8');
+
+  it('PageRepo.getDeletedPagesInSpace selects no content', () => {
+    expect(trashRepoViolations(repo)).toEqual([]);
+  });
+
+  it('PageService.getDeletedSpacePages: repo, then attachTrashContent, then the access filter', () => {
+    expect(trashServiceViolations(service)).toEqual([]);
+  });
+
+  it('CommentRepo.findPageComments selects the bounded comment columns', () => {
+    expect(commentListViolations(comments)).toEqual([]);
+  });
+
+  describe('anti-vacuity: each mutation goes red', () => {
+    it('the trash repo selecting content again', () => {
+      const mutated = repo.replace(
+        /(getDeletedPagesInSpace\([^)]*\)\s*\{[\s\S]*?\.select\(this\.baseFields\))/,
+        "$1\n      .select('content')",
+      );
+      expect(mutated).not.toBe(repo);
+      expect(trashRepoViolations(mutated).join()).toMatch(/selects content/);
+      const all = repo.replace(/(getDeletedPagesInSpace\([^)]*\)\s*\{[\s\S]*?)\.select\(this\.baseFields\)/, '$1.selectAll()');
+      expect(all).not.toBe(repo);
+      expect(trashRepoViolations(all).join()).toMatch(/selects content/);
+      expect(trashRepoViolations('class PageRepo {}')).toHaveLength(1);
+    });
+
+    it('the service filtering before the content read, dropping it, or discarding its result', () => {
+      const { method } = findMethod(service, 'PageService', 'getDeletedSpacePages');
+      const body = method!.getText();
+      const attachLine = body.split('\n').find((l) => l.includes('attachTrashContent('))!;
+      const dropped = service.replace(body, body.replace(attachLine, ''));
+      expect(trashServiceViolations(dropped).join()).toMatch(/attachTrashContent call, found 0/);
+      const discarded = service.replace(body, body.replace(attachLine, attachLine.replace('result = await', 'await')));
+      expect(trashServiceViolations(discarded).join()).toMatch(/take and replace/);
+      // Move the content read after the filter's block (just before the final return).
+      const reordered = service.replace(
+        body,
+        body.replace(attachLine, '').replace(/\n(\s*)return result;\n(\s*)\}$/, `\n${attachLine}\n$1return result;\n$2}`),
+      );
+      expect(reordered).not.toBe(dropped);
+      expect(trashServiceViolations(reordered).join()).toMatch(/order must be/);
+    });
+
+    it('the comment list going back to selectAll', () => {
+      const mutated = comments.replace(/\.\$call\(selectBoundedCommentColumns\)/, ".selectAll('comments')");
+      expect(mutated).not.toBe(comments);
+      const v = commentListViolations(mutated).join();
+      expect(v).toMatch(/found 0/);
+      expect(v).toMatch(/selectAll/);
+    });
+  });
+});

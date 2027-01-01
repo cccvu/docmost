@@ -12,6 +12,7 @@ import { executeWithCursorPagination } from '@docmost/db/pagination/cursor-pagin
 import { ExpressionBuilder } from 'kysely';
 import { DB } from '@docmost/db/types/db';
 import { jsonObjectFrom } from 'kysely/helpers/postgres';
+import { selectBoundedCommentColumns } from '../../../authz/comment-resolution/comment-list-columns';
 
 @Injectable()
 export class CommentRepo {
@@ -34,7 +35,7 @@ export class CommentRepo {
   async findPageComments(pageId: string, pagination: PaginationOptions) {
     const query = this.db
       .selectFrom('comments')
-      .selectAll('comments')
+      .$call(selectBoundedCommentColumns) // CCC: content bounded per row (comment-list-columns)
       .select((eb) => this.withCreator(eb))
       .select((eb) => this.withResolvedBy(eb))
       .where('pageId', '=', pageId);

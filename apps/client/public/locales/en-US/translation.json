@@ -1533,5 +1533,9 @@
   "People who opted in": "People who opted in",
   "No one has opted in yet.": "No one has opted in yet.",
   "Couldn't load who has opted in.": "Couldn't load who has opted in.",
-  "Their AI agent loses access too.": "Their AI agent loses access too."
+  "Their AI agent loses access too.": "Their AI agent loses access too.",
+  "Preview unavailable": "Preview unavailable",
+  "This page is too large to preview. Restore it to view its contents.": "This page is too large to preview. Restore it to view its contents.",
+  "This comment is too large to display.": "This comment is too large to display.",
+  "This comment is too long to save. Shorten it and try again.": "This comment is too long to save. Shorten it and try again."
 }

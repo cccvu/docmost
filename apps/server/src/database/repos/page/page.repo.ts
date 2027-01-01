@@ -447,7 +447,7 @@ export class PageRepo {
     const query = this.db
       .selectFrom('pages')
       .select(this.baseFields)
-      .select('content')
+      // CCC: content is read by the service within a byte budget (authz/page-list/trash-content)
       .select((eb) => this.withSpace(eb))
       .select((eb) => this.withDeletedBy(eb))
       .where('spaceId', '=', spaceId)

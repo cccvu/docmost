@@ -179,7 +179,10 @@ function CommentListItem({
                   onEditComment={handleEditToggle}
                   onDeleteComment={handleDeleteComment}
                   onResolveComment={handleResolveComment}
-                  canEdit={currentUser?.user?.id === comment.creatorId}
+                  canEdit={
+                    currentUser?.user?.id === comment.creatorId &&
+                    !comment.contentOmitted
+                  }
                   isResolved={comment.resolvedAt != null}
                   isParentComment={!comment.parentCommentId}
                 />
@@ -214,7 +217,11 @@ function CommentListItem({
           </Box>
         )}
 
-        {!isEditing ? (
+        {comment.contentOmitted ? (
+          <Text size="sm" c="dimmed">
+            {t("This comment is too large to display.")}
+          </Text>
+        ) : !isEditing ? (
           <CommentEditor defaultContent={content} editable={false} />
         ) : (
           <>

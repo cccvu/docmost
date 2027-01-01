@@ -62,6 +62,7 @@ export default function Trash() {
     title: string;
     content: any;
     isBase?: boolean;
+    contentOmitted?: boolean;
   } | null>(null);
   const [modalOpened, setModalOpened] = useState(false);
 
@@ -94,13 +95,19 @@ export default function Trash() {
     });
   };
 
-  const hasPages = deletedPages && deletedPages.items.length > 0;
+  // CCC: the server may return a short page, even an empty one, with more pages around it; keep the pager.
+  const hasPages =
+    deletedPages &&
+    (deletedPages.items.length > 0 ||
+      deletedPages.meta?.hasNextPage ||
+      deletedPages.meta?.hasPrevPage);
 
   const handlePageClick = (page: any) => {
     setSelectedPage({
       title: page.title,
       content: page.content,
       isBase: page.isBase,
+      contentOmitted: page.contentOmitted,
     });
     setModalOpened(true);
   };
@@ -207,7 +214,7 @@ export default function Trash() {
           </Text>
         )}
 
-        {deletedPages && deletedPages.items.length > 0 && (
+        {hasPages && (
           <Paginate
             hasPrevPage={deletedPages.meta?.hasPrevPage}
             hasNextPage={deletedPages.meta?.hasNextPage}
@@ -224,6 +231,7 @@ export default function Trash() {
           pageTitle={selectedPage.title}
           pageContent={selectedPage.content}
           isBase={selectedPage.isBase}
+          contentOmitted={selectedPage.contentOmitted}
         />
       )}
     </Container>

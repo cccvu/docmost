@@ -5,6 +5,8 @@ export interface IPage {
   slugId: string;
   title: string;
   content: string;
+  // CCC: trash list rows only; true means `content` is null (too large to send).
+  contentOmitted?: boolean;
   icon: string;
   coverPhoto: string;
   parentPageId: string;

@@ -62,15 +62,18 @@ const listState = vi.hoisted(() => ({
   restoreMutate: vi.fn(),
   refusal: new Error("refused"),
   restoreConfirmsAtOnce: false,
+  meta: {} as Record<string, unknown>,
+  query: vi.fn(),
+  modalProps: vi.fn(),
 }));
 vi.mock("@/features/page/queries/page-query", () => ({
-  useDeletedPagesQuery: () => ({
-    data: {
-      items: listState.items,
-      meta: { hasPrevPage: false, hasNextPage: false },
-    },
-    isLoading: false,
-  }),
+  useDeletedPagesQuery: (_spaceId: string, params: unknown) => {
+    listState.query(params);
+    return {
+      data: { items: listState.items, meta: listState.meta },
+      isLoading: false,
+    };
+  },
   useRestorePageMutation: () => ({
     mutate: listState.restoreMutate,
     mutateAsync: () => Promise.reject(listState.refusal),
@@ -93,12 +96,14 @@ vi.mock("@/features/page/trash/components/trash-banner.tsx", () => ({
   TrashBanner: () => null,
 }));
 vi.mock("@/features/page/trash/components/trash-page-content-modal", () => ({
-  default: () => null,
+  default: (props: unknown) => {
+    listState.modalProps(props);
+    return null;
+  },
 }));
 vi.mock("@/components/common/user-info.tsx", () => ({
   UserInfo: () => null,
 }));
-vi.mock("@/components/common/paginate.tsx", () => ({ default: () => null }));
 vi.mock("@/components/common/page-list-icon", () => ({
   PageListIcon: () => null,
 }));
@@ -137,6 +142,9 @@ beforeEach(() => {
   listState.deleteMutate.mockReset();
   listState.restoreMutate.mockReset();
   listState.restoreConfirmsAtOnce = false;
+  listState.meta = { hasPrevPage: false, hasNextPage: false };
+  listState.query.mockReset();
+  listState.modalProps.mockReset();
 });
 
 afterEach(cleanup);
@@ -285,5 +293,59 @@ describe("Trash — refused restore/delete leave no unhandled rejection (#870)",
     await new Promise((r) => setTimeout(r, 0));
 
     expect(listState.deleteMutate).toHaveBeenCalledWith("p1");
+  });
+});
+
+// The server may omit a very large page's content and may cut a trash page short, even to zero rows.
+describe("Trash — size-bounded list", () => {
+  function renderTrash() {
+    render(
+      <MantineProvider env="test">
+        <MemoryRouter initialEntries={["/s/eng/trash"]}>
+          <Routes>
+            <Route path="/s/:spaceSlug/trash" element={<Trash />} />
+          </Routes>
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+  }
+
+  it("passes contentOmitted to the preview modal", () => {
+    listState.items = [{ ...ROW, content: null, contentOmitted: true }];
+    renderTrash();
+
+    fireEvent.click(screen.getByText("Old page"));
+
+    expect(listState.modalProps).toHaveBeenLastCalledWith(
+      expect.objectContaining({ opened: true, contentOmitted: true }),
+    );
+  });
+
+  it("an empty page with a next page keeps the pager, which loads the next cursor", () => {
+    listState.items = [];
+    listState.meta = { hasPrevPage: false, hasNextPage: true, nextCursor: "c2" };
+    renderTrash();
+
+    expect(screen.queryByText("No pages in trash")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    expect(listState.query).toHaveBeenLastCalledWith({ cursor: "c2", limit: 50 });
+  });
+
+  it("an empty page with a previous page keeps the pager", () => {
+    listState.items = [];
+    listState.meta = { hasPrevPage: true, hasNextPage: false };
+    renderTrash();
+
+    expect(screen.queryByText("No pages in trash")).toBeNull();
+    expect(screen.getByRole("button", { name: "Prev" })).toBeTruthy();
+  });
+
+  it("no page at all: the empty state, no pager", () => {
+    listState.items = [];
+    renderTrash();
+
+    expect(screen.getByText("No pages in trash")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
   });
 });

@@ -19,8 +19,9 @@ const postMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api-client", () => ({
   default: { post: (...a: unknown[]) => postMock(...a) },
 }));
+const notifyMock = vi.hoisted(() => vi.fn());
 vi.mock("@mantine/notifications", () => ({
-  notifications: { show: vi.fn() },
+  notifications: { show: notifyMock },
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (k: string) => k, i18n: { language: "en-US" } }),
@@ -96,12 +97,12 @@ function List() {
   );
 }
 
-function renderItem() {
+function renderItem(comment: IComment = COMMENT) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   client.setQueryData<Cache>(RQ_KEY("page-1"), {
-    pages: [{ items: [COMMENT], meta: {} as IPagination<IComment>["meta"] }],
+    pages: [{ items: [comment], meta: {} as IPagination<IComment>["meta"] }],
     pageParams: [undefined],
   });
   const store = createStore();
@@ -151,6 +152,7 @@ function openMenu() {
 
 beforeEach(() => {
   postMock.mockReset();
+  notifyMock.mockReset();
   localStorage.clear();
 });
 
@@ -263,5 +265,47 @@ describe("CommentListItem delete focus (#913)", () => {
       expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Open" })),
     );
     await act(async () => {});
+  });
+});
+
+describe("CommentListItem omitted content", () => {
+  it("shows a notice instead of the body and offers Delete but no Edit", async () => {
+    renderItem({
+      ...COMMENT,
+      content: null,
+      contentOmitted: true,
+    } as unknown as IComment);
+
+    expect(screen.getByText("This comment is too large to display.")).toBeTruthy();
+    expect(screen.queryByTestId("comment-body")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment menu" }));
+
+    expect(await screen.findByRole("menuitem", { name: "Delete comment" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Edit comment" })).toBeNull();
+  });
+});
+
+describe("CommentListItem refused update", () => {
+  it.each([
+    [
+      { status: 413, data: { code: "comment_too_large" } },
+      "This comment is too long to save. Shorten it and try again.",
+    ],
+    [{ status: 500, data: {} }, "Failed to update comment"],
+  ])("stays in edit mode and toasts %o", async (response, message) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    postMock.mockRejectedValue({ response });
+    renderItem();
+    openMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit comment" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(notifyMock).toHaveBeenCalledWith({ message, color: "red" }),
+    );
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    vi.mocked(console.error).mockRestore();
   });
 });
