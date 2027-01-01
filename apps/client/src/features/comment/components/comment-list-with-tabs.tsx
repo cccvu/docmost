@@ -320,7 +320,7 @@ const ChildComments = ({
 const MemoizedChildComments = memo(ChildComments);
 
 // CCC: a refused save keeps the draft. It clears only once posted, and not if typed into meanwhile.
-function useCommentDraft(
+export function useCommentDraft(
   commentId: string | null,
   onSave: (commentId: string | null, content: any) => Promise<boolean>,
 ) {
@@ -336,11 +336,14 @@ function useCommentDraft(
     if (sendingRef.current) return;
     sendingRef.current = true;
     const sent = draftRef.current;
-    const posted = await onSave(commentId, sent);
-    sendingRef.current = false;
-    if (posted && draftRef.current === sent) {
-      draftRef.current = "";
-      editorRef.current?.clearContent();
+    try {
+      const posted = await onSave(commentId, sent);
+      if (posted && draftRef.current === sent) {
+        draftRef.current = "";
+        editorRef.current?.clearContent();
+      }
+    } finally {
+      sendingRef.current = false;
     }
   }, [commentId, onSave]);
 

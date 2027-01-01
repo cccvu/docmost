@@ -123,7 +123,7 @@ export default function Trash() {
 
         {isLoading || !deletedPages ? (
           <></>
-        ) : hasPages ? (
+        ) : deletedPages.items.length > 0 ? (
           <Table.ScrollContainer minWidth={500}>
             <Table highlightOnHover verticalSpacing="sm">
               <Table.Thead>
@@ -210,7 +210,7 @@ export default function Trash() {
           </Table.ScrollContainer>
         ) : (
           <Text ta="center" py="xl" c="dimmed">
-            {t("No pages in trash")}
+            {hasPages ? t("No pages to show here.") : t("No pages in trash")}
           </Text>
         )}
 

@@ -10,7 +10,8 @@ import * as ts from 'typescript';
  *   - `PageRepo.getDeletedPagesInSpace` selects no `content` (the service reads it within the byte budget);
  *   - `PageService.getDeletedSpacePages` calls `attachTrashContent` on the repo's result BEFORE
  *     `filterAccessiblePageIds`, so every row it returns was read before its access decision;
- *   - `CommentRepo.findPageComments` selects its columns with `selectBoundedCommentColumns`, never `selectAll`.
+ *   - `CommentRepo.findPageComments` selects its columns with `selectCommentListColumns` (no `content`), never
+ *     `selectAll`, and returns its paginated result through `attachBoundedCommentContent`.
  * The anti-vacuity block runs each checker over mutated copies and requires each to go red.
  */
 const SRC = join(__dirname, '..', '..');
@@ -49,7 +50,7 @@ function calls(root: ts.Node, name: string): ts.CallExpression[] {
 const mentionsContent = (c: ts.CallExpression): boolean => {
   let hit = false;
   const visit = (n: ts.Node) => {
-    if (ts.isStringLiteralLike(n) && /^(pages\.)?content$/.test(n.text)) hit = true;
+    if (ts.isStringLiteralLike(n) && /^((pages|comments)\.)?content$/.test(n.text)) hit = true;
     ts.forEachChild(n, visit);
   };
   c.arguments.forEach(visit);
@@ -100,10 +101,27 @@ export function commentListViolations(text: string): string[] {
   const { method } = findMethod(text, 'CommentRepo', 'findPageComments');
   if (!method?.body) return ['CommentRepo.findPageComments not found: re-seat the comment content bound'];
   const out: string[] = [];
-  const bounded = calls(method.body, '$call').filter((c) => c.arguments[0]?.getText() === 'selectBoundedCommentColumns');
-  if (bounded.length !== 1) out.push(`expected one $call(selectBoundedCommentColumns), found ${bounded.length}`);
+  const columns = calls(method.body, '$call').filter((c) => c.arguments[0]?.getText() === 'selectCommentListColumns');
+  if (columns.length !== 1) out.push(`expected one $call(selectCommentListColumns), found ${columns.length}`);
   if (calls(method.body, 'selectAll').length) out.push('findPageComments uses selectAll');
   for (const c of calls(method.body, 'select')) if (mentionsContent(c)) out.push(`findPageComments selects content: ${c.getText()}`);
+  // The paginated result must be what the helper returns: `return attachBoundedCommentContent(this.db, pageId, await
+  // executeWithCursorPagination(query, …))`.
+  const page = calls(method.body, 'executeWithCursorPagination');
+  const attach = calls(method.body, 'attachBoundedCommentContent');
+  if (page.length !== 1) out.push(`expected one executeWithCursorPagination call, found ${page.length}`);
+  if (attach.length !== 1) out.push(`expected one attachBoundedCommentContent call, found ${attach.length}`);
+  if (out.length) return out;
+  const arg = attach[0].arguments[2];
+  const wraps =
+    attach[0].arguments.length === 3 &&
+    attach[0].arguments[0].getText() === 'this.db' &&
+    attach[0].arguments[1].getText() === 'pageId' &&
+    !!arg &&
+    ts.isAwaitExpression(arg) &&
+    arg.expression === page[0];
+  if (!wraps) out.push('attachBoundedCommentContent must wrap the page: attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(…))');
+  if (!ts.isReturnStatement(attach[0].parent)) out.push('findPageComments must return attachBoundedCommentContent(…)');
   return out;
 }
 
@@ -120,7 +138,7 @@ describe('list content bounds stay wired at their upstream seams', () => {
     expect(trashServiceViolations(service)).toEqual([]);
   });
 
-  it('CommentRepo.findPageComments selects the bounded comment columns', () => {
+  it('CommentRepo.findPageComments selects no content and returns its page through attachBoundedCommentContent', () => {
     expect(commentListViolations(comments)).toEqual([]);
   });
 
@@ -155,12 +173,34 @@ describe('list content bounds stay wired at their upstream seams', () => {
       expect(trashServiceViolations(reordered).join()).toMatch(/order must be/);
     });
 
-    it('the comment list going back to selectAll', () => {
-      const mutated = comments.replace(/\.\$call\(selectBoundedCommentColumns\)/, ".selectAll('comments')");
+    it('the comment list going back to selectAll, or selecting content again', () => {
+      const mutated = comments.replace(/\.\$call\(selectCommentListColumns\)/, ".selectAll('comments')");
       expect(mutated).not.toBe(comments);
       const v = commentListViolations(mutated).join();
       expect(v).toMatch(/found 0/);
       expect(v).toMatch(/selectAll/);
+      const content = comments.replace(/(\.\$call\(selectCommentListColumns\))/, "$1\n      .select('comments.content')");
+      expect(content).not.toBe(comments);
+      expect(commentListViolations(content).join()).toMatch(/selects content/);
+      expect(commentListViolations('class CommentRepo {}')).toHaveLength(1);
+    });
+
+    it('the comment list returning the page without the helper, discarding its result, or reading another page', () => {
+      const unwrapped = comments
+        .replace('return attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(', 'return executeWithCursorPagination(')
+        .replace(/\}\)\);(\s*\}\s*async updateComment)/, '});$1');
+      expect(unwrapped).not.toBe(comments);
+      expect(commentListViolations(unwrapped).join()).toMatch(/attachBoundedCommentContent call, found 0/);
+      // The helper called, its result discarded: the paginated page (with no content) is returned.
+      const discarded = comments.replace(
+        'return attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(',
+        'const page = await executeWithCursorPagination(',
+      ).replace(/\}\)\);(\s*\}\s*async updateComment)/, '});\n    await attachBoundedCommentContent(this.db, pageId, page);\n    return page;$1');
+      expect(discarded).not.toBe(comments);
+      expect(commentListViolations(discarded).join()).toMatch(/must wrap the page[\s\S]*must return/);
+      const otherPage = comments.replace('attachBoundedCommentContent(this.db, pageId,', 'attachBoundedCommentContent(this.db, otherPageId,');
+      expect(otherPage).not.toBe(comments);
+      expect(commentListViolations(otherPage).join()).toMatch(/must wrap the page/);
     });
   });
 });

@@ -206,6 +206,21 @@ describe('PageService.getDeletedSpacePages: list, then content, then the access 
     expect(out.meta.hasNextPage).toBe(true);
   });
 
+  it('beforeCursor alone pages backward (flagged, not cut); with a cursor too it is a forward page (cut)', async () => {
+    const sizes = [1, TRASH_CONTENT_BUDGET_BYTES, 1];
+    const backward = await service({ sizes }).run({ limit: 20, beforeCursor: 'B' });
+    expect(backward.items.map((r) => [r.id, (r as unknown as { contentOmitted: boolean }).contentOmitted])).toEqual([
+      ['p0', false],
+      ['p1', true],
+      ['p2', true],
+    ]);
+    expect(backward.meta.hasNextPage).toBe(false);
+    const both = await service({ sizes }).run({ limit: 20, cursor: 'C', beforeCursor: 'B' });
+    expect(both.items.map((r) => r.id)).toEqual(['p0']);
+    expect(both.meta.hasNextPage).toBe(true);
+    expect(decode(both.meta.nextCursor!)).toEqual({ deletedAt: at(0).toISOString(), id: 'p0' });
+  });
+
   it('a PDP that cannot answer is the retryable 503, never an empty or partial list', async () => {
     const { run } = service({ pdpDown: true });
     const err = await run().catch((e: unknown) => e);

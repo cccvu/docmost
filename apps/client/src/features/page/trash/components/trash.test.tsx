@@ -327,6 +327,8 @@ describe("Trash — size-bounded list", () => {
     renderTrash();
 
     expect(screen.queryByText("No pages in trash")).toBeNull();
+    expect(screen.getByText("No pages to show here.")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
 
     expect(listState.query).toHaveBeenLastCalledWith({ cursor: "c2", limit: 50 });
@@ -338,6 +340,7 @@ describe("Trash — size-bounded list", () => {
     renderTrash();
 
     expect(screen.queryByText("No pages in trash")).toBeNull();
+    expect(screen.getByText("No pages to show here.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Prev" })).toBeTruthy();
   });
 
@@ -346,6 +349,7 @@ describe("Trash — size-bounded list", () => {
     renderTrash();
 
     expect(screen.getByText("No pages in trash")).toBeTruthy();
+    expect(screen.queryByText("No pages to show here.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
   });
 });

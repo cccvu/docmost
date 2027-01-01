@@ -12,7 +12,7 @@ import { executeWithCursorPagination } from '@docmost/db/pagination/cursor-pagin
 import { ExpressionBuilder } from 'kysely';
 import { DB } from '@docmost/db/types/db';
 import { jsonObjectFrom } from 'kysely/helpers/postgres';
-import { selectBoundedCommentColumns } from '../../../authz/comment-resolution/comment-list-columns';
+import { attachBoundedCommentContent, selectCommentListColumns } from '../../../authz/comment-resolution/comment-list-columns';
 
 @Injectable()
 export class CommentRepo {
@@ -35,18 +35,18 @@ export class CommentRepo {
   async findPageComments(pageId: string, pagination: PaginationOptions) {
     const query = this.db
       .selectFrom('comments')
-      .$call(selectBoundedCommentColumns) // CCC: content bounded per row (comment-list-columns)
+      .$call(selectCommentListColumns) // CCC: content read per returned row, bounded (comment-list-columns)
       .select((eb) => this.withCreator(eb))
       .select((eb) => this.withResolvedBy(eb))
       .where('pageId', '=', pageId);
 
-    return executeWithCursorPagination(query, {
+    return attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(query, {
       perPage: pagination.limit,
       cursor: pagination.cursor,
       beforeCursor: pagination.beforeCursor,
       fields: [{ expression: 'id', direction: 'asc' }],
       parseCursor: (cursor) => ({ id: cursor.id }),
-    });
+    }));
   }
 
   async updateComment(

@@ -14,6 +14,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -71,7 +72,9 @@ vi.mock("@/features/comment/components/comment-editor", () => ({
 }));
 vi.mock("@docmost/editor-ext", () => ({ isEditorReady: () => false }));
 
-import CommentListWithTabs from "./comment-list-with-tabs";
+import CommentListWithTabs, {
+  useCommentDraft,
+} from "./comment-list-with-tabs";
 import CommentDialog from "./comment-dialog";
 import {
   readOnlyCommentDataAtom,
@@ -215,6 +218,27 @@ describe.each([
 
     expect(created()).toHaveLength(1);
     expect(box.value).toBe("first and more");
+  });
+});
+
+describe("composer draft", () => {
+  it("a rejected save keeps the draft and leaves the composer usable", async () => {
+    const onSave = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("rejected"))
+      .mockResolvedValue(true);
+    const clearContent = vi.fn();
+    const { result } = renderHook(() => useCommentDraft(null, onSave));
+    result.current.editorRef.current = { clearContent };
+    result.current.setDraft("draft");
+
+    await expect(result.current.handleSave()).rejects.toThrow("rejected");
+    expect(clearContent).not.toHaveBeenCalled();
+
+    await result.current.handleSave();
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(onSave).toHaveBeenLastCalledWith(null, "draft");
+    expect(clearContent).toHaveBeenCalledTimes(1);
   });
 });
 

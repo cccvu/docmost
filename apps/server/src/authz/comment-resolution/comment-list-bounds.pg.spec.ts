@@ -1,5 +1,6 @@
 import * as postgres from 'postgres';
-import { Kysely } from 'kysely';
+import { CamelCasePlugin, Kysely, KyselyPlugin } from 'kysely';
+import { PostgresJSDialect } from 'kysely-postgres-js';
 import { Body, Controller, HttpCode, Post, Provider, ValidationPipe } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { MODULE_METADATA } from '@nestjs/common/constants';
@@ -25,8 +26,8 @@ import { CommentResolutionModule } from './comment-resolution.module';
  * The comment size cap and the comment list's per-row content bound, on real Postgres 18 through the production driver
  * stack: an oversized create or update is refused 413 with nothing written; the largest stored form a capped write
  * can take (jsonb's spacing plus expanded numbers) is always returned; a row stored before the cap and over the list
- * bound comes back with `content: null` and `contentOmitted: true`, its other columns intact. Self-skips without
- * AUTHZ_TEST_PG_URL.
+ * bound comes back with `content: null` and `contentOmitted: true`, its other columns intact; the content is read for
+ * the returned rows only, and a comment deleted between the two reads is dropped. Self-skips without AUTHZ_TEST_PG_URL.
  */
 const d = requirePg('comment list bounds');
 
@@ -251,5 +252,80 @@ d('comment list bounds on real Postgres', () => {
       cursor = res.meta.nextCursor!;
     }
     expect(seen).toEqual([...ids].sort());
+  });
+
+  it('a multi-page walk returns every comment once, in id order, each with its content', async () => {
+    const want = new Map<string, unknown>();
+    for (let i = 0; i < 8; i++) {
+      const value = paragraph(`walk ${i}`);
+      want.set(await insertLegacy(value), value);
+    }
+    const got: Array<[string, unknown]> = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    for (; pages < 10; pages++) {
+      const res = await list(3, cursor);
+      for (const r of res.items) {
+        expect(r.contentOmitted).toBe(false);
+        got.push([r.id, r.content]);
+      }
+      if (!res.meta.hasNextPage) break;
+      cursor = res.meta.nextCursor!;
+    }
+    expect(pages).toBe(2);
+    expect(got).toEqual([...want.keys()].sort().map((id) => [id, want.get(id)]));
+  });
+
+  /**
+   * A repo on the same connections whose statements are logged, and whose first statement's result (the paginated
+   * read) runs `afterList` before the content read starts.
+   */
+  const observedRepo = (afterList: () => Promise<void> = async () => {}) => {
+    const statements: Array<readonly unknown[]> = [];
+    let n = 0;
+    const hook: KyselyPlugin = {
+      transformQuery: (args) => args.node,
+      transformResult: async (args) => {
+        if (n++ === 0) await afterList();
+        return args.result;
+      },
+    };
+    const observed = new Kysely<any>({
+      dialect: new PostgresJSDialect({ postgres: appPg }),
+      plugins: [new CamelCasePlugin(), hook],
+      log: (e) => {
+        if (e.level === 'query') statements.push(e.query.parameters);
+      },
+    });
+    return { repo: new CommentRepo(observed as never), statements };
+  };
+
+  it('the content read covers only the returned rows, on this page', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push(await insertLegacy(paragraph(`r${i}`)));
+    await insertLegacy(paragraph('other page'), { page_id: uuid(52099) });
+    const sorted = [...ids].sort();
+    const { repo: observed, statements } = observedRepo();
+    const { items } = await observed.findPageComments(PAGE.id, { limit: 2 } as never);
+    expect(items.map((r) => r.id)).toEqual(sorted.slice(0, 2));
+    expect(statements).toHaveLength(2);
+    expect(statements[1]).toEqual([sorted.slice(0, 2), PAGE.id]);
+  });
+
+  it('a comment deleted between the two reads is dropped; the rest keep their order and content', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push(await insertLegacy(paragraph(`d${i}`)));
+    const sorted = [...ids].sort();
+    const { repo: observed, statements } = observedRepo(async () => {
+      await pg`delete from comments where id = ${sorted[1]}`;
+    });
+    const res = await observed.findPageComments(PAGE.id, { limit: 50 } as never);
+    expect(statements).toHaveLength(2);
+    expect(statements[1]).toEqual([sorted, PAGE.id]); // the deleted row was listed by the first read
+    expect(res.items.map((r) => [r.id, r.content])).toEqual([
+      [sorted[0], paragraph(`d${ids.indexOf(sorted[0])}`)],
+      [sorted[2], paragraph(`d${ids.indexOf(sorted[2])}`)],
+    ]);
+    expect(res.meta.hasNextPage).toBe(false);
   });
 });

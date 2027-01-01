@@ -21,7 +21,10 @@ import { CursorPaginationResult, defaultEncodeCursor } from '@docmost/db/paginat
  * between) is dropped from the page: it no longer belongs in the trash list, and nothing is returned for it.
  */
 
-/** The most content, in bytes of stored JSON text, one trash-list response carries (past its first row). */
+/**
+ * The most content, in bytes of stored JSON text, one trash-list response carries; a first row alone over it is
+ * returned without its content. It bounds the response, not the database's work: every listed row is sized.
+ */
 export const TRASH_CONTENT_BUDGET_BYTES = 4 * 1024 * 1024;
 
 export interface TrashContent {

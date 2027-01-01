@@ -9,7 +9,7 @@ export const COMMENT_CONTENT_ROUTES: readonly string[] = ['CommentController.cre
 
 /**
  * The most a comment's content may take, in bytes of its compact JSON (UTF-8). It bounds what one comment adds to
- * every comment-list response; the largest comment the platform API builds stays under it.
+ * every comment-list response.
  */
 export const COMMENT_CONTENT_MAX_BYTES = 256 * 1024;
 
