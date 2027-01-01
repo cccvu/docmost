@@ -1,15 +1,16 @@
 /**
- * Emphasis, strikethrough and refused tables stay linear, with stock marked's tokens. Fork-owned; the bounds are
- * editor-ext `ccc/markdown/emphasis-bounds.ts` and the `table` override in `ccc/markdown/block-starts.ts`.
+ * Emphasis, strikethrough and refused tables stay linear, with stock marked's tokens. Fork-owned; the bound is
+ * editor-ext `ccc/markdown/emphasis-bounds.ts`. Refused tables are linear in stock marked, and pinned here through the
+ * `table` override in `ccc/markdown/block-starts.ts`, which leaves every table here to marked.
  *
  * Stock marked runs its closer regex from every `*`, `_` or `~` opener up to the last delimiter that could close it,
  * so text with many openers and no match for them is quadratic. It refuses a table by its header and delimiter row
  * before reading its rows. Pinned:
  *  - the closer regexes' first branch, which the bound reads by hand, is the installed marked's;
- *  - seeded sweeps: token trees are stock's and a refused opener or table is one stock refuses too, with controls that
- *    the sweeps reach refusals and stock's closers; rows pin a run the first branch hides. Stock here has the same
- *    tokenizer overrides, inert: any override (and production's inline extensions) turns off marked's fast paths for
- *    unmatched delimiters, whose tokens differ from its general path's in rare cases;
+ *  - seeded sweeps: token trees are stock's and a refused opener is one stock refuses too (the `table` override refuses
+ *    none here), with controls that the sweeps reach refusals and stock's closers; rows pin a run the first branch
+ *    hides. Stock here has the same tokenizer overrides, inert: any override (and production's inline extensions)
+ *    turns off marked's fast paths for unmatched delimiters, whose tokens differ from its general path's in rare cases;
  *  - stock's closer and table regex work plus the bound's own reads stay a constant per input character at n and 4n
  *    on the production import path, while stock alone grows with n; a refused table's rows are never read;
  *  - the run tables nested emphasis holds at once stay a constant per input character at n and 4n, while one table

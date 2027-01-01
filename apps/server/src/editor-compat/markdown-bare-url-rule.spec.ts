@@ -1,9 +1,10 @@
 /**
  * CCC #1620 — a bare URL in text reads back as written over a Markdown round trip: one the text escape would change
- * (`\ * _ $ [ ] backtick`), one glued to a following mark, link or formula, and one holding a `&` its href decodes
- * (`&copy/`, `&#169`). Fork-owned; the pre-pass is editor-ext `ccc/markdown/url-ends.ts`, the writer `linkRule` and
- * `safeDestination` in `ccc/markdown/literal-escape.ts`. Its own file, like each markdown-fidelity-*.spec.ts area; it
- * loads only the built editor-ext.
+ * (`\ * _ $ [ ] backtick`), one glued to a following mark, link or formula, and one holding a `&` (`&copy/`, `&#169`),
+ * which stays as written, or in the tail marked's trim gives back to the text (`https://e.x/a&copy;`). Fork-owned; the
+ * pre-pass is editor-ext `ccc/markdown/url-ends.ts`, the writer `linkRule` and `safeDestination` in
+ * `ccc/markdown/literal-escape.ts`. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built
+ * editor-ext.
  */
 import { performance } from 'node:perf_hooks';
 import { Window } from 'happy-dom';
@@ -188,7 +189,7 @@ describe('a bare URL glued to a following mark, link or formula ends there (CCC 
 });
 
 // marked keeps a bare URL's text and href as written, so the `&` is written as it is.
-describe('a bare URL holding a & its href decodes keeps its href (CCC #1620)', () => {
+describe('a bare URL holding a & keeps its href as written (CCC #1620)', () => {
   it.each<Row>([
     [
       'the issue repro: a legacy name',

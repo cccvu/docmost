@@ -22,7 +22,9 @@
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
  * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
- * lexer hook (emphasis-bounds.ts). The rule copies below are marked 18's; specs pin them to the installed marked.
+ * lexer hook (emphasis-bounds.ts). Overriding `lheading` turns marked's own `lheadingBlocked` off, so its `text` and
+ * `lheading` overrides carry a copy (`TextRun`). The rule copies below are marked 18's; specs pin them to the
+ * installed marked.
  */
 import { Tokenizer } from 'marked';
 import type { MarkedExtension, Rules, Token } from 'marked';
@@ -297,12 +299,12 @@ function closerFrom(src: string, from: number, key: object | undefined): number 
   }
 }
 
-/** A callout's whitespace after its type, which the tokenizer's old `\s+` took whole before backtracking. */
+/** A callout's whitespace after its type, which upstream's closer rule's `\s+` takes whole before backtracking. */
 const SPACE_RUN = /\s*/y;
 
 /**
- * Where the callout whose type ends at `typeEnd` in `src` closes: the index of its closing `:::`, or -1. As the
- * tokenizer's old rule `^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::` with a `:::` in a code span read as text: its `\s+` takes
+ * Where the callout whose type ends at `typeEnd` in `src` closes: the index of its closing `:::`, or -1. As
+ * upstream's closer rule `^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::` with a `:::` in a code span read as text: its `\s+` takes
  * the whole whitespace run first, so the closer is the first `:::` at least one character past the run, or else one
  * right at its end when the run is two or more long (the rule needs one whitespace and one character of body).
  */
@@ -369,7 +371,8 @@ interface CandidateSearch {
   before?: number;
   /** Keys the memo of no closer (`closes`). */
   input?: object;
-  /** Keys the code-span reader and the callout closer search (`spanKey`); `input` when not given. */
+  /** Keys the code-span reader and the callout closer search (`spanKey`); `input` when absent (an explicit
+   * `undefined` keeps no memo). */
   spans?: object;
 }
 /** A `CandidateSearch` with the scan to run and the tally it adds to. */
@@ -600,6 +603,7 @@ export const calloutStart = (lexer: object, src: string): number =>
 /**
  * Every bound the import parser registers in one `marked.use` (returning `false` falls back to marked's own):
  *  - `lheading`: the GFM setext heading read up to its decision (`setextHeading`);
+ *  - `text` and `lheading`: marked's `lheadingBlocked`, which marked drops once these are overridden (`TextRun`);
  *  - `table`: no table starts mid-line after a block formula or callout, or at a `$$`/`:::` a refused cut left;
  *  - `emStrong` and `del`: openers with no closer refused without scanning (emphasis-bounds.ts);
  *  - the `blockPass` extension, which records each pass for these and the `start()`s and matches nothing;

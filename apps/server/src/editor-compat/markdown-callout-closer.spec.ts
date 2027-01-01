@@ -12,7 +12,7 @@ const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}<
 const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info"><p>${x}</p>\n</div>`;
 const EMPTY_CALLOUT = '<div data-type="callout" data-callout-type="info"></div>';
 const callouts = (html: string) => html.match(/data-type="callout"/g)?.length ?? 0;
-/** The callout tokenizer's own rule (markdown/utils/callout.marked.ts). */
+/** Upstream's callout closer rule, with no code span involved (`calloutClose` matches it). */
 const TOKENIZER = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
 
 /**

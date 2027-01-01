@@ -6,8 +6,8 @@
  * Pinned:
  *  - the export rows, and the shapes of a code span: exact-length closer, same line, escapes;
  *  - an exhaustive sweep: the reader matches a naive per-line reader at every position, the callout closer matches a
- *    naive emulation of the old tokenizer rule with a `:::` in code read as text, and with no backtick or backslash the
- *    tokenizer's tokens are byte-identical to the old rule's;
+ *    naive emulation of upstream's closer rule with a `:::` in code read as text, and with no backtick or backslash the
+ *    tokenizer's tokens are byte-identical to upstream's rule's;
  *  - a memo kept per lexed string answers as a fresh reader does, and a fresh parser reads as the production one;
  *  - the characters the reader reads stay a constant per input character at n and 4n, with a control that grows;
  *  - the hand-written remainder this reader does not follow marked on (a known limitation).
@@ -73,8 +73,8 @@ function naiveInCode(s: string): boolean[] {
 }
 
 /**
- * The old rule run by hand (greedy `\s+`, then lazy `[\s\S]+?`, backtracking) with a `:::` in code read as text: the
- * index of the closing `:::` for `s` (a whole string, opener at 0), or -1.
+ * Upstream's closer rule run by hand (greedy `\s+`, then lazy `[\s\S]+?`, backtracking) with a `:::` in code read as
+ * text: the index of the closing `:::` for `s` (a whole string, opener at 0), or -1.
  */
 function naiveClose(s: string): number {
   const m = OPENER.exec(s);
@@ -175,7 +175,7 @@ describe('exhaustive sweep', () => {
     expect(inCode).toBeGreaterThan(INCODE_MIN); // the sweep reaches code spans (anti-vacuity)
   });
 
-  it('the callout closer matches the old rule run by hand, a `:::` in code read as text', () => {
+  it('the callout closer matches the upstream closer rule run by hand, a `:::` in code read as text', () => {
     const diffs = new Diffs();
     let closed = 0;
     let shifted = 0;
@@ -185,7 +185,7 @@ describe('exhaustive sweep', () => {
         const want = naiveClose(s);
         diffs.check(s, tokenize(s), tokenAt(s, want));
         if (want !== -1) closed++;
-        // a closer the old rule took inside a code span (anti-vacuity: the sweep reaches the in-code shape)
+        // a closer upstream's rule took inside a code span (anti-vacuity: the sweep reaches the in-code shape)
         const old = OLD_RULE.exec(s);
         if (old !== null && old[0].length - 3 !== want) shifted++;
       }
@@ -195,7 +195,7 @@ describe('exhaustive sweep', () => {
     expect(shifted).toBeGreaterThan(SHIFTED_MIN);
   });
 
-  it('with no backtick or backslash, the tokens are byte-identical to the old rule', () => {
+  it('with no backtick or backslash, the tokens are byte-identical to the upstream rule', () => {
     const diffs = new Diffs();
     let matched = 0;
     for (const tail of strings([':', ' ', '\n', 'a', '\t'], 8)) {

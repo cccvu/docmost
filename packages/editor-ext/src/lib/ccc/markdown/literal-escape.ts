@@ -31,9 +31,9 @@
  * text, escapes included, onto the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`.
  * It does the same for a bare URL holding a `*` (inside an italic or bold run, that `*` would close the run and cut the
  * URL) or a parenthesis (Turndown would bracket it with `%28`/`%29` in the href).
- * A bare URL in text that would not read back as written (glued to what follows, or holding a character the escape
- * changes) is made a link by the url-ends.ts pre-pass, and `linkRule` writes that link (CCC #1620); a glued one over
- * the pass's `MAX_URL` is ended by `urlEndRule` instead.
+ * A bare URL in text that would not read back as written (glued to what follows, holding a character the escape
+ * changes, or a `&` in the tail marked's trim gives back to the text) is made a link by the url-ends.ts pre-pass, and
+ * `linkRule` writes that link (CCC #1620); a glued one over the pass's `MAX_URL` is ended by `urlEndRule` instead.
  * Link LABEL text is not a bare URL: marked never autolinks inside a label, so label text is escaped in full, URL-shaped
  * or not (`escapeLabel`; `linkRule` tracks the labels being converted). A link Turndown writes bare (an `http(s)` or
  * `file` URL as its own text) is written as its href, not its label, so its text stays unescaped, as the stock rule does.
