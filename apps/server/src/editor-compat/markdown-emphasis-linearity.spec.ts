@@ -13,7 +13,8 @@
  *  - stock's closer and table regex work plus the bound's own reads stay a constant per input character at n and 4n
  *    on the production import path, while stock alone grows with n; a refused table's rows are never read;
  *  - the run tables nested emphasis holds at once stay a constant per input character at n and 4n, while one table
- *    per nested call would grow with n.
+ *    per nested call would grow with n;
+ *  - the opener regex reads a delimiter run once per inline call, not once per delimiter in it.
  * Its own file, so its large inputs add to no other spec file's worker heap.
  */
 import { createRequire } from 'node:module';
@@ -296,4 +297,61 @@ describe('run tables held at once stay linear at any nesting depth (counted, not
     expect(small).toBeGreaterThan(30);
     expect(covered(nested(400))).toBeGreaterThan(3 * small);
   });
+});
+
+describe('a delimiter run is read once per inline call (counted, not timed)', () => {
+  const OPENER: RegExp = INLINE.emStrongLDelim;
+
+  /** The opener regex's work (calls plus matched characters) per input character. */
+  const openerWorkPerChar = (convert: (s: string) => unknown, input: string) => {
+    const exec = OPENER.exec;
+    let work = 0;
+    OPENER.exec = function (this: RegExp, s: string) {
+      const m = exec.call(this, s);
+      work += 1 + (m === null ? 0 : m[0].length);
+      return m;
+    };
+    try {
+      convert(input);
+    } finally {
+      delete (OPENER as { exec?: unknown }).exec;
+    }
+    return work / input.length;
+  };
+
+  // What the kept match relies on: from a later delimiter of a run, the installed regex takes the rest of the run and
+  // the same code point after it, with the same groups.
+  it('the installed opener regex matches the rest of the run from inside it', () => {
+    for (const d of ['*', '_']) {
+      for (const after of ['a', '.', ' ', '\n', '~', '"', '(', '\u{1f600}', '\u00a0', d === '*' ? '_' : '*', '']) {
+        for (let run = 2; run <= 5; run++) {
+          const text = d.repeat(run) + after + 'z';
+          const whole = OPENER.exec(text);
+          for (let k = 1; k < run; k++) {
+            const m = OPENER.exec(text.slice(k));
+            expect([m?.[0], ...(m ?? []).slice(1)]).toEqual([whole?.[0].slice(k), ...(whole ?? []).slice(1)]);
+          }
+        }
+      }
+    }
+  });
+
+  it.each([
+    ['`*` openers', (n: number) => '*'.repeat(n) + 'a*'],
+    ['`_` openers', (n: number) => '_'.repeat(n) + 'a_'],
+    ['`*` after primed openers', (n: number) => PRIMED + '*'.repeat(n) + 'a*'],
+  ])('a run of %s, one closer after it', (_, unit) => {
+    const refusals = emphasisRefusals();
+    for (const input of [unit(1_000), unit(4_000)]) {
+      // marked reads the run from each opener it decides (the first few), the bound once.
+      expect(openerWorkPerChar(md, input)).toBeLessThanOrEqual(MARKED_DECIDES_FIRST + 2);
+      expect(workPerChar(md, input)).toBeLessThanOrEqual(12);
+    }
+    expect(md(unit(50))).toBe(inert.parse(unit(50)));
+    expect(emphasisRefusals() - refusals).toBeGreaterThan(1_000);
+    // Control: stock marked's opener regex reads the rest of the run from every delimiter, so its work grows with n.
+    const small = openerWorkPerChar((s) => inert.lexer(s), unit(250));
+    expect(small).toBeGreaterThan(30);
+    expect(openerWorkPerChar((s) => inert.lexer(s), unit(1_000))).toBeGreaterThan(3 * small);
+  }, 60_000);
 });

@@ -12,6 +12,8 @@
  * its single run, checked per opener. A match that reads otherwise leaves every opener of that string to marked.
  * marked decides a string's first few openers itself, and the tables of nested calls are held so that they total at
  * most twice the longest string (`hold`), so the bound adds at most a constant factor to marked's time and memory.
+ * marked's opener regex reads the rest of the opener's run, so within an inline call one match serves the whole run
+ * (`openerAt`).
  */
 import type { TokenizerObject } from 'marked';
 import { inlineCallFrames } from './lexer-calls';
@@ -361,6 +363,49 @@ function findsNoCloser(
   return sums.min[j] > sums.prefix[j] - size;
 }
 
+/** Per `inlineTokens` frame: marked's opener match at the start of a delimiter run, with its run's extent. */
+interface RunMatch {
+  m: RegExpExecArray;
+  /** `src.length` where the match was read, and at the run's end: an opener between them is in the same run. */
+  from: number;
+  to: number;
+  /** Code points the match takes after the run (0 or 1). */
+  tail: number;
+}
+const runMatches = new WeakMap<object, RunMatch>();
+
+/**
+ * marked's opener regex `re` from the start of `src`, and the opener's size (code points matched, less one). The regex
+ * takes the whole delimiter run, then at most one code point after it, which alone sets its groups; so from a later
+ * delimiter of the same run it takes the rest of the run and the same code point, with the same groups. Within an
+ * inline call (`src` is a suffix of its string), a match that reads so is kept for the rest of its run, which is read
+ * once rather than once per delimiter. With no call frame, every opener runs the regex.
+ */
+function openerAt(lexer: object, re: RegExp, src: string): { m: RegExpExecArray; size: number } | null {
+  const frames = inlineCallFrames(lexer);
+  const frame = frames === undefined ? undefined : frames[frames.length - 1];
+  if (frame !== undefined) {
+    const kept = runMatches.get(frame);
+    if (kept !== undefined && src.length < kept.from && src.length > kept.to) {
+      return { m: kept.m, size: src.length - kept.to + kept.tail - 1 };
+    }
+  }
+  const m = re.exec(src);
+  if (m === null) return null;
+  const size = [...m[0]].length - 1;
+  if (frame !== undefined && m.index === 0) {
+    const c = src[0];
+    const text = m[0];
+    let run = 0;
+    while (run < text.length && text[run] === c) run++;
+    const tail = size + 1 - run;
+    if (run >= 2 && src[run] !== c && (tail === 0 ? text.length === run : tail === 1)) {
+      runMatches.set(frame, { m, from: src.length, to: src.length - run, tail });
+    }
+  }
+  return { m, size };
+}
+
 /**
  * `tokenizer` overrides for `marked.use`: undefined refuses the opener as marked would, false leaves it to marked (also
  * when a rule they read is missing or not a regex).
@@ -371,12 +416,13 @@ export const emphasisBounds: TokenizerObject = {
     const { emStrongLDelim, punctuation } = inline;
     const alnum = other.unicodeAlphaNumeric;
     if (!(emStrongLDelim instanceof RegExp && punctuation instanceof RegExp && alnum instanceof RegExp)) return false;
-    const m = emStrongLDelim.exec(src);
-    if (!m || !(m[1] || m[2] || m[3] || m[4]) || (m[4] && prevChar.match(alnum))) return false;
+    const opener = openerAt(this.lexer, emStrongLDelim, src);
+    if (opener === null) return false;
+    const { m, size } = opener;
+    if (!(m[1] || m[2] || m[3] || m[4]) || (m[4] && prevChar.match(alnum))) return false;
     if ((m[1] || m[3]) && prevChar && !punctuation.exec(prevChar)) return false;
     const star = m[0][0] === '*';
     const closer = star ? inline.emStrongRDelimAst : inline.emStrongRDelimUnd;
-    const size = [...m[0]].length - 1;
     const d = star ? STAR : UNDERSCORE;
     if (!findsNoCloser(!!this.options.pedantic, this.lexer, src, maskedSrc, size, d, closer)) return false;
     refused++;
