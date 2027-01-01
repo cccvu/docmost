@@ -1,5 +1,6 @@
 import { Token, marked } from 'marked';
-import { calloutClose, calloutStart } from '../../ccc/markdown/block-starts';
+import { calloutStart } from '../../ccc/markdown/block-starts';
+import { calloutClose } from '../../ccc/markdown/callout-close';
 
 interface CalloutToken {
   type: 'callout';
@@ -21,7 +22,7 @@ export const calloutExtension = {
     const validCalloutTypes = ['info', 'success', 'warning', 'danger'];
 
     if (match) {
-      // CCC: the closer is the first `:::` outside a code span, see ccc/markdown/block-starts.ts
+      // CCC: the closer is the first `:::` outside a code span, see ccc/markdown/callout-close.ts
       const typeEnd = 3 + match[1].length;
       const close = calloutClose(this.lexer, src, typeEnd);
       if (close === -1) return undefined;

@@ -1,7 +1,7 @@
 /**
  * CCC — a callout opener or closer inside an inline code span is text. Fork-owned; the reader is editor-ext
- * `ccc/markdown/code-spans.ts`, used by `ccc/markdown/block-starts.ts` (`calloutClose` and the candidate scan) and the
- * callout tokenizer (`markdown/utils/callout.marked.ts`). It loads only the built editor-ext. Counted, never timed.
+ * `ccc/markdown/code-spans.ts`, used by `ccc/markdown/callout-close.ts` (`calloutClose`), `ccc/markdown/block-starts.ts`
+ * (the candidate scan) and the callout tokenizer (`markdown/utils/callout.marked.ts`). It loads only the built editor-ext. Counted, never timed.
  *
  * Pinned:
  *  - the export rows, and the shapes of a code span: exact-length closer, same line, escapes;

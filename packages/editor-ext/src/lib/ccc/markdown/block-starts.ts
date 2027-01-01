@@ -16,21 +16,24 @@
  * break: block math at the first `$$` that is not backslash-escaped, not part of a run of three or more `$`, and
  * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
  * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
- * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, so the two agree). The `$$` closer found is
- * remembered (`closes`), and so, per lexed string, is finding none; per lexed string, the callout closers found are
- * (`closerFrom`); so text that several passes reach is not searched again.
+ * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree). The `$$`
+ * closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts remembers the
+ * callout closers; so text that several passes reach is not searched again.
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
  * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
  * lexer hook (emphasis-bounds.ts). Overriding `lheading` turns marked's own `lheadingBlocked` off, so its `text` and
- * `lheading` overrides carry a copy (`TextRun`). The rule copies below are marked 18's; specs pin them to the
+ * `lheading` overrides carry a copy (lheading-blocked.ts). The rule copies below are marked 18's; specs pin them to the
  * installed marked.
  */
 import { Tokenizer } from 'marked';
-import type { MarkedExtension, Rules, Token } from 'marked';
+import type { MarkedExtension } from 'marked';
 import { emphasisBounds } from './emphasis-bounds';
-import { codeSpanReadChars, noteLexedText, outsideCode } from './code-spans';
-import { blockCallKey, blockCallSrc, callKeyHooks } from './lexer-calls';
+import { codeSpanReadChars, outsideCode } from './code-spans';
+import { blockCallSrc, callKeyHooks } from './lexer-calls';
+import { calloutCloserReadChars, closeAfter } from './callout-close';
+import { lheadingBlocked, lheadingRun, lheadingTried, passStarts, textLine } from './lheading-blocked';
+import { blockPass, memoKey, spanKey } from './pass-keys';
 
 const BACKSLASH = 92;
 const NEWLINE = 10;
@@ -179,14 +182,13 @@ interface Closer {
   read: number;
 }
 const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
-/** The characters the callout closer search has read since load (`closerFrom`). */
-let calloutCloserRead = 0;
 /**
  * @internal Test-only: a snapshot of the counts since load.
  *  - `scanned`, `setextScanned`: how far the `start()` and setext-heading scans have moved. They count the characters
  *    passed over, not the regex's own lookahead work, so a spec bounds that with timed rows.
  *  - `mathCuts`, `calloutCuts`: the cuts the `start()`s have returned.
- *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches have read.
+ *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches (callout-close.ts)
+ *    have read.
  *  - `codeSpanRead`: the characters the code-span reader has read (code-spans.ts).
  */
 export const blockStartCounts = () => ({
@@ -195,42 +197,9 @@ export const blockStartCounts = () => ({
   mathCuts,
   calloutCuts,
   mathCloserRead: MATH.read,
-  calloutCloserRead,
+  calloutCloserRead: calloutCloserReadChars(),
   codeSpanRead: codeSpanReadChars(),
 });
-
-/**
- * A key for the one string the current pass is a suffix of: its `blockTokens` call (`lexer-calls.ts`), or without
- * one, the pass's token array if marked lexes one string with it: the document's (`lexer.tokens`) or a list item's (a
- * fresh array, keyed while `state.top` is false, so not after a nested list ends). A blockquote reuses its array
- * across its chunks, so without a call key it gets none.
- */
-function memoKey(lexer: object, src: string): object | undefined {
-  const call = blockCallKey(lexer);
-  if (call !== undefined) return call;
-  const pass = blockPass.get(lexer);
-  if (pass === undefined || pass.src !== src) return undefined;
-  const { tokens, state } = lexer as { tokens?: unknown; state?: { top?: boolean } };
-  return pass.tokens === tokens || state?.top === false ? pass.tokens : undefined;
-}
-
-/**
- * The key the code-span reader and the callout closer search keep their memos under for `src`, the text of the current
- * pass, with the longest text known for it noted (`noteLexedText`): the lexed string's `memoKey` and, from
- * `lexWithCallKeys`, the whole string; without one, the pass record, as a key for that pass's text alone, so a
- * `start()` scan, which gets the pass minus its first character, still reads that character.
- */
-function spanKey(lexer: object, src: string): object | undefined {
-  const key = memoKey(lexer, src);
-  if (key !== undefined) {
-    noteLexedText(key, blockCallSrc(lexer) ?? src);
-    return key;
-  }
-  const pass = blockPass.get(lexer);
-  if (pass === undefined || pass.src !== src) return undefined;
-  noteLexedText(pass, src);
-  return pass;
-}
 
 /** Whether a `$$` closer starts at or after `from`: for a `$$` at `from - 3`, the block-math tokenizer's closer. */
 function closes(c: Closer, src: string, from: number, input: object | undefined): boolean {
@@ -245,87 +214,6 @@ function closes(c: Closer, src: string, from: number, input: object | undefined)
   }
   c.fromEnd = src.length - found;
   return true;
-}
-
-/**
- * Per lexed string (`spanKey`): what the callout closer search has read, as distances from the end. Every `:::` outside
- * a code span that starts in `[n - from, n - to)` is in `found`, nearest the end last; `to` 0: it read to the end.
- * Passes that reach the same opener (the setext and `start()` scans, then the tokenizer) ask again without a search.
- */
-interface CalloutClosers {
-  from: number;
-  to: number;
-  found: number[];
-}
-const calloutClosers = new WeakMap<object, CalloutClosers>();
-
-/** The first `:::` at or after `from` in `src` that is not in a code span, or -1. */
-function closerFrom(src: string, from: number, key: object | undefined): number {
-  const n = src.length;
-  let memo = key === undefined ? undefined : calloutClosers.get(key);
-  if (memo !== undefined && memo.to <= n - from && n - from <= memo.from) {
-    const found = memo.found;
-    let lo = 0;
-    let hi = found.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (found[mid] <= n - from) hi = mid;
-      else lo = mid + 1;
-    }
-    if (lo < found.length) return n - found[lo];
-    if (memo.to === 0) return -1;
-    from = n - memo.to;
-  } else {
-    memo = { from: n - from, to: n - from, found: [] };
-    if (key !== undefined) calloutClosers.set(key, memo);
-  }
-  for (;;) {
-    const at = src.indexOf(':::', from);
-    if (at === -1) {
-      calloutCloserRead += Math.max(0, n - from);
-      memo.to = 0;
-      return -1;
-    }
-    calloutCloserRead += at + 3 - from;
-    const past = outsideCode(key, src, at);
-    if (past === at) {
-      memo.found.push(n - at);
-      memo.to = n - at - 1;
-      return at;
-    }
-    // every `:::` that starts before `past` is in the same code span
-    memo.to = n - past;
-    from = past;
-  }
-}
-
-/** A callout's whitespace after its type, which upstream's closer rule's `\s+` takes whole before backtracking. */
-const SPACE_RUN = /\s*/y;
-
-/**
- * Where the callout whose type ends at `typeEnd` in `src` closes: the index of its closing `:::`, or -1. As
- * upstream's closer rule `^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::` with a `:::` in a code span read as text: its `\s+` takes
- * the whole whitespace run first, so the closer is the first `:::` at least one character past the run, or else one
- * right at its end when the run is two or more long (the rule needs one whitespace and one character of body).
- */
-function closeAfter(src: string, typeEnd: number, key: object | undefined): number {
-  SPACE_RUN.lastIndex = typeEnd;
-  const space = SPACE_RUN.exec(src)![0].length;
-  const body = typeEnd + space;
-  const close = closerFrom(src, body + 1, key);
-  if (close !== -1) return close;
-  // Only whitespace since the opener, which is outside code, so this `:::` is too.
-  return space >= 2 && src.startsWith(':::', body) ? body : -1;
-}
-
-/**
- * The callout tokenizer's closer (markdown/utils/callout.marked.ts): for `src` starting with `:::type` and a
- * whitespace, `typeEnd` the index after the type, the index of its closing `:::`, or -1 (also for an opener in a code
- * span). Memoized per lexed string with the `start()` scans, so a cut and the tokenizer agree.
- */
-export function calloutClose(lexer: object, src: string, typeEnd: number): number {
-  const key = spanKey(lexer, src);
-  return outsideCode(key, src, 0) === 0 ? closeAfter(src, typeEnd, key) : -1;
 }
 
 /**
@@ -490,70 +378,6 @@ function setextHeading(src: string, key: object | undefined, spans: object | und
   return outcome === 'stock' ? false : undefined;
 }
 
-/**
- * marked's `lheadingBlocked`, which it keeps only while its own `lheading` and `table` tokenizers are in place
- * (`Lexer.blockTokens`, markedjs/marked#4334), so the bounds keep it here, per `blockTokens` call: after a text line
- * (a list item's text, read line by line) that could start a setext heading and did not, no later line of that text
- * starts one, until a line or block that ends the text. Without it a later line would start a heading mid-paragraph.
- */
-interface TextRun {
-  /** The text and token count of the call's last pass. */
-  src: string;
-  tokens: number;
-  /** That pass read a text line (`textLine`). */
-  text: boolean;
-  blocked: boolean;
-  /** Distance from the end where a table marked's `lheading` found in a heading's text starts (0: none). */
-  tableStop: number;
-}
-const textRuns = new WeakMap<object, TextRun>();
-
-/** At the start of a pass: what the call's last pass did to the run, as marked's loop does it. */
-function passStarts(lexer: object, src: string, tokens: Token[], other: Rules['other']): void {
-  const key = blockCallKey(lexer) ?? tokens;
-  const run = textRuns.get(key);
-  if (run === undefined) {
-    textRuns.set(key, { src, tokens: tokens.length, text: false, blocked: false, tableStop: 0 });
-    return;
-  }
-  if (!run.text && run.blocked) {
-    const consumed = run.src.length - src.length;
-    if (tokens.length !== run.tokens || tokens.at(-1)?.type !== 'text') run.blocked = false;
-    else if (consumed > 1) {
-      // Indented code or a definition appended to the text.
-      const chunk = run.src.slice(0, consumed);
-      if (chunk.includes('\n') && other.lheadingContInterrupt.test(chunk)) run.blocked = false;
-    }
-  }
-  run.src = src;
-  run.tokens = tokens.length;
-  run.text = false;
-}
-
-/** The text tokenizer: marked's own, then the run updated as marked's loop updates `lheadingBlocked`. */
-function textLine(tokenizer: Tokenizer, src: string) {
-  const token = Tokenizer.prototype.text.call(tokenizer, src);
-  const key = blockCallKey(tokenizer.lexer) ?? blockPass.get(tokenizer.lexer)?.tokens;
-  const run = key === undefined ? undefined : textRuns.get(key);
-  if (token === undefined || run === undefined || run.src !== src) return token;
-  run.text = true;
-  const { lheadingStartBlocker, lheadingLineInterrupt } = tokenizer.rules.other;
-  if (src.indexOf('\n', token.raw.length + 1) !== -1) {
-    if (run.blocked) {
-      if (lheadingLineInterrupt.test(token.raw)) run.blocked = false;
-    } else if (!lheadingStartBlocker.test(token.raw) && !lheadingLineInterrupt.test(token.raw)) {
-      run.blocked = true;
-    }
-  }
-  return token;
-}
-
-/**
- * Per lexer: the block text and token array of its current pass, written by `blockStartBounds`'s own block extension.
- * marked runs every block extension tokenizer on a pass (until one returns a token) before its own tokenizers and
- * the `start()`s; this one never returns a token, so a pass that reaches them has written it, whatever the order.
- */
-const blockPass = new WeakMap<object, { src: string; tokens: Token[] }>();
 /** Per lexer: the last `start()` scan, which marked asks once per block extension on the same text. */
 const lastScan = new WeakMap<
   object,
@@ -603,7 +427,8 @@ export const calloutStart = (lexer: object, src: string): number =>
 /**
  * Every bound the import parser registers in one `marked.use` (returning `false` falls back to marked's own):
  *  - `lheading`: the GFM setext heading read up to its decision (`setextHeading`);
- *  - `text` and `lheading`: marked's `lheadingBlocked`, which marked drops once these are overridden (`TextRun`);
+ *  - `text` and `lheading`: marked's `lheadingBlocked`, which marked drops once these are overridden
+ *    (lheading-blocked.ts);
  *  - `table`: no table starts mid-line after a block formula or callout, or at a `$$`/`:::` a refused cut left;
  *  - `emStrong` and `del`: openers with no closer refused without scanning (emphasis-bounds.ts);
  *  - the `blockPass` extension, which records each pass for these and the `start()`s and matches nothing;
@@ -627,22 +452,15 @@ export const blockStartBounds: MarkedExtension = {
     ...emphasisBounds,
     lheading(src) {
       if (this.options.pedantic) return false;
-      const pass = blockPass.get(this.lexer);
-      const run = textRuns.get(blockCallKey(this.lexer) ?? pass?.tokens ?? {});
-      if (run !== undefined && run.src === src) {
-        if (run.blocked && src.length < run.tableStop) {
-          run.blocked = false;
-          run.tableStop = 0;
-        }
-        if (run.blocked) return undefined;
-      }
+      const run = lheadingRun(this.lexer);
+      if (lheadingBlocked(run, src)) return undefined;
       const bounded = this.options.gfm && isGfmSetext(this.rules.block.lheading);
       if (bounded && setextHeading(src, memoKey(this.lexer, src), spanKey(this.lexer, src)) === undefined) {
-        if (run !== undefined) run.tableStop = 0;
+        lheadingTried(run, 0);
         return undefined;
       }
       const token = Tokenizer.prototype.lheading.call(this, src);
-      if (run !== undefined) run.tableStop = token === undefined ? (this.lexer.state.lheadingTableStop ?? 0) : 0;
+      lheadingTried(run, token === undefined ? (this.lexer.state.lheadingTableStop ?? 0) : 0);
       return token;
     },
     text(src) {

@@ -1,7 +1,7 @@
 /**
  * CCC — where the inline code spans of a lexed string are, for the readers that must not take Markdown syntax
- * inside one: the callout opener and closer (block-starts.ts) and the `==` highlight closer (highlight.marked.ts,
- * `BacktickRuns`). Fork-owned.
+ * inside one: the callout opener (block-starts.ts) and closer (callout-close.ts) and the `==` highlight closer
+ * (highlight.marked.ts, `BacktickRuns`). Fork-owned.
  *
  * A code span is a backtick run closed by the next run of exactly the same length on the same line. Outside a span,
  * `\`` and `\\` are escapes, so an escaped backtick opens nothing; inside one a backslash is literal. Each line is read
