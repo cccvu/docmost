@@ -11,6 +11,6 @@
   "module": "./src/index.ts",
   "types": "dist/index.d.ts",
   "dependencies": {
-    "marked": "17.0.5"
+    "marked": "18.4.4"
   }
 }
