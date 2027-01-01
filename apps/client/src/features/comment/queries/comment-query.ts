@@ -21,13 +21,9 @@ import { useEffect, useMemo } from "react";
 
 export const RQ_KEY = (pageId: string) => ["comments", pageId];
 
-// CCC: the server refuses an over-size comment with 413 `comment_too_large`.
+// CCC: the server refuses an over-size comment with 413 `{ message, code: "comment_too_large" }`.
 function isCommentTooLarge(error: unknown): boolean {
-  const data = (error as any)?.response?.data;
-  return (
-    (data?.code ?? data?.error?.code ?? data?.message?.code) ===
-    "comment_too_large"
-  );
+  return (error as any)?.response?.data?.code === "comment_too_large";
 }
 
 export function useCommentsQuery(params: ICommentParams) {

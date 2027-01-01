@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { Json } from '@docmost/db/types/db';
 import { CursorPaginationResult, defaultEncodeCursor } from '@docmost/db/pagination/cursor-pagination';
+import { contentBudgetCut } from './list-content-budget';
 
 /**
  * CCC integration — NOT upstream Docmost code.
@@ -80,9 +81,7 @@ export function applyTrashContent<T extends TrashRow>(
   if (rows.length !== items.length || rows.some((r, i) => r.id !== items[i].id)) {
     throw new Error('trash content rows do not match the listed pages');
   }
-  const over = rows.map((r) => Number(r.total) > budget);
-  const firstOver = over.indexOf(true);
-  const cut = !opts.backward && firstOver !== -1 ? Math.max(firstOver, 1) : items.length;
+  const { over, keep: cut } = contentBudgetCut(rows.map((r) => r.total), budget, opts.backward);
   const out: Array<T & TrashContent> = [];
   for (let i = 0; i < cut; i++) {
     if (!rows[i].found) continue;

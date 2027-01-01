@@ -293,6 +293,15 @@ describe("CommentListItem refused update", () => {
       "This comment is too long to save. Shorten it and try again.",
     ],
     [{ status: 500, data: {} }, "Failed to update comment"],
+    // Only the server's body shape, `{ message, code }`, names the refusal.
+    [
+      { status: 413, data: { error: { code: "comment_too_large" } } },
+      "Failed to update comment",
+    ],
+    [
+      { status: 413, data: { message: { code: "comment_too_large" } } },
+      "Failed to update comment",
+    ],
   ])("stays in edit mode and toasts %o", async (response, message) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     postMock.mockRejectedValue({ response });

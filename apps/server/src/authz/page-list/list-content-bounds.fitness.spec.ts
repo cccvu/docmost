@@ -5,13 +5,14 @@ import * as ts from 'typescript';
 /**
  * FITNESS — the comment list and the trash list keep their content bounds wired at their upstream seams.
  *
- * The bounds live in CCC code (`authz/comment-resolution/comment-list-columns.ts`, `authz/page-list/trash-content.ts`),
+ * The bounds live in CCC code (`authz/comment-resolution/comment-list-content.ts`, `authz/page-list/trash-content.ts`),
  * but they take effect only through three upstream call sites, which an upstream bump or a merge can silently undo:
  *   - `PageRepo.getDeletedPagesInSpace` selects no `content` (the service reads it within the byte budget);
  *   - `PageService.getDeletedSpacePages` calls `attachTrashContent` on the repo's result BEFORE
  *     `filterAccessiblePageIds`, so every row it returns was read before its access decision;
  *   - `CommentRepo.findPageComments` selects its columns with `selectCommentListColumns` (no `content`), never
- *     `selectAll`, and returns its paginated result through `attachBoundedCommentContent`.
+ *     `selectAll`, and returns its paginated result through `attachBoundedCommentContent`, passing its own
+ *     `pagination` (which tells a backward page, flagged, from a forward one, cut).
  * The anti-vacuity block runs each checker over mutated copies and requires each to go red.
  */
 const SRC = join(__dirname, '..', '..');
@@ -106,7 +107,7 @@ export function commentListViolations(text: string): string[] {
   if (calls(method.body, 'selectAll').length) out.push('findPageComments uses selectAll');
   for (const c of calls(method.body, 'select')) if (mentionsContent(c)) out.push(`findPageComments selects content: ${c.getText()}`);
   // The paginated result must be what the helper returns: `return attachBoundedCommentContent(this.db, pageId, await
-  // executeWithCursorPagination(query, …))`.
+  // executeWithCursorPagination(query, …), pagination)`.
   const page = calls(method.body, 'executeWithCursorPagination');
   const attach = calls(method.body, 'attachBoundedCommentContent');
   if (page.length !== 1) out.push(`expected one executeWithCursorPagination call, found ${page.length}`);
@@ -114,13 +115,14 @@ export function commentListViolations(text: string): string[] {
   if (out.length) return out;
   const arg = attach[0].arguments[2];
   const wraps =
-    attach[0].arguments.length === 3 &&
+    attach[0].arguments.length === 4 &&
     attach[0].arguments[0].getText() === 'this.db' &&
     attach[0].arguments[1].getText() === 'pageId' &&
     !!arg &&
     ts.isAwaitExpression(arg) &&
-    arg.expression === page[0];
-  if (!wraps) out.push('attachBoundedCommentContent must wrap the page: attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(…))');
+    arg.expression === page[0] &&
+    attach[0].arguments[3].getText() === 'pagination';
+  if (!wraps) out.push('attachBoundedCommentContent must wrap the page: attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(…), pagination)');
   if (!ts.isReturnStatement(attach[0].parent)) out.push('findPageComments must return attachBoundedCommentContent(…)');
   return out;
 }
@@ -185,22 +187,25 @@ describe('list content bounds stay wired at their upstream seams', () => {
       expect(commentListViolations('class CommentRepo {}')).toHaveLength(1);
     });
 
-    it('the comment list returning the page without the helper, discarding its result, or reading another page', () => {
+    it('the comment list returning the page without the helper, discarding its result, reading another page, or not passing its pagination', () => {
       const unwrapped = comments
         .replace('return attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(', 'return executeWithCursorPagination(')
-        .replace(/\}\)\);(\s*\}\s*async updateComment)/, '});$1');
+        .replace(/\}\), pagination\);(\s*\}\s*async updateComment)/, '});$1');
       expect(unwrapped).not.toBe(comments);
       expect(commentListViolations(unwrapped).join()).toMatch(/attachBoundedCommentContent call, found 0/);
       // The helper called, its result discarded: the paginated page (with no content) is returned.
       const discarded = comments.replace(
         'return attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(',
         'const page = await executeWithCursorPagination(',
-      ).replace(/\}\)\);(\s*\}\s*async updateComment)/, '});\n    await attachBoundedCommentContent(this.db, pageId, page);\n    return page;$1');
+      ).replace(/\}\), pagination\);(\s*\}\s*async updateComment)/, '});\n    await attachBoundedCommentContent(this.db, pageId, page, pagination);\n    return page;$1');
       expect(discarded).not.toBe(comments);
       expect(commentListViolations(discarded).join()).toMatch(/must wrap the page[\s\S]*must return/);
       const otherPage = comments.replace('attachBoundedCommentContent(this.db, pageId,', 'attachBoundedCommentContent(this.db, otherPageId,');
       expect(otherPage).not.toBe(comments);
       expect(commentListViolations(otherPage).join()).toMatch(/must wrap the page/);
+      const noDirection = comments.replace(/\}\), pagination\);(\s*\}\s*async updateComment)/, '}), {});$1');
+      expect(noDirection).not.toBe(comments);
+      expect(commentListViolations(noDirection).join()).toMatch(/must wrap the page/);
     });
   });
 });
