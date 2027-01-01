@@ -61,13 +61,14 @@ describe('==highlight== re-import (#145)', () => {
   // it, so the characters scanned for backticks never exceed the text's length. A scan to the end of the text per
   // opener costs O(L^1.5) (321 KB: ~2.2 s against stock marked's ~80 ms). Counted, not timed.
   describe('backtick runs are scanned once per inline run (#756)', () => {
-    const highlightModule = createRequire(require.resolve('@docmost/editor-ext'))('./lib/ccc/markdown/highlight.marked') as {
+    // The index lives in the code-span reader's module; highlight.marked.ts imports it from there.
+    const codeSpansModule = createRequire(require.resolve('@docmost/editor-ext'))('./lib/ccc/markdown/code-spans') as {
       BacktickRuns: { prototype: { scanRun(src: string): number } };
     };
     const scannedWhile = (convert: () => string): { html: string; scanned: number } => {
-      const real = highlightModule.BacktickRuns.prototype.scanRun;
+      const real = codeSpansModule.BacktickRuns.prototype.scanRun;
       let scanned = 0;
-      const spy = jest.spyOn(highlightModule.BacktickRuns.prototype, 'scanRun').mockImplementation(function (this: unknown, src: string) {
+      const spy = jest.spyOn(codeSpansModule.BacktickRuns.prototype, 'scanRun').mockImplementation(function (this: unknown, src: string) {
         const n = real.call(this, src);
         scanned += n;
         return n;

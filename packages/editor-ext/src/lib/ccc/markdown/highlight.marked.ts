@@ -21,6 +21,7 @@
  * text; and the character before an opener is read without copying the text so far (`charBefore`).
  */
 import type { Token, Tokens } from "marked";
+import { BacktickRuns } from "./code-spans"; // the exact-length run index, shared with the code-span reader
 
 interface HighlightToken {
   type: "highlight";
@@ -75,76 +76,6 @@ export function escapeHighlightOpeners(text: string): string {
 /** Whether `src` (starting at `==`) opens a highlight: something other than a space or `=` follows. */
 function opensHere(src: string): boolean {
   return src.startsWith("==") && src.length > 2 && !SPACE_RE.test(src[2]) && src[2] !== "=";
-}
-
-/**
- * Every backtick run of one inline run's source, found by ONE forward scan shared by every `closingIndex` call on that
- * run (#756). A code span's closer is the next run of exactly the same length; searching for it with `indexOf` scanned
- * to the end of the text for every unmatched run, once per opener, so runs of distinct lengths cost O(L^1.5). Here the
- * scan only moves forward (`frontier`), each run is recorded once by length, and a lookup is a binary search.
- *
- * Positions are kept as distances from the END of the text, so they stay valid for every later call: marked hands the
- * tokenizer suffixes of the same string (see `lastSrc`). A call with a longer text than the first one starts a new
- * index (`runsFor`). Whatever the input, `next` returns an index at or after `from` and inside `src`, so the caller
- * always makes progress.
- */
-export class BacktickRuns {
-  /** Run starts by run length, as distances from the end, in scan order (so decreasing). */
-  private readonly starts = new Map<number, number[]>();
-  /** Distance from the end of the first character not scanned yet (0: all of it). */
-  private frontier: number;
-
-  constructor(readonly length: number) {
-    this.frontier = length;
-  }
-
-  /** The index in `src` of the first run of exactly `n` backticks starting at or after `from`, or -1. */
-  next(src: string, from: number, n: number): number {
-    const want = src.length - from;
-    const list = this.starts.get(n);
-    if (list && list.length > 0) {
-      // the first recorded start at or after `from` (distance <= want)
-      let lo = 0;
-      let hi = list.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (list[mid] <= want) hi = mid;
-        else lo = mid + 1;
-      }
-      if (lo < list.length) return src.length - list[lo];
-    }
-    while (this.frontier > 0) {
-      const before = this.frontier;
-      this.scanRun(src);
-      const recorded = this.starts.get(n);
-      const last = recorded?.[recorded.length - 1];
-      if (last !== undefined && last <= want && last <= before) return src.length - last;
-    }
-    return -1;
-  }
-
-  /**
-   * Moves the frontier past the next backtick run (or to the end), recording that run. Returns the number of
-   * characters it scanned, which over the life of the index adds up to at most the text's length.
-   */
-  scanRun(src: string): number {
-    let j = src.length - this.frontier;
-    if (j < 0) j = 0; // `src` starts after the frontier: nothing before it is ever asked for
-    const begin = j;
-    while (j < src.length && src[j] !== "`") j++;
-    if (j === src.length) {
-      this.frontier = 0;
-      return j - begin;
-    }
-    let end = j;
-    while (src[end] === "`") end++;
-    const n = end - j;
-    let list = this.starts.get(n);
-    if (!list) this.starts.set(n, (list = []));
-    list.push(src.length - j);
-    this.frontier = src.length - end;
-    return end - begin;
-  }
 }
 
 /** The shared backtick index for this inline run (marked's token array for it); see `BacktickRuns`. */

@@ -15,9 +15,10 @@
  * A block cuts only where its tokenizer then matches, as a refused cut would merge back into the paragraph with a line
  * break: block math at the first `$$` that is not backslash-escaped, not part of a run of three or more `$`, and
  * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
- * at least two characters after the type (#1712), so a bare `:::` cuts nothing. Per kind, the closer found is
- * remembered (`closes`), and so, per lexed string, is finding none, so text that several passes reach is not searched
- * again.
+ * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
+ * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, so the two agree). The `$$` closer found is
+ * remembered (`closes`), and so, per lexed string, is finding none; per lexed string, the callout closers found are
+ * (`closerFrom`); so text that several passes reach is not searched again.
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
  * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
@@ -26,6 +27,7 @@
 import { Tokenizer } from 'marked';
 import type { MarkedExtension, Rules, Token } from 'marked';
 import { emphasisBounds } from './emphasis-bounds';
+import { codeSpanReadChars, noteLexedText, outsideCode } from './code-spans';
 import { blockCallKey, blockCallSrc, callKeyHooks } from './lexer-calls';
 
 const BACKSLASH = 92;
@@ -175,13 +177,15 @@ interface Closer {
   read: number;
 }
 const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
-const CALLOUT: Closer = { needle: ':::', fromEnd: 0, none: new WeakMap(), read: 0 };
+/** The characters the callout closer search has read since load (`closerFrom`). */
+let calloutCloserRead = 0;
 /**
  * @internal Test-only: a snapshot of the counts since load.
  *  - `scanned`, `setextScanned`: how far the `start()` and setext-heading scans have moved. They count the characters
  *    passed over, not the regex's own lookahead work, so a spec bounds that with timed rows.
  *  - `mathCuts`, `calloutCuts`: the cuts the `start()`s have returned.
  *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches have read.
+ *  - `codeSpanRead`: the characters the code-span reader has read (code-spans.ts).
  */
 export const blockStartCounts = () => ({
   scanned: START.chars,
@@ -189,7 +193,8 @@ export const blockStartCounts = () => ({
   mathCuts,
   calloutCuts,
   mathCloserRead: MATH.read,
-  calloutCloserRead: CALLOUT.read,
+  calloutCloserRead,
+  codeSpanRead: codeSpanReadChars(),
 });
 
 /**
@@ -208,9 +213,24 @@ function memoKey(lexer: object, src: string): object | undefined {
 }
 
 /**
- * Whether `c`'s closer starts at or after `from`: for a `$$` at `from - 3`, the block-math tokenizer's closer; for a
- * `:::type` at `from - 5 - type.length`, the callout tokenizer's.
+ * The key the code-span reader and the callout closer search keep their memos under for `src`, the text of the current
+ * pass, with the longest text known for it noted (`noteLexedText`): the lexed string's `memoKey` and, from
+ * `lexWithCallKeys`, the whole string; without one, the pass record, as a key for that pass's text alone, so a
+ * `start()` scan, which gets the pass minus its first character, still reads that character.
  */
+function spanKey(lexer: object, src: string): object | undefined {
+  const key = memoKey(lexer, src);
+  if (key !== undefined) {
+    noteLexedText(key, blockCallSrc(lexer) ?? src);
+    return key;
+  }
+  const pass = blockPass.get(lexer);
+  if (pass === undefined || pass.src !== src) return undefined;
+  noteLexedText(pass, src);
+  return pass;
+}
+
+/** Whether a `$$` closer starts at or after `from`: for a `$$` at `from - 3`, the block-math tokenizer's closer. */
 function closes(c: Closer, src: string, from: number, input: object | undefined): boolean {
   if (input !== undefined && src.length - from <= (c.none.get(input) ?? -1)) return false;
   const known = src.length - c.fromEnd;
@@ -226,18 +246,108 @@ function closes(c: Closer, src: string, from: number, input: object | undefined)
 }
 
 /**
+ * Per lexed string (`spanKey`): what the callout closer search has read, as distances from the end. Every `:::` outside
+ * a code span that starts in `[n - from, n - to)` is in `found`, nearest the end last; `to` 0: it read to the end.
+ * Passes that reach the same opener (the setext and `start()` scans, then the tokenizer) ask again without a search.
+ */
+interface CalloutClosers {
+  from: number;
+  to: number;
+  found: number[];
+}
+const calloutClosers = new WeakMap<object, CalloutClosers>();
+
+/** The first `:::` at or after `from` in `src` that is not in a code span, or -1. */
+function closerFrom(src: string, from: number, key: object | undefined): number {
+  const n = src.length;
+  let memo = key === undefined ? undefined : calloutClosers.get(key);
+  if (memo !== undefined && memo.to <= n - from && n - from <= memo.from) {
+    const found = memo.found;
+    let lo = 0;
+    let hi = found.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (found[mid] <= n - from) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo < found.length) return n - found[lo];
+    if (memo.to === 0) return -1;
+    from = n - memo.to;
+  } else {
+    memo = { from: n - from, to: n - from, found: [] };
+    if (key !== undefined) calloutClosers.set(key, memo);
+  }
+  for (;;) {
+    const at = src.indexOf(':::', from);
+    if (at === -1) {
+      calloutCloserRead += Math.max(0, n - from);
+      memo.to = 0;
+      return -1;
+    }
+    calloutCloserRead += at + 3 - from;
+    const past = outsideCode(key, src, at);
+    if (past === at) {
+      memo.found.push(n - at);
+      memo.to = n - at - 1;
+      return at;
+    }
+    // every `:::` that starts before `past` is in the same code span
+    memo.to = n - past;
+    from = past;
+  }
+}
+
+/** A callout's whitespace after its type, which the tokenizer's old `\s+` took whole before backtracking. */
+const SPACE_RUN = /\s*/y;
+
+/**
+ * Where the callout whose type ends at `typeEnd` in `src` closes: the index of its closing `:::`, or -1. As the
+ * tokenizer's old rule `^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::` with a `:::` in a code span read as text: its `\s+` takes
+ * the whole whitespace run first, so the closer is the first `:::` at least one character past the run, or else one
+ * right at its end when the run is two or more long (the rule needs one whitespace and one character of body).
+ */
+function closeAfter(src: string, typeEnd: number, key: object | undefined): number {
+  SPACE_RUN.lastIndex = typeEnd;
+  const space = SPACE_RUN.exec(src)![0].length;
+  const body = typeEnd + space;
+  const close = closerFrom(src, body + 1, key);
+  if (close !== -1) return close;
+  // Only whitespace since the opener, which is outside code, so this `:::` is too.
+  return space >= 2 && src.startsWith(':::', body) ? body : -1;
+}
+
+/**
+ * The callout tokenizer's closer (markdown/utils/callout.marked.ts): for `src` starting with `:::type` and a
+ * whitespace, `typeEnd` the index after the type, the index of its closing `:::`, or -1 (also for an opener in a code
+ * span). Memoized per lexed string with the `start()` scans, so a cut and the tokenizer agree.
+ */
+export function calloutClose(lexer: object, src: string, typeEnd: number): number {
+  const key = spanKey(lexer, src);
+  return outsideCode(key, src, 0) === 0 ? closeAfter(src, typeEnd, key) : -1;
+}
+
+/**
  * The candidate the scan's `$` run or `:::` match `m` opens, or undefined. A `$` run is matched whole and opens only as
  * an exact `$$`: after an odd run of backslashes its first `$` is escaped text (a `$` before an inline formula is
  * written `\$$x$`) and the rest must be exactly `$$`; a run right after a `$` (the tail of a run that starts before the
  * scan or before `src`) opens nothing. `before` is the character just before `src`, for a run that reaches its start.
- * A `$$` opens only if a closing `$$` starts at least one character after it, and a `:::type` only if a `:::` starts
- * at least two characters after the type, as their tokenizers require (`closes`; `input` keys its memo of no closer).
+ * A `$$` opens only if a closing `$$` starts at least one character after it, and a `:::type` only if it is outside a
+ * code span and its tokenizer finds a closer (`closes`, `closeAfter`): `input` keys the memo of no `$$` closer, `spans`
+ * the code-span reader's and the callout closer's (`spanKey`).
  */
-function opens(m: RegExpExecArray, src: string, before: number | undefined, input: object | undefined) {
+function opens(
+  m: RegExpExecArray,
+  src: string,
+  before: number | undefined,
+  input: object | undefined,
+  spans: object | undefined,
+) {
   const i = m.index;
   const type = m[1];
   if (type !== undefined) {
-    return closes(CALLOUT, src, i + 5 + type.length, input) ? { at: i, kind: 'callout' as const } : undefined;
+    // an opener in a code span is text, and so is a `:::` there (`closeAfter`)
+    if (outsideCode(spans, src, i) !== i) return undefined;
+    return closeAfter(src, i + 3 + type.length, spans) !== -1 ? { at: i, kind: 'callout' as const } : undefined;
   }
   let slashes = 0;
   while (slashes < i && src.charCodeAt(i - slashes - 1) === BACKSLASH)
@@ -259,6 +369,8 @@ interface CandidateSearch {
   before?: number;
   /** Keys the memo of no closer (`closes`). */
   input?: object;
+  /** Keys the code-span reader and the callout closer search (`spanKey`); `input` when not given. */
+  spans?: object;
 }
 /** A `CandidateSearch` with the scan to run and the tally it adds to. */
 interface StopSearch extends CandidateSearch {
@@ -273,6 +385,7 @@ interface StopSearch extends CandidateSearch {
  */
 function firstStop(search: StopSearch): Stop | undefined {
   const { src, before, input, scan, tally } = search;
+  const spans = 'spans' in search ? search.spans : input;
   let { from } = search;
   let end = src.length;
   let table = -1;
@@ -290,7 +403,7 @@ function firstStop(search: StopSearch): Stop | undefined {
     if (g.u !== undefined) return { index: i, kind: 'underline' };
     if (g.x !== undefined || g.end !== undefined) return { index: i, kind: 'textEnd' };
     if (g.p !== undefined) return { index: i, kind: 'paragraphEnd' };
-    const found = opens(m, src, before, input);
+    const found = opens(m, src, before, input, spans);
     if (found !== undefined) return { index: i, ...found };
     tally.chars += m[0].length - 1;
     from = scan.lastIndex;
@@ -340,7 +453,7 @@ const setextMemos = new WeakMap<object, SetextMemo>();
  * decides, reading no further); a line or character that ends the text, or the end of the input (no heading, as in
  * marked). A paragraph end that does not end the text is read past, looking only for an underline or a text end.
  */
-function setextHeading(src: string, key: object | undefined): false | undefined {
+function setextHeading(src: string, key: object | undefined, spans: object | undefined = key): false | undefined {
   const n = src.length;
   let memo = key === undefined ? undefined : setextMemos.get(key);
   if (memo === undefined) {
@@ -351,7 +464,7 @@ function setextHeading(src: string, key: object | undefined): false | undefined 
     // Inside a tail read that found no underline: the text holds none before the tail's stop, which ends it, so
     // whatever this scan stopped at first, no heading.
     if (memo.tailOutcome === 'none' && memo.tailAt < n && n <= memo.tailFrom) return undefined;
-    const stop = firstStop({ src, from: 1, input: key, scan: SETEXT_SCAN, tally: SETEXT });
+    const stop = firstStop({ src, from: 1, input: key, spans, scan: SETEXT_SCAN, tally: SETEXT });
     memo.from = n;
     memo.at = n - (stop?.index ?? n);
     memo.outcome = stop?.kind === 'underline' ? 'stock' : stop?.kind === 'paragraphEnd' ? 'tail' : 'none';
@@ -467,7 +580,8 @@ function blockStart(lexer: object, src: string, kind: Kind): number {
       : undefined;
   let scan = lastScan.get(lexer);
   if (scan === undefined || scan.src !== src || scan.before !== before || scan.scan !== table) {
-    const found = nextCandidate({ src, from: 0, before, input: memoKey(lexer, whole) }, table);
+    const search = { src, from: 0, before, input: memoKey(lexer, whole), spans: spanKey(lexer, whole) };
+    const found = nextCandidate(search, table);
     scan = { src, before, scan: table, found };
     lastScan.set(lexer, scan);
   }
@@ -499,6 +613,7 @@ export const blockStartBounds: MarkedExtension = {
       level: 'block',
       tokenizer(src, tokens) {
         blockPass.set(this.lexer, { src, tokens });
+        spanKey(this.lexer, src); // notes the lexed string for the code-span reader
         if (!this.lexer.options.pedantic) passStarts(this.lexer, src, tokens, this.lexer.tokenizer.rules.other);
         return undefined;
       },
@@ -518,7 +633,7 @@ export const blockStartBounds: MarkedExtension = {
         if (run.blocked) return undefined;
       }
       const bounded = this.options.gfm && isGfmSetext(this.rules.block.lheading);
-      if (bounded && setextHeading(src, memoKey(this.lexer, src)) === undefined) {
+      if (bounded && setextHeading(src, memoKey(this.lexer, src), spanKey(this.lexer, src)) === undefined) {
         if (run !== undefined) run.tableStop = 0;
         return undefined;
       }
