@@ -348,6 +348,9 @@ function setextHeading(src: string, key: object | undefined): false | undefined 
     if (key !== undefined) setextMemos.set(key, memo);
   }
   if (!(memo.at < n && n <= memo.from)) {
+    // Inside a tail read that found no underline: the text holds none before the tail's stop, which ends it, so
+    // whatever this scan stopped at first, no heading.
+    if (memo.tailOutcome === 'none' && memo.tailAt < n && n <= memo.tailFrom) return undefined;
     const stop = firstStop({ src, from: 1, input: key, scan: SETEXT_SCAN, tally: SETEXT });
     memo.from = n;
     memo.at = n - (stop?.index ?? n);

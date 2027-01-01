@@ -32,14 +32,14 @@ const expectCloserReadOnce = (read: number, input: string) => {
  * (lheading, then the shared start()), and the `$$` and callout closer searches read each at most once. It does not
  * count the regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
  */
-const scanned = (input: string, passes = 2): string => {
+const scanned = (input: string): string => {
   const before = blockStartCounts();
   const html = md(input);
   const after = blockStartCounts();
   const perChar =
     (after.scanned + after.setextScanned - before.scanned - before.setextScanned) / input.length;
   expect(perChar).toBeGreaterThan(0);
-  expect(perChar).toBeLessThanOrEqual(passes);
+  expect(perChar).toBeLessThanOrEqual(2);
   expectCloserReadOnce(after.mathCloserRead - before.mathCloserRead, input);
   expectCloserReadOnce(after.calloutCloserRead - before.calloutCloserRead, input);
   return html;
@@ -128,13 +128,13 @@ describe('block math and callout cuts stay linear', () => {
     expect(mathBlocks(scanned(input))).toBe(blocks);
   });
 
-  // Indented code does not end a setext heading's text, so the heading check past the first table reads to the end
-  // once (remembered for every later pass), and the last paragraph's own heading check reads its text again.
+  // Indented code does not end a setext heading's text: the heading check past the first table reads to the end once,
+  // and no later pass in that stretch reads it again.
   it.each([
     ['closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000) + '$$', 1],
     ['no closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000), 0],
-  ])('paragraphs ended by tables before indented code, %s: each character is read at most three times', (_, input, blocks) => {
-    expect(mathBlocks(scanned(input, 3))).toBe(blocks);
+  ])('paragraphs ended by tables before indented code, %s: the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
+    expect(mathBlocks(scanned(input))).toBe(blocks);
   });
 
   // One long line: a quantifier that could split a run two ways backtracks with the square of the line's length.
