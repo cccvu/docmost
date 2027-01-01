@@ -51,7 +51,7 @@ describe('a third colon in a row is written `\\:` (#1713)', () => {
     [
       'the same paragraphs in a list item',
       doc(bullet(para(text(':::info')), para(text('x')), para(text(':::')))),
-      '- ::\\:info\n  \n  x\n  \n  ::\\:',
+      '- ::\\:info\n\n  x\n\n  ::\\:',
     ],
     [
       'the same paragraphs in a callout',

@@ -148,7 +148,7 @@ describe('a list mixing task and plain items reads each item by its own kind (#1
       '- a\n  - [ ] b\n  - c\n- [x] d',
       UL(`<li>a${TASKS(TODO('b')) + UL(LI('c'))}</li>\n`) + TASKS(TODO('d', true)),
       doc(bullet(li(p('a'), tasks(task(false, p('b'))), bullet(li(p('c'))))), tasks(task(true, p('d')))),
-      '- a\n  \n  - [ ] b\n  \n  - c\n\n- [x] d',
+      '- a\n\n  - [ ] b\n\n  - c\n\n- [x] d',
     ],
     [
       'a loose mixed list',
@@ -189,5 +189,51 @@ describe('a list of one kind is one list (#1710)', () => {
     ['- [ ] a\n  - [x] b', TASKS(`<li data-type="taskItem" data-checked="false"><div><input disabled="" type="checkbox"> a${TASKS(TODO('b', true))}</div></li>\n`)],
   ])('%j', (markdown, html) => {
     expect(md(markdown)).toBe(html);
+  });
+});
+
+// The schema has no numbered to-do and writes are checked against it, so only older stored content holds one. Each is
+// written as a numbered item of its list, read back as one, and keeps its text (CCC #1799).
+describe('a to-do inside an ordered list exports as a numbered item (#1799)', () => {
+  // [name, the page, its Markdown, the page that reads back, that page's Markdown]
+  const CASES: [string, Json, string, Json, string][] = [
+    ['unchecked', doc(ordered(1, task(false, p('a')))), '1. a', doc(ordered(1, li(p('a')))), '1. a'],
+    ['checked', doc(ordered(1, task(true, p('a')))), '1. a', doc(ordered(1, li(p('a')))), '1. a'],
+    [
+      'two paragraphs each',
+      doc(ordered(1, task(false, p('a'), p('b')), task(true, p('c'), p('d')))),
+      '1. a\n\n   b\n\n2. c\n\n   d',
+      doc(ordered(1, li(p('a'), p('b')), li(p('c'), p('d')))),
+      '1. a\n\n   b\n\n2. c\n\n   d',
+    ],
+    [
+      'between plain items',
+      doc(ordered(1, li(p('x')), task(true, p('y')), li(p('z')))),
+      '1. x\n2. y\n\n3. z',
+      doc(ordered(1, li(p('x')), li(p('y')), li(p('z')))),
+      '1. x\n2. y\n3. z',
+    ],
+    [
+      'an empty first paragraph',
+      doc(ordered(1, task(false, { type: 'paragraph' }), task(true, p('b')))),
+      '1. <span></span>\n2. b',
+      doc(ordered(1, li({ type: 'paragraph' }), li(p('b')))),
+      '1. <span></span>\n2. b',
+    ],
+    [
+      'holding a nested list',
+      doc(ordered(1, task(false, p('a'), bullet(li(p('b')))), li(p('c')))),
+      '1. a\n\n   - b\n\n2. c',
+      doc(ordered(1, li(p('a'), bullet(li(p('b')))), li(p('c')))),
+      '1. a\n   - b\n2. c',
+    ],
+    // A four-digit number: the item's text starts right after the marker.
+    ['from 1000', doc(ordered(1000, task(false, p('a')))), '1000. a', doc(ordered(1000, li(p('a')))), '1000. a'],
+  ];
+
+  it.each(CASES)('%s', (_name, page, markdown, readBack, again) => {
+    expect(jsonToMarkdown(page)).toBe(markdown);
+    expect(read(markdown)).toEqual(shape(readBack));
+    expect(jsonToMarkdown(read(markdown))).toBe(again);
   });
 });

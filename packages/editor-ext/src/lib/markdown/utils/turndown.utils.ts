@@ -14,6 +14,7 @@ import { mathInlineMarkdown } from '../../ccc/markdown/math-inline-source'; // C
 import { endGluedUrls } from '../../ccc/markdown/url-ends'; // CCC #1587, #1591, #1620
 import { installMediaRules } from '../../ccc/markdown/media-markdown'; // CCC #1594
 import { tablesKeepingPipes } from '../../ccc/markdown/table-cells'; // CCC #1621
+import { listItemIndexer } from '../../ccc/markdown/list-item-index'; // CCC #1747
 
 // CJS/ESM interop: .default exists in Vite, not in NestJS
 const TurndownService = (_TurndownService as any).default || _TurndownService;
@@ -73,9 +74,10 @@ function listParagraph(turndownService: _TurndownService) {
 }
 
 function orderedListItem(turndownService: _TurndownService) {
+  const itemIndex = listItemIndexer(); // CCC #1747: one per conversion, each list's item numbers read once
   turndownService.addRule('orderedListItem', {
     filter: function (node: HTMLInputElement) {
-      return node.nodeName === 'LI' && node.getAttribute('data-type') !== 'taskItem';
+      return node.nodeName === 'LI' && (node.getAttribute('data-type') !== 'taskItem' || node.parentNode.nodeName === 'OL'); // CCC #1799: a to-do in an ordered list too; the stock rule rescans the list per item
     },
     replacement: (content: string, node: HTMLInputElement, options: any) => {
       const parent = node.parentNode as HTMLElement;
@@ -91,17 +93,17 @@ function orderedListItem(turndownService: _TurndownService) {
       let prefix: string;
       if (parent.nodeName === 'OL') {
         const start = parseInt(parent.getAttribute('start') || '1', 10);
-        const index = Array.prototype.indexOf.call(parent.children, node);
+        const index = itemIndex(parent, node); // CCC #1747
         prefix = `${start + index}. `;
       } else {
         prefix = `${options.bulletListMarker} `;
       }
-      content = content.replace(/\n/gm, '\n' + ' '.repeat(prefix.length)); // CCC #1550: under the marker's content column
+      content = content.replace(/\n(?=[^\n])/g, '\n' + ' '.repeat(prefix.length)); // CCC #1550: under the marker's content column; CCC #1714: empty lines stay empty
 
       return (
         prefix +
         content +
-        (node.nextSibling && !/\n$/.test(content) ? '\n' : '')
+        (node.nextSibling ? '\n' : '') // CCC #1714: ends the item's line; an empty line when the content ends in a newline
       );
     },
   });

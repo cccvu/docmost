@@ -92,6 +92,7 @@ const BLOCKS: [string, Json, string[], Json?][] = [
   ],
   ['a callout', callout(para(text('c'))), ['', ':::info', 'c', ':::']],
   ['a code block', code('a\n  b'), ['', '```js', 'a', '  b', '```'], readCode],
+  ['a code block with an empty line', code('a\n\nb'), ['', '```js', 'a', '', 'b', '```'], code('a\n\nb\n')],
   ['a blockquote', quote(para(text('c'))), ['', '> c']],
   ['a nested bullet list', bullet(li(para(text('c')))), ['- c']],
   ['a nested ordered list', ordered(1, li(para(text('c')))), ['1. c']],
@@ -100,7 +101,7 @@ const BLOCKS: [string, Json, string[], Json?][] = [
 
 describe('a block inside an ordered-list item (#1550)', () => {
   const indented = (lines: string[], width: number): string =>
-    lines.map((l) => ' '.repeat(width) + l).join('\n');
+    lines.map((l) => (l === '' ? l : ' '.repeat(width) + l)).join('\n'); // an empty line stays empty (#1714)
 
   it.each(BLOCKS)(
     'under marker `1. `, %s stays in the item',
@@ -128,7 +129,7 @@ describe('a block inside an ordered-list item (#1550)', () => {
     const page = doc(
       ordered(1, li(para(text('t')), math('x')), li(para(text('u')))),
     );
-    roundTrips(page, '1. t\n   $$\n   x\n   $$\n   \n2. u');
+    roundTrips(page, '1. t\n   $$\n   x\n   $$\n\n2. u');
   });
 
   it('a bullet item keeps the 2-space indent', () => {
@@ -235,40 +236,52 @@ const empty: Json = { type: 'paragraph' };
 
 describe('a list item with several paragraphs (#1600)', () => {
   it.each<[string, Json, string]>([
-    ['a bullet item, two paragraphs', bullet(li(para(text('a')), para(text('b')))), '- a\n  \n  b'],
+    ['a bullet item, two paragraphs', bullet(li(para(text('a')), para(text('b')))), '- a\n\n  b'],
     [
       'an ordered item, two paragraphs, then the next item',
       ordered(1, li(para(text('a')), para(text('b'))), li(para(text('c')))),
-      '1. a\n   \n   b\n   \n2. c',
+      '1. a\n\n   b\n\n2. c',
     ],
     [
       'under marker `10. `',
       ordered(9, li(para(text('x'))), li(para(text('a')), para(text('b')))),
-      '9. x\n10. a\n    \n    b',
+      '9. x\n10. a\n\n    b',
     ],
     [
       'three paragraphs',
       bullet(li(para(text('a')), para(text('b')), para(text('c')))),
-      '- a\n  \n  b\n  \n  c',
+      '- a\n\n  b\n\n  c',
     ],
     [
       'a paragraph after block math',
       bullet(li(para(text('a')), math('x'), para(text('b')))),
-      '- a\n  $$\n  x\n  $$\n  \n  b',
+      '- a\n  $$\n  x\n  $$\n\n  b',
     ],
     [
       'a paragraph before a nested list',
       bullet(li(para(text('a')), para(text('b')), bullet(li(para(text('c')))))),
-      '- a\n  \n  b\n  \n  - c',
+      '- a\n\n  b\n\n  - c',
+    ],
+    [
+      'an empty line two levels deep',
+      ordered(1, li(para(text('a')), bullet(li(para(text('b')), para(text('c')))))),
+      '1. a\n   - b\n\n     c',
     ],
   ])('%s', (_name, list, markdown) => {
     roundTrips(doc(list), markdown);
   });
 
+  // Export only: a nested list starting at a number other than 1 cannot interrupt the item's line, so it reads back as text (#1798).
+  it('a nested list between items of its parent keeps both numberings (#1747)', () => {
+    const inner = ordered(7, li(para(text('b'))), li(para(text('c'))));
+    const list = ordered(3, li(para(text('a')), inner), li(para(text('d'))));
+    expect(jsonToMarkdown(doc(list))).toBe('3. a\n   7. b\n   8. c\n4. d');
+  });
+
   it.each<[string, Json, string]>([
-    ['a leading break', para(br, text('b')), '- a\n  \n  <br>b'],
-    ['a middle break', para(text('b'), br, text('c')), '- a\n  \n  b  \n  c'],
-    ['a trailing break', para(text('b'), br), '- a\n  \n  b<br>'],
+    ['a leading break', para(br, text('b')), '- a\n\n  <br>b'],
+    ['a middle break', para(text('b'), br, text('c')), '- a\n\n  b  \n  c'],
+    ['a trailing break', para(text('b'), br), '- a\n\n  b<br>'],
   ])('a later paragraph keeps %s', (_name, later, markdown) => {
     roundTrips(doc(bullet(li(para(text('a')), later))), markdown);
   });
