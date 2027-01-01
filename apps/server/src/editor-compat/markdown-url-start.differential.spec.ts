@@ -11,8 +11,8 @@ import { URL_AT, bareUrlSpans } from '@docmost/editor-ext/dist/lib/ccc/markdown/
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
 const { Marked } = fromEditorExt('marked');
 const reader = new Marked({ breaks: true });
-/** Text as a paragraph, its delimiters escaped as the text escape writes them. */
-const written = (text: string): string => `p ${text.replace(/[*_~]/g, '\\$&')}`;
+/** Text as a paragraph, its backslashes and delimiters escaped as the text escape writes them. */
+const written = (text: string): string => `p ${text.replace(/[\\*_~]/g, '\\$&')}`;
 
 function* inputs(seed: number, count: number, pieces: string[], maxPieces: number) {
   let s = seed;
