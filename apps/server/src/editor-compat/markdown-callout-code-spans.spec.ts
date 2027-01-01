@@ -10,7 +10,7 @@
  *    tokenizer's tokens are byte-identical to the old rule's;
  *  - a memo kept per lexed string answers as a fresh reader does, and a fresh parser reads as the production one;
  *  - the characters the reader reads stay a constant per input character at n and 4n, with a control that grows;
- *  - the hand-written remainder this reader does not follow marked on (known limitation: cccvu/wiki-v2 follow-up).
+ *  - the hand-written remainder this reader does not follow marked on (a known limitation).
  */
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
@@ -349,9 +349,9 @@ describe('the code-span reader stays linear, counted', () => {
   });
 });
 
-// known limitation: cccvu/wiki-v2 follow-up: marked reads these backticks otherwise; the reader follows a code span only on its own line,
+// known limitation: marked reads these backticks otherwise; the reader follows a code span only on its own line,
 // and reads a backtick wherever it stands. Pinned as they read today so a change to either is seen.
-describe('known remainder: where the reader does not follow marked (known limitation: cccvu/wiki-v2 follow-up)', () => {
+describe('known remainder: where the reader does not follow marked (a known limitation)', () => {
   it('a code span over a line break: its `:::info` still cuts (marked reads one code span)', () => {
     const html = md('a `b\n:::info c` :::');
     expect(callouts(html)).toBe(1);

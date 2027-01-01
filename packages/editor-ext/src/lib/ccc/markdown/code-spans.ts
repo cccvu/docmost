@@ -8,7 +8,7 @@
  * from its start in the lexed string, so whether a position is in code depends only on that string and the position,
  * never on where a block pass starts: a memo kept per lexed string stays exact. marked reads some backticks otherwise
  * (a span it closes on a later line of the paragraph, a backtick in a link destination, an autolink, an HTML tag or a
- * formula); this reader does not follow it there (known limitation: cccvu/wiki-v2 follow-up).
+ * formula); this reader does not follow it there (a known limitation).
  *
  * Linear: a string's lines are read once, in order and on demand, and a span's closer is looked up in the exact-length
  * run index `BacktickRuns` (#756), whose scan only moves forward; a lookup is a binary search.
