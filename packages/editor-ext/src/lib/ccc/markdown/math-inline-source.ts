@@ -8,8 +8,9 @@
  * own that the import drops, so it gives the `$` a token boundary and adds no text. It is written before the opener
  * unless the formula starts its block or follows a space, a hard break or another formula (the formula's own leading
  * whitespace decides instead, below), so it never starts a line (where it would open an HTML block); and after the
- * closer when a digit or another formula follows, unless the formula ends a mark or a link whose closing delimiter
- * (`*`, `~~`, `==`, `</sup>`, `](…)`) comes first (#1606). A formula holding only whitespace writes that whitespace,
+ * closer when a digit follows, or another formula whose text does not start with whitespace (that whitespace is written
+ * between them, CCC #1714), unless the formula ends a mark or a link whose closing delimiter (`*`, `~~`, `==`,
+ * `</sup>`, `](…)`) comes first (#1606). A formula holding only whitespace writes that whitespace,
  * so it counts as text. Text `$` needs none: Turndown writes it `\$`. Code is written as it is.
  *
  * CCC #1654 — whitespace at the edge of the formula's own text is written outside its `$` by Turndown (the node's
@@ -77,7 +78,7 @@ function needsSeparatorAfter(node: TurndownDomNode): boolean {
   const leaf = adjacentLeaf(node, true, { stopAt: writesCloser, blankFormulas: true });
   if (!leaf || writesCloser(leaf)) return false;
   const text = textOf(leaf);
-  return text === null ? isMathInline(leaf) : /^[0-9]/.test(text);
+  return text === null ? isMathInline(leaf) && !/^\s/.test(leaf.textContent ?? '') : /^[0-9]/.test(text);
 }
 
 /** `content` is the formula's raw text (its rule escapes none): code keeps it as it is, anything else gets `escapeLabel`. */

@@ -67,9 +67,9 @@ const LISTS: [string, (item: Json) => Json, string][] = [
   ['ordered from 10', (item) => ordered(10, item), '10. '],
 ];
 
-/** `- <span></span>`, a blank line, then `lines`, each line (a blank one too) under the marker's content column. */
+/** `- <span></span>`, a blank line, then `lines` under the marker's content column, a blank one left empty (#1714). */
 const written = (marker: string, lines: string[]): string =>
-  `${marker}<span></span>\n${['', ...lines].map((l) => ' '.repeat(marker.length) + l).join('\n')}`;
+  `${marker}<span></span>\n${['', ...lines].map((l) => (l === '' ? l : ' '.repeat(marker.length) + l)).join('\n')}`;
 
 describe('a list item whose first paragraph is empty keeps what follows (#1709)', () => {
   it.each(AFTER.flatMap((c) => LISTS.map((l) => [c[0], l[0], c, l] as const)))(
@@ -89,7 +89,7 @@ describe('a list item whose first paragraph is empty keeps what follows (#1709)'
   it('an item later in the list, between two written items', () => {
     roundTrips(
       doc(ordered(1, li(para(text('a'))), li(empty, math('x')), li(para(text('c'))))),
-      // The blank line after the formula is upstream's: a block's trailing newline, indented like every other line.
+      // The blank line after the formula is upstream's: a block's trailing newline, left empty (#1714).
       `1. a\n${written('2. ', ['$$', 'x', '$$', ''])}\n3. c`,
     );
   });
@@ -119,7 +119,7 @@ describe('a list item whose first paragraph is empty keeps what follows (#1709)'
 
   it('HTML input: text before the first paragraph writes no `<span></span>`; whitespace before it is passed over', () => {
     expect(htmlToMarkdownReleasingDom('<ul><li>a<p></p><p>b</p></li></ul>')).not.toContain('<span></span>');
-    expect(htmlToMarkdownReleasingDom('<ul><li>\n  <p></p><p>b</p></li></ul>')).toBe('- <span></span>\n  \n  b');
+    expect(htmlToMarkdownReleasingDom('<ul><li>\n  <p></p><p>b</p></li></ul>')).toBe('- <span></span>\n\n  b');
   });
 
   it('a to-do is written as before (#1600)', () => {

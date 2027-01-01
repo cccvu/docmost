@@ -148,7 +148,7 @@ describe('a list mixing task and plain items reads each item by its own kind (#1
       '- a\n  - [ ] b\n  - c\n- [x] d',
       UL(`<li>a${TASKS(TODO('b')) + UL(LI('c'))}</li>\n`) + TASKS(TODO('d', true)),
       doc(bullet(li(p('a'), tasks(task(false, p('b'))), bullet(li(p('c'))))), tasks(task(true, p('d')))),
-      '- a\n  \n  - [ ] b\n  \n  - c\n\n- [x] d',
+      '- a\n\n  - [ ] b\n\n  - c\n\n- [x] d',
     ],
     [
       'a loose mixed list',

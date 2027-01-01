@@ -7,6 +7,10 @@
  * CCC #1654 — whitespace at the edge of a formula's own text, which Turndown writes outside its `$`, decides instead of
  * the text beside it: an ASCII space needs no separator; a no-break space before the `$` needs one, at the start of a
  * paragraph or heading too, where it is written `&#xA0;` (#1713; other blocks: markdown-leading-space.spec.ts).
+
+ *
+ * CCC #1714 — a formula whose own text starts with whitespace gets no separator after the formula before it: that
+ * whitespace is written between them, and only a no-break space still needs the separator before the second `$`.
  *
  * Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
@@ -133,5 +137,42 @@ describe('whitespace at the edge of a formula is written outside its `$` and dec
     ],
   ])('%s', (_name, html, markdown, expected) => {
     expectRoundTrip(fromHtml(html), markdown, fromHtml(expected));
+  });
+});
+
+describe('a formula followed by one whose text starts with whitespace gets no separator after its closer (#1714)', () => {
+  it.each<[string, string, string, string]>([
+    ['a space', `<p>a ${m('x')}${m(' y')}</p>`, 'a $x$ $y$', `<p>a ${m('x')} ${m('y')}</p>`],
+    // The separator before the second formula stays: the reader opens a formula only after an ASCII space.
+    ['a no-break space', `<p>a ${m('x')}${m('\u00A0y')}</p>`, 'a $x$\u00A0<!---->$y$', `<p>a ${m('x')}\u00A0${m('y')}</p>`],
+    [
+      'the next formula in italics',
+      `<p>a ${m('x')}<em>${m(' y')}</em></p>`,
+      'a $x$ *$y$*',
+      `<p>a ${m('x')} <em>${m('y')}</em></p>`,
+    ],
+    [
+      'the next formula in a link',
+      `<p>a ${m('x')}<a href="https://e.x">${m(' y')}</a></p>`,
+      'a $x$ [$y$](https://e.x)',
+      `<p>a ${m('x')} <a href="https://e.x">${m('y')}</a></p>`,
+    ],
+    ['a trailing space, then a leading space', `<p>a ${m('x ')}${m(' y')}</p>`, 'a $x$ $y$', `<p>a ${m('x')} ${m('y')}</p>`],
+    [
+      'control: nothing between them keeps the separator',
+      `<p>a ${m('x')}${m('y')}</p>`,
+      'a $x$<!---->$y$',
+      `<p>a ${m('x')}${m('y')}</p>`,
+    ],
+  ])('%s', (_name, html, markdown, expected) => {
+    expectRoundTrip(fromHtml(html), markdown, fromHtml(expected));
+  });
+
+  // The schema makes an image a block of its own, so this is the writer on direct HTML: the walk passes over the image
+  // to the formula, and the closer is followed by the image's `!`.
+  it('an image between them', () => {
+    const markdown = htmlToMarkdownReleasingDom(`<p>a ${m('x')}<img src="https://e.x/i.png">${m(' y')}</p>`);
+    expect(markdown).toBe('a $x$![](https://e.x/i.png) $y$');
+    expect(findAll(read(markdown), 'mathInline')).toHaveLength(2);
   });
 });

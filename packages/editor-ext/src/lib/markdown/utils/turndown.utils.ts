@@ -98,12 +98,12 @@ function orderedListItem(turndownService: _TurndownService) {
       } else {
         prefix = `${options.bulletListMarker} `;
       }
-      content = content.replace(/\n/gm, '\n' + ' '.repeat(prefix.length)); // CCC #1550: under the marker's content column
+      content = content.replace(/\n(?=[^\n])/g, '\n' + ' '.repeat(prefix.length)); // CCC #1550: under the marker's content column; CCC #1714: empty lines stay empty
 
       return (
         prefix +
         content +
-        (node.nextSibling && !/\n$/.test(content) ? '\n' : '')
+        (node.nextSibling ? '\n' : '') // CCC #1714: the blank line between items, now empty
       );
     },
   });

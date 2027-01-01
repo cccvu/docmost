@@ -203,9 +203,9 @@ describe('a nested run and a highlight ending in = in a list item (CCC #1624, #1
     `<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"></label><div><p></p><p>${inner}</p></div></li></ul>`;
   const nested = 'x <strong>see <em>(b)</em>.</strong> y';
   it.each<[string, string, string]>([
-    ['a nested run in a later paragraph', later(nested), '- a\n  \n  x **see <em>(b)</em>.** y'],
+    ['a nested run in a later paragraph', later(nested), '- a\n\n  x **see <em>(b)</em>.** y'],
     ['a nested run in a to-do after an empty paragraph', todo(nested), '- [ ] <!---->\n\n  x **see <em>(b)</em>.** y'],
-    ['a highlight ending in = in a later paragraph', later('<mark>a=</mark>'), '- a\n  \n  ==a=<!---->=='],
+    ['a highlight ending in = in a later paragraph', later('<mark>a=</mark>'), '- a\n\n  ==a=<!---->=='],
     ['a highlight ending in = in a to-do after an empty paragraph', todo('<mark>a=</mark>'), '- [ ] <!---->\n\n  ==a=<!---->=='],
   ])('%s', (_name, html, markdown) => {
     expectRoundTrip(html, markdown);

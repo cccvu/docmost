@@ -142,7 +142,7 @@ describe('<details> converts its children as DOM nodes (#145)', () => {
     [
       'in a list',
       '<ul><li><p>a</p><details><summary>s</summary><div data-type="detailsContent"><p>c</p><p>d</p></div></details></li></ul>',
-      '- a\n  <details>\n  <summary>s</summary>\n  \n  c\n  \n  d\n  \n  </details>',
+      '- a\n  <details>\n  <summary>s</summary>\n\n  c\n\n  d\n\n  </details>',
     ],
   ];
 
