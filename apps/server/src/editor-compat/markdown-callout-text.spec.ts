@@ -123,17 +123,17 @@ describe('a link or image holding `:::` (#1713)', () => {
   });
 });
 
-describe('known limitations (#1713)', () => {
-  it('inline code is written as it is: a code span holding `:::info x` reads back as text unless a `:::` follows', () => {
-    roundTrips(doc(para(text('a '), text(':::info x', code), text(' b'))), 'a `:::info x` b');
+// A backslash is literal in code, so the writer has no escape there: the reader skips code spans
+// (markdown-callout-code-spans.spec.ts).
+describe('a callout opener or closer in a code span', () => {
+  it('a code span holding `:::info x` before a later `:::` in code reads back as text', () => {
+    roundTrips(doc(para(text(':::info x', code)), para(text('y')), para(text(':::', code))), '`:::info x`\n\ny\n\n`:::`');
   });
+});
 
-  // A backslash is literal in code, so the writer has no escape there; the reader's cut does not skip code spans.
-  it('a code span holding `:::info x` before a later `:::` reads back as a callout (a reader limitation)', () => {
-    const page = doc(para(text(':::info x', code)), para(text('y')), para(text(':::', code)));
-    const out = jsonToMarkdown(page);
-    expect(out).toBe('`:::info x`\n\ny\n\n`:::`');
-    expect(shape(read(out))).toContain('callout');
+describe('known limitations (#1713)', () => {
+  it('inline code is written as it is: a code span holding `:::info x` reads back as text', () => {
+    roundTrips(doc(para(text('a '), text(':::info x', code), text(' b'))), 'a `:::info x` b');
   });
 
   // Each text node is escaped alone, so `::` ending one node and `:` starting the next are written `:::`. Escaping every

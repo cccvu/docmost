@@ -35,7 +35,7 @@ describe('the neighbour stand-ins (CCC #1603, #1624)', () => {
     ['tagBefore', false, false, false, false, false],
     ['escaped', false, false, false, false, false],
     ['formula', false, false, false, false, false],
-    // The `*` closer takes `~` as a letter; `~` before `~~` would make a run of 3.
+    // The `*` closer reads past `~~` to the struck text, taken as a letter; `~` before `~~` would make a run of 3.
     ['strike', false, true, false, true, false],
     // Passed only after a `*` closer (never before an opener): a sibling `*` run would join it.
     ['star', true, true, true, false, false],

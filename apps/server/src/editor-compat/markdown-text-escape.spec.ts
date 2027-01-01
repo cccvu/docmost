@@ -116,14 +116,15 @@ describe('literal character references read back as written (CCC #1589)', () => 
     ['text', '<p>&amp;lt;b&amp;gt;</p>', '\\&lt;b\\&gt;'],
     ['an ordinary query string', '<p>https://e.x/?a=1&amp;b=2 &amp; c</p>', 'https://e.x/?a=1&b=2 & c'],
     ['a decimal reference past 7 digits', '<p>&amp;#12345678;</p>', '&#12345678;'],
-    ['a bare URL', '<p>see https://e.x/?a&amp;copy;=1</p>', 'see https://e.x/?a&amp;copy;=1'],
+    ['a bare URL', '<p>see https://e.x/?a&amp;copy;=1</p>', 'see https://e.x/?a&copy;=1'],
     ['a link label equal to its href', '<p><a href="https://e.x/&amp;copy;">https://e.x/&amp;copy;</a></p>', '[https://e.x/\\&copy;](https://e.x/&amp;copy;)'],
     ['inline math', `<p>x ${m('&amp;lt;')} y</p>`, 'x $\\&lt;$ y'],
   ])('in %s, a reference is written as expected', (_name, html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
   });
 
-  // A bare URL is plain text that marked autolinks on read-back; a backslash would stay in it, `&amp;` does not.
+  // A bare URL is plain text that marked autolinks on read-back, keeping its `&` as written; a backslash or `&amp;`
+  // would stay in it.
   it.each<[string, string]>([
     ['mid-URL', '<p>see https://e.x/?a&amp;copy;=1 and www.e.x/&amp;#169;/c</p>'],
     ['ending a URL', '<p>see https://e.x/a&amp;copy;</p>'],
@@ -137,11 +138,14 @@ describe('literal character references read back as written (CCC #1589)', () => 
     }
   });
 
+  // marked's trim ends the URL before a trailing reference, which is then text.
   it("a bare URL ending in a reference: the link's href is marked's own bare-URL extent", () => {
-    const page = read(htmlToMarkdownReleasingDom('<p>see https://e.x/a&amp;copy;</p>'));
+    const markdown = htmlToMarkdownReleasingDom('<p>see https://e.x/a&amp;copy;</p>');
+    expect(markdown).toBe('see <https://e.x/a>\\&copy;');
+    const page = read(markdown);
     const links = findAll(page, 'text').flatMap((t) => (t.marks ?? []).filter((mk) => mk.type === 'link'));
-    expect(links.map((mk) => mk.attrs!.href)).toEqual(['https://e.x/a&copy']);
-    expect(runs(page)).toEqual(['"see "[]', '"https://e.x/a&copy"[link=https://e.x/a&copy]', '";"[]']);
+    expect(links.map((mk) => mk.attrs!.href)).toEqual(['https://e.x/a']);
+    expect(runs(page)).toEqual(['"see "[]', '"https://e.x/a"[link=https://e.x/a]', '"&copy;"[]']);
   });
 });
 
@@ -298,7 +302,7 @@ describe("escapeMarkup closes a > exactly where Turndown's pair step would", () 
 
   it.each<[string, string, number[], string]>([
     ['a reference in text', 'a&copy;b', [], 'a\\&copy;b'],
-    ['a reference in a URL span', 'a&copy;b', [1, 8], 'a&amp;copy;b'],
+    ['a reference in a URL span', 'a&copy;b', [1, 8], 'a&copy;b'],
     ['a reference after a URL span', 'x&copy;', [0, 1], 'x\\&copy;'],
     ['no reference', '& &a &#; &#x; &#12345678; &#x1234567;', [], '& &a &#; &#x; &#12345678; &#x1234567;'],
     ['a non-ASCII word', '&é;', [], '&é;'],

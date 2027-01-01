@@ -13,15 +13,17 @@ import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/bloc
  *    space, as a plain scan of the text it is given, though it keeps its answer for the inline run (the tokenizer
  *    decides whether a formula opens there: `markdown-inline-math-runs.spec.ts`);
  *  - block math's `start()` (`ccc/markdown/block-starts.ts`) shares one scan with the callout `start()` and stops at
- *    the paragraph end; the plain reader searches to the end of the text, which cuts in the same place because marked's
- *    paragraph ends there anyway. Block math starts at the first `$$` that is not escaped, not part of a run of three
+ *    the paragraph end; the plain reader searches up to where marked's own paragraph rule ends the paragraph (a cut
+ *    past it could change that end: a list marker the cut leaves with nothing after it no longer interrupts, as in
+ *    `)\n- $$x$$`). Block math starts at the first `$$` that is not escaped, not part of a run of three
  *    or more `$` (an escaped `$` is text, so `\$$$` opens at its last two), and followed by a closing `$$`;
  *  - the `==highlight==` `start()` returns `src.indexOf("==")`.
  * Pinned by seeded sweeps against those plain readers, and controls showing the sweep sees a one-character change, the
  * old `$$` rule and a `$$` cut with no closer, and that the old rule cuts a run of `$` at almost every `$`.
  */
 
-const { Marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
+const { Lexer, Marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
+const PARAGRAPH: RegExp = Lexer.rules.block.gfm.paragraph;
 
 type Ext = Record<string, unknown>;
 const parser = (block: Ext, inline: Ext, highlight: Ext = highlightExtension) => {
@@ -55,8 +57,11 @@ const plainBlockWith = (opens: (src: string, i: number, first: string | undefine
   ...mathBlockExtension,
   start(this: { lexer: object }, src: string) {
     const whole = seen.get(this.lexer);
-    const first = whole !== undefined && whole.length === src.length + 1 ? whole[0] : undefined;
-    for (let i = src.indexOf('$$'); i !== -1; i = src.indexOf('$$', i + 1)) {
+    const pass = whole !== undefined && whole.length === src.length + 1 ? whole : undefined;
+    const first = pass?.[0];
+    // Where marked's paragraph ends in the uncut text, as an index into `src`.
+    const end = pass === undefined ? src.length : (PARAGRAPH.exec(pass)?.[0].length ?? 1) - 1;
+    for (let i = src.indexOf('$$'); i !== -1 && i < end; i = src.indexOf('$$', i + 1)) {
       if (opens(src, i, first)) return i;
     }
     return -1;

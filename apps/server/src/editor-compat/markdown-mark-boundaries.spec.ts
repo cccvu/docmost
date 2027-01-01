@@ -11,6 +11,7 @@ import {
   HIGHLIGHT_WORD,
   OPENS_AFTER,
   STAR_WORD,
+  STAR_WORD_BEFORE,
   STRIKE_WORD,
   boundaryAfter,
   boundaryBefore,
@@ -160,7 +161,7 @@ describe('a mark next to a letter keeps its delimiters (CCC #1603)', () => {
   });
 });
 
-// The classes are hand copies of marked's GFM delimiter rules (marked 17.0.5) and the fork's `==` reader. A marked bump
+// The classes are hand copies of marked's GFM delimiter rules (marked 18.4.4) and the fork's `==` reader. A marked bump
 // that changes a rule reds the source pins; the reader rows check each class against the real read-back.
 describe("the boundary agrees with the readers' delimiter rules", () => {
   const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
@@ -179,9 +180,12 @@ describe("the boundary agrees with the readers' delimiter rules", () => {
     expect(gfm.punctuation.source).toBe(`^((?![*_])${punctSpace})`);
     expect(gfm.emStrongLDelim.source.startsWith(`^(?:\\*+(?:((?!\\*)${punct})|([^\\s*]))?)`)).toBe(true);
     expect(gfm.emStrongRDelimAst.source).toContain(`|(?!\\*)(?!~)${punctSpace}(\\*+)(?=${starWord})|`);
+    expect(gfm.emStrongRDelimAst.source).toContain(`|${STAR_WORD_BEFORE.source.slice(1)}(\\*+)(?!\\*)(?=`);
     expect(gfm.delLDelim.source).toBe(`^~~?(?:(${punct})|[^\\s~])`);
     expect(gfm.delRDelim.source).toContain(`|(?!~)${punctSpace}(~~?)(?=${strikeWord})|`);
-    for (const re of [OPENS_AFTER, DELIMITER_PUNCT, STAR_WORD, STRIKE_WORD, HIGHLIGHT_WORD]) expect(re.flags).toBe('u');
+    for (const re of [OPENS_AFTER, DELIMITER_PUNCT, STAR_WORD, STAR_WORD_BEFORE, STRIKE_WORD, HIGHLIGHT_WORD]) {
+      expect(re.flags).toBe('u');
+    }
   });
 
   // Characters with no other Markdown meaning here: letters, digits, punctuation, symbols, a space.
@@ -201,12 +205,15 @@ describe("the boundary agrees with the readers' delimiter rules", () => {
     expect(wrong).toEqual([]);
   });
 
+  // A text `~` is written escaped, so `~` after a `*` closer is a sibling strike's `~~` (`NEIGHBOUR.strike`), here with
+  // a letter first: marked's `*` closer reads past the `~`s to it.
   it.each(Object.keys(MARK) as Array<keyof typeof MARK>)('%s: a boundary is written after the closer exactly where the reader refuses it', (d) => {
     const wrong: string[] = [];
     for (const last of CHARS.filter((c) => c !== ' ' && c !== '=' && c !== '~')) {
       for (const after of CHARS) {
-        const refused = !opens(`${d}b${last}${d}${after}`, d);
-        const fixed = opens(`${d}b${last}${d}<!---->${after}`, d);
+        const text = after === '~' && d[0] === '*' ? '~~q~~' : after;
+        const refused = !opens(`${d}b${last}${d}${text}`, d);
+        const fixed = opens(`${d}b${last}${d}<!---->${text}`, d);
         if (boundaryAfter(d, last, after) !== (refused && fixed)) wrong.push(`${last}${d}${after}`);
       }
     }

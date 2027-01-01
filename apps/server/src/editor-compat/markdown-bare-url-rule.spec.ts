@@ -1,11 +1,11 @@
 /**
  * CCC #1620 — a bare URL in text reads back as written over a Markdown round trip: one the text escape would change
- * (`\ * _ $ [ ] backtick`), one glued to a following mark, link or formula, and one holding a `&` its href decodes
- * (`&copy/`, `&#169`). Fork-owned; the pre-pass is editor-ext `ccc/markdown/url-ends.ts`, the writer `linkRule` and
- * `safeDestination` in `ccc/markdown/literal-escape.ts`. Its own file, like each markdown-fidelity-*.spec.ts area; it
- * loads only the built editor-ext.
+ * (`\ * _ $ [ ] backtick`), one glued to a following mark, link or formula, and one holding a `&` (`&copy/`, `&#169`),
+ * which stays as written, or in the tail marked's trim gives back to the text (`https://e.x/a&copy;`). Fork-owned; the
+ * pre-pass is editor-ext `ccc/markdown/url-ends.ts`, the writer `linkRule` and `safeDestination` in
+ * `ccc/markdown/literal-escape.ts`. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built
+ * editor-ext.
  */
-import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { Window } from 'happy-dom';
 import { htmlToMarkdown } from '@docmost/editor-ext';
@@ -188,30 +188,31 @@ describe('a bare URL glued to a following mark, link or formula ends there (CCC 
   });
 });
 
-describe('a bare URL holding a & its href decodes keeps its href (CCC #1620)', () => {
+// marked keeps a bare URL's text and href as written, so the `&` is written as it is.
+describe('a bare URL holding a & keeps its href as written (CCC #1620)', () => {
   it.each<Row>([
     [
       'the issue repro: a legacy name',
       '<p>see https://e.x/&amp;copy/b</p>',
-      'see https://e.x/&amp;copy/b',
+      'see https://e.x/&copy/b',
       `<p>see ${link('https://e.x/&amp;copy/b')}</p>`,
     ],
     [
       'a legacy name ending the URL',
       '<p>see https://e.x/?a&amp;not x</p>',
-      'see https://e.x/?a&amp;not x',
+      'see https://e.x/?a&not x',
       `<p>see ${link('https://e.x/?a&amp;not')} x</p>`,
     ],
     [
       'a numeric reference',
       '<p>see https://e.x/&amp;#169/b</p>',
-      'see https://e.x/&amp;#169/b',
+      'see https://e.x/&#169/b',
       `<p>see ${link('https://e.x/&amp;#169/b')}</p>`,
     ],
     [
       'a hex reference',
       '<p>see https://e.x/&amp;#x41b</p>',
-      'see https://e.x/&amp;#x41b',
+      'see https://e.x/&#x41b',
       `<p>see ${link('https://e.x/&amp;#x41b')}</p>`,
     ],
     [
@@ -375,7 +376,7 @@ describe('the SPA path: a string with a DOMParser is written as the engine write
   it.each<[string, string]>([
     ['<p>https://a/<em>b</em></p>', '<https://a/>*b*'],
     ['<p>see https://e.x/a_b$c</p>', 'see https://e.x/a_b$c'],
-    ['<p>see https://e.x/&amp;copy/b</p>', 'see https://e.x/&amp;copy/b'],
+    ['<p>see https://e.x/&amp;copy/b</p>', 'see https://e.x/&copy/b'],
   ])('%j is written %j', (html, markdown) => {
     expect(htmlToMarkdownReleasingDom(html)).toBe(markdown);
     expect(htmlToMarkdown(html)).toBe(markdown);
@@ -436,22 +437,19 @@ describe('the bare-URL pass stays linear (CCC #1620)', () => {
     );
   }, 60_000);
 
-  it('the measurement itself: marked reading one over-limit URL, unbounded, fails the bound', () => {
-    // What the pass would cost with no length limit: marked's own URL read (its trim) on the same span.
-    const { Lexer, Tokenizer, marked } = require(
-      createRequire(require.resolve('@docmost/editor-ext')).resolve('marked'),
-    ) as {
-      Lexer: new (options: object) => unknown;
-      Tokenizer: new () => { url(src: string): unknown };
-      marked: { defaults: object };
-    };
+  // marked's own trim is linear, so the control is a trim that rereads the span once per character it trims.
+  it('the measurement itself: a quadratic trim of one over-limit URL fails the bound', () => {
     const span = `https://a/${run.repeat(20)}`;
+    const quadraticTrim = (url: string): string => {
+      let kept = url;
+      while (/[*_]$/.test(kept.split('').join(''))) kept = kept.slice(0, -1);
+      return kept;
+    };
+    expect(quadraticTrim(span)).toBe('https://a/');
     expectLinear(
       ratio(
         () => {
-          const tokenizer = new Tokenizer();
-          new Lexer({ ...marked.defaults, tokenizer });
-          tokenizer.url(span);
+          quadraticTrim(span);
           return convert(`<p>${span}&lt;</p>`);
         },
         () => convert(`<p>httpx/a/${run.repeat(20)}&lt;</p>`),

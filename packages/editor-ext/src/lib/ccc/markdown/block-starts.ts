@@ -15,33 +15,56 @@
  * A block cuts only where its tokenizer then matches, as a refused cut would merge back into the paragraph with a line
  * break: block math at the first `$$` that is not backslash-escaped, not part of a run of three or more `$`, and
  * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
- * at least two characters after the type (#1712), so a bare `:::` cuts nothing. Per kind, the closer found is
- * remembered (`closes`), and so, per lexed string, is finding none, so text that several passes reach is not searched
- * again.
+ * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
+ * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree). The `$$`
+ * closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts remembers the
+ * callout closers; so text that several passes reach is not searched again.
  *
- * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads its pass record,
- * and the paragraph tokenizer's (table-bounds.ts); and the emphasis and strikethrough tokenizers', which read the
- * inline call frames of its lexer hook (emphasis-bounds.ts).
+ * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
+ * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
+ * lexer hook (emphasis-bounds.ts). Overriding `lheading` turns marked's own `lheadingBlocked` off, so its `text` and
+ * `lheading` overrides carry a copy (lheading-blocked.ts). The rule copies below are marked 18's; specs pin them to the
+ * installed marked.
  */
-import type { MarkedExtension, Token } from 'marked';
+import { Tokenizer } from 'marked';
+import type { MarkedExtension } from 'marked';
 import { emphasisBounds } from './emphasis-bounds';
-import { blockCallKey, callKeyHooks } from './lexer-calls';
-import { TABLE_DELIMITER, TABLE_HEADER, paragraphBounds, refusesTable } from './table-bounds';
+import { codeSpanReadChars, outsideCode } from './code-spans';
+import { blockCallSrc, callKeyHooks } from './lexer-calls';
+import { calloutCloserReadChars, closeAfter } from './callout-close';
+import {
+  lheadingBlocked,
+  lheadingResetCounts,
+  lheadingRun,
+  lheadingTried,
+  passStarts,
+  textLine,
+} from './lheading-blocked';
+import { blockPass, memoKey, spanKey } from './pass-keys';
 
 const BACKSLASH = 92;
 const NEWLINE = 10;
 const DOLLAR = 36;
 const BACKTICK = '`';
 
-/** @internal marked 17's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule); a spec
+/** @internal marked's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule); a spec
  * pins it to the installed marked. */
 export const HTML_TAGS =
   'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|' +
   'fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|' +
   'menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|' +
   'tr|track|ul';
-/** @internal marked 17's list item start that ends a paragraph, a bare marker included; a spec pins it. */
-export const LIST_INTERRUPT = String.raw` {0,3}(?:[*+-]|1[.)])[ \t]`;
+/** marked's HTML block opener that ends a paragraph or a setext heading's text (`_htmlInterrupt`). */
+const HTML_INTERRUPT =
+  String.raw` {0,3}(?:<\/?(?:${HTML_TAGS})(?:[ \t]+|\n|\/?>)|<(?:(?:script|pre|style|textarea)(?:[\s>]|$)|!--)` +
+  String.raw`|<\?|<![A-Za-z]|<!\[CDATA\[)`;
+/** @internal marked's list item start that ends a paragraph: a non-empty item, `1.` or `1)` if ordered. Spec-pinned. */
+export const LIST_INTERRUPT = String.raw` {0,3}(?:[*+-]|0{0,8}1[.)])[ \t]+[^ \t\n]`;
+/** @internal marked's GFM table header line and delimiter row (`gfmTableHeader`), which end a paragraph; a spec pins
+ * them. */
+export const TABLE_HEADER = String.raw`[^\n ].*`;
+export const TABLE_DELIMITER =
+  String.raw`(?!-[ \t])(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?`;
 /**
  * A GFM table as marked's paragraph sees it: the shape alone, cell counts unchecked, so a table its tokenizer then
  * refuses ends the paragraph too. `.` stops at U+2028 and U+2029, as in marked.
@@ -55,47 +78,62 @@ const TABLE = String.raw` *${TABLE_HEADER}\n {0,3}${TABLE_DELIMITER}(?:\n|$)`;
  * what keeps a pass from rescanning the text past its paragraph.
  */
 const PARAGRAPH_END = [
-  String.raw` *\n`,
+  String.raw`[ \t]*\n`,
   String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n|$)`,
-  String.raw` {0,3}(?:#{1,6}(?:\s|$)|>)`,
+  String.raw` {0,3}(?:#{1,6}(?:[ \t\n]|$)|>)`,
   LIST_INTERRUPT,
   // `~{3,}(?!~)`: the run is matched whole, as `[^\n$:]*` could also take its tail and backtrack quadratically.
-  String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*\n)|~{3,}(?!~))[^\n$:]*\n`,
-  String.raw`<\/?(?:${HTML_TAGS})(?: +|\n|\/?>)|<(?:script|pre|style|textarea|!--)`,
+  String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*(?:\n|$))|~{3,}(?!~))[^\n$:]*(?:\n|$)`,
+  HTML_INTERRUPT,
 ].join('|');
+const FENCE_START = String.raw` {0,3}(?:${BACKTICK}{3,}(?=[^${BACKTICK}\n]*(?:\n|$))|~{3,})`;
+const HEADING_START = String.raw` {0,3}#{1,6}(?:[ \t\n]|$)`;
 /**
- * @internal marked 17's lines that end a setext heading's text (its `lheading` rule's lookaheads), on its first line
- * or any other; a blank line also ends it after the first. A spec pins them.
+ * @internal marked's `lheading` rule's lookaheads: the lines that keep its first line from starting a heading, and the
+ * lines that end its text after that (`lheadingCore`, `createLheading`). A spec pins them.
  */
-export const SETEXT_TEXT_ENDS = [
+export const SETEXT_FIRST_LINE = [
   String.raw` {0,3}(?:[*+-]|\d{1,9}[.)]) `,
   String.raw`(?: {4}| {0,3}\t)`,
-  String.raw` {0,3}(?:${BACKTICK}{3,}|~{3,})`,
+  FENCE_START,
   String.raw` {0,3}>`,
-  String.raw` {0,3}#{1,6}`,
-  String.raw` {0,3}<[^\n>]+>\n`,
-  String.raw` {0,3}\|?(?:[:\- ]*\|)+[\:\- ]*\n`,
+  HEADING_START,
+  HTML_INTERRUPT,
 ].join('|');
-const UNDERLINE = String.raw` {0,3}(?:=+|-+) *(?:\n|$)`;
+export const SETEXT_TEXT_ENDS = [
+  String.raw`[ \t]*\n`,
+  LIST_INTERRUPT,
+  FENCE_START,
+  String.raw` {0,3}>`,
+  HEADING_START,
+  String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)`,
+  HTML_INTERRUPT,
+].join('|');
+const UNDERLINE = String.raw` {0,3}(?:=+|-+)[ \t]*(?:\n|$)`;
 /** A `$` run, or a callout opener with its type captured (the only numbered group in the scans). */
 const CANDIDATE = String.raw`\$\$+|:::(?=([a-zA-Z0-9]+)\s)`;
 /** A candidate, or a line break before a paragraph end (`p`) or a table (`t`). */
 const SCAN = new RegExp(String.raw`${CANDIDATE}|\n(?=(?:${PARAGRAPH_END})(?<p>)|${TABLE}(?<t>))`, 'g');
+/**
+ * `SCAN` for a paragraph that starts with a table header marked's table tokenizer refused (`state.rejectedTable`):
+ * marked reads that paragraph with a rule that no table ends (`getParagraphRule`).
+ */
+const SCAN_NO_TABLE = new RegExp(String.raw`${CANDIDATE}|\n(?=(?:${PARAGRAPH_END})(?<p>))`, 'g');
 /**
  * What decides a setext heading, in the order marked's `lheading` tries it at a line break: an underline (`u`), a line
  * that ends the heading's text (`x`), a paragraph end that does not (`p`) or a table (`t`); or a candidate, or a
  * character that `.` does not match, which also ends the text (`end`).
  */
 const SETEXT_SCAN = new RegExp(
-  String.raw`${CANDIDATE}|\n(?=${UNDERLINE}(?<u>)|(?:\s*?\n|${SETEXT_TEXT_ENDS})(?<x>)|(?:${PARAGRAPH_END})(?<p>)|${TABLE}(?<t>))|[\r\u2028\u2029](?<end>)`,
+  String.raw`${CANDIDATE}|\n(?=${UNDERLINE}(?<u>)|(?:${SETEXT_TEXT_ENDS})(?<x>)|(?:${PARAGRAPH_END})(?<p>)|${TABLE}(?<t>))|[\r\u2028\u2029](?<end>)`,
   'g',
 );
 /**
- * The GFM `lheading` rule the scans above model. Under other options (no GFM, pedantic) marked's rule differs, and
- * marked decides.
+ * The `lheading` rule the scans above model, with GFM's paragraph ends. Under other options marked decides: pedantic
+ * has another rule, and without GFM no table ends a paragraph.
  */
 const GFM_SETEXT =
-  String.raw`^(?!${SETEXT_TEXT_ENDS})((?:.|\n(?!\s*?\n|${SETEXT_TEXT_ENDS}))+?)\n {0,3}(=+|-+) *(?:\n+|$)`;
+  String.raw`^(?!${SETEXT_FIRST_LINE})((?:.|\n(?!${SETEXT_TEXT_ENDS}))+?)\n {0,3}(=+|-+)[ \t]*(?:\n+|$)`;
 const setextRules = new WeakMap<RegExp, boolean>();
 function isGfmSetext(rule: unknown): boolean {
   if (!(rule instanceof RegExp)) return false;
@@ -105,7 +143,7 @@ function isGfmSetext(rule: unknown): boolean {
 }
 /** Past a paragraph end: only an underline (`u`) or the end of the heading's text decides. */
 const SETEXT_TAIL = new RegExp(
-  String.raw`\n(?=${UNDERLINE}(?<u>)|\s*?\n|${SETEXT_TEXT_ENDS})|[\r\u2028\u2029]`,
+  String.raw`\n(?=${UNDERLINE}(?<u>)|${SETEXT_TEXT_ENDS})|[\r\u2028\u2029]`,
   'g',
 );
 
@@ -128,19 +166,9 @@ interface Tally {
 }
 const START: Tally = { chars: 0 };
 const SETEXT: Tally = { chars: 0 };
-/**
- * @internal Test-only: how far the `start()` scans have moved since load. It counts the characters passed over, not
- * the regex's own lookahead work, so a spec bounds that with timed rows.
- */
-export const scannedChars = (): number => START.chars;
-/** @internal Test-only: as `scannedChars`, for the setext-heading scans. */
-export const setextScannedChars = (): number => SETEXT.chars;
-/** @internal Test-only: the math cuts the `start()`s have returned since load. */
+/** The cuts the `start()`s have returned since load. */
 let mathCuts = 0;
-export const mathCutsReturned = (): number => mathCuts;
-/** @internal Test-only: the callout cuts the `start()`s have returned since load. */
 let calloutCuts = 0;
-export const calloutCutsReturned = (): number => calloutCuts;
 
 /** One kind's closer search and what it remembers. */
 interface Closer {
@@ -161,31 +189,29 @@ interface Closer {
   read: number;
 }
 const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
-const CALLOUT: Closer = { needle: ':::', fromEnd: 0, none: new WeakMap(), read: 0 };
-/** @internal Test-only: the characters the `$$` closer search has read since load. */
-export const closerReadChars = (): number => MATH.read;
-/** @internal Test-only: the characters the callout closer search has read since load. */
-export const calloutCloserReadChars = (): number => CALLOUT.read;
-
 /**
- * A key for the one string the current pass is a suffix of: its `blockTokens` call (`lexer-calls.ts`), or without
- * one, the pass's token array if marked lexes one string with it: the document's (`lexer.tokens`) or a list item's (a
- * fresh array, keyed while `state.top` is false, so not after a nested list ends). A blockquote reuses its array
- * across its chunks, so without a call key it gets none.
+ * @internal Test-only: a snapshot of the counts since load.
+ *  - `scanned`, `setextScanned`: how far the `start()` and setext-heading scans have moved. They count the characters
+ *    passed over, not the regex's own lookahead work, so a spec bounds that with timed rows.
+ *  - `mathCuts`, `calloutCuts`: the cuts the `start()`s have returned.
+ *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches (callout-close.ts)
+ *    have read.
+ *  - `codeSpanRead`: the characters the code-span reader has read (code-spans.ts).
+ *  - `contInterruptResets`, `lineInterruptResets`, `tableStopResets`: how often each reset of the `lheadingBlocked`
+ *    copy fired (lheading-blocked.ts).
  */
-function memoKey(lexer: object, src: string): object | undefined {
-  const call = blockCallKey(lexer);
-  if (call !== undefined) return call;
-  const pass = blockPass.get(lexer);
-  if (pass === undefined || pass.src !== src) return undefined;
-  const { tokens, state } = lexer as { tokens?: unknown; state?: { top?: boolean } };
-  return pass.tokens === tokens || state?.top === false ? pass.tokens : undefined;
-}
+export const blockStartCounts = () => ({
+  scanned: START.chars,
+  setextScanned: SETEXT.chars,
+  mathCuts,
+  calloutCuts,
+  mathCloserRead: MATH.read,
+  calloutCloserRead: calloutCloserReadChars(),
+  codeSpanRead: codeSpanReadChars(),
+  ...lheadingResetCounts(),
+});
 
-/**
- * Whether `c`'s closer starts at or after `from`: for a `$$` at `from - 3`, the block-math tokenizer's closer; for a
- * `:::type` at `from - 5 - type.length`, the callout tokenizer's.
- */
+/** Whether a `$$` closer starts at or after `from`: for a `$$` at `from - 3`, the block-math tokenizer's closer. */
 function closes(c: Closer, src: string, from: number, input: object | undefined): boolean {
   if (input !== undefined && src.length - from <= (c.none.get(input) ?? -1)) return false;
   const known = src.length - c.fromEnd;
@@ -205,14 +231,23 @@ function closes(c: Closer, src: string, from: number, input: object | undefined)
  * an exact `$$`: after an odd run of backslashes its first `$` is escaped text (a `$` before an inline formula is
  * written `\$$x$`) and the rest must be exactly `$$`; a run right after a `$` (the tail of a run that starts before the
  * scan or before `src`) opens nothing. `before` is the character just before `src`, for a run that reaches its start.
- * A `$$` opens only if a closing `$$` starts at least one character after it, and a `:::type` only if a `:::` starts
- * at least two characters after the type, as their tokenizers require (`closes`; `input` keys its memo of no closer).
+ * A `$$` opens only if a closing `$$` starts at least one character after it, and a `:::type` only if it is outside a
+ * code span and its tokenizer finds a closer (`closes`, `closeAfter`): `input` keys the memo of no `$$` closer, `spans`
+ * the code-span reader's and the callout closer's (`spanKey`).
  */
-function opens(m: RegExpExecArray, src: string, before: number | undefined, input: object | undefined) {
+function opens(
+  m: RegExpExecArray,
+  src: string,
+  before: number | undefined,
+  input: object | undefined,
+  spans: object | undefined,
+) {
   const i = m.index;
   const type = m[1];
   if (type !== undefined) {
-    return closes(CALLOUT, src, i + 5 + type.length, input) ? { at: i, kind: 'callout' as const } : undefined;
+    // an opener in a code span is text, and so is a `:::` there (`closeAfter`)
+    if (outsideCode(spans, src, i) !== i) return undefined;
+    return closeAfter(src, i + 3 + type.length, spans) !== -1 ? { at: i, kind: 'callout' as const } : undefined;
   }
   let slashes = 0;
   while (slashes < i && src.charCodeAt(i - slashes - 1) === BACKSLASH)
@@ -226,19 +261,33 @@ function opens(m: RegExpExecArray, src: string, before: number | undefined, inpu
     : undefined;
 }
 
+/** Where a scan reads, and from what. */
+interface CandidateSearch {
+  src: string;
+  from: number;
+  /** The character just before `src`, if known (`opens`). */
+  before?: number;
+  /** Keys the memo of no closer (`closes`). */
+  input?: object;
+  /** Keys the code-span reader and the callout closer search (`spanKey`); `input` when absent (an explicit
+   * `undefined` keeps no memo). */
+  spans?: object;
+}
+/** A `CandidateSearch` with the scan to run and the tally it adds to. */
+interface StopSearch extends CandidateSearch {
+  scan: RegExp;
+  tally: Tally;
+}
+
 /**
  * The first stop of `scan` in `src` from `from`: a candidate that opens, or a line break or character the scan stops
  * at; undefined at the end of the text. A candidate on a table's header line still cuts first; past that line the
  * table is a paragraph end.
  */
-function firstStop(
-  src: string,
-  from: number,
-  before: number | undefined,
-  scan: RegExp,
-  input: object | undefined,
-  tally: Tally,
-): Stop | undefined {
+function firstStop(search: StopSearch): Stop | undefined {
+  const { src, before, input, scan, tally } = search;
+  const spans = 'spans' in search ? search.spans : input;
+  let { from } = search;
   let end = src.length;
   let table = -1;
   scan.lastIndex = from;
@@ -255,7 +304,7 @@ function firstStop(
     if (g.u !== undefined) return { index: i, kind: 'underline' };
     if (g.x !== undefined || g.end !== undefined) return { index: i, kind: 'textEnd' };
     if (g.p !== undefined) return { index: i, kind: 'paragraphEnd' };
-    const found = opens(m, src, before, input);
+    const found = opens(m, src, before, input, spans);
     if (found !== undefined) return { index: i, ...found };
     tally.chars += m[0].length - 1;
     from = scan.lastIndex;
@@ -266,10 +315,10 @@ function firstStop(
 
 /**
  * The first candidate in `src` from `from` before the paragraph ends, or undefined. `src` is the rest of the text being
- * lexed, as the block tokenizers see it.
+ * lexed, as the block tokenizers see it; `scan` is `SCAN`, or `SCAN_NO_TABLE` for a paragraph no table ends.
  */
-function nextCandidate(src: string, from: number, before: number | undefined, input?: object): Candidate | undefined {
-  const stop = firstStop(src, from, before, SCAN, input, START);
+function nextCandidate(search: CandidateSearch, scan: RegExp = SCAN): Candidate | undefined {
+  const stop = firstStop({ ...search, scan, tally: START });
   return stop?.kind === 'math' || stop?.kind === 'callout' ? { at: stop.at, kind: stop.kind } : undefined;
 }
 
@@ -278,7 +327,7 @@ function nextCandidate(src: string, from: number, before: number | undefined, in
  * it reaches the end of `src` or a candidate first.
  */
 export function paragraphEndIndex(src: string): number {
-  const stop = firstStop(src, 0, undefined, SCAN, undefined, START);
+  const stop = firstStop({ src, from: 0, scan: SCAN, tally: START });
   return stop?.kind === 'paragraphEnd' ? stop.index : -1;
 }
 
@@ -305,7 +354,7 @@ const setextMemos = new WeakMap<object, SetextMemo>();
  * decides, reading no further); a line or character that ends the text, or the end of the input (no heading, as in
  * marked). A paragraph end that does not end the text is read past, looking only for an underline or a text end.
  */
-function setextHeading(src: string, key: object | undefined): false | undefined {
+function setextHeading(src: string, key: object | undefined, spans: object | undefined = key): false | undefined {
   const n = src.length;
   let memo = key === undefined ? undefined : setextMemos.get(key);
   if (memo === undefined) {
@@ -313,7 +362,10 @@ function setextHeading(src: string, key: object | undefined): false | undefined 
     if (key !== undefined) setextMemos.set(key, memo);
   }
   if (!(memo.at < n && n <= memo.from)) {
-    const stop = firstStop(src, 1, undefined, SETEXT_SCAN, key, SETEXT);
+    // Inside a tail read that found no underline: the text holds none before the tail's stop, which ends it, so
+    // whatever this scan stopped at first, no heading.
+    if (memo.tailOutcome === 'none' && memo.tailAt < n && n <= memo.tailFrom) return undefined;
+    const stop = firstStop({ src, from: 1, input: key, spans, scan: SETEXT_SCAN, tally: SETEXT });
     memo.from = n;
     memo.at = n - (stop?.index ?? n);
     memo.outcome = stop?.kind === 'underline' ? 'stock' : stop?.kind === 'paragraphEnd' ? 'tail' : 'none';
@@ -336,16 +388,10 @@ function setextHeading(src: string, key: object | undefined): false | undefined 
   return outcome === 'stock' ? false : undefined;
 }
 
-/**
- * Per lexer: the block text and token array of its current pass, written by `blockStartBounds`'s own block extension.
- * marked 17 runs every block extension tokenizer on a pass (until one returns a token) before its own tokenizers and
- * the `start()`s; this one never returns a token, so a pass that reaches them has written it, whatever the order.
- */
-const blockPass = new WeakMap<object, { src: string; tokens: Token[] }>();
 /** Per lexer: the last `start()` scan, which marked asks once per block extension on the same text. */
 const lastScan = new WeakMap<
   object,
-  { src: string; before: number | undefined; found: Candidate | undefined }
+  { src: string; before: number | undefined; scan: RegExp; found: Candidate | undefined }
 >();
 
 /**
@@ -353,20 +399,27 @@ const lastScan = new WeakMap<
  * minus its first character, read here from `blockPass`. With no pass recorded, `blockStartBounds` is not registered on
  * this parser and the cut would be wrong (an escaped `$$` would open a formula), so it throws (#1606). marked uses the
  * cut only while `state.top` is true (a list item's lines are read whole), so otherwise there is nothing to scan for.
+ * A paragraph that starts with a table header marked's table tokenizer refused is one no table ends, as marked's
+ * paragraph tokenizer tests (`src.startsWith(rejectedTable)`; the table tokenizer read that header on this pass).
  */
 function blockStart(lexer: object, src: string, kind: Kind): number {
   const pass = blockPass.get(lexer);
   if (pass === undefined) throw new Error('block-starts: blockStartBounds is not registered on this marked instance');
-  if ((lexer as { state?: { top?: boolean } }).state?.top === false) return -1;
+  const state = (lexer as { state?: { top?: boolean; rejectedTable?: string } }).state;
+  if (state?.top === false) return -1;
   const whole = pass.src;
+  const rejected = state?.rejectedTable;
+  const table = rejected && whole.startsWith(rejected) ? SCAN_NO_TABLE : SCAN;
   const before =
     whole.length === src.length + 1 &&
     whole.charCodeAt(1) === src.charCodeAt(0)
       ? whole.charCodeAt(0)
       : undefined;
   let scan = lastScan.get(lexer);
-  if (scan === undefined || scan.src !== src || scan.before !== before) {
-    scan = { src, before, found: nextCandidate(src, 0, before, memoKey(lexer, whole)) };
+  if (scan === undefined || scan.src !== src || scan.before !== before || scan.scan !== table) {
+    const search = { src, from: 0, before, input: memoKey(lexer, whole), spans: spanKey(lexer, whole) };
+    const found = nextCandidate(search, table);
+    scan = { src, before, scan: table, found };
     lastScan.set(lexer, scan);
   }
   const found = scan.found;
@@ -384,9 +437,9 @@ export const calloutStart = (lexer: object, src: string): number =>
 /**
  * Every bound the import parser registers in one `marked.use` (returning `false` falls back to marked's own):
  *  - `lheading`: the GFM setext heading read up to its decision (`setextHeading`);
- *  - `table`: no table starts mid-line, and one marked refuses by its cell counts is refused before its rows are read
- *    (`refusesTable`, table-bounds.ts);
- *  - `paragraph`: marked's paragraph rule without its table interrupt's rows (`paragraphBounds`, table-bounds.ts);
+ *  - `text` and `lheading`: marked's `lheadingBlocked`, which marked drops once these are overridden
+ *    (lheading-blocked.ts);
+ *  - `table`: no table starts mid-line after a block formula or callout, or at a `$$`/`:::` a refused cut left;
  *  - `emStrong` and `del`: openers with no closer refused without scanning (emphasis-bounds.ts);
  *  - the `blockPass` extension, which records each pass for these and the `start()`s and matches nothing;
  *  - the `provideLexer` hook, which keys their memos by `blockTokens` and `inlineTokens` call (lexer-calls.ts).
@@ -399,6 +452,8 @@ export const blockStartBounds: MarkedExtension = {
       level: 'block',
       tokenizer(src, tokens) {
         blockPass.set(this.lexer, { src, tokens });
+        spanKey(this.lexer, src); // notes the lexed string for the code-span reader
+        if (!this.lexer.options.pedantic) passStarts(this.lexer, src, tokens, this.lexer.tokenizer.rules.other);
         return undefined;
       },
     },
@@ -406,23 +461,33 @@ export const blockStartBounds: MarkedExtension = {
   tokenizer: {
     ...emphasisBounds,
     lheading(src) {
-      if (!isGfmSetext(this.rules.block.lheading)) return false;
-      return setextHeading(src, memoKey(this.lexer, src));
-    },
-    ...paragraphBounds,
-    table(src) {
-      // Every pass consumes its token's `raw`, and a lone line break is appended to the previous `raw`, so the text
-      // starts mid-line when the previous token does not end with one and is a block formula or callout. A cut is
-      // made only where its block's tokenizer then matches, so an opener here is a fail-safe for a refused one. A
-      // blockquote's next lazy chunk starts a line.
-      const pass = blockPass.get(this.lexer);
-      if (pass !== undefined && pass.src === src && pass.tokens.length > 0) {
-        const last = pass.tokens[pass.tokens.length - 1];
-        const midLine = last.raw.charCodeAt(last.raw.length - 1) !== NEWLINE;
-        const afterBlock = last.type === 'mathBlock' || last.type === 'callout';
-        if (midLine && (afterBlock || src.startsWith('$$') || src.startsWith(':::'))) return undefined;
+      if (this.options.pedantic) return false;
+      const run = lheadingRun(this.lexer);
+      if (lheadingBlocked(run, src)) return undefined;
+      const bounded = this.options.gfm && isGfmSetext(this.rules.block.lheading);
+      if (bounded && setextHeading(src, memoKey(this.lexer, src), spanKey(this.lexer, src)) === undefined) {
+        lheadingTried(run, 0);
+        return undefined;
       }
-      return refusesTable(src, this.rules.other) ? undefined : false;
+      const token = Tokenizer.prototype.lheading.call(this, src);
+      lheadingTried(run, token === undefined ? (this.lexer.state.lheadingTableStop ?? 0) : 0);
+      return token;
+    },
+    text(src) {
+      return this.options.pedantic ? false : textLine(this, src);
+    },
+    table(src) {
+      // Every pass's text is a suffix of its `blockTokens` call's string, so it starts mid-line when the character
+      // before it there is not a line break. That is read from the call's string, never from a token's `raw`: marked
+      // trims `raw` and appends to it, and reading a `raw` grown by appending copies it (markedjs/marked#4377).
+      // Without the call's string (pedantic, or a lexer `provideLexer` did not make) marked decides.
+      const call = blockCallSrc(this.lexer);
+      if (call === undefined || src.length > call.length) return false;
+      const at = call.length - src.length - 1;
+      if (at < 0 || call.charCodeAt(at) === NEWLINE) return false;
+      const last = this.lexer.state.lastToken?.type;
+      const afterBlock = last === 'mathBlock' || last === 'callout';
+      return afterBlock || src.startsWith('$$') || src.startsWith(':::') ? undefined : false;
     },
   },
 };

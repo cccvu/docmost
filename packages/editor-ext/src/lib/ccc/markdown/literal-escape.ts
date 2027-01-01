@@ -11,9 +11,8 @@
  *  - markup (`escapeMarkup`): every `<` is written `&lt;`, so no text opens inline HTML, an autolink or an HTML block,
  *    whatever splits it (a mark, code, a link, a break); a `>` Turndown's pair step would have closed is written `&gt;`,
  *    as before, and any other `>` stays. With no raw `<` left, Turndown's pair step (quadratic on many unclosed `<`)
- *    finds nothing. A `&` that starts a character reference (marked's pattern) is written `\&`, or `&amp;` in a bare URL,
- *    where a backslash would stay literal: marked would otherwise decode it (`&lt;` read back as `<`). In a bare URL,
- *    which marked writes as an unescaped href, so is any `&` an href decodes (`&copy/`, `&#169`; CCC #1620).
+ *    finds nothing. A `&` that starts a character reference (marked's pattern) is written `\&`: marked would otherwise
+ *    decode it (`&lt;` read back as `<`). In a bare URL it stays: marked keeps the URL's text and href as written.
  *  - a node-start ordered list marker with `)` (`1) a`): Turndown escapes only `1. a`;
  *  - a `_` that could open emphasis and Turndown's escape missed (`escapeSkippedUnderscores`, `escapeUnderscoreRuns`):
  *    its pattern skips the next `_` in `__` or `_(_`, and a `_` at the end of a node (#1660).
@@ -22,7 +21,7 @@
  *    one is made a link (url-ends.ts).
  * Code is never escaped (Turndown skips code text nodes).
  *
- * A bare URL (`bareUrlSpans`) keeps its `==`, `~` and other characters: marked's GFM autolink takes the URL before
+ * A bare URL (`bareUrlSpans`) keeps its `==`, `~`, `&` and other characters: marked's GFM autolink takes the URL before
  * strikethrough or the highlight reader can see it, and it does not unescape, so a `\~` there would land in the link
  * text and the href (`/~smith` → `/%5C~smith`). The span is marked's own `url` match, up to the next space or `<`, so a
  * trailing `~` its trim gives back to the text stays unescaped too: it is followed by a space, `<` or the end, so it
@@ -32,9 +31,9 @@
  * text, escapes included, onto the URL. `linkRule` writes that link as a `<…>` autolink instead, which ends at the `>`.
  * It does the same for a bare URL holding a `*` (inside an italic or bold run, that `*` would close the run and cut the
  * URL) or a parenthesis (Turndown would bracket it with `%28`/`%29` in the href).
- * A bare URL in text that would not read back as written (glued to what follows, or holding a character the escape
- * changes) is made a link by the url-ends.ts pre-pass, and `linkRule` writes that link (CCC #1620); a glued one over
- * the pass's `MAX_URL` is ended by `urlEndRule` instead.
+ * A bare URL in text that would not read back as written (glued to what follows, holding a character the escape
+ * changes, or a `&` in the tail marked's trim gives back to the text) is made a link by the url-ends.ts pre-pass, and
+ * `linkRule` writes that link (CCC #1620); a glued one over the pass's `MAX_URL` is ended by `urlEndRule` instead.
  * Link LABEL text is not a bare URL: marked never autolinks inside a label, so label text is escaped in full, URL-shaped
  * or not (`escapeLabel`; `linkRule` tracks the labels being converted). A link Turndown writes bare (an `http(s)` or
  * `file` URL as its own text) is written as its href, not its label, so its text stays unescaped, as the stock rule does.
@@ -78,10 +77,12 @@ export function escapeTildes(text: string): string {
 }
 
 /**
- * marked 17's GFM `url` rule (its start, then the whole match from there), before the trailing-punctuation trim. A hand
- * copy: the editor-compat markdown-fidelity-literals spec pins marked's rule and checks the two agree.
+ * marked's GFM `url` rule (its start, then the whole match from there), before the trailing-punctuation trim. A URL
+ * starts only where marked's GFM `text` rule stops for one: a scheme after no ASCII letter, a `www.` after a space,
+ * `*`, `_`, `~` or `(`. Hand copies: the editor-compat markdown-fidelity-literals spec pins marked's rules and checks
+ * the two agree.
  */
-export const URL_START = /(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\./g;
+export const URL_START = /(?<![a-zA-Z])(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|(?<![^\s*_~(])www\./g;
 export const URL_AT = /(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9-]+\.?)+[^\s<]*/y;
 
 /** The bare URLs of `text`, as `[start, end)` offset pairs in order. Linear. */
@@ -99,7 +100,7 @@ export function bareUrlSpans(text: string): number[] {
 }
 
 /**
- * marked 17's character reference after a `&` (its `escape` helpers' pattern, ASCII `\w`). `\w+;` backtracks only over
+ * marked's character reference after a `&` (its `escape` helpers' pattern, ASCII `\w`). `\w+;` backtracks only over
  * the word run after one `&`, which ends at the next non-word character, so the runs tried stay disjoint: linear.
  */
 export const CHAR_REF_BODY = "(?:#\\d{1,7}|#[Xx][0-9a-fA-F]{1,6}|\\w+);";
@@ -122,23 +123,18 @@ export const LEGACY_REF_NAMES = (
   "thorn times uacute ucirc ugrave uml uuml yacute yen yuml"
 ).split(" ");
 /**
- * What follows a `&` that an href attribute decodes: marked's character reference, a numeric one without its `;`, or a
- * legacy name. marked writes an href unescaped, so such a `&` is written `&amp;` there.
+ * What follows a `&` that a link destination or the href it becomes may decode: marked's character reference, a
+ * numeric one without its `;`, or a legacy name an unescaped href attribute decodes. Such a `&` is written `&amp;` in
+ * a destination, which marked reads back as `&`.
  */
 const DECODED_IN_HREF = `${CHAR_REF_BODY}|#\\d|#[Xx][0-9a-fA-F]|(?:${LEGACY_REF_NAMES.join("|")})(?![=A-Za-z0-9])`;
-const DECODED_AT = new RegExp(`&(?=${DECODED_IN_HREF})`, "y");
-const decodedInHrefAt = (text: string, at: number): boolean => {
-  DECODED_AT.lastIndex = at;
-  return DECODED_AT.test(text);
-};
 
 /**
  * Writes text markup-free, left to right in one pass:
  *  - every `<` as `&lt;`;
  *  - a `>` as `&gt;` where Turndown's pair step (`/<(.+?)>/g`, with `[\s\S]` for `.`) would close a pair: the first
  *    `>` at least 2 characters after the first `<` not yet in a pair. Any other `>` stays: it opens nothing;
- *  - a `&` that starts a character reference as `\&`, or one an href decodes as `&amp;` inside `urls` (`[start, end)`
- *    pairs in order).
+ *  - a `&` that starts a character reference as `\&`, outside `urls` (`[start, end)` pairs in order).
  * Turndown already doubled every backslash, so no `&` here is backslash-escaped.
  */
 export function escapeMarkup(text: string, urls: readonly number[] = []): string {
@@ -159,8 +155,7 @@ export function escapeMarkup(text: string, urls: readonly number[] = []): string
       }
     } else if (ch === 38 /* & */) {
       while (u < urls.length && urls[u + 1] <= i) u += 2;
-      if (u < urls.length && urls[u] <= i) written = decodedInHrefAt(text, i) ? "&amp;" : undefined;
-      else written = startsCharRef(text, i) ? "\\&" : undefined;
+      if (!(u < urls.length && urls[u] <= i)) written = startsCharRef(text, i) ? "\\&" : undefined;
     }
     if (written !== undefined) {
       out += text.slice(from, i) + written;

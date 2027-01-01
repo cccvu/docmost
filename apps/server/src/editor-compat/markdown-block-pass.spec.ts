@@ -17,7 +17,7 @@ import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/ca
 import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-block.marked';
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
 
-const { Marked, marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
+const { Marked, Tokenizer, marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
 
 type Ext = Record<string, unknown>;
 const ALL: Ext[] = [calloutExtension, mathBlockExtension, mathInlineExtension, highlightExtension];
@@ -58,12 +58,12 @@ describe('block cuts read their pass from blockStartBounds alone (#1606)', () =>
 
   it('no table starts right after a callout on the same line, with no math-block extension registered', () => {
     const read = parser([calloutExtension], 'last');
-    expect(read('p\nq :::info x::: b | c\n|---|---|')).toBe(`<p>p<br>q </p>\n${CALLOUT('x')}<p> b | c<br>|---|---|</p>\n`);
+    expect(read('p\nq :::info x::: b | c\n|---|---|')).toBe(`<p>p<br>q </p>\n${CALLOUT('x')}<p>b | c<br>|---|---|</p>\n`);
   });
 
   it('no table starts right after a block formula on the same line, with no callout extension registered', () => {
     const read = parser([mathBlockExtension], 'first');
-    expect(read('p\nq $$x$$ b | c\n|---|---|')).toBe(`<p>p<br>q </p>\n${BLOCK('x')}<p> b | c<br>|---|---|</p>\n`);
+    expect(read('p\nq $$x$$ b | c\n|---|---|')).toBe(`<p>p<br>q </p>\n${BLOCK('x')}<p>b | c<br>|---|---|</p>\n`);
   });
 
   // Without blockStartBounds the `start()`s see no pass: a parser missing it fails loudly instead of misreading.
@@ -118,15 +118,98 @@ describe('memos are kept per blockTokens call through the one provideLexer hook'
     }
   }
 
-  // `marked.lexer()` skips hooks: the same parser with no call keys or frames, its memos keyed by its fallbacks.
+  // `lexer()` skips hooks: the same parser with no call keys or frames, its memos keyed by their fallbacks. The table
+  // bound reads the call's string, so without a key marked decides the table; marked's own table is used on both sides.
   it('20,000 seeded inputs lex to the same tokens with and without call keys', () => {
+    const m = new Marked();
+    m.use({ extensions: ALL });
+    m.use(blockStartBounds);
+    m.use({
+      tokenizer: {
+        table(this: unknown, src: string) {
+          return Tokenizer.prototype.table.call(this, src);
+        },
+      },
+    });
+    m.setOptions({ breaks: true });
     const texts = [...inputs(1756, 20_000)];
-    const off = texts.filter((t) => JSON.stringify(lexWithCallKeys(t, marked.defaults)) !== JSON.stringify(marked.lexer(t)));
+    const off = texts.filter((t) => JSON.stringify(lexWithCallKeys(t, m.defaults)) !== JSON.stringify(m.lexer(t)));
     expect(off.slice(0, 5)).toEqual([]);
     // Control: the sweep holds blockquotes with lazy lines, whose chunks only call keys tell apart.
     const lazy = texts.filter((t) =>
-      marked.lexer(t).some((b: { type: string; raw: string }) => b.type === 'blockquote' && /\n(?! {0,3}>)/.test(b.raw)),
+      m.lexer(t).some((b: { type: string; raw: string }) => b.type === 'blockquote' && /\n(?! {0,3}>)/.test(b.raw)),
     );
     expect(lazy.length).toBeGreaterThan(500);
+  });
+
+  // A token's `raw` grows by appending (a lazy blockquote's paragraph), and reading it back copies it each time.
+  it('the table bound reads no token\'s raw', () => {
+    const table = (blockStartBounds.tokenizer as { table(this: unknown, src: string): unknown }).table;
+    const count = (bound: (this: { lexer: { state: { lastToken?: { raw: string } } } }, src: string) => unknown) => {
+      let armed = false;
+      let reads = 0;
+      let calls = 0;
+      const watched = new WeakSet<object>();
+      const watch = (t: { raw: string } | undefined) => {
+        if (t === undefined || watched.has(t)) return;
+        watched.add(t);
+        let value = t.raw;
+        Object.defineProperty(t, 'raw', {
+          get: () => (armed && reads++, value),
+          set: (v: string) => (value = v),
+          enumerable: true,
+          configurable: true,
+        });
+      };
+      const m = new Marked();
+      m.use({ extensions: ALL });
+      m.use({
+        ...blockStartBounds,
+        tokenizer: {
+          ...blockStartBounds.tokenizer,
+          table(this: { lexer: { state: { lastToken?: { raw: string } } } }, src: string) {
+            calls++;
+            armed = true;
+            try {
+              return bound.call(this, src);
+            } finally {
+              armed = false;
+            }
+          },
+        },
+      });
+      m.use({
+        extensions: [
+          {
+            name: 'watchRaw',
+            level: 'block',
+            tokenizer(_src: string, tokens: Array<{ raw: string }>) {
+              watch(tokens[tokens.length - 1]);
+              return undefined;
+            },
+          },
+        ],
+      });
+      m.setOptions({ breaks: true });
+      const html = String(m.parse('> x\nb\n'.repeat(50) + '\n> $$y$$ c\nd\n\np\nq $$x$$ a|b\n-|-\n'));
+      return { reads, calls, html };
+    };
+    const bounded = count(table);
+    expect(bounded.calls).toBeGreaterThan(40);
+    expect(bounded.reads).toBe(0);
+    expect(bounded.html).not.toContain('<table>');
+    // Control: a bound that reads the last token's raw is counted.
+    const rawReader = count(function (src) {
+      void this.lexer.state.lastToken?.raw;
+      return table.call(this, src);
+    });
+    expect(rawReader.reads).toBeGreaterThan(40);
+  });
+
+  it('without a call key the table bound leaves the table to marked, and with one it refuses it mid-line', () => {
+    const input = 'p\nq $$x$$ b | c\n|---|---|';
+    const types = (tokens: { type: string }[]) => tokens.map((t) => t.type).join(' ');
+    expect(types(lexWithCallKeys(input, marked.defaults))).toBe('paragraph mathBlock paragraph');
+    expect(types(marked.lexer(input))).toBe('paragraph mathBlock table');
   });
 });

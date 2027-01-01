@@ -1,5 +1,6 @@
 import { Token, marked } from 'marked';
 import { calloutStart } from '../../ccc/markdown/block-starts';
+import { calloutClose } from '../../ccc/markdown/callout-close';
 
 interface CalloutToken {
   type: 'callout';
@@ -14,13 +15,17 @@ export const calloutExtension = {
   start(this: { lexer: object }, src: string) {
     return calloutStart(this.lexer, src); // CCC #1551: only an opener cuts, linear, see ccc/markdown/block-starts.ts
   },
-  tokenizer(src: string): CalloutToken | undefined {
-    const rule = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
+  tokenizer(this: { lexer: object }, src: string): CalloutToken | undefined {
+    const rule = /^:::([a-zA-Z0-9]+)\s/;
     const match = rule.exec(src);
 
     const validCalloutTypes = ['info', 'success', 'warning', 'danger'];
 
     if (match) {
+      // CCC: the closer is the first `:::` outside a code span, see ccc/markdown/callout-close.ts
+      const typeEnd = 3 + match[1].length;
+      const close = calloutClose(this.lexer, src, typeEnd);
+      if (close === -1) return undefined;
       let type = match[1];
       if (!validCalloutTypes.includes(type)) {
         type = 'info';
@@ -28,8 +33,8 @@ export const calloutExtension = {
       return {
         type: 'callout',
         calloutType: type,
-        raw: match[0],
-        text: match[2].trim(),
+        raw: src.slice(0, close + 3),
+        text: src.slice(typeEnd + 1, close).trim(),
       };
     }
   },

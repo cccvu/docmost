@@ -109,8 +109,8 @@ describe('a `$` run is an inline math delimiter only whole', () => {
 
   it.each([
     ['$$\nx\n$$', BLOCK('x')],
-    ['a $$x$$ b', `<p>a </p>\n${BLOCK('x')}<p> b</p>\n`],
-    ['> a $$x$$ b', `<blockquote>\n<p>a </p>\n${BLOCK('x')}<p> b</p>\n</blockquote>\n`],
+    ['a $$x$$ b', `<p>a </p>\n${BLOCK('x')}<p>b</p>\n`],
+    ['> a $$x$$ b', `<blockquote>\n<p>a </p>\n${BLOCK('x')}<p>b</p>\n</blockquote>\n`],
   ])('a `$$` pair outside a list or a table is still a block formula: %j', (markdown, out) => {
     expect(md(markdown)).toBe(out);
   });

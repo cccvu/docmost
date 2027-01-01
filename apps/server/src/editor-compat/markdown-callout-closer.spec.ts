@@ -2,22 +2,17 @@
  * CCC #1712 — a callout opener (`:::type`) cuts a paragraph only where the callout tokenizer then matches: a closing
  * `:::` starts at least two characters after the type (one whitespace, one character of body). An opener with no
  * closer cuts nothing, so marked merges nothing back with a line break. Fork-owned; it loads only the built editor-ext
- * (`ccc/markdown/block-starts.ts`). Counted, never timed.
+ * (`ccc/markdown/block-starts.ts`, `ccc/markdown/callout-close.ts`). Counted, never timed.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
-import {
-  calloutCloserReadChars,
-  calloutCutsReturned,
-  mathCutsReturned,
-  scannedChars,
-} from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
 const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}</div>`;
 const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info"><p>${x}</p>\n</div>`;
 const EMPTY_CALLOUT = '<div data-type="callout" data-callout-type="info"></div>';
 const callouts = (html: string) => html.match(/data-type="callout"/g)?.length ?? 0;
-/** The callout tokenizer's own rule (markdown/utils/callout.marked.ts). */
+/** Upstream's callout closer rule, with no code span involved (`calloutClose` matches it). */
 const TOKENIZER = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
 
 /**
@@ -25,13 +20,12 @@ const TOKENIZER = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
  * each at most once, and the callout cuts returned.
  */
 function counted(input: string): { html: string; cuts: number } {
-  const scan = scannedChars();
-  const read = calloutCloserReadChars();
-  const cuts = calloutCutsReturned();
+  const before = blockStartCounts();
   const html = md(input);
-  expect((scannedChars() - scan) / input.length).toBeLessThanOrEqual(2);
-  expect((calloutCloserReadChars() - read) / input.length).toBeLessThanOrEqual(1);
-  return { html, cuts: calloutCutsReturned() - cuts };
+  const after = blockStartCounts();
+  expect((after.scanned - before.scanned) / input.length).toBeLessThanOrEqual(2);
+  expect((after.calloutCloserRead - before.calloutCloserRead) / input.length).toBeLessThanOrEqual(1);
+  return { html, cuts: after.calloutCuts - before.calloutCuts };
 }
 
 describe('an unclosed callout opener cuts nothing (#1712)', () => {
@@ -59,20 +53,20 @@ describe('an unclosed callout opener cuts nothing (#1712)', () => {
   });
 
   it.each([
-    ['an unclosed callout, then a closed formula', 'a :::info b $$x$$ c', `<p>a :::info b </p>\n${BLOCK('x')}<p> c</p>\n`],
-    ['a closed formula, then an unclosed callout', 'a $$x$$ b :::info c', `<p>a </p>\n${BLOCK('x')}<p> b :::info c</p>\n`],
+    ['an unclosed callout, then a closed formula', 'a :::info b $$x$$ c', `<p>a :::info b </p>\n${BLOCK('x')}<p>c</p>\n`],
+    ['a closed formula, then an unclosed callout', 'a $$x$$ b :::info c', `<p>a </p>\n${BLOCK('x')}<p>b :::info c</p>\n`],
   ])('%s on one line: only the formula cuts', (_, markdown, html) => {
-    const math = mathCutsReturned();
+    const math = blockStartCounts().mathCuts;
     const { html: out, cuts } = counted(markdown);
     expect(out).toBe(html);
     expect(cuts).toBe(0);
-    expect(mathCutsReturned() - math).toBe(1);
+    expect(blockStartCounts().mathCuts - math).toBe(1);
   });
 });
 
 describe('a closed callout opener still cuts (#1712)', () => {
   it.each([
-    ['p :::info x::: q', `<p>p </p>\n${CALLOUT('x')}<p> q</p>\n`],
+    ['p :::info x::: q', `<p>p </p>\n${CALLOUT('x')}<p>q</p>\n`],
     ['Title :::info x::: y\n===', `<p>Title </p>\n${CALLOUT('x')}<h1>y</h1>\n`],
     // The closer at the first offset the tokenizer accepts, and after whitespace that spans lines.
     ['a :::info  :::', `<p>a </p>\n${EMPTY_CALLOUT}`],

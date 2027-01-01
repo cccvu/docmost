@@ -2,31 +2,29 @@
  * The block-start scan stops exactly where marked ends a paragraph, and the setext-heading check reads each list item
  * or other lexed string once. Fork-owned; the reader is editor-ext `ccc/markdown/block-starts.ts`.
  *
- * marked ends a paragraph at a GFM table's header line and delimiter row (cell counts unchecked) and at a list marker
- * with nothing after it. A scan that ran past those read the rest of the text again from every paragraph, and a
- * setext-heading check that scanned to the end of a list item from every line read the item once per line. Pinned:
+ * marked ends a paragraph at a GFM table's header line and delimiter row (cell counts unchecked); a paragraph that
+ * starts with a header its table tokenizer refused is one no table ends. A scan that ran past a paragraph's end read
+ * the rest of the text again from every paragraph, and a setext-heading check that scanned to the end of a list item
+ * from every line read the item once per line. Pinned:
  *  - the interrupt and setext text-end shapes are the installed marked's own (a marked bump that changes them fails);
  *  - a seeded sweep: the scan stops where marked's paragraph rule ends, and the setext-heading check reads text with
  *    no block opener as marked's own does, with controls showing the sweeps reach those shapes;
  *  - the characters scanned stay a constant per input character at n and 4n, with controls that grow with n: a scan
- *    that runs past a table or a bare list marker, and a reader with no per-string memo (`marked.lexer()` in a
- *    blockquote).
+ *    that runs past a table, and a reader with no per-string memo (`marked.lexer()` in a blockquote).
  * Its own file, so its large inputs add to no other spec file's worker heap.
  */
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
 import {
-  HTML_TAGS,
   LIST_INTERRUPT,
+  SETEXT_FIRST_LINE,
   SETEXT_TEXT_ENDS,
-  calloutCloserReadChars,
-  closerReadChars,
+  TABLE_DELIMITER,
+  TABLE_HEADER,
+  blockStartCounts,
   paragraphEndIndex,
-  scannedChars,
-  setextScannedChars,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import { lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
-import { TABLE_DELIMITER, TABLE_HEADER } from '@docmost/editor-ext/dist/lib/ccc/markdown/table-bounds';
 
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
 const { Lexer, Marked, Tokenizer, marked } = fromEditorExt('marked');
@@ -49,24 +47,24 @@ function* inputs(seed: number, count: number, pieces: string[], maxPieces: numbe
 /** Lines of every block kind; no `$` and no `:::`, so no block formula or callout can cut. */
 const PIECES = ['\n', '\n', '\n', '\n\n', ' ', '    ', '\t', 'a', 'b c', '=', '===', '-', '---', '***', '___', '_ _ _',
   '* ', '*\t', '- ', '+ ', '1. ', '1)\t', '2. ', '  - ', '#', '# ', '>', '> ', '```', '~~~', '<div a', '<div>', '<!--',
-  '<x>', '|', '|a|b|', '|-|', '|-|-|', ':-', ' | ', '\u2028'];
+  '<x>', '|', '|a|b|', '|-|', '|-|-|', ':-', ' | ', '\u2028', '\n|a|b|\n|-|\n'];
 
-describe('the paragraph ends the scan stops at are marked 17\'s own', () => {
-  it('a list item start, a bare marker included', () => {
+describe('the paragraph ends the scan stops at are the installed marked\'s own', () => {
+  it('a list item start with text after its marker', () => {
     expect(RULES.paragraph.source).toContain(`|${LIST_INTERRUPT}|`);
   });
 
-  it('a GFM table: header line and delimiter row, then a line break or the end, with no cell count', () => {
-    const table = RULES.table.source;
-    expect(table.startsWith(String.raw`^ *(${TABLE_HEADER})\n {0,3}(${TABLE_DELIMITER})(?:\n(`)).toBe(true);
-    // The rows group may match nothing, so the table ends the paragraph right after its delimiter row.
-    expect(table.endsWith(String.raw`.*(?:\n|$))*)\n*|$)`)).toBe(true);
-    expect(RULES.paragraph.source).toContain(table.slice(1));
+  it('a GFM table: header line and delimiter row, then a line break or the end, with no cell count and no rows', () => {
+    const head = String.raw` *(${TABLE_HEADER})\n {0,3}(${TABLE_DELIMITER})`;
+    expect(RULES.table.source.startsWith(`^${head}(?:\\n(`)).toBe(true);
+    expect(RULES.paragraph.source).toContain(`|${head}(?:\\n|$)|`);
+    expect(RULES.paragraph.source).not.toContain(RULES.table.source.slice(1));
   });
 
-  it('the lines that end a setext heading\'s text', () => {
+  // The `lheading` bound compares this source too, and leaves a rule of another shape to marked.
+  it('the lines that keep a setext heading from starting, and the lines that end its text', () => {
     expect(RULES.lheading.source).toBe(
-      `^(?!${SETEXT_TEXT_ENDS})((?:.|\\n(?!\\s*?\\n|${SETEXT_TEXT_ENDS}))+?)\\n {0,3}(=+|-+) *(?:\\n+|$)`,
+      `^(?!${SETEXT_FIRST_LINE})((?:.|\\n(?!${SETEXT_TEXT_ENDS}))+?)\\n {0,3}(=+|-+)[ \\t]*(?:\\n+|$)`,
     );
   });
 });
@@ -80,14 +78,13 @@ const scanEnd = (text: string) => {
   const at = paragraphEndIndex(text.slice(1));
   return at === -1 ? text.length : at + 1;
 };
-/** The controls' narrower paragraph ends: no table, and a list item only with text on its first line. */
+/** The controls' narrower paragraph ends: no table, no HTML block, and a list item only with spaces after its marker. */
 const NARROW_PARAGRAPH_END = new RegExp(
   `^([^\\n]+(?:\\n(?!${[
     String.raw` *\n`,
     String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n|$)`,
-    String.raw` {0,3}(?:#{1,6}(?:\s|$)|>|(?:[*+-]|1[.)]) +\S)`,
+    String.raw` {0,3}(?:#{1,6}(?:[ \t\n]|$)|>|(?:[*+-]|1[.)]) +[^ \t\n])`,
     String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*\n)|~{3,}(?!~))[^\n$:]*\n`,
-    String.raw`<\/?(?:${HTML_TAGS})(?: +|\n|\/?>)|<(?:script|pre|style|textarea|!--)`,
   ].join('|')})[^\\n]+)*)`,
 );
 
@@ -140,11 +137,16 @@ describe('a seeded sweep against marked', () => {
 
 /** Characters each scan passed over and each closer search read, per input character, converting `input` once. */
 const perChar = (convert: (s: string) => unknown, input: string) => {
-  const before = [scannedChars(), setextScannedChars(), closerReadChars(), calloutCloserReadChars()];
+  const before = blockStartCounts();
   convert(input);
-  const after = [scannedChars(), setextScannedChars(), closerReadChars(), calloutCloserReadChars()];
-  const [start, setext, closer, callout] = after.map((v, i) => (v - before[i]) / input.length);
-  return { start, setext, closer, callout };
+  const after = blockStartCounts();
+  const per = (count: keyof typeof after) => (after[count] - before[count]) / input.length;
+  return {
+    start: per('scanned'),
+    setext: per('setextScanned'),
+    closer: per('mathCloserRead'),
+    callout: per('calloutCloserRead'),
+  };
 };
 /** Linear: at n and 4n, each scan passes over each character at most twice and each closer search reads it once. */
 const expectLinearCounts = (unit: (n: number) => string, n: number) => {
@@ -170,9 +172,7 @@ const narrowScanPerChar = (input: string) => {
 
 describe('the scans stay linear (counted, not timed)', () => {
   it.each([
-    ['paragraphs, each ended by a bare list marker', (n: number) => 'p\n* \n'.repeat(n)],
     ['paragraphs, each ended by a table', (n: number) => 'y\n|a|\n|-|\n    c\n'.repeat(n)],
-    ['paragraphs, each ended by a table marked then refuses', (n: number) => 'p\n|a|b|\n|-|\n'.repeat(n)],
   ])('%s', (_, unit) => {
     expectLinearCounts(unit, 2_000);
     // Control: the narrower paragraph ends let each paragraph's scan run to the end of the text.
@@ -180,7 +180,18 @@ describe('the scans stay linear (counted, not timed)', () => {
     expect(narrowScanPerChar(unit(2_000))).toBeGreaterThan(3 * narrowScanPerChar(unit(500)));
   }, 60_000);
 
+  // A bare list marker does not end a paragraph, and a table header marked refuses leaves a paragraph no table ends
+  // (markedjs/marked#4218): each text below is one paragraph after the first, and its scan reads it once.
   it.each([
+    ['paragraph lines with a bare list marker between', (n: number) => 'p\n* \n'.repeat(n)],
+    ['paragraph lines with a table header marked refuses between', (n: number) => 'p\n|a|b|\n|-|\n'.repeat(n)],
+  ])('%s', (_, unit) => {
+    expectLinearCounts(unit, 2_000);
+    expect(stock.lexer(unit(50)).filter((t: { type: string }) => t.type === 'paragraph')).toHaveLength(1);
+  }, 60_000);
+
+  it.each([
+    ['paragraphs, each ended by a table, then a heading', (n: number) => 'y\n|a|\n|-|\n# c\n'.repeat(n)],
     ['one long list item', (n: number) => '- a\n' + '  b\n'.repeat(n)],
     ['a list item read as top level after a nested list', (n: number) => '- a\n  - b\n' + '  p\n  * \n'.repeat(n)],
     ['refused tables in a blockquote', (n: number) => '> |a|b|\n> :-\n'.repeat(n)],
@@ -191,8 +202,9 @@ describe('the scans stay linear (counted, not timed)', () => {
   }, 60_000);
 
   // `marked.lexer()` skips hooks, so it lexes with no call keys, and a blockquote's text gets no setext memo.
-  it('control: with no per-string memo, the setext check rereads a blockquote from every line', () => {
-    const unit = (n: number) => '> |a|b|\n> :-\n'.repeat(n);
+  // Indented code does not end a setext heading's text, so each paragraph's check reads on to the end.
+  it('control: with no per-string memo, the setext check rereads a blockquote from every paragraph', () => {
+    const unit = (n: number) => '> y\n> |a|\n> |-|\n>     c\n'.repeat(n);
     const small = perChar((s) => marked.lexer(s), unit(500)).setext;
     expect(small).toBeGreaterThan(100);
     expect(perChar((s) => marked.lexer(s), unit(2_000)).setext).toBeGreaterThan(3 * small);
@@ -201,17 +213,29 @@ describe('the scans stay linear (counted, not timed)', () => {
 
 // A cut is never made beyond a paragraph end marked then refuses (the table's cell counts differ, the bare marker's
 // item is empty), so the next paragraph never merges back into the one before it: paragraphs split as stock marked's.
+// marked strips the leading whitespace of the paragraph after a cut (markedjs/marked#4348), so `source` holds it.
 describe('no paragraph merges across an interrupt marked refuses', () => {
   const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}</div>`;
   const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info"><p>${x}</p>\n</div>`;
   it.each([
-    ['p\n|a|b|\n|-|\nq $$x$$ r', BLOCK('x'), '$$x$$'],
-    ['a $$x$$ b\np\n|a|b|\n|-|\nq', BLOCK('x'), '$$x$$'],
-    ['p\n* \nq $$x$$ r', BLOCK('x'), '$$x$$'],
-    ['p\n*\t\nq $$x$$ r', BLOCK('x'), '$$x$$'],
-    ['p\n1. \nq :::info x::: r', CALLOUT('x'), ':::info x:::'],
+    ['p\n|a|b|\n|-|\nq $$x$$ r', BLOCK('x'), '$$x$$ '],
+    ['a $$x$$ b\np\n|a|b|\n|-|\nq', BLOCK('x'), '$$x$$ '],
+    ['p\n* \nq $$x$$ r', BLOCK('x'), '$$x$$ '],
+    ['p\n*\t\nq $$x$$ r', BLOCK('x'), '$$x$$ '],
+    ['p\n1. \nq :::info x::: r', CALLOUT('x'), ':::info x::: '],
+    // After a refused header the paragraph reads on past a table marked would take elsewhere, so the cut after it
+    // is made.
+    ['p\n|a|b|\n|-|\nc|d\n-|-\ne $$x$$ f', BLOCK('x'), '$$x$$ '],
+    ['|a|b|\n|-|\nc|d\n-|-\ne :::info x::: f', CALLOUT('x'), ':::info x::: '],
   ])('%j splits as stock marked, the cut aside', (markdown, block, source) => {
-    expect(md(markdown).split(`</p>\n${block}<p>`).join(source)).toBe(stock.parse(markdown));
+    const html = md(markdown);
+    expect(html).toContain(block);
+    expect(html.split(`</p>\n${block}<p>`).join(source)).toBe(stock.parse(markdown));
+  });
+
+  it('control: a valid table after the refused header holds a table only where no refused header comes first', () => {
+    expect(stock.parse('c|d\n-|-\ne')).toContain('<table>');
+    expect(stock.parse('p\n|a|b|\n|-|\nc|d\n-|-\ne')).not.toContain('<table>');
   });
 });
 
@@ -222,14 +246,19 @@ describe('what decides a setext heading', () => {
     // A block opener first: a paragraph, cut like one (a table's header line included).
     ['p\nq $$x$$\n-', `<p>p<br>q </p>\n${BLOCK('x')}<ul>\n<li></li>\n</ul>\n`],
     ['- a\n  b $$x$$\n  ===', `<ul>\n<li>a<br>b ${INLINE('x')}<br>===</li>\n</ul>\n`],
-    // An underline first, past a paragraph end that does not end the heading's text: marked's heading.
-    ['a\n<div b\nc $$x$$ d\n===', `<h1>a<br>&lt;div b<br>c ${INLINE('x')} d</h1>\n`],
-    // A list marker and a tab end the paragraph but not the heading's text, so no cut is made there: stock's heading.
-    ['a\n*\t$$x$$\n===', '<h1>a<br>*\t$$x$$</h1>\n'],
-    ['a\n*\t:::info x::: y\n===', '<h1>a<br>*\t:::info x::: y</h1>\n'],
+    // An underline first, past a paragraph end that does not end the heading's text (a table header marked refuses):
+    // marked's heading, with no cut.
+    ['a\n|b|c|\n|-|\nd $$x$$ e\n===', `<h1>a<br>|b|c|<br>|-|<br>d ${INLINE('x')} e</h1>\n`],
+    ['a\n|b|c|\n|-|\nd :::info x::: e\n===', '<h1>a<br>|b|c|<br>|-|<br>d :::info x::: e</h1>\n'],
     ['- a\n  b\n  c\n  ===', '<ul>\n<li><h1>a<br>b<br>c</h1>\n</li>\n</ul>\n'],
     // A line or character that ends the text first: no heading.
+    ['a\n<div b\nc $$x$$ d\n===', '<p>a</p>\n<div b\nc $$x$$ d\n==='],
+    ['a\n*\t$$x$$\n===', `<p>a</p>\n<ul>\n<li>${BLOCK('x')}<pre><code>===\n</code></pre>\n</li>\n</ul>\n`],
+    ['a\n*\t:::info x::: y\n===', '<p>a</p>\n<ul>\n<li><div data-type="callout" data-callout-type="info"><p>x</p>\n</div>y<br>===</li>\n</ul>\n'],
     ['a\n<div b\n> c\n===', '<p>a</p>\n<div b\n> c\n==='],
+    // A list item's text line that could start a heading and did not: no later line of that text starts one.
+    ['- a\u2028b\n  c\n  ===', '<ul>\n<li>a\u2028b<br>c<br>===</li>\n</ul>\n'],
+    ['- a\u2028b\n\n  c\n  ===', '<ul>\n<li><p>a\u2028b</p>\n<h1>c</h1>\n</li>\n</ul>\n'],
     ['a\u2028b\n===', '<p>a\u2028b<br>===</p>\n'],
   ])('%j', (markdown, html) => {
     expect(md(markdown)).toBe(html);

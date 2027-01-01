@@ -108,7 +108,7 @@ describe('a leading no-break space before a formula keeps the formula (#1713)', 
 
 describe('known limitation: a trailing no-break space (#1713)', () => {
   // Only a leading one is written as a reference. A trailing one is dropped where the block ends its page, a callout
-  // or a table cell, and the reader trims it at a heading's end and moves it out of a list item.
+  // or a table cell, and the reader trims it at a heading's end; a list item keeps it.
   it.each<[string, Json, string, Json]>([
     ['the last paragraph of the page', doc(para(text(`a${NBSP}`))), 'a', doc(para(text('a')))],
     ['a paragraph before another, kept', doc(para(text(`a${NBSP}`)), para(text('b'))), `a${NBSP}\n\nb`, doc(para(text(`a${NBSP}`)), para(text('b')))],
@@ -116,10 +116,10 @@ describe('known limitation: a trailing no-break space (#1713)', () => {
     ['the last paragraph of a callout', doc(callout(para(text(`a${NBSP}`))), para(text('b'))), ':::info\na\n:::\n\nb', doc(callout(para(text('a'))), para(text('b')))],
     ['a table cell', doc(table(para(text('h')), para(text(`a${NBSP}`)))), '| h   |\n| --- |\n| a   |', doc(table(para(text('h')), para(text('a'))))],
     [
-      'a list item before a paragraph: it reads back as a paragraph of its own after the list',
+      'a list item before a paragraph, kept',
       doc(bullet(para(text(`a${NBSP}`))), para(text('b'))),
       `- a${NBSP}\n\nb`,
-      doc(bullet(para(text('a'))), para(text(NBSP)), para(text('b'))),
+      doc(bullet(para(text(`a${NBSP}`))), para(text('b'))),
     ],
   ])('%s', (_name, page, markdown, want) => {
     const out = jsonToMarkdown(page);

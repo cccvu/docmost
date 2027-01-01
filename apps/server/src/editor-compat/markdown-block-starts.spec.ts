@@ -11,11 +11,7 @@ import { expectLinear, measure } from './markdown-linearity.testkit';
 import { createRequire } from 'node:module';
 import {
   HTML_TAGS,
-  calloutCloserReadChars,
-  closerReadChars,
-  mathCutsReturned,
-  scannedChars,
-  setextScannedChars,
+  blockStartCounts,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
@@ -27,8 +23,8 @@ const INLINE = (x: string) =>
   `<span data-type="mathInline" data-katex="true">${x}</span>`;
 
 /** The closer search reads each character at most once per input (`input` is what was converted). */
-const expectCloserReadOnce = (before: number, input: string, read = closerReadChars) => {
-  expect((read() - before) / input.length).toBeLessThanOrEqual(1);
+const expectCloserReadOnce = (read: number, input: string) => {
+  expect(read / input.length).toBeLessThanOrEqual(1);
 };
 
 /**
@@ -37,15 +33,15 @@ const expectCloserReadOnce = (before: number, input: string, read = closerReadCh
  * count the regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
  */
 const scanned = (input: string): string => {
-  const before = scannedChars() + setextScannedChars();
-  const closerBefore = closerReadChars();
-  const calloutBefore = calloutCloserReadChars();
+  const before = blockStartCounts();
   const html = md(input);
-  const perChar = (scannedChars() + setextScannedChars() - before) / input.length;
+  const after = blockStartCounts();
+  const perChar =
+    (after.scanned + after.setextScanned - before.scanned - before.setextScanned) / input.length;
   expect(perChar).toBeGreaterThan(0);
   expect(perChar).toBeLessThanOrEqual(2);
-  expectCloserReadOnce(closerBefore, input);
-  expectCloserReadOnce(calloutBefore, input, calloutCloserReadChars);
+  expectCloserReadOnce(after.mathCloserRead - before.mathCloserRead, input);
+  expectCloserReadOnce(after.calloutCloserRead - before.calloutCloserRead, input);
   return html;
 };
 const mathBlocks = (html: string) => html.match(/data-type="mathBlock"/g)?.length ?? 0;
@@ -95,9 +91,9 @@ describe('block math and callout cuts stay linear', () => {
     '%j × %i makes no math cut, stays linear and adds no line break',
     (unit, times) => {
       const input = unit.repeat(times);
-      const cuts = mathCutsReturned();
+      const cuts = blockStartCounts().mathCuts;
       const html = scanned(input);
-      expect(mathCutsReturned() - cuts).toBe(0);
+      expect(blockStartCounts().mathCuts - cuts).toBe(0);
       expect(html).not.toContain('<br>');
       expectLinear(measure(md, input));
     },
@@ -106,9 +102,9 @@ describe('block math and callout cuts stay linear', () => {
 
   it('every math cut is one the tokenizer takes: a `$$` per paragraph pairs with the next', () => {
     const input = 'costs $$ more\n\n'.repeat(20_000);
-    const cuts = mathCutsReturned();
+    const cuts = blockStartCounts().mathCuts;
     const html = scanned(input);
-    expect(mathCutsReturned() - cuts).toBe(10_000);
+    expect(blockStartCounts().mathCuts - cuts).toBe(10_000);
     expect(mathBlocks(html)).toBe(10_000);
   });
 
@@ -120,15 +116,24 @@ describe('block math and callout cuts stay linear', () => {
     ['a list item, closer', '- a\n' + '  b\n'.repeat(2_000) + '  $$ ' + '$ '.repeat(20_000) + '$$', 1],
     ['a nested list item', '- a\n  - b\n' + '    c\n'.repeat(2_000) + '    $$ ' + '$ '.repeat(20_000), 0],
   ])('%s: no math cut, and the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
-    const cuts = mathCutsReturned();
+    const cuts = blockStartCounts().mathCuts;
     expect(mathBlocks(scanned(input))).toBe(blocks);
-    expect(mathCutsReturned() - cuts).toBe(0);
+    expect(blockStartCounts().mathCuts - cuts).toBe(0);
   });
 
   it.each([
+    ['closer', 'y\n|a|\n|-|\n# c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000) + '$$', 1],
+    ['no closer', 'y\n|a|\n|-|\n# c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000), 0],
+  ])('paragraphs ended by tables, %s: the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
+    expect(mathBlocks(scanned(input))).toBe(blocks);
+  });
+
+  // Indented code does not end a setext heading's text: the heading check past the first table reads to the end once,
+  // and no later pass in that stretch reads it again.
+  it.each([
     ['closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000) + '$$', 1],
     ['no closer', 'y\n|a|\n|-|\n    c\n'.repeat(450) + '$$ z\n' + 'w\n'.repeat(20_000), 0],
-  ])('paragraphs ended by tables, %s: the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
+  ])('paragraphs ended by tables before indented code, %s: the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
     expect(mathBlocks(scanned(input))).toBe(blocks);
   });
 
@@ -138,6 +143,7 @@ describe('block math and callout cuts stay linear', () => {
   }, 60_000);
 });
 
+// marked strips a paragraph's leading whitespace (markedjs/marked#4348), so the text after a cut reads without it.
 describe('where a block cut lands (CCC #1551)', () => {
   it('a block formula in a list item under a paragraph is not a setext underline', () => {
     expect(md('Item\n- $$x$$')).toBe(
@@ -152,20 +158,20 @@ describe('where a block cut lands (CCC #1551)', () => {
 
   it('a callout mid-paragraph still cuts it', () => {
     expect(md('p :::info x::: q')).toBe(
-      `<p>p </p>\n${CALLOUT('x')}<p> q</p>\n`,
+      `<p>p </p>\n${CALLOUT('x')}<p>q</p>\n`,
     );
   });
 
   it('an escaped `$$` after a cut opens nothing', () => {
     expect(md(String.raw`a $$x$$ b \$$ c`)).toBe(
-      `<p>a </p>\n${BLOCK('x')}<p> b $$ c</p>\n`,
+      `<p>a </p>\n${BLOCK('x')}<p>b $$ c</p>\n`,
     );
   });
 
   it.each([
     ['Title\n===', '<h1>Title</h1>\n'],
     ['Title\nmore\n---', '<h2>Title<br>more</h2>\n'],
-    ['p $$x$$ q\n\nr\n===', `<p>p </p>\n${BLOCK('x')}<p> q</p>\n<h1>r</h1>\n`],
+    ['p $$x$$ q\n\nr\n===', `<p>p </p>\n${BLOCK('x')}<p>q</p>\n<h1>r</h1>\n`],
   ])(
     'a setext heading with no block opener reads as before: %j',
     (markdown, html) => {
@@ -231,7 +237,7 @@ describe('where a block cut lands (CCC #1551)', () => {
 
   it('no table starts right after a block formula on the same line', () => {
     expect(md('p\nq $$x$$ b | c\n|---|---|')).toBe(
-      `<p>p<br>q </p>\n${BLOCK('x')}<p> b | c<br>|---|---|</p>\n`,
+      `<p>p<br>q </p>\n${BLOCK('x')}<p>b | c<br>|---|---|</p>\n`,
     );
   });
 
@@ -250,7 +256,7 @@ describe('where a block cut lands (CCC #1551)', () => {
   // over: here the second chunk's `$$ $$` is a formula although the first chunk's `$$x-` has no closer.
   it("a blockquote's lazy chunk is searched for its own closer", () => {
     expect(md('>  $$x- \n$$$ $$ $$')).toBe(
-      `<blockquote>\n<p> $$x-<br>$$$ </p>\n${BLOCK('')}</blockquote>\n`,
+      `<blockquote>\n<p>$$x-<br>$$$ </p>\n${BLOCK('')}</blockquote>\n`,
     );
   });
 
@@ -282,13 +288,13 @@ describe('a run of three or more `$` cuts nothing (CCC #1602)', () => {
 
   it('an escaped first `$` is text and the `$$` after it still opens a formula', () => {
     expect(md(String.raw`\$$$x$$ y`)).toBe(
-      `<p>$</p>\n${BLOCK('x')}<p> y</p>\n`,
+      `<p>$</p>\n${BLOCK('x')}<p>y</p>\n`,
     );
   });
 
   it('a callout after a run still cuts the paragraph', () => {
     expect(md('$$$ :::info x::: y')).toBe(
-      `<p>$$$ </p>\n${CALLOUT('x')}<p> y</p>\n`,
+      `<p>$$$ </p>\n${CALLOUT('x')}<p>y</p>\n`,
     );
   });
 });
