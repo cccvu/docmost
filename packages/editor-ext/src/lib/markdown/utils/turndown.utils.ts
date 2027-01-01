@@ -103,7 +103,7 @@ function orderedListItem(turndownService: _TurndownService) {
       return (
         prefix +
         content +
-        (node.nextSibling ? '\n' : '') // CCC #1714: the blank line between items, now empty
+        (node.nextSibling ? '\n' : '') // CCC #1714: ends the item's line; an empty line when the content ends in a newline
       );
     },
   });

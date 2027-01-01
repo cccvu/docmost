@@ -262,8 +262,20 @@ describe('a list item with several paragraphs (#1600)', () => {
       bullet(li(para(text('a')), para(text('b')), bullet(li(para(text('c')))))),
       '- a\n\n  b\n\n  - c',
     ],
+    [
+      'an empty line two levels deep',
+      ordered(1, li(para(text('a')), bullet(li(para(text('b')), para(text('c')))))),
+      '1. a\n   - b\n\n     c',
+    ],
   ])('%s', (_name, list, markdown) => {
     roundTrips(doc(list), markdown);
+  });
+
+  // Export only: a nested list starting at a number other than 1 cannot interrupt the item's line, so it reads back as text (#1798).
+  it('a nested list between items of its parent keeps both numberings (#1747)', () => {
+    const inner = ordered(7, li(para(text('b'))), li(para(text('c'))));
+    const list = ordered(3, li(para(text('a')), inner), li(para(text('d'))));
+    expect(jsonToMarkdown(doc(list))).toBe('3. a\n   7. b\n   8. c\n4. d');
   });
 
   it.each<[string, Json, string]>([
