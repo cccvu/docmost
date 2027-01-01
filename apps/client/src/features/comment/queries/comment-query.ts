@@ -21,6 +21,11 @@ import { useEffect, useMemo } from "react";
 
 export const RQ_KEY = (pageId: string) => ["comments", pageId];
 
+// CCC: the server refuses an over-size comment with 413 `{ message, code: "comment_too_large" }`.
+function isCommentTooLarge(error: unknown): boolean {
+  return (error as any)?.response?.data?.code === "comment_too_large";
+}
+
 export function useCommentsQuery(params: ICommentParams) {
   const query = useInfiniteQuery({
     queryKey: RQ_KEY(params.pageId),
@@ -83,9 +88,11 @@ export function useCreateCommentMutation() {
 
       notifications.show({ message: t("Comment created successfully") });
     },
-    onError: () => {
+    onError: (error) => {
       notifications.show({
-        message: t("Error creating comment"),
+        message: isCommentTooLarge(error)
+          ? t("This comment is too long to save. Shorten it and try again.")
+          : t("Error creating comment"),
         color: "red",
       });
     },
@@ -117,9 +124,11 @@ export function useUpdateCommentMutation() {
 
       notifications.show({ message: t("Comment updated successfully") });
     },
-    onError: () => {
+    onError: (error) => {
       notifications.show({
-        message: t("Failed to update comment"),
+        message: isCommentTooLarge(error)
+          ? t("This comment is too long to save. Shorten it and try again.")
+          : t("Failed to update comment"),
         color: "red",
       });
     },

@@ -67,6 +67,8 @@ function CommentDialog({ editor, pageId, readOnly }: CommentDialogProps) {
       return;
     }
 
+    // CCC: close only once posted; a refused save keeps the popup and its draft.
+    let posted = false;
     try {
       const selectedText = getSelectedText();
       const commentData = {
@@ -78,6 +80,7 @@ function CommentDialog({ editor, pageId, readOnly }: CommentDialogProps) {
 
       const createdComment =
         await createCommentMutation.mutateAsync(commentData);
+      posted = true;
       if (isEditorReady(editor)) {
         editor
           .chain()
@@ -102,15 +105,20 @@ function CommentDialog({ editor, pageId, readOnly }: CommentDialogProps) {
         }
       }, 400);
 
+    } catch (error) {
+      console.error("Failed to post comment:", error);
     } finally {
-      setShowCommentPopup(false);
-      setDraftCommentId("");
+      if (posted) {
+        setShowCommentPopup(false);
+        setDraftCommentId("");
+      }
     }
   };
 
   const handleAddReadOnlyComment = async () => {
     if (!readOnlyCommentData) return;
 
+    let posted = false;
     try {
       const createdComment = await createCommentMutation.mutateAsync({
         pageId,
@@ -119,6 +127,7 @@ function CommentDialog({ editor, pageId, readOnly }: CommentDialogProps) {
         type: "inline",
         yjsSelection: readOnlyCommentData.yjsSelection,
       });
+      posted = true;
 
       setActiveCommentId(createdComment.id);
       setAsideState({ tab: "comments", isAsideOpen: true });
@@ -128,10 +137,14 @@ function CommentDialog({ editor, pageId, readOnly }: CommentDialogProps) {
         const commentElement = document.querySelector(selector);
         commentElement?.scrollIntoView({ behavior: "smooth", block: "center" });
       }, 400);
+    } catch (error) {
+      console.error("Failed to post comment:", error);
     } finally {
-      setShowReadOnlyCommentPopup(false);
-      // @ts-ignore
-      setReadOnlyCommentData(null);
+      if (posted) {
+        setShowReadOnlyCommentPopup(false);
+        // @ts-ignore
+        setReadOnlyCommentData(null);
+      }
     }
   };
 

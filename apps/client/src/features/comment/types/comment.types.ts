@@ -4,6 +4,8 @@ import { QueryParams } from "@/lib/types.ts";
 export interface IComment {
   id: string;
   content: string;
+  // CCC: list rows only; true means `content` is null (too large to send).
+  contentOmitted?: boolean;
   selection?: string;
   type?: string;
   creatorId: string;
