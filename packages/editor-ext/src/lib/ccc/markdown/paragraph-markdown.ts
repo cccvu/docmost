@@ -17,7 +17,7 @@
 import { blockEdgeBreaks } from "./mark-edge-breaks";
 
 /**
- * The tag names of a CommonMark type 6 HTML block, as marked 17 lists them (`Lexer.rules.block.gfm.html`, `h[1-6]`
+ * The tag names of a CommonMark type 6 HTML block, as marked lists them (`Lexer.rules.block.gfm.html`, `h[1-6]`
  * spelled out). A hand copy: the editor-compat markdown-break-edges-tags spec pins it against marked.
  */
 export const BLOCK_TAG_NAMES: readonly string[] = [
@@ -147,12 +147,9 @@ function codeSpans(text: string): Uint8Array {
 const LETTER = /^[a-zA-Z]$/;
 const letterAt = (text: string, at: number): boolean => LETTER.test(text[at] ?? "");
 
-/** A character of marked's tag name after its first letter: `[\w-]`, and `:` in a closing tag. */
-function nameChar(code: number, closing: boolean): boolean {
-  return (
-    (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 ||
-    code === 45 || (closing && code === 58)
-  );
+/** A character of marked's tag name after its first letter: `[a-zA-Z0-9-]`, opening or closing. */
+function nameChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 45;
 }
 
 /** Tag scan states: between attributes, after `=`, in an unquoted value, in a `"…"` or a `'…'` value; and its ends. */
@@ -277,9 +274,9 @@ export function escapeTagsAcrossBreaks(content: string, hasInlineCode: boolean, 
 
     if (isBreak) nextBreak = p;
     const code = content.charCodeAt(p);
-    if (!nameChar(code, false)) nameEnd = p;
+    if (!nameChar(code)) nameEnd = p;
     closingNameEnd2 = closingNameEnd;
-    if (!nameChar(code, true)) closingNameEnd = p;
+    if (!nameChar(code)) closingNameEnd = p;
     if (ch === ">") nextGt = p;
     else if (ch === "-" && content.startsWith("-->", p)) nextCommentEnd = p;
     else if (ch === "]" && content.startsWith("]]>", p)) nextCdataEnd = p;

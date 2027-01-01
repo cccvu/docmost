@@ -239,7 +239,7 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
   // The escape follows marked's grammar by hand: a marked bump that changes one of these rules reds these pins.
   it("pins marked's inline tag rule", () => {
     const source =
-      '^<!--(?:-?>|[\\s\\S]*?-->)|^<\\/[a-zA-Z][\\w:-]*\\s*>|^<[a-zA-Z][\\w-]*(?:\\s+[a-zA-Z:_][\\w.:-]*' +
+      '^<!--(?:-?>|[\\s\\S]*?-->)|^<\\/[a-zA-Z][a-zA-Z0-9-]*\\s*>|^<[a-zA-Z][a-zA-Z0-9-]*(?:\\s+[a-zA-Z:_][\\w.:-]*' +
       '(?:\\s*=\\s*"[^"]*"|\\s*=\\s*\'[^\']*\'|\\s*=\\s*[^\\s"\'=<>`]+)?)*?\\s*\\/?>|^<\\?[\\s\\S]*?\\?>' +
       '|^<![a-zA-Z]+\\s[\\s\\S]*?>|^<!\\[CDATA\\[[\\s\\S]*?\\]\\]>';
     expect(Lexer.rules.inline.gfm.tag.source).toBe(source);
@@ -266,8 +266,7 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
     ['a tag with a <br> inside', 'a<x<br>/>', 'a&lt;x<br>/>'],
     ['a tag with a <br/> inside', 'a<x<br/>/>', 'a&lt;x<br/>/>'],
     ['a closing tag', 'a</span  \n>', 'a&lt;/span  \n>'],
-    ['a closing tag whose name holds a colon', 'a</x:y  \n>', 'a&lt;/x:y  \n>'],
-    ['a name holding digits, _ and -', 'a<x1_-y  \n>', 'a&lt;x1_-y  \n>'],
+    ['a name holding digits and -', 'a<x1-y  \n>', 'a&lt;x1-y  \n>'],
     ['a quoted value holding > before the break', 'a<a t=">"  \n>', 'a&lt;a t=">"  \n>'],
     ['a single-quoted value split by the break', "a<a t='x  \n>y'>", "a&lt;a t='x  \n>y'>"],
     ['only the inner of two candidates', 'a<b <c  \n>', 'a<b &lt;c  \n>'],
@@ -297,6 +296,9 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
   });
 
   it.each<[string, string]>([
+    // marked's tag names hold only letters, digits and `-`.
+    ['a closing tag whose name holds a colon', 'a</x:y  \n>'],
+    ['a name holding _', 'a<x1_-y  \n>'],
     ['a < that never closes', 'a<b  \nc'],
     ['a tag with no break inside', '<b>x</b>  \ny'],
     ['a non-block tag never closed at a line start', 'a  \n<span x'],

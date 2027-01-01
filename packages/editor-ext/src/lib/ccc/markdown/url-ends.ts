@@ -2,18 +2,20 @@
  * CCC #1587, #1591, #1620 — a bare URL in text reads back as written. Fork-owned; used by `htmlToMarkdown` in
  * markdown/utils/turndown.utils.ts, with `linkRule` (literal-escape.ts).
  *
- * marked's GFM autolink takes a bare URL up to the next space or `<` and writes its href unescaped. Written as text, a
+ * marked's GFM autolink takes a bare URL up to the next space or `<`, keeping its text as written. Written as text, a
  * URL changed on read-back when it was glued to what follows (an escaped `<`, inline code, a mark, a link: the link
  * grew and took them in), or when the text escape changed a character in it (`a_b$c` → `a_b\$c`: the `\` landed in the
  * link text and href). The text escape cannot end or keep it: Turndown's pair step runs after it on every text node and
- * would write any `<…>` it added as text, so only a rule can. (A `&` the href decodes is the text escape's: `&amp;`.)
+ * would write any `<…>` it added as text, so only a rule can. A `&` in the URL stays as written, but one in the tail
+ * marked's trim gives back to the text (`https://e.x/a&copy;`) is escaped there as text, and the escape would join it.
  * `endGluedUrls` makes each such URL a real link before Turndown sees the DOM, `<a href>` + the rest of its text, and
  * `linkRule` writes it bare, as `<url>` or as `[label](href)`.
  *
  * The link is the URL as marked reads it (`markedUrl`: marked's own tokenizer, trim included) with the href marked writes
  * for it, character references left as they are; the trimmed tail stays text. A URL is made a link only when it would
  * not read back: a `<` right after it in its text node, or, when it ends the node, a next leaf glued to it
- * (`gluedAfter`); or a character in it the escape changes (`stockEscape`, and `escapeColonRuns` for a `:::`, CCC #1713).
+ * (`gluedAfter`); or a character in it the escape changes (`stockEscape`, and `escapeColonRuns` for a `:::`, CCC #1713);
+ * or a `&` in its trimmed tail.
  * Text Turndown writes as code, a link label (marked never autolinks there), a toggle title (inline HTML) and math are
  * skipped. The search is one walk, and each parent of such a URL is rebuilt once (`wrapAll`), so the pass is linear.
  * marked's trim is quadratic on a long trailing run, so a URL over `MAX_URL` characters is not read by it: a glued one
@@ -98,9 +100,11 @@ function urlLinks(text: DomNode): UrlLink[] {
       if (glued) links.push([start, end, null]);
       continue;
     }
-    if (!glued && escapeColonRuns(stockEscape(span)) === span) continue;
+    const unchanged = !glued && escapeColonRuns(stockEscape(span)) === span;
+    if (unchanged && !span.includes("&")) continue;
     const read = markedUrl(span);
-    if (read !== null) links.push([start, start + read.url.length, read.href]);
+    if (read === null || (unchanged && !span.includes("&", read.url.length))) continue;
+    links.push([start, start + read.url.length, read.href]);
   }
   return links;
 }

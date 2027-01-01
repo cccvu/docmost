@@ -109,8 +109,10 @@ const SEPARATOR = "<!---->";
 export const OPENS_AFTER = /^(?![*_])[\s\p{P}\p{S}]/u;
 /** @internal The punctuation marked's GFM `*` and `~~` delimiter rules test beside a delimiter; a spec pins it. */
 export const DELIMITER_PUNCT = /^(?!~)[\p{P}\p{S}]/u;
-/** @internal A character marked's GFM `*` closer rule takes as no punctuation or space (`~` included); a spec pins it. */
-export const STAR_WORD = /^(?:[^\s\p{P}\p{S}]|~)/u;
+/** @internal What marked's GFM `*` rules take after a run as no punctuation or space (past any `~`); a spec pins it. */
+export const STAR_WORD = /^~*[^\s\p{P}\p{S}]/u;
+/** @internal The same before a run, where `~` counts as a letter; a spec pins it. */
+export const STAR_WORD_BEFORE = /^(?:[^\s\p{P}\p{S}]|~)/u;
 /** @internal The same for the `~~` closer rule (`~` excluded); a spec pins it. */
 export const STRIKE_WORD = /^[^\s\p{P}\p{S}]/u;
 /** @internal What the `==` reader (highlight.marked.ts) will not open after or close before; a spec pins it. */
@@ -131,7 +133,10 @@ export const NEIGHBOUR = {
   escaped: "\\",
   /** A formula's `$`: punctuation. */
   formula: "$",
-  /** A following sibling strike's `~~`: the `*` closer takes `~` as a letter, and `~` before `~~` makes a run of 3. */
+  /**
+   * A following sibling strike's `~~`: the `*` closer reads past it to the struck text, taken as a letter here, and `~`
+   * before `~~` makes a run of 3.
+   */
   strike: "~",
   /** A following top-level sibling run's `*` opener, which would join a `*` closer's run (CCC #1700). */
   star: "*",
@@ -141,13 +146,14 @@ export const NEIGHBOUR = {
 
 /**
  * @internal Whether the reader refuses `delimiter` as an opener after `before` with `first` the first character inside
- * it, and a boundary between `before` and the delimiter makes it open. `before` is "" at a token edge; both readers
- * look at its last UTF-16 unit only (an emoji's low surrogate is no punctuation). A `~` before `~~` makes a run of 3.
+ * it, and a boundary between `before` and the delimiter makes it open. `before` is "" at a token edge. marked reads
+ * its last character (a whole emoji); the `==` reader its last UTF-16 unit (an emoji's low surrogate is no letter). A
+ * `~` before `~~` makes a run of 3.
  */
 export function boundaryBefore(delimiter: string, before: string, first: string): boolean {
-  const unit = before.slice(-1);
-  if (!unit) return false;
-  if (delimiter === "==") return HIGHLIGHT_WORD.test(unit);
+  if (!before) return false;
+  if (delimiter === "==") return HIGHLIGHT_WORD.test(before.slice(-1));
+  const unit = codePointBefore(before, before.length);
   if (delimiter === "~~" && unit === "~") return true;
   return !OPENS_AFTER.test(unit) && DELIMITER_PUNCT.test(first);
 }
@@ -158,6 +164,7 @@ export function boundaryAfter(delimiter: string, last: string, after: string): b
   if (after === NEIGHBOUR.star) return delimiter[0] === "*";
   if (delimiter === "==") return HIGHLIGHT_WORD.test(after);
   if (delimiter === "~~" && after.startsWith("~")) return true;
+  if (after === NEIGHBOUR.strike) return DELIMITER_PUNCT.test(last);
   return DELIMITER_PUNCT.test(last) && (delimiter === "~~" ? STRIKE_WORD : STAR_WORD).test(after);
 }
 
@@ -197,8 +204,8 @@ function siblingMark(node: TurndownDomNode, leaf: TurndownDomNode): { mark: Turn
 
 /**
  * The raw character next to `node` in its block (`$` for a formula): "" at a block edge, a break or a parent's edge.
- * A following sibling strike gives `~`, which it writes first: the `*` closer takes `~` as a letter, though the struck
- * text may start with punctuation (CCC #1624). A top-level `*` run touching a sibling `*` run gives `*` forward, so the
+ * A following sibling strike gives `~`, which it writes first: the `*` closer reads past it to the struck text, taken
+ * as a letter, though it may start with punctuation (CCC #1624). A top-level `*` run touching a sibling `*` run gives `*` forward, so the
  * closer gets the one `<!---->`, and `>` backward, that `<!---->` (CCC #1700); a text `*` is written escaped.
  * Elsewhere the raw character at most adds a harmless boundary.
  */
@@ -206,7 +213,7 @@ function neighbour(node: MarkNode, forward: boolean): string {
   const leaf = adjacentLeaf(node, forward, { stopAt: writesEdge });
   if (!leaf) return "";
   const text = leaf.nodeType === TEXT_NODE ? leaf.nodeValue ?? "" : "";
-  const raw = isMathInline(leaf) ? NEIGHBOUR.formula : forward ? codePointAt(text, 0) : text.slice(-1);
+  const raw = isMathInline(leaf) ? NEIGHBOUR.formula : forward ? codePointAt(text, 0) : codePointBefore(text, text.length);
   if (!raw || /^\s/.test(raw) || (!forward && !STAR_MARKS.has(node.nodeName))) return raw;
   const { mark, linked } = siblingMark(node, leaf);
   const touches = mark && !linked && STAR_MARKS.has(mark.nodeName) && STAR_MARKS.has(node.nodeName);
@@ -314,10 +321,16 @@ function writtenNeighbour(node: TurndownDomNode, forward: boolean, ancestor: Tur
   return null;
 }
 
-/** @internal Whether a `*` run with `outside` beside it and `inside` within can only open (or only close) here. */
-export const oneSided = (outside: string | null, inside: string): boolean =>
+/**
+ * @internal Whether a `*` run with `outside` beside it and `inside` within can only open (or only close, `closing`:
+ * `inside` is then before the run) here.
+ */
+export const oneSided = (outside: string | null, inside: string, closing = false): boolean =>
   outside === JOINED ||
-  (outside !== null && (/^\s/.test(outside) ? /^\S/.test(inside) : DELIMITER_PUNCT.test(outside) && STAR_WORD.test(inside)));
+  (outside !== null &&
+    (/^\s/.test(outside)
+      ? /^\S/.test(inside)
+      : DELIMITER_PUNCT.test(outside) && (closing ? STAR_WORD_BEFORE : STAR_WORD).test(inside)));
 
 /**
  * CCC #1624 — whether an em or strong inside a `*` run of the other length is written as `<em>`/`<strong>` tags: marked
@@ -343,7 +356,7 @@ function nestedAsTags(
   const end = after ?? writtenNeighbour(node, true, parent);
   return (
     !oneSided(before ?? writtenNeighbour(node, false, parent), innerEdge(inner, delimiter, true)) ||
-    !oneSided(end, innerEdge(inner, delimiter, false)) ||
+    !oneSided(end, innerEdge(inner, delimiter, false), true) ||
     (end === JOINED && sharesOpener(node, parent))
   );
 }

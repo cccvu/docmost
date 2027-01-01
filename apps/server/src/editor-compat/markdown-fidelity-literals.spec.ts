@@ -80,7 +80,8 @@ describe('literal == and ~ in text survive a Markdown round trip (#756)', () => 
     let page = doc(para(text(line)));
     for (let pass = 0; pass < 2; pass++) {
       const html = md(jsonToMarkdown(page));
-      expect(html).toContain(`href="${href}"`);
+      // marked writes the href HTML-escaped.
+      expect(html).toContain(`href="${href.replace(/&/g, '&amp;')}"`);
       expect(html).not.toContain('%5C');
       page = htmlToJson(html) as Json;
       expect(plain(page)).toBe(line);
@@ -247,21 +248,25 @@ describe('linkRule wraps only a linkified http(s) URL in <…>', () => {
   });
 });
 
-// `URL_START`/`URL_AT` are a hand copy of marked's GFM `url` rule (marked 17.0.5), so the bare-URL spans the escape
-// skips are exactly the ones marked autolinks. A marked bump that changes the rule reds the pin.
+// `URL_START`/`URL_AT` are a hand copy of marked's GFM `url` rule and of where its `text` rule stops for one (marked
+// 18.4.4), so the bare-URL spans the escape skips are exactly the ones marked autolinks. A marked bump that changes
+// either rule reds the pins.
 describe('the bare-URL span agrees with marked\'s GFM url rule', () => {
   const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
   // jest's require (not fromEditorExt's) so jest transforms marked's ESM build; the path is the one editor-ext loads.
   const { Lexer } = require(fromEditorExt.resolve('marked')) as {
-    Lexer: { rules: { inline: { gfm: { url: RegExp } } } };
+    Lexer: { rules: { inline: Record<'gfm' | 'breaks', { url: RegExp; text: RegExp }> } };
   };
   const markedUrl = Lexer.rules.inline.gfm.url;
 
   it('pins marked\'s rule', () => {
+    const email = '[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\\w-])';
     expect(markedUrl.source).toBe(
-      '^((?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\\/\\/|www\\.)(?:[a-zA-Z0-9\\-]+\\.?)+[^\\s<]*' +
-        '|^[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![-_])',
+      `^(?:mailto:${email}|xmpp:${email}(?:\\/[A-Za-z0-9@.]+)?)` +
+        '|^((?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\\/\\/|www\\.)(?:[a-zA-Z0-9\\-]+\\.?)+[^\\s<]*' +
+        '|^[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![\\w-])',
     );
+    expect(Lexer.rules.inline.breaks.url.source).toBe(markedUrl.source);
   });
 
   it.each<[string]>([
@@ -280,7 +285,12 @@ describe('the bare-URL span agrees with marked\'s GFM url rule', () => {
     expect(URL_AT.exec(input)?.[0] ?? null).toBe(markedSpan);
   });
 
-  it('URL_START is the url branch\'s own start group', () => {
-    expect(markedUrl.source.startsWith(`^(${URL_START.source})(?:`)).toBe(true);
+  it('URL_START is the url branch\'s own start group, where marked\'s text rule stops for it', () => {
+    const start = URL_START.source.replace('(?<![a-zA-Z])', '').replace('(?<![^\\s*_~(])', '');
+    expect(start).not.toBe(URL_START.source);
+    expect(markedUrl.source).toContain(`|^(${start})(?:`);
+    for (const rules of [Lexer.rules.inline.gfm, Lexer.rules.inline.breaks]) {
+      expect(rules.text.source).toContain(`|${URL_START.source}|`);
+    }
   });
 });
