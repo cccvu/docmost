@@ -18,9 +18,8 @@
  * or a `&` in its trimmed tail.
  * Text Turndown writes as code, a link label (marked never autolinks there), a toggle title (inline HTML) and math are
  * skipped. The search is one walk, and each parent of such a URL is rebuilt once (`wrapAll`), so the pass is linear.
- * marked's trim is quadratic on a long trailing run, so a URL over `MAX_URL` characters is not read by it: a glued one
- * is marked with `URL_END` instead, and `urlEndRule` (literal-escape.ts) ends it with `<!---->`; one only the escape
- * changes is left as text.
+ * A URL over `MAX_URL` characters is not read by marked's tokenizer: a glued one is marked with `URL_END` instead, and
+ * `urlEndRule` (literal-escape.ts) ends it with `<!---->`; one only the escape changes is left as text.
  *
  * Input forms as in math-block-source.ts: a DOM node (the engine) is searched first and cloned only when a URL is
  * wrapped, which the engine's root makes a no-op; a string is parsed the way Turndown parses it in a browser, and
