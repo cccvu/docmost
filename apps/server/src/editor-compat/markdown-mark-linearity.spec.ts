@@ -179,8 +179,8 @@ describe('the mark rules and list numbers stay linear, by operation count (CCC #
     ['`_` at the edge of marks', 'a (==_<em>_(b)==_</em>_ ', 200, /\\==\\_<!---->\*/, true],
     // Each item's number is its list's start plus its index there, read once per list (CCC #1747).
     ['an ordered list', '<li><p>a</p></li>', 400, /^9\. a\n10\. a\n[\s\S]*\n408\. a$/, false],
-    // A to-do in an ordered list (API content; the editor never writes one) is numbered the same way (CCC #1799). Under
-    // 1000 items: the stock rule this replaced threw on a four-digit number, which would hide its growth.
+    // A to-do in an ordered list (only older stored content holds one) is numbered the same way (CCC #1799). Under
+    // 1000 items: stock Turndown's list rule throws on a four-digit number, which would hide its growth.
     [
       'a to-do in an ordered list',
       '<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>a</p></div></li>',

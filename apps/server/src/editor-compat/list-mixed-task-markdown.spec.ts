@@ -192,8 +192,8 @@ describe('a list of one kind is one list (#1710)', () => {
   });
 });
 
-// The schema has no numbered to-do, so the editor never writes one; content sent as JSON can (`generateHTML` does not
-// check it). Each is written as a numbered item of its list, read back as one, and keeps its text (CCC #1799).
+// The schema has no numbered to-do and writes are checked against it, so only older stored content holds one. Each is
+// written as a numbered item of its list, read back as one, and keeps its text (CCC #1799).
 describe('a to-do inside an ordered list exports as a numbered item (#1799)', () => {
   // [name, the page, its Markdown, the page that reads back, that page's Markdown]
   const CASES: [string, Json, string, Json, string][] = [
@@ -219,6 +219,13 @@ describe('a to-do inside an ordered list exports as a numbered item (#1799)', ()
       '1. <span></span>\n2. b',
       doc(ordered(1, li({ type: 'paragraph' }), li(p('b')))),
       '1. <span></span>\n2. b',
+    ],
+    [
+      'holding a nested list',
+      doc(ordered(1, task(false, p('a'), bullet(li(p('b')))), li(p('c')))),
+      '1. a\n\n   - b\n\n2. c',
+      doc(ordered(1, li(p('a'), bullet(li(p('b')))), li(p('c')))),
+      '1. a\n   - b\n2. c',
     ],
     // A four-digit number: the item's text starts right after the marker.
     ['from 1000', doc(ordered(1000, task(false, p('a')))), '1000. a', doc(ordered(1000, li(p('a')))), '1000. a'],
