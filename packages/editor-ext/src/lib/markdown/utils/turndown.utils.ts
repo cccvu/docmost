@@ -77,7 +77,7 @@ function orderedListItem(turndownService: _TurndownService) {
   const itemIndex = listItemIndexer(); // CCC #1747: one per conversion, each list's item numbers read once
   turndownService.addRule('orderedListItem', {
     filter: function (node: HTMLInputElement) {
-      return node.nodeName === 'LI' && node.getAttribute('data-type') !== 'taskItem';
+      return node.nodeName === 'LI' && (node.getAttribute('data-type') !== 'taskItem' || node.parentNode.nodeName === 'OL'); // CCC #1799: a to-do in an ordered list too; the stock rule rescans the list per item
     },
     replacement: (content: string, node: HTMLInputElement, options: any) => {
       const parent = node.parentNode as HTMLElement;

@@ -191,3 +191,42 @@ describe('a list of one kind is one list (#1710)', () => {
     expect(md(markdown)).toBe(html);
   });
 });
+
+// The schema has no numbered to-do, so the editor never writes one; content sent as JSON can (`generateHTML` does not
+// check it). Each is written as a numbered item of its list, read back as one, and keeps its text (CCC #1799).
+describe('a to-do inside an ordered list exports as a numbered item (#1799)', () => {
+  // [name, the page, its Markdown, the page that reads back, that page's Markdown]
+  const CASES: [string, Json, string, Json, string][] = [
+    ['unchecked', doc(ordered(1, task(false, p('a')))), '1. a', doc(ordered(1, li(p('a')))), '1. a'],
+    ['checked', doc(ordered(1, task(true, p('a')))), '1. a', doc(ordered(1, li(p('a')))), '1. a'],
+    [
+      'two paragraphs each',
+      doc(ordered(1, task(false, p('a'), p('b')), task(true, p('c'), p('d')))),
+      '1. a\n\n   b\n\n2. c\n\n   d',
+      doc(ordered(1, li(p('a'), p('b')), li(p('c'), p('d')))),
+      '1. a\n\n   b\n\n2. c\n\n   d',
+    ],
+    [
+      'between plain items',
+      doc(ordered(1, li(p('x')), task(true, p('y')), li(p('z')))),
+      '1. x\n2. y\n\n3. z',
+      doc(ordered(1, li(p('x')), li(p('y')), li(p('z')))),
+      '1. x\n2. y\n3. z',
+    ],
+    [
+      'an empty first paragraph',
+      doc(ordered(1, task(false, { type: 'paragraph' }), task(true, p('b')))),
+      '1. <span></span>\n2. b',
+      doc(ordered(1, li({ type: 'paragraph' }), li(p('b')))),
+      '1. <span></span>\n2. b',
+    ],
+    // A four-digit number: the item's text starts right after the marker.
+    ['from 1000', doc(ordered(1000, task(false, p('a')))), '1000. a', doc(ordered(1000, li(p('a')))), '1000. a'],
+  ];
+
+  it.each(CASES)('%s', (_name, page, markdown, readBack, again) => {
+    expect(jsonToMarkdown(page)).toBe(markdown);
+    expect(read(markdown)).toEqual(shape(readBack));
+    expect(jsonToMarkdown(read(markdown))).toBe(again);
+  });
+});

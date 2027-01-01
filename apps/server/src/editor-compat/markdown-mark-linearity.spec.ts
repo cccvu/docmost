@@ -1,7 +1,7 @@
 /**
  * CCC #1603, #1624, #1700, #1701, #1706 — the mark rules (editor-ext `ccc/markdown/mark-edge-breaks.ts`) and the `_`
- * escape (`escapeSkippedUnderscores`, literal-escape.ts) stay linear, by operation count, never by time. CCC #1747 —
- * so do an ordered list's item numbers (`listItemIndexer`, list-item-index.ts).
+ * escape (`escapeSkippedUnderscores`, literal-escape.ts) stay linear, by operation count, never by time. CCC #1747,
+ * #1799 — so do an ordered list's item numbers, to-dos included (`listItemIndexer`, list-item-index.ts).
  *
  * The count is every call the conversion makes to an accessor or method of its window's DOM prototypes (a string or
  * node list returned counts its length too), plus the characters the `_` escape's and `highlightStopsEarly`'s loops
@@ -124,7 +124,7 @@ function measure(unit: string, n: number, extra?: (root: HTMLElement) => void, [
 
 const nest = (inner: string, depth: number): string => '<span>'.repeat(depth) + inner + '</span>'.repeat(depth);
 
-describe('the mark rules and list numbers stay linear, by operation count (CCC #1706, #1747)', () => {
+describe('the mark rules and list numbers stay linear, by operation count (CCC #1706, #1747, #1799)', () => {
   // [name, unit, n, written output showing the rule under test ran, whether a counted string loop reads the unit]
   const ROWS: Array<[string, string, number, RegExp, boolean]> = [
     ['many marks between letters', 'q<strong>(a)</strong>', 400, /^q<!---->\*\*\(a\)\*\*<!---->q/, false],
@@ -179,12 +179,22 @@ describe('the mark rules and list numbers stay linear, by operation count (CCC #
     ['`_` at the edge of marks', 'a (==_<em>_(b)==_</em>_ ', 200, /\\==\\_<!---->\*/, true],
     // Each item's number is its list's start plus its index there, read once per list (CCC #1747).
     ['an ordered list', '<li><p>a</p></li>', 400, /^9\. a\n10\. a\n[\s\S]*\n408\. a$/, false],
+    // A to-do in an ordered list (API content; the editor never writes one) is numbered the same way (CCC #1799). Under
+    // 1000 items: the stock rule this replaced threw on a four-digit number, which would hide its growth.
+    [
+      'a to-do in an ordered list',
+      '<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>a</p></div></li>',
+      200,
+      /^1\. a\n\n2\. a\n\n[\s\S]*\n200\. a$/,
+      false,
+    ],
   ];
 
   // The HTML around a row's repeated units.
   const AROUND: Record<string, [string, string]> = {
     'a long highlight holding ==': ['<p><mark>', 'c==d</mark></p>'],
     'an ordered list': ['<ol start="9">', '</ol>'],
+    'a to-do in an ordered list': ['<ol>', '</ol>'],
   };
 
   it.each(ROWS)('%s', (name, unit, n, written, scans) => {
