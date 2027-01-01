@@ -87,8 +87,10 @@ function CommentListWithTabs() {
             block: "center",
           });
         }, 400);
+        return true;
       } catch (error) {
         console.error("Failed to post comment:", error);
+        return false;
       } finally {
         setIsPageCommentLoading(false);
       }
@@ -107,8 +109,10 @@ function CommentListWithTabs() {
         };
 
         await createCommentMutation.mutateAsync(commentData);
+        return true;
       } catch (error) {
         console.error("Failed to post comment:", error);
+        return false;
       } finally {
         setIsLoading(false);
       }
@@ -315,27 +319,51 @@ const ChildComments = ({
 
 const MemoizedChildComments = memo(ChildComments);
 
+// CCC: a refused save keeps the draft. It clears only once posted, and not if typed into meanwhile.
+export function useCommentDraft(
+  commentId: string | null,
+  onSave: (commentId: string | null, content: any) => Promise<boolean>,
+) {
+  const editorRef = useRef(null);
+  const draftRef = useRef<any>("");
+  const sendingRef = useRef(false);
+
+  const setDraft = useCallback((content: any) => {
+    draftRef.current = content;
+  }, []);
+
+  const handleSave = useCallback(async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    const sent = draftRef.current;
+    try {
+      const posted = await onSave(commentId, sent);
+      if (posted && draftRef.current === sent) {
+        draftRef.current = "";
+        editorRef.current?.clearContent();
+      }
+    } finally {
+      sendingRef.current = false;
+    }
+  }, [commentId, onSave]);
+
+  return { editorRef, setDraft, handleSave };
+}
+
 const CommentEditorWithActions = ({
   commentId,
   onSave,
   isLoading,
   placeholder = undefined,
 }) => {
-  const [content, setContent] = useState("");
   const { ref, focused } = useFocusWithin();
-  const commentEditorRef = useRef(null);
-
-  const handleSave = useCallback(() => {
-    onSave(commentId, content);
-    setContent("");
-    commentEditorRef.current?.clearContent();
-  }, [commentId, content, onSave]);
+  const { editorRef, setDraft, handleSave } = useCommentDraft(commentId, onSave);
 
   return (
     <div ref={ref}>
       <CommentEditor
-        ref={commentEditorRef}
-        onUpdate={setContent}
+        ref={editorRef}
+        onUpdate={setDraft}
         onSave={handleSave}
         editable={true}
         placeholder={placeholder}
@@ -347,16 +375,9 @@ const CommentEditorWithActions = ({
 
 const PageCommentInput = ({ onSave, isLoading }) => {
   const { t } = useTranslation();
-  const [content, setContent] = useState("");
   const { ref, focused } = useFocusWithin();
-  const commentEditorRef = useRef(null);
+  const { editorRef, setDraft, handleSave } = useCommentDraft(null, onSave);
   const [currentUser] = useAtom(currentUserAtom);
-
-  const handleSave = useCallback(() => {
-    onSave(null, content);
-    setContent("");
-    commentEditorRef.current?.clearContent();
-  }, [content, onSave]);
 
   return (
     <div
@@ -378,8 +399,8 @@ const PageCommentInput = ({ onSave, isLoading }) => {
         />
         <div style={{ flex: 1, minWidth: 0 }}>
           <CommentEditor
-            ref={commentEditorRef}
-            onUpdate={setContent}
+            ref={editorRef}
+            onUpdate={setDraft}
             onSave={handleSave}
             editable={true}
             placeholder={t("Add a comment...")}

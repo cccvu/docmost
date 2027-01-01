@@ -12,6 +12,7 @@ import { executeWithCursorPagination } from '@docmost/db/pagination/cursor-pagin
 import { ExpressionBuilder } from 'kysely';
 import { DB } from '@docmost/db/types/db';
 import { jsonObjectFrom } from 'kysely/helpers/postgres';
+import { attachBoundedCommentContent, selectCommentListColumns } from '../../../authz/comment-resolution/comment-list-content';
 
 @Injectable()
 export class CommentRepo {
@@ -34,18 +35,18 @@ export class CommentRepo {
   async findPageComments(pageId: string, pagination: PaginationOptions) {
     const query = this.db
       .selectFrom('comments')
-      .selectAll('comments')
+      .$call(selectCommentListColumns) // CCC: content read for the returned rows, within bounds (comment-list-content)
       .select((eb) => this.withCreator(eb))
       .select((eb) => this.withResolvedBy(eb))
       .where('pageId', '=', pageId);
 
-    return executeWithCursorPagination(query, {
+    return attachBoundedCommentContent(this.db, pageId, await executeWithCursorPagination(query, {
       perPage: pagination.limit,
       cursor: pagination.cursor,
       beforeCursor: pagination.beforeCursor,
       fields: [{ expression: 'id', direction: 'asc' }],
       parseCursor: (cursor) => ({ id: cursor.id }),
-    });
+    }), pagination);
   }
 
   async updateComment(
