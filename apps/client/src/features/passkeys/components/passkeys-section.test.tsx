@@ -93,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 function renderSection() {
@@ -140,12 +141,29 @@ describe("PasskeysSection: the list", () => {
     expect(screen.getByRole("button", { name: "Add a passkey" })).toBeTruthy();
   });
 
-  it("says when the passkeys work until", async () => {
-    renderSection();
-    expect(
-      await screen.findByText(/Your passkeys work until Feb 10, 2027\./),
-    ).toBeTruthy();
-  });
+  it.each([
+    [
+      "1 ms before the limit",
+      -1,
+      /Your passkeys work until Feb 10, 2027\./,
+      /paused/,
+    ],
+    ["at the limit", 0, /Your passkeys are paused/, /work until/],
+  ])(
+    "says how long the passkeys work, or that they are paused (%s)",
+    async (_, offset, shown, absent) => {
+      const until = "2027-02-10T12:00:00.000Z";
+      // Only Date is faked: Testing Library's async waits need real timers.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.parse(until) + offset);
+      api.list.mockImplementation(async () =>
+        listResponse([ICLOUD, KEY], { passkeysWorkUntil: until }),
+      );
+      renderSection();
+      expect(await screen.findByText(shown)).toBeTruthy();
+      expect(screen.queryByText(absent)).toBeNull();
+    },
+  );
 
   it.each([null, "2026-01-01T00:00:00.000Z"])(
     "says the passkeys are paused when the email proof is missing or lapsed (%s)",
