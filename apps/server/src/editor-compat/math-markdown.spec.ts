@@ -176,8 +176,8 @@ describe('Markdown math reads as its source (#1445)', () => {
     [String.raw`\$$x$ y` + '\n$$\nz\n$$', '<p>$<span data-type="mathInline" data-katex="true">x</span> y</p>\n<div data-type="mathBlock" data-katex="true">z</div>'],
     [String.raw`\\$$x$$`, '<p>\\</p>\n<div data-type="mathBlock" data-katex="true">x</div>'],
     [String.raw`a \\$$x$$`, '<p>a \\</p>\n<div data-type="mathBlock" data-katex="true">x</div>'],
-    ['a $$x$$ b', '<p>a </p>\n<div data-type="mathBlock" data-katex="true">x</div><p> b</p>\n'],
-    ['a$$x$$ and $$y$$', '<p>a</p>\n<div data-type="mathBlock" data-katex="true">x</div><p> and </p>\n<div data-type="mathBlock" data-katex="true">y</div>'],
+    ['a $$x$$ b', '<p>a </p>\n<div data-type="mathBlock" data-katex="true">x</div><p>b</p>\n'],
+    ['a$$x$$ and $$y$$', '<p>a</p>\n<div data-type="mathBlock" data-katex="true">x</div><p>and </p>\n<div data-type="mathBlock" data-katex="true">y</div>'],
   ])('block math starts only at an unescaped `$$`: %j', (markdown, html) => {
     expect(markdownToHtml(markdown)).toBe(html);
   });
@@ -385,12 +385,13 @@ describe('known limitations of Markdown math (#1445)', () => {
     }
   });
 
-  // marked's list tokenizer expands every tab in an item's continuation lines to 4 spaces.
-  it('known limitation: a tab in a block formula in a list item reads back as 4 spaces', () => {
+  // marked's list tokenizer expands a tab in an item's continuation lines to the next 4-column tab stop, and the
+  // item's 2-column indent is then removed: `  \tb` reads as `  b`.
+  it('known limitation: a tab in a block formula in a list item reads back as spaces to its tab stop', () => {
     let current = doc({ type: 'bulletList', content: [li(para(text('i')), block('a\n\tb'))] });
     for (let pass = 0; pass < 3; pass++) {
       current = roundTrip(current);
-      expect(source(current, 'mathBlock')).toBe('a\n    b');
+      expect(source(current, 'mathBlock')).toBe('a\n  b');
     }
   });
 });

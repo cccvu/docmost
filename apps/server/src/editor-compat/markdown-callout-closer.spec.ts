@@ -53,8 +53,8 @@ describe('an unclosed callout opener cuts nothing (#1712)', () => {
   });
 
   it.each([
-    ['an unclosed callout, then a closed formula', 'a :::info b $$x$$ c', `<p>a :::info b </p>\n${BLOCK('x')}<p> c</p>\n`],
-    ['a closed formula, then an unclosed callout', 'a $$x$$ b :::info c', `<p>a </p>\n${BLOCK('x')}<p> b :::info c</p>\n`],
+    ['an unclosed callout, then a closed formula', 'a :::info b $$x$$ c', `<p>a :::info b </p>\n${BLOCK('x')}<p>c</p>\n`],
+    ['a closed formula, then an unclosed callout', 'a $$x$$ b :::info c', `<p>a </p>\n${BLOCK('x')}<p>b :::info c</p>\n`],
   ])('%s on one line: only the formula cuts', (_, markdown, html) => {
     const math = blockStartCounts().mathCuts;
     const { html: out, cuts } = counted(markdown);
@@ -66,7 +66,7 @@ describe('an unclosed callout opener cuts nothing (#1712)', () => {
 
 describe('a closed callout opener still cuts (#1712)', () => {
   it.each([
-    ['p :::info x::: q', `<p>p </p>\n${CALLOUT('x')}<p> q</p>\n`],
+    ['p :::info x::: q', `<p>p </p>\n${CALLOUT('x')}<p>q</p>\n`],
     ['Title :::info x::: y\n===', `<p>Title </p>\n${CALLOUT('x')}<h1>y</h1>\n`],
     // The closer at the first offset the tokenizer accepts, and after whitespace that spans lines.
     ['a :::info  :::', `<p>a </p>\n${EMPTY_CALLOUT}`],
