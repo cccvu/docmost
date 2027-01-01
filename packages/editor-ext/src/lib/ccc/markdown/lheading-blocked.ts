@@ -26,6 +26,13 @@ export interface TextRun {
 }
 const textRuns = new WeakMap<object, TextRun>();
 
+/** Test-only: how often each of the copy's resets below cleared `blocked` since load. */
+let contInterruptResets = 0;
+let lineInterruptResets = 0;
+let tableStopResets = 0;
+/** @internal Test-only: the reset counts, reported in block-starts.ts's `blockStartCounts()`. */
+export const lheadingResetCounts = () => ({ contInterruptResets, lineInterruptResets, tableStopResets });
+
 /** At the start of a pass: what the call's last pass did to the run, as marked's loop does it. */
 export function passStarts(lexer: object, src: string, tokens: Token[], other: Rules['other']): void {
   const key = blockCallKey(lexer) ?? tokens;
@@ -38,9 +45,12 @@ export function passStarts(lexer: object, src: string, tokens: Token[], other: R
     const consumed = run.src.length - src.length;
     if (tokens.length !== run.tokens || tokens.at(-1)?.type !== 'text') run.blocked = false;
     else if (consumed > 1) {
-      // Indented code or a definition appended to the text.
+      // A definition appended to the text (or, without GFM, indented code).
       const chunk = run.src.slice(0, consumed);
-      if (chunk.includes('\n') && other.lheadingContInterrupt.test(chunk)) run.blocked = false;
+      if (chunk.includes('\n') && other.lheadingContInterrupt.test(chunk)) {
+        run.blocked = false;
+        contInterruptResets++;
+      }
     }
   }
   run.src = src;
@@ -58,7 +68,13 @@ export function textLine(tokenizer: Tokenizer, src: string) {
   const { lheadingStartBlocker, lheadingLineInterrupt } = tokenizer.rules.other;
   if (src.indexOf('\n', token.raw.length + 1) !== -1) {
     if (run.blocked) {
-      if (lheadingLineInterrupt.test(token.raw)) run.blocked = false;
+      // marked's own reset (Lexer.blockTokens, 18.4.4 src/Lexer.ts:405-408), kept line for line. No text line reaches
+      // it while marked's own tokenizers take every line-interrupt shape first; markdown-lheading-blocked.spec.ts pins
+      // both that and marked's source.
+      if (lheadingLineInterrupt.test(token.raw)) {
+        run.blocked = false;
+        lineInterruptResets++;
+      }
     } else if (!lheadingStartBlocker.test(token.raw) && !lheadingLineInterrupt.test(token.raw)) {
       run.blocked = true;
     }
@@ -77,6 +93,7 @@ export function lheadingBlocked(run: TextRun | undefined, src: string): boolean 
     if (run.blocked && src.length < run.tableStop) {
       run.blocked = false;
       run.tableStop = 0;
+      tableStopResets++;
     }
     if (run.blocked) return true;
   }

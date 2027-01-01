@@ -32,7 +32,14 @@ import { emphasisBounds } from './emphasis-bounds';
 import { codeSpanReadChars, outsideCode } from './code-spans';
 import { blockCallSrc, callKeyHooks } from './lexer-calls';
 import { calloutCloserReadChars, closeAfter } from './callout-close';
-import { lheadingBlocked, lheadingRun, lheadingTried, passStarts, textLine } from './lheading-blocked';
+import {
+  lheadingBlocked,
+  lheadingResetCounts,
+  lheadingRun,
+  lheadingTried,
+  passStarts,
+  textLine,
+} from './lheading-blocked';
 import { blockPass, memoKey, spanKey } from './pass-keys';
 
 const BACKSLASH = 92;
@@ -190,6 +197,8 @@ const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
  *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches (callout-close.ts)
  *    have read.
  *  - `codeSpanRead`: the characters the code-span reader has read (code-spans.ts).
+ *  - `contInterruptResets`, `lineInterruptResets`, `tableStopResets`: how often each reset of the `lheadingBlocked`
+ *    copy fired (lheading-blocked.ts).
  */
 export const blockStartCounts = () => ({
   scanned: START.chars,
@@ -199,6 +208,7 @@ export const blockStartCounts = () => ({
   mathCloserRead: MATH.read,
   calloutCloserRead: calloutCloserReadChars(),
   codeSpanRead: codeSpanReadChars(),
+  ...lheadingResetCounts(),
 });
 
 /** Whether a `$$` closer starts at or after `from`: for a `$$` at `from - 3`, the block-math tokenizer's closer. */
