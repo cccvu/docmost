@@ -128,19 +128,9 @@ interface Tally {
 }
 const START: Tally = { chars: 0 };
 const SETEXT: Tally = { chars: 0 };
-/**
- * @internal Test-only: how far the `start()` scans have moved since load. It counts the characters passed over, not
- * the regex's own lookahead work, so a spec bounds that with timed rows.
- */
-export const scannedChars = (): number => START.chars;
-/** @internal Test-only: as `scannedChars`, for the setext-heading scans. */
-export const setextScannedChars = (): number => SETEXT.chars;
-/** @internal Test-only: the math cuts the `start()`s have returned since load. */
+/** The cuts the `start()`s have returned since load. */
 let mathCuts = 0;
-export const mathCutsReturned = (): number => mathCuts;
-/** @internal Test-only: the callout cuts the `start()`s have returned since load. */
 let calloutCuts = 0;
-export const calloutCutsReturned = (): number => calloutCuts;
 
 /** One kind's closer search and what it remembers. */
 interface Closer {
@@ -162,10 +152,21 @@ interface Closer {
 }
 const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
 const CALLOUT: Closer = { needle: ':::', fromEnd: 0, none: new WeakMap(), read: 0 };
-/** @internal Test-only: the characters the `$$` closer search has read since load. */
-export const closerReadChars = (): number => MATH.read;
-/** @internal Test-only: the characters the callout closer search has read since load. */
-export const calloutCloserReadChars = (): number => CALLOUT.read;
+/**
+ * @internal Test-only: a snapshot of the counts since load.
+ *  - `scanned`, `setextScanned`: how far the `start()` and setext-heading scans have moved. They count the characters
+ *    passed over, not the regex's own lookahead work, so a spec bounds that with timed rows.
+ *  - `mathCuts`, `calloutCuts`: the cuts the `start()`s have returned.
+ *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches have read.
+ */
+export const blockStartCounts = () => ({
+  scanned: START.chars,
+  setextScanned: SETEXT.chars,
+  mathCuts,
+  calloutCuts,
+  mathCloserRead: MATH.read,
+  calloutCloserRead: CALLOUT.read,
+});
 
 /**
  * A key for the one string the current pass is a suffix of: its `blockTokens` call (`lexer-calls.ts`), or without
@@ -226,19 +227,29 @@ function opens(m: RegExpExecArray, src: string, before: number | undefined, inpu
     : undefined;
 }
 
+/** Where a scan reads, and from what. */
+interface CandidateSearch {
+  src: string;
+  from: number;
+  /** The character just before `src`, if known (`opens`). */
+  before?: number;
+  /** Keys the memo of no closer (`closes`). */
+  input?: object;
+}
+/** A `CandidateSearch` with the scan to run and the tally it adds to. */
+interface StopSearch extends CandidateSearch {
+  scan: RegExp;
+  tally: Tally;
+}
+
 /**
  * The first stop of `scan` in `src` from `from`: a candidate that opens, or a line break or character the scan stops
  * at; undefined at the end of the text. A candidate on a table's header line still cuts first; past that line the
  * table is a paragraph end.
  */
-function firstStop(
-  src: string,
-  from: number,
-  before: number | undefined,
-  scan: RegExp,
-  input: object | undefined,
-  tally: Tally,
-): Stop | undefined {
+function firstStop(search: StopSearch): Stop | undefined {
+  const { src, before, input, scan, tally } = search;
+  let { from } = search;
   let end = src.length;
   let table = -1;
   scan.lastIndex = from;
@@ -268,8 +279,8 @@ function firstStop(
  * The first candidate in `src` from `from` before the paragraph ends, or undefined. `src` is the rest of the text being
  * lexed, as the block tokenizers see it.
  */
-function nextCandidate(src: string, from: number, before: number | undefined, input?: object): Candidate | undefined {
-  const stop = firstStop(src, from, before, SCAN, input, START);
+function nextCandidate(search: CandidateSearch): Candidate | undefined {
+  const stop = firstStop({ ...search, scan: SCAN, tally: START });
   return stop?.kind === 'math' || stop?.kind === 'callout' ? { at: stop.at, kind: stop.kind } : undefined;
 }
 
@@ -278,7 +289,7 @@ function nextCandidate(src: string, from: number, before: number | undefined, in
  * it reaches the end of `src` or a candidate first.
  */
 export function paragraphEndIndex(src: string): number {
-  const stop = firstStop(src, 0, undefined, SCAN, undefined, START);
+  const stop = firstStop({ src, from: 0, scan: SCAN, tally: START });
   return stop?.kind === 'paragraphEnd' ? stop.index : -1;
 }
 
@@ -313,7 +324,7 @@ function setextHeading(src: string, key: object | undefined): false | undefined 
     if (key !== undefined) setextMemos.set(key, memo);
   }
   if (!(memo.at < n && n <= memo.from)) {
-    const stop = firstStop(src, 1, undefined, SETEXT_SCAN, key, SETEXT);
+    const stop = firstStop({ src, from: 1, input: key, scan: SETEXT_SCAN, tally: SETEXT });
     memo.from = n;
     memo.at = n - (stop?.index ?? n);
     memo.outcome = stop?.kind === 'underline' ? 'stock' : stop?.kind === 'paragraphEnd' ? 'tail' : 'none';
@@ -366,7 +377,7 @@ function blockStart(lexer: object, src: string, kind: Kind): number {
       : undefined;
   let scan = lastScan.get(lexer);
   if (scan === undefined || scan.src !== src || scan.before !== before) {
-    scan = { src, before, found: nextCandidate(src, 0, before, memoKey(lexer, whole)) };
+    scan = { src, before, found: nextCandidate({ src, from: 0, before, input: memoKey(lexer, whole) }) };
     lastScan.set(lexer, scan);
   }
   const found = scan.found;

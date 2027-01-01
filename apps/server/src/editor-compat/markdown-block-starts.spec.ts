@@ -11,11 +11,7 @@ import { expectLinear, measure } from './markdown-linearity.testkit';
 import { createRequire } from 'node:module';
 import {
   HTML_TAGS,
-  calloutCloserReadChars,
-  closerReadChars,
-  mathCutsReturned,
-  scannedChars,
-  setextScannedChars,
+  blockStartCounts,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
@@ -27,8 +23,8 @@ const INLINE = (x: string) =>
   `<span data-type="mathInline" data-katex="true">${x}</span>`;
 
 /** The closer search reads each character at most once per input (`input` is what was converted). */
-const expectCloserReadOnce = (before: number, input: string, read = closerReadChars) => {
-  expect((read() - before) / input.length).toBeLessThanOrEqual(1);
+const expectCloserReadOnce = (read: number, input: string) => {
+  expect(read / input.length).toBeLessThanOrEqual(1);
 };
 
 /**
@@ -37,15 +33,15 @@ const expectCloserReadOnce = (before: number, input: string, read = closerReadCh
  * count the regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
  */
 const scanned = (input: string): string => {
-  const before = scannedChars() + setextScannedChars();
-  const closerBefore = closerReadChars();
-  const calloutBefore = calloutCloserReadChars();
+  const before = blockStartCounts();
   const html = md(input);
-  const perChar = (scannedChars() + setextScannedChars() - before) / input.length;
+  const after = blockStartCounts();
+  const perChar =
+    (after.scanned + after.setextScanned - before.scanned - before.setextScanned) / input.length;
   expect(perChar).toBeGreaterThan(0);
   expect(perChar).toBeLessThanOrEqual(2);
-  expectCloserReadOnce(closerBefore, input);
-  expectCloserReadOnce(calloutBefore, input, calloutCloserReadChars);
+  expectCloserReadOnce(after.mathCloserRead - before.mathCloserRead, input);
+  expectCloserReadOnce(after.calloutCloserRead - before.calloutCloserRead, input);
   return html;
 };
 const mathBlocks = (html: string) => html.match(/data-type="mathBlock"/g)?.length ?? 0;
@@ -95,9 +91,9 @@ describe('block math and callout cuts stay linear', () => {
     '%j × %i makes no math cut, stays linear and adds no line break',
     (unit, times) => {
       const input = unit.repeat(times);
-      const cuts = mathCutsReturned();
+      const cuts = blockStartCounts().mathCuts;
       const html = scanned(input);
-      expect(mathCutsReturned() - cuts).toBe(0);
+      expect(blockStartCounts().mathCuts - cuts).toBe(0);
       expect(html).not.toContain('<br>');
       expectLinear(measure(md, input));
     },
@@ -106,9 +102,9 @@ describe('block math and callout cuts stay linear', () => {
 
   it('every math cut is one the tokenizer takes: a `$$` per paragraph pairs with the next', () => {
     const input = 'costs $$ more\n\n'.repeat(20_000);
-    const cuts = mathCutsReturned();
+    const cuts = blockStartCounts().mathCuts;
     const html = scanned(input);
-    expect(mathCutsReturned() - cuts).toBe(10_000);
+    expect(blockStartCounts().mathCuts - cuts).toBe(10_000);
     expect(mathBlocks(html)).toBe(10_000);
   });
 
@@ -120,9 +116,9 @@ describe('block math and callout cuts stay linear', () => {
     ['a list item, closer', '- a\n' + '  b\n'.repeat(2_000) + '  $$ ' + '$ '.repeat(20_000) + '$$', 1],
     ['a nested list item', '- a\n  - b\n' + '    c\n'.repeat(2_000) + '    $$ ' + '$ '.repeat(20_000), 0],
   ])('%s: no math cut, and the scans and closer search read each character a bounded number of times', (_, input, blocks) => {
-    const cuts = mathCutsReturned();
+    const cuts = blockStartCounts().mathCuts;
     expect(mathBlocks(scanned(input))).toBe(blocks);
-    expect(mathCutsReturned() - cuts).toBe(0);
+    expect(blockStartCounts().mathCuts - cuts).toBe(0);
   });
 
   it.each([

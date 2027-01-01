@@ -19,11 +19,8 @@ import {
   HTML_TAGS,
   LIST_INTERRUPT,
   SETEXT_TEXT_ENDS,
-  calloutCloserReadChars,
-  closerReadChars,
+  blockStartCounts,
   paragraphEndIndex,
-  scannedChars,
-  setextScannedChars,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import { lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
 import { TABLE_DELIMITER, TABLE_HEADER } from '@docmost/editor-ext/dist/lib/ccc/markdown/table-bounds';
@@ -140,11 +137,16 @@ describe('a seeded sweep against marked', () => {
 
 /** Characters each scan passed over and each closer search read, per input character, converting `input` once. */
 const perChar = (convert: (s: string) => unknown, input: string) => {
-  const before = [scannedChars(), setextScannedChars(), closerReadChars(), calloutCloserReadChars()];
+  const before = blockStartCounts();
   convert(input);
-  const after = [scannedChars(), setextScannedChars(), closerReadChars(), calloutCloserReadChars()];
-  const [start, setext, closer, callout] = after.map((v, i) => (v - before[i]) / input.length);
-  return { start, setext, closer, callout };
+  const after = blockStartCounts();
+  const per = (count: keyof typeof after) => (after[count] - before[count]) / input.length;
+  return {
+    start: per('scanned'),
+    setext: per('setextScanned'),
+    closer: per('mathCloserRead'),
+    callout: per('calloutCloserRead'),
+  };
 };
 /** Linear: at n and 4n, each scan passes over each character at most twice and each closer search reads it once. */
 const expectLinearCounts = (unit: (n: number) => string, n: number) => {

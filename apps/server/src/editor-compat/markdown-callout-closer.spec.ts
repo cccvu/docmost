@@ -5,12 +5,7 @@
  * (`ccc/markdown/block-starts.ts`). Counted, never timed.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
-import {
-  calloutCloserReadChars,
-  calloutCutsReturned,
-  mathCutsReturned,
-  scannedChars,
-} from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
 const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}</div>`;
@@ -25,13 +20,12 @@ const TOKENIZER = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
  * each at most once, and the callout cuts returned.
  */
 function counted(input: string): { html: string; cuts: number } {
-  const scan = scannedChars();
-  const read = calloutCloserReadChars();
-  const cuts = calloutCutsReturned();
+  const before = blockStartCounts();
   const html = md(input);
-  expect((scannedChars() - scan) / input.length).toBeLessThanOrEqual(2);
-  expect((calloutCloserReadChars() - read) / input.length).toBeLessThanOrEqual(1);
-  return { html, cuts: calloutCutsReturned() - cuts };
+  const after = blockStartCounts();
+  expect((after.scanned - before.scanned) / input.length).toBeLessThanOrEqual(2);
+  expect((after.calloutCloserRead - before.calloutCloserRead) / input.length).toBeLessThanOrEqual(1);
+  return { html, cuts: after.calloutCuts - before.calloutCuts };
 }
 
 describe('an unclosed callout opener cuts nothing (#1712)', () => {
@@ -62,11 +56,11 @@ describe('an unclosed callout opener cuts nothing (#1712)', () => {
     ['an unclosed callout, then a closed formula', 'a :::info b $$x$$ c', `<p>a :::info b </p>\n${BLOCK('x')}<p> c</p>\n`],
     ['a closed formula, then an unclosed callout', 'a $$x$$ b :::info c', `<p>a </p>\n${BLOCK('x')}<p> b :::info c</p>\n`],
   ])('%s on one line: only the formula cuts', (_, markdown, html) => {
-    const math = mathCutsReturned();
+    const math = blockStartCounts().mathCuts;
     const { html: out, cuts } = counted(markdown);
     expect(out).toBe(html);
     expect(cuts).toBe(0);
-    expect(mathCutsReturned() - math).toBe(1);
+    expect(blockStartCounts().mathCuts - math).toBe(1);
   });
 });
 
