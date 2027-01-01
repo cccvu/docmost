@@ -10,8 +10,8 @@
  * whitespace decides instead, below), so it never starts a line (where it would open an HTML block); and after the
  * closer when a digit follows, or another formula whose text does not start with whitespace (that whitespace is written
  * between them, CCC #1714), unless the formula ends a mark or a link whose closing delimiter (`*`, `~~`, `==`,
- * `</sup>`, `](…)`) comes first (#1606). A formula holding only whitespace writes that whitespace,
- * so it counts as text. Text `$` needs none: Turndown writes it `\$`. Code is written as it is.
+ * `</sup>`, `](…)`) comes first (#1606). A formula holding only whitespace writes that whitespace, so it counts as
+ * text. Text `$` needs none: Turndown writes it `\$`. Code is written as it is.
  *
  * CCC #1654 — whitespace at the edge of the formula's own text is written outside its `$` by Turndown (the node's
  * `flankingWhitespace`), so that whitespace, not the leaf beside it, decides: leading whitespace that ends in an ASCII

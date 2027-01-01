@@ -7,7 +7,6 @@
  * CCC #1654 — whitespace at the edge of a formula's own text, which Turndown writes outside its `$`, decides instead of
  * the text beside it: an ASCII space needs no separator; a no-break space before the `$` needs one, at the start of a
  * paragraph or heading too, where it is written `&#xA0;` (#1713; other blocks: markdown-leading-space.spec.ts).
-
  *
  * CCC #1714 — a formula whose own text starts with whitespace gets no separator after the formula before it: that
  * whitespace is written between them, and only a no-break space still needs the separator before the second `$`.
