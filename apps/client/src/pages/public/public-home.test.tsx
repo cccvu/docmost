@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router-dom";
@@ -60,6 +60,10 @@ beforeAll(() => {
   }
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 function renderHome() {
   return render(
     <MantineProvider>
@@ -72,11 +76,14 @@ function renderHome() {
 
 describe("PublicHome — landmarks", () => {
   it("exposes the real PublicFooter as the page's `contentinfo`, outside <main>", () => {
+    // The footer prints the current year: pin it, or the run can straddle a new year.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00Z"));
     renderHome();
     const footer = screen.getByRole("contentinfo");
     expect(footer.tagName).toBe("FOOTER");
     // Content only the real PublicFooter renders (the brand name line and its links).
-    expect(footer.textContent).toContain(`© ${new Date().getFullYear()} Wiki`);
+    expect(footer.textContent).toContain("© 2026 Wiki");
     expect(within(footer).getByRole("link", { name: "Log in" })).toBeTruthy();
 
     const main = screen.getByRole("main");
