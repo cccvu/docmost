@@ -11,8 +11,9 @@ import { safeDestination } from '@docmost/editor-ext/dist/lib/ccc/markdown/liter
 import { endGluedUrls } from '@docmost/editor-ext/dist/lib/ccc/markdown/url-ends';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
-import { MAX_GROWTH, writeGrowth } from './markdown-dom-growth.testkit';
+import { writeGrowth } from './markdown-dom-growth.testkit';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
+import { MAX_GROWTH } from './string-work.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
 
@@ -274,14 +275,19 @@ describe('a link destination keeps its backslash', () => {
 
 // Counted, never timed (CCC #1753): the meter is in markdown-dom-growth.testkit.ts.
 describe('the URL-end pass stays linear (CCC #1587, #1591)', () => {
-  /** One edit per text node, as a naive pre-pass would make: jsdom walks the siblings for each. */
-  const replaceEachText = (root: HTMLElement): void => {
-    const p = root.firstElementChild!;
-    const texts = Array.from(p.childNodes).filter((n) => n.nodeType === 3);
-    for (const t of texts) {
-      const span = p.ownerDocument.createElement('span');
-      span.textContent = t.nodeValue;
-      p.replaceChild(span, t);
+  /** One edit per text node of the paragraph, as a naive pre-pass would make: jsdom walks the siblings for each. */
+  const replaceEachText = (html: string): void => {
+    const dom = new (turndownJsdom())(html);
+    try {
+      const p = dom.window.document.body.firstElementChild!;
+      const texts = Array.from(p.childNodes).filter((n) => n.nodeType === 3);
+      for (const t of texts) {
+        const span = p.ownerDocument.createElement('span');
+        span.textContent = t.nodeValue;
+        p.replaceChild(span, t);
+      }
+    } finally {
+      dom.window.close();
     }
   };
   const paragraph = (unit: string) => (k: number) => `<p>${unit.repeat(k)}</p>`;

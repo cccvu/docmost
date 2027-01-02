@@ -5,7 +5,7 @@
  * `measure` converts an input once under meters that count a reader's work, and `expectLinear` holds every count to a
  * constant per input character: a reader that rescans counts in proportion to the input's length at these sizes, and
  * load moves no count. A meter that saw no work fails, so a reader that stops reporting cannot pass. Imports only the
- * built `@docmost/editor-ext`.
+ * built `@docmost/editor-ext` and `string-work.testkit.ts`.
  */
 import { createRequire } from 'node:module';
 import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
@@ -14,6 +14,7 @@ import {
   startScannedChars,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
 import { inlineMathReadChars } from '@docmost/editor-ext/dist/lib/ccc/markdown/math-tokens';
+import { patch } from './string-work.testkit';
 
 /** One count of a reader's work, held to `perChar` per input character. */
 export interface Meter {
@@ -42,21 +43,15 @@ export const wrap = <T extends object>(
   method: keyof T & string,
   tally: { count: number },
   charge: Charge,
-): (() => void) => {
-  const slot = target as Record<string, unknown>;
-  const own = Object.prototype.hasOwnProperty.call(target, method);
-  const real = slot[method] as (...args: unknown[]) => unknown;
-  slot[method] = function (this: unknown, ...args: unknown[]) {
-    let result: unknown;
-    const cost = charge(this, args, () => (result = real.apply(this, args))); // before the add: the call may add too
-    tally.count += cost;
-    return result;
-  };
-  return () => {
-    if (own) slot[method] = real;
-    else delete slot[method];
-  };
-};
+): (() => void) =>
+  patch(target, method, (real) =>
+    function (this: unknown, ...args: unknown[]) {
+      let result: unknown;
+      const cost = charge(this, args, () => (result = real.apply(this, args))); // before the add: the call may add too
+      tally.count += cost;
+      return result;
+    },
+  );
 
 /** A meter over the wraps `install` makes, each adding to `tally`; restored in reverse on stop. */
 export const wrapsMeter = (

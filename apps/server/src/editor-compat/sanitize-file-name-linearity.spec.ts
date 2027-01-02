@@ -3,7 +3,7 @@
  * string-work meter. Fork-owned.
  */
 import { sanitizeFileName } from '../common/helpers/utils';
-import { countStringWork, growthRatio, MAX_GROWTH } from './string-work.testkit';
+import { countStringWork, growth, MAX_GROWTH } from './string-work.testkit';
 
 describe('sanitizeFileName', () => {
   // wiki-v2 #1307: titles and upload names reach this unbounded, on the main
@@ -42,7 +42,7 @@ describe('sanitizeFileName', () => {
         expect(overUntruncated(counted.regexes)).toEqual(LINEAR_REGEXES);
         return counted.work;
       });
-      expect(growthRatio(work)).toBeLessThanOrEqual(MAX_GROWTH);
+      expect(growth(work)).toBeLessThanOrEqual(MAX_GROWTH);
     });
 
     it('control: the trailing regex of sanitize-filename 1.6.3 is not in the list', () => {
@@ -62,7 +62,7 @@ describe('sanitizeFileName', () => {
         const name = 'a' + '. '.repeat(n);
         return countStringWork(() => trim(name)).work;
       });
-      expect(growthRatio(work)).toBeGreaterThan(MAX_GROWTH);
+      expect(growth(work)).toBeGreaterThan(MAX_GROWTH);
     });
 
     // 1.6.5 trims again after truncating, which changes stored names that a

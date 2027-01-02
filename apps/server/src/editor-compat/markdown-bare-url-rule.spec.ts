@@ -16,8 +16,9 @@ import {
 import { MAX_URL, markedUrl, readBackHref } from '@docmost/editor-ext/dist/lib/ccc/markdown/url-ends';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
-import { MAX_GROWTH, countedWrite, writeGrowth } from './markdown-dom-growth.testkit';
+import { countedWrite, writeGrowth } from './markdown-dom-growth.testkit';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
+import { MAX_GROWTH } from './string-work.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
 
@@ -427,9 +428,8 @@ describe('the bare-URL pass stays linear (CCC #1620)', () => {
 
   // The control: a trim that rereads the first URL once per character it trims, quadratic on a long trailing run.
   it('the measurement itself: a trim that rereads the URL per trimmed character fails the bound', () => {
-    const rereadTrim = (root: HTMLElement): void => {
-      const text = root.firstElementChild!.textContent!;
-      const first = text.slice(0, text.indexOf('<'));
+    const rereadTrim = (html: string): void => {
+      const first = html.slice('<p>'.length, html.indexOf('&lt;'));
       const url = markedUrl(first)!.url;
       for (let span = first; span.length > url.length; span = span.slice(0, -1)) markedUrl(span);
     };

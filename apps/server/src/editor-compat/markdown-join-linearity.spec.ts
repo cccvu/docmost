@@ -15,7 +15,7 @@ import { htmlToMarkdown } from '@docmost/editor-ext';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { growthRatio, MAX_GROWTH } from './string-work.testkit';
+import { growth, MAX_GROWTH, withPatches } from './string-work.testkit';
 
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
 const TurndownService = fromEditorExt('@joplin/turndown') as new () => { turndown(html: string): string };
@@ -28,24 +28,20 @@ const SIZES = [750, 1_500, 3_000];
 
 /** Characters `String.prototype.substring` returns while `fn` runs. */
 function substringChars(fn: () => unknown): number {
-  const original = String.prototype.substring;
   let chars = 0;
-  String.prototype.substring = function (this: string, start: number, end?: number) {
-    const out = original.call(this, start, end);
-    chars += out.length;
-    return out;
-  };
-  try {
-    fn();
-  } finally {
-    String.prototype.substring = original;
-  }
+  const substring = (original: (this: string, start: number, end?: number) => string) =>
+    function (this: string, start: number, end?: number) {
+      const out = original.call(this, start, end);
+      chars += out.length;
+      return out;
+    };
+  withPatches([[String.prototype, 'substring', substring]], fn);
   return chars;
 }
 
 /** The count at each of `SIZES` pieces; one that saw no work fails. */
-const growth = (convert: (pieces: number) => unknown) =>
-  growthRatio(
+const substringGrowth = (convert: (pieces: number) => unknown) =>
+  growth(
     SIZES.map((n) => {
       const chars = substringChars(() => convert(n));
       expect(chars).toBeGreaterThanOrEqual(n);
@@ -74,11 +70,11 @@ describe('Turndown join stays linear (#1625)', () => {
       for (let i = 0; i < pieces; i++) out = stockJoin(out, 'q**(a)**<!---->');
       return out;
     };
-    expect(growth(joined)).toBeGreaterThan(MAX_GROWTH);
+    expect(substringGrowth(joined)).toBeGreaterThan(MAX_GROWTH);
   });
 
   it('one paragraph of many inline pieces grows linearly (htmlToMarkdown, the server and client writer)', () => {
-    expect(growth((pieces) => htmlToMarkdown(paragraph(pieces)))).toBeLessThanOrEqual(MAX_GROWTH);
+    expect(substringGrowth((pieces) => htmlToMarkdown(paragraph(pieces)))).toBeLessThanOrEqual(MAX_GROWTH);
   });
 });
 
