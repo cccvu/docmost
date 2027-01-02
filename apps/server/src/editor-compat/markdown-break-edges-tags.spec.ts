@@ -10,6 +10,7 @@ import { markdownToHtml } from '@docmost/editor-ext';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
+import { growth, MAX_GROWTH } from './string-work.testkit';
 
 const read = (markdown: string): Json => htmlToJson(markdownToHtml(markdown) as string) as Json;
 const roundTrip = (page: Json): Json => read(jsonToMarkdown(page));
@@ -519,13 +520,12 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
   // counted: built-ins whose work is constant per call (`startsWith` with a constant, a one-character regex test, the
   // sticky `BLOCK_START`, whose longest alternative is a fixed length) or linear once per call (`includes`, the final
   // slices, which are disjoint).
-  const growth = ([s1, s2, s4]: number[], [l1, l2, l4]: number[]): number =>
-    (2 * ((s4 - s2) / (l4 - l2))) / ((s2 - s1) / (l2 - l1));
+  // Steps per character: 2 for linear steps however the lengths grow (distinct backtick runs grow quadratically).
+  const growthPerChar = (steps: number[], lengths: number[]): number => (2 * growth(steps)) / growth(lengths);
   // Per character: 1 main-loop step; at most 1 backslash or space walked back (each run of them precedes one `<` or
   // backtick); in `codeSpans`, 1 scanned, 1/2 for its runs (two runs have a character between them) and at most 1 filled
   // (spans are disjoint). So 4.5.
   const MAX_STEPS_PER_CHAR = 5;
-  const MAX_GROWTH = 2.1;
   const FLAGS: [boolean, boolean][] = [
     [false, false],
     [true, false],
@@ -581,7 +581,8 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
       const steps = contents.map((c) => stepsOf(c, hasInlineCode, heading));
       const flags = `code=${hasInlineCode} heading=${heading}`;
       if (steps.some((s, k) => s > MAX_STEPS_PER_CHAR * lengths[k])) failures.push(`${flags}: ${steps} steps for ${lengths}`);
-      if (!(growth(steps, lengths) <= MAX_GROWTH)) failures.push(`${flags}: growth ${growth(steps, lengths)}`);
+      const growth = growthPerChar(steps, lengths);
+      if (!(growth <= MAX_GROWTH)) failures.push(`${flags}: growth ${growth}`);
     }
     expect(failures).toEqual([]);
   });
@@ -593,6 +594,6 @@ describe('the paragraph and heading tag escape (CCC #1582)', () => {
       for (let end = 1; end <= content.length; end++) steps += stepsOf(content.slice(0, end), true, false);
       return steps;
     };
-    expect(growth([over(100), over(200), over(400)], [300, 600, 1200])).toBeGreaterThan(3);
+    expect(growthPerChar([over(100), over(200), over(400)], [300, 600, 1200])).toBeGreaterThan(3);
   });
 });

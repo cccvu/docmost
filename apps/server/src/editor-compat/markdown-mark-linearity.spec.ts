@@ -19,8 +19,8 @@ import {
   highlightStopsEarly,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/mark-edge-breaks';
 import { turndownJsdom } from './html-to-markdown';
+import { growth, MAX_GROWTH } from './string-work.testkit';
 
-const MAX_GROWTH = 2.1;
 const COUNTED_PROTOTYPES = ['Node', 'CharacterData', 'Text', 'Element', 'HTMLElement'];
 
 type DomWindow = Window & typeof globalThis & Record<string, { prototype: object }>;
@@ -99,18 +99,16 @@ function count(html: string, extra?: (root: HTMLElement) => void): Count {
   }
 }
 
-/** (c − b) / (b − a): 2 for linear growth over n, 2n, 4n, 4 for quadratic; NaN when nothing grew. */
-const growth = (a: number, b: number, c: number): number => (b === a && c === b ? NaN : (c - b) / (b - a));
-
 /** Each counter's growth over `unit` repeated n, 2n and 4n times between `open` and `close` (default: a paragraph). */
 function measure(unit: string, n: number, extra?: (root: HTMLElement) => void, [open, close] = ['<p>', '</p>']) {
   const [a, b, c] = [n, 2 * n, 4 * n].map((k) => count(`${open}${unit.repeat(k)}${close}`, extra));
   const perUnit = (key: string): number => ((b.ops.get(key) ?? 0) - (a.ops.get(key) ?? 0)) / n;
   return {
     markdown: a.markdown,
-    dom: growth(a.dom, b.dom, c.dom),
+    dom: growth([a.dom, b.dom, c.dom]),
     domPerUnit: (b.dom - a.dom) / n,
-    scanned: growth(a.scanned, b.scanned, c.scanned),
+    // 0 when the counted loops read the same at every size (a row no counted loop reads)
+    scanned: a.scanned === b.scanned && b.scanned === c.scanned ? 0 : growth([a.scanned, b.scanned, c.scanned]),
     scannedPerUnit: (b.scanned - a.scanned) / n,
     /** The busiest counted operations per unit, for a failure message. */
     top: Object.fromEntries(
@@ -199,7 +197,7 @@ describe('the mark rules and list numbers stay linear, by operation count (CCC #
 
   it.each(ROWS)('%s', (name, unit, n, written, scans) => {
     const m = measure(unit, n, undefined, AROUND[name]);
-    const linear = m.dom <= MAX_GROWTH && (Number.isNaN(m.scanned) || m.scanned <= MAX_GROWTH);
+    const linear = m.dom <= MAX_GROWTH && m.scanned <= MAX_GROWTH;
     if (!linear) {
       throw new Error(`want each growth ratio <= ${MAX_GROWTH}, got ${JSON.stringify({ ...m, markdown: undefined })}`);
     }
@@ -237,7 +235,7 @@ describe('the mark rules and list numbers stay linear, by operation count (CCC #
       for (let end = 1; end <= k; end++) escapeSkippedUnderscores('(_'.repeat(end));
       return skippedScannedChars() - before;
     };
-    expect(growth(scannedOver(100), scannedOver(200), scannedOver(400))).toBeGreaterThan(3);
+    expect(growth([scannedOver(100), scannedOver(200), scannedOver(400)])).toBeGreaterThan(3);
   });
 
   it('the measurement itself: `highlightStopsEarly` over every prefix grows quadratically', () => {
@@ -246,6 +244,6 @@ describe('the mark rules and list numbers stay linear, by operation count (CCC #
       for (let end = 1; end <= k; end++) highlightStopsEarly('a='.repeat(end));
       return highlightScannedChars() - before;
     };
-    expect(growth(scannedOver(100), scannedOver(200), scannedOver(400))).toBeGreaterThan(3);
+    expect(growth([scannedOver(100), scannedOver(200), scannedOver(400)])).toBeGreaterThan(3);
   });
 });

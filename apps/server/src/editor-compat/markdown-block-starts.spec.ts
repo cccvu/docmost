@@ -218,11 +218,15 @@ describe('the scan regexes are the reviewed linear shapes', () => {
     expect(actual).toEqual(reviewed);
   });
 
-  // The list is complete: block-starts.ts builds no regex but these, and holds no regex literal.
-  it('block-starts.ts makes no other regex', () => {
-    const pkg = dirname(require.resolve('@docmost/editor-ext/package.json'));
-    const path = join(pkg, 'src/lib/ccc/markdown/block-starts.ts');
-    const file = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
+  // The list is complete: block-starts.ts builds no regex but these, and holds no regex literal. Only its own source is
+  // read: a regex built in a module it imports is outside this check.
+  const SOURCE = readFileSync(
+    join(dirname(require.resolve('@docmost/editor-ext/package.json')), 'src/lib/ccc/markdown/block-starts.ts'),
+    'utf8',
+  );
+  /** The `RegExp(...)` and `new RegExp(...)` calls and the regex literals in `source`. */
+  const regexesIn = (source: string): { built: number; literals: number } => {
+    const file = ts.createSourceFile('block-starts.ts', source, ts.ScriptTarget.Latest, true);
     let built = 0;
     let literals = 0;
     const visit = (node: ts.Node): void => {
@@ -232,7 +236,18 @@ describe('the scan regexes are the reviewed linear shapes', () => {
       ts.forEachChild(node, visit);
     };
     visit(file);
-    expect({ built, literals }).toEqual({ built: Object.keys(REVIEWED).length, literals: 0 });
+    return { built, literals };
+  };
+
+  it('block-starts.ts makes no other regex', () => {
+    expect(regexesIn(SOURCE)).toEqual({ built: Object.keys(REVIEWED).length, literals: 0 });
+  });
+
+  it('control: the check reports one more regex built or written', () => {
+    const built = Object.keys(REVIEWED).length;
+    expect(regexesIn(`${SOURCE}\nconst extra = new RegExp('a');`)).toEqual({ built: built + 1, literals: 0 });
+    expect(regexesIn(`${SOURCE}\nconst extra = RegExp('a');`)).toEqual({ built: built + 1, literals: 0 });
+    expect(regexesIn(`${SOURCE}\nconst extra = /a/;`)).toEqual({ built, literals: 1 });
   });
 });
 
