@@ -95,6 +95,13 @@ function runsFor(tokens: Token[], src: string): BacktickRuns {
  * `==` that could open a highlight (which the tokenizer then tries on its own), so each character is scanned once.
  */
 function closingIndex(src: string, runs: BacktickRuns): number {
+  // `highlightReadChars`: the characters walked, less the code spans jumped (their run index read those), plus its scans
+  const scanned = runs.scanned;
+  let jumped = 0;
+  const read = (at: number, to: number): number => {
+    highlightRead += to - 2 - jumped + runs.scanned - scanned;
+    return at;
+  };
   let i = 2;
   while (i < src.length) {
     const ch = src[i];
@@ -107,6 +114,7 @@ function closingIndex(src: string, runs: BacktickRuns): number {
       while (src[i + n] === "`") n++;
       // a closing run must be exactly n backticks long
       const close = runs.next(src, i + n, n);
+      if (close !== -1) jumped += close - i;
       i = close === -1 ? i + n : close + n;
       continue;
     }
@@ -116,16 +124,18 @@ function closingIndex(src: string, runs: BacktickRuns): number {
       const before = src[i - 1];
       const after = src[i + 2];
       if (end - i === 2 && i > 2 && !SPACE_RE.test(before) && before !== "=" && (after === undefined || !WORD_RE.test(after))) {
-        return i;
+        return read(i, i + 2);
       }
       // A run of exactly two that opens here is the tokenizer's next attempt: stop, so no text is scanned twice.
-      if (end - i === 2 && opensAfter(before) && opensHere(src.slice(i, i + 3))) return -1;
+      if (end - i === 2 && opensAfter(before) && opensHere(src.slice(i, i + 3))) {
+        return read(-1, Math.min(i + 3, src.length));
+      }
       i = end;
       continue;
     }
     i++;
   }
-  return -1;
+  return read(-1, src.length);
 }
 
 /**
@@ -138,9 +148,11 @@ function closingIndex(src: string, runs: BacktickRuns): number {
 const lastSrc = new WeakMap<Token[], string>();
 
 function charBefore(src: string, earlier: string | undefined, tokens: Token[]): string | undefined {
+  highlightRead++;
   if (earlier !== undefined && earlier.length > src.length) return earlier[earlier.length - src.length - 1];
   if (tokens.length === 0) return undefined; // the start of the run
   const raw = tokens[tokens.length - 1].raw; // first call on a run that already holds tokens: once per run
+  highlightRead += raw?.length ?? 0; // in full: reading a grown `raw` flattens it
   return raw ? raw[raw.length - 1] : undefined;
 }
 
@@ -148,6 +160,13 @@ function charBefore(src: string, earlier: string | undefined, tokens: Token[]): 
 const lastRun = new WeakMap<object, Token[]>();
 /** Per inline run: the next `==` found by a scan, as a distance from the end (0: none to the end). */
 const nextPair = new WeakMap<Token[], { length: number; at: number }>();
+
+let highlightRead = 0;
+/**
+ * @internal Test-only: the characters the tokenizer has read since load: its closer searches, their backtick-run scans,
+ * and the character before each opener.
+ */
+export const highlightReadChars = (): number => highlightRead;
 
 let startScanned = 0;
 /** @internal Test-only: the characters `start()`'s scans have read since load (a scan reads up to the end of its `==`). */

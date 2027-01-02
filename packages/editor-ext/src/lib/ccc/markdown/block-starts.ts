@@ -71,6 +71,11 @@ export const TABLE_DELIMITER =
  */
 const TABLE = String.raw` *${TABLE_HEADER}\n {0,3}${TABLE_DELIMITER}(?:\n|$)`;
 /**
+ * @internal A fence line holding no `$` or `:`. `~{3,}(?!~)`: the run is matched whole, as `[^\n$:]*` could also take
+ * its tail and backtrack quadratically; a spec counts the ways it can split a run.
+ */
+export const PARAGRAPH_FENCE = String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*(?:\n|$))|~{3,}(?!~))[^\n$:]*(?:\n|$)`;
+/**
  * Lines that end every marked paragraph: a blank line, a thematic break, an ATX heading, a blockquote, a list item, an
  * HTML block opener, a fence line holding no `$` or `:` (a cut on the fence line itself would clip it into plain
  * text), and (`TABLE`, kept apart for its header line) a GFM table. Each is marked's own paragraph interrupt or, for
@@ -82,8 +87,7 @@ const PARAGRAPH_END = [
   String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n|$)`,
   String.raw` {0,3}(?:#{1,6}(?:[ \t\n]|$)|>)`,
   LIST_INTERRUPT,
-  // `~{3,}(?!~)`: the run is matched whole, as `[^\n$:]*` could also take its tail and backtrack quadratically.
-  String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*(?:\n|$))|~{3,}(?!~))[^\n$:]*(?:\n|$)`,
+  PARAGRAPH_FENCE,
   HTML_INTERRUPT,
 ].join('|');
 const FENCE_START = String.raw` {0,3}(?:${BACKTICK}{3,}(?=[^${BACKTICK}\n]*(?:\n|$))|~{3,})`;
@@ -192,7 +196,9 @@ const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
 /**
  * @internal Test-only: a snapshot of the counts since load.
  *  - `scanned`, `setextScanned`: how far the `start()` and setext-heading scans have moved. They count the characters
- *    passed over, not the regex's own lookahead work, so a spec bounds that with timed rows.
+ *    passed over, not the regex's own lookahead work: a lookahead runs only at a line break and reads at most the next
+ *    two lines, where a run a quantifier could split two ways is matched whole (`PARAGRAPH_FENCE`; a spec counts its
+ *    splits).
  *  - `mathCuts`, `calloutCuts`: the cuts the `start()`s have returned.
  *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches (callout-close.ts)
  *    have read.
