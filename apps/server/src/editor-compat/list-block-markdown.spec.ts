@@ -286,6 +286,11 @@ describe('a nested list starting at a number other than 1 (#1798)', () => {
   const item = (t: string, ...rest: Json[]): Json => li(para(text(t)), ...rest);
   const todo = (t: string, ...rest: Json[]): Json => task(false, para(text(t)), ...rest);
   const seven = ordered(7, item('b'), item('c'));
+  const only = ordered(7, item('b'));
+  const image: Json = { type: 'image', attrs: { src: '/api/files/a/x.png' } };
+  const video: Json = { type: 'video', attrs: { src: '/api/files/a/x.mp4' } };
+  const heading: Json = { type: 'heading', attrs: { level: 2 }, content: [text('h')] };
+  const rule: Json = { type: 'horizontalRule' };
   /** The page round-trips, and no comment is left on it. */
   const keeps = (list: Json, markdown: string): void => {
     roundTrips(doc(list), markdown);
@@ -342,14 +347,19 @@ describe('a nested list starting at a number other than 1 (#1798)', () => {
       '- [ ] a\n\n  p\n  <!---->\n  7. b',
     ],
     [
-      'after block math in a to-do',
-      tasks(todo('a', math('x'), ordered(7, item('b')))),
-      '- [ ] a\n\n  $$\n  x\n  $$\n  <!---->\n  7. b',
+      'in a callout in a to-do',
+      tasks(todo('t', callout(para(text('c')), only))),
+      '- [ ] t\n\n  :::info\n  c\n  <!---->\n  7. b\n  :::',
     ],
     [
-      'after a blockquote in a to-do',
-      tasks(todo('a', quote(para(text('q'))), ordered(7, item('b')))),
-      '- [ ] a\n\n  > q\n  <!---->\n  7. b',
+      'in a toggle in a to-do',
+      tasks(todo('t', toggle('s', para(text('c')), only))),
+      '- [ ] t\n\n  <details>\n  <summary>s</summary>\n\n  c\n  <!---->\n  7. b\n\n  </details>',
+    ],
+    [
+      'in a callout in a toggle in a to-do',
+      tasks(todo('t', toggle('s', callout(para(text('c')), only)))),
+      '- [ ] t\n\n  <details>\n  <summary>s</summary>\n\n  :::info\n  c\n  <!---->\n  7. b\n  :::\n\n  </details>',
     ],
     [
       'after a list from 1 in a to-do, which stays a list of its own',
@@ -368,6 +378,42 @@ describe('a nested list starting at a number other than 1 (#1798)', () => {
     ],
   ])('%s', (_name, list, markdown) => {
     keeps(list, markdown);
+  });
+
+  // Media does not read back as written here (a video is a link, an image gains an empty paragraph before it), so the
+  // list is held to reading as it does after the same item without it.
+  it.each<[string, (...blocks: Json[]) => Json, string]>([
+    ['an image', (...b) => bullet(item('a', ...b)), '- a![](/api/files/a/x.png)\n  <!---->\n  7. b'],
+    ['a video', (...b) => bullet(item('a', ...b)), '- a[x.mp4](/api/files/a/x.mp4)\n  <!---->\n  7. b'],
+    [
+      'an image under an empty first paragraph',
+      (...b) => bullet(li(empty, ...b)),
+      '- <span></span>\n\n  ![](/api/files/a/x.png)\n  <!---->\n  7. b',
+    ],
+    ['an image in a to-do', (...b) => tasks(todo('a', ...b)), '- [ ] a\n\n  ![](/api/files/a/x.png)\n  <!---->\n  7. b'],
+  ])('keeps the list after %s', (name, wrap, markdown) => {
+    const media = name.includes('video') ? video : image;
+    expect(jsonToMarkdown(doc(wrap(media, only)))).toBe(markdown);
+    noStrayComment(markdown);
+    const alone = read(jsonToMarkdown(doc(wrap(media))));
+    alone.content![0].content![0].content!.push(shape(only));
+    expect(read(markdown)).toEqual(alone);
+  });
+
+  // After a block that ends itself, a to-do's list needs no comment.
+  it.each<[string, Json, string, Json?]>([
+    ['block math', math('x'), '$$\n  x\n  $$'],
+    ['a code block', code('a'), '```js\n  a\n  ```', code('a\n')],
+    ['a blockquote', quote(para(text('q'))), '> q'],
+    ['a callout', callout(para(text('c'))), ':::info\n  c\n  :::'],
+    ['a heading', heading, '## h'],
+    ['a rule', rule, '---'],
+    ['a bullet list', bullet(item('u')), '- u'],
+    ['a task list', tasks(todo('u')), '- [ ] u'],
+  ])('adds no comment after %s in a to-do', (_name, block, lines, back = block) => {
+    const markdown = jsonToMarkdown(doc(tasks(todo('a', block, only))));
+    expect(markdown).toBe(`- [ ] a\n${/^[-]( |$)/.test(lines) ? '' : '\n'}  ${lines}\n  7. b`);
+    expect(read(markdown)).toEqual(shape(doc(tasks(todo('a', back, only)))));
   });
 
   // A list that already reads back is written as before, with no comment line.
@@ -419,6 +465,15 @@ describe('a nested list starting at a number other than 1 (#1798)', () => {
     const markdown = jsonToMarkdown(doc(tasks(todo('t', blocks[0], empty, blocks[1]))));
     expect(markdown).toContain('</details>\n\n  <!---->\n  7. b');
     expect(read(markdown)).toEqual(shape(doc(tasks(todo('t', ...blocks)))));
+  });
+
+  it.each<[string, Json]>([
+    ['heading', { type: 'heading', attrs: { level: 2 } }],
+    ['formula', math('')],
+  ])('comments after an empty %s in a to-do, which writes nothing', (_name, block) => {
+    const markdown = jsonToMarkdown(doc(tasks(todo('t', block, only))));
+    expect(markdown).toBe('- [ ] t\n  <!---->\n  7. b');
+    expect(read(markdown)).toEqual(shape(doc(tasks(todo('t', only)))));
   });
 
   it('adds no comment in a to-do in an ordered list, where the blank line stays', () => {
