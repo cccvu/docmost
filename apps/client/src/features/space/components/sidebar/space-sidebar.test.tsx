@@ -67,8 +67,8 @@ vi.mock("@/features/page/tree/components/space-tree.tsx", () => ({
 vi.mock("@/features/space/components/settings-modal.tsx", () => ({
   default: () => null,
 }));
-vi.mock("@/features/page/components/page-import-modal.tsx", () => ({
-  default: () => <div data-testid="import-modal" />,
+vi.mock("@/features/editor-ux/lazy/page-import-modal-lazy", () => ({
+  PageImportModal: () => <div data-testid="import-modal" />,
 }));
 vi.mock("@/components/common/export-modal", () => ({
   default: () => <div data-testid="export-modal" />,
