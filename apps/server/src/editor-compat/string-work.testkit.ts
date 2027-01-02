@@ -11,7 +11,7 @@ export interface StringWork<T> {
   regexes: Map<string, number>;
 }
 
-type Method = (this: unknown, ...args: any[]) => any;
+type Method = (this: any, ...args: any[]) => any;
 type Charge = (self: string, args: any[], out: any) => number;
 
 const accessor: Charge = () => 1;
