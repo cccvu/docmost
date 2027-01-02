@@ -1,15 +1,19 @@
 import * as ts from 'typescript';
 
 /**
- * CCC fitness-test helper — NOT upstream Docmost code. Reads the global interceptor registrations of a module file from
- * its TS AST, so a commented-out, stringified or stray provider never counts. Shared by the remote refusal (#636) and
- * remote step-up (#713) fitness specs; its meta-guard lives in remote-refusal.fitness.spec.ts.
+ * CCC fitness-test helper — NOT upstream Docmost code. Reads the global enhancer registrations of a module file from
+ * its TS AST, so a commented-out, stringified or stray provider never counts. Shared by the remote refusal (#636),
+ * remote step-up (#713) and global-enhancer logger fitness specs; its meta-guard lives in remote-refusal.fitness.spec.ts.
  */
 
-/** The `useClass` names of every `{ provide: APP_INTERCEPTOR, useClass: X }` in a `@Module({ providers: [...] })`, in order. */
-export function appInterceptors(fileName: string, source: string): string[] {
+/** Nest's global enhancer tokens. */
+export type AppEnhancerToken = 'APP_GUARD' | 'APP_INTERCEPTOR' | 'APP_FILTER' | 'APP_PIPE';
+const ENHANCER_TOKENS = new Set<string>(['APP_GUARD', 'APP_INTERCEPTOR', 'APP_FILTER', 'APP_PIPE']);
+
+/** Every `{ provide: APP_*, useClass: X }` in a `@Module({ providers: [...] })`, in order. */
+export function appEnhancers(fileName: string, source: string): { token: AppEnhancerToken; useClass: string }[] {
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
-  const out: string[] = [];
+  const out: { token: AppEnhancerToken; useClass: string }[] = [];
   for (const stmt of sf.statements) {
     if (!ts.isClassDeclaration(stmt)) continue;
     for (const dec of ts.getDecorators(stmt) ?? []) {
@@ -27,12 +31,20 @@ export function appInterceptors(fileName: string, source: string): string[] {
               ?.initializer;
           const provide = field('provide');
           const useClass = field('useClass');
-          if (provide && ts.isIdentifier(provide) && provide.text === 'APP_INTERCEPTOR' && useClass && ts.isIdentifier(useClass)) {
-            out.push(useClass.text);
+          const token = provide && (ts.isIdentifier(provide) || ts.isStringLiteral(provide)) ? provide.text : undefined;
+          if (token && ENHANCER_TOKENS.has(token) && useClass && ts.isIdentifier(useClass)) {
+            out.push({ token: token as AppEnhancerToken, useClass: useClass.text });
           }
         }
       }
     }
   }
   return out;
+}
+
+/** The `useClass` names of every `{ provide: APP_INTERCEPTOR, useClass: X }` in a `@Module({ providers: [...] })`, in order. */
+export function appInterceptors(fileName: string, source: string): string[] {
+  return appEnhancers(fileName, source)
+    .filter((e) => e.token === 'APP_INTERCEPTOR')
+    .map((e) => e.useClass);
 }

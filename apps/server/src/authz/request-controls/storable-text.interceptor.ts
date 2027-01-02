@@ -1,4 +1,4 @@
-import { CallHandler, ExecutionContext, Injectable, Logger, NestInterceptor } from '@nestjs/common';
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
 import { Observable, throwError } from 'rxjs';
 import {
   findUnstorableText,
@@ -7,6 +7,7 @@ import {
   RequestTooComplexException,
   UnstorableFinding,
 } from './storable-text';
+import { OutOfRequestLogger } from '../logging/out-of-request-logger';
 
 /**
  * CCC request control — NOT upstream Docmost code (#781, ADR 0036).
@@ -45,7 +46,7 @@ const joinPath = (prefix: string, path: string) =>
 
 @Injectable()
 export class StorableTextInterceptor implements NestInterceptor {
-  private readonly log = new Logger('StorableText');
+  private readonly log = new OutOfRequestLogger('StorableText');
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (context.getType() !== 'http') return next.handle();
