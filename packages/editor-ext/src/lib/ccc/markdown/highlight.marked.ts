@@ -95,13 +95,10 @@ function runsFor(tokens: Token[], src: string): BacktickRuns {
  * `==` that could open a highlight (which the tokenizer then tries on its own), so each character is scanned once.
  */
 function closingIndex(src: string, runs: BacktickRuns): number {
-  // `highlightReadChars`: the characters walked, less the code spans jumped (their run index read those), plus its scans
   const scanned = runs.scanned;
   let jumped = 0;
-  const read = (at: number, to: number): number => {
-    highlightRead += to - 2 - jumped + runs.scanned - scanned;
-    return at;
-  };
+  let found = -1;
+  let to = src.length; // where the walk stops
   let i = 2;
   while (i < src.length) {
     const ch = src[i];
@@ -124,18 +121,23 @@ function closingIndex(src: string, runs: BacktickRuns): number {
       const before = src[i - 1];
       const after = src[i + 2];
       if (end - i === 2 && i > 2 && !SPACE_RE.test(before) && before !== "=" && (after === undefined || !WORD_RE.test(after))) {
-        return read(i, i + 2);
+        found = i;
+        to = i + 2;
+        break;
       }
       // A run of exactly two that opens here is the tokenizer's next attempt: stop, so no text is scanned twice.
       if (end - i === 2 && opensAfter(before) && opensHere(src.slice(i, i + 3))) {
-        return read(-1, Math.min(i + 3, src.length));
+        to = Math.min(i + 3, src.length);
+        break;
       }
       i = end;
       continue;
     }
     i++;
   }
-  return read(-1, src.length);
+  // `highlightReadChars`: the characters walked, less the code spans jumped (their run index read those), plus its scans
+  highlightRead += to - 2 - jumped + runs.scanned - scanned;
+  return found;
 }
 
 /**
