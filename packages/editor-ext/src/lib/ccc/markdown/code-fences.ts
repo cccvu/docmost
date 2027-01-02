@@ -22,7 +22,7 @@ import {
   FENCE_OPEN,
   HEADING,
   HR,
-  HTML_END,
+  htmlEnd,
   HTML_INTERRUPT_6,
   HTML_OPEN,
   LIST_INTERRUPT_MARKER,
@@ -603,12 +603,10 @@ class Walk {
   private htmlEnds(type: number, from: number, le: number): boolean {
     const i = type - 1;
     if (from < this.endFrom[i] || (this.endAt[i] !== -1 && this.endAt[i] < from)) {
-      const end = HTML_END[i];
-      end.lastIndex = from;
-      const found = end.exec(this.text);
-      this.endAt[i] = found === null ? -1 : found.index;
+      const found = htmlEnd(type, this.text, from);
+      this.endAt[i] = found === undefined ? -1 : found.at;
       this.endFrom[i] = from;
-      read += (found === null ? this.text.length : end.lastIndex) - from;
+      read += (found === undefined ? this.text.length : found.end) - from;
     }
     return this.endAt[i] !== -1 && this.endAt[i] < le;
   }

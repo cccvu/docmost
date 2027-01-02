@@ -61,5 +61,24 @@ export const HTML_OPEN: readonly RegExp[] = [
 ];
 /** @internal Type 6 where it would end a paragraph: a character must follow the tag name. */
 export const HTML_INTERRUPT_6 = new RegExp(String.raw`<\/?(?:${HTML_TAGS})(?:[ \t]+|\n|\/?>)`, 'iy');
-/** @internal Where HTML blocks of types 1 to 5 end: a marker anywhere after the opener. */
-export const HTML_END: readonly RegExp[] = [/<\/(?:script|pre|style|textarea)>/gi, /-->/g, /\?>/g, />/g, /\]\]>/g];
+const RAW_END_TAGS = ['script>', 'pre>', 'style>', 'textarea>'];
+const HTML_END_MARKS = ['-->', '?>', '>', ']]>'];
+
+/**
+ * @internal Where an HTML block of type 1 to 5 ends (CommonMark 4.6): the index of the first end marker at or after
+ * `from` and the index just past it, or undefined. Type 1 ends at `</script>`, `</pre>`, `</style>` or `</textarea>`,
+ * any case; types 2 to 5 at `-->`, `?>`, `>` and `]]>`.
+ */
+export function htmlEnd(type: number, text: string, from: number): { at: number; end: number } | undefined {
+  if (type !== 1) {
+    const mark = HTML_END_MARKS[type - 2];
+    const at = text.indexOf(mark, from);
+    return at === -1 ? undefined : { at, end: at + mark.length };
+  }
+  for (let at = text.indexOf('</', from); at !== -1; at = text.indexOf('</', at + 2)) {
+    for (const tag of RAW_END_TAGS) {
+      if (text.slice(at + 2, at + 2 + tag.length).toLowerCase() === tag) return { at, end: at + 2 + tag.length };
+    }
+  }
+  return undefined;
+}
