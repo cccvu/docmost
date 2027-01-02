@@ -22,7 +22,7 @@ export const calloutExtension = {
     const validCalloutTypes = ['info', 'success', 'warning', 'danger'];
 
     if (match) {
-      // CCC: the closer is the first `:::` outside a code span, see ccc/markdown/callout-close.ts
+      // CCC #1781: where an opener stands and its closer, see ccc/markdown/callout-close.ts
       const typeEnd = 3 + match[1].length;
       const close = calloutClose(this.lexer, src, typeEnd);
       if (close === -1) return undefined;

@@ -3,6 +3,7 @@
  * lheading-blocked.ts. Fork-owned; `blockPass` is written by `blockStartBounds`'s own block extension (block-starts.ts).
  */
 import type { Token } from 'marked';
+import { noteWalkText } from './code-fences';
 import { noteLexedText } from './code-spans';
 import { blockCallKey, blockCallSrc } from './lexer-calls';
 
@@ -29,19 +30,23 @@ export function memoKey(lexer: object, src: string): object | undefined {
 }
 
 /**
- * The key the code-span reader and the callout closer search keep their memos under for `src`, the text of the current
- * pass, with the longest text known for it noted (`noteLexedText`): the lexed string's `memoKey` and, from
+ * The key the code-span reader, the callout closer search and the callout line walk (code-fences.ts) keep their memos
+ * under for `src`, the text of the current pass, with the longest text known for it noted (`noteLexedText`,
+ * `noteWalkText`): the lexed string's `memoKey` and, from
  * `lexWithCallKeys`, the whole string; without one, the pass record, as a key for that pass's text alone, so a
  * `start()` scan, which gets the pass minus its first character, still reads that character.
  */
 export function spanKey(lexer: object, src: string): object | undefined {
   const key = memoKey(lexer, src);
   if (key !== undefined) {
-    noteLexedText(key, blockCallSrc(lexer) ?? src);
+    const text = blockCallSrc(lexer) ?? src;
+    noteLexedText(key, text);
+    noteWalkText(key, text);
     return key;
   }
   const pass = blockPass.get(lexer);
   if (pass === undefined || pass.src !== src) return undefined;
   noteLexedText(pass, src);
+  noteWalkText(pass, src);
   return pass;
 }

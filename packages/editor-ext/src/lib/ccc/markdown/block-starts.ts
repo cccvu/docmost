@@ -16,9 +16,10 @@
  * break: block math at the first `$$` that is not backslash-escaped, not part of a run of three or more `$`, and
  * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
  * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
- * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree). The `$$`
- * closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts remembers the
- * callout closers; so text that several passes reach is not searched again.
+ * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree); a callout
+ * also only on a paragraph line outside every container, its closer past fenced and indented code (code-fences.ts,
+ * #1781). The `$$` closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts
+ * and code-fences.ts remember the callout closers; so text that several passes reach is not searched again.
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
  * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
@@ -31,7 +32,9 @@ import type { MarkedExtension } from 'marked';
 import { emphasisBounds } from './emphasis-bounds';
 import { codeSpanReadChars, outsideCode } from './code-spans';
 import { blockCallSrc, callKeyHooks } from './lexer-calls';
-import { calloutCloserReadChars, closeAfter } from './callout-close';
+import { calloutCloserReadChars, closeAt } from './callout-close';
+import { HTML_TAGS, TABLE_DELIMITER } from './block-rules';
+import { codeFenceCounts } from './code-fences';
 import {
   lheadingBlocked,
   lheadingResetCounts,
@@ -47,24 +50,17 @@ const NEWLINE = 10;
 const DOLLAR = 36;
 const BACKTICK = '`';
 
-/** @internal marked's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule); a spec
- * pins it to the installed marked. */
-export const HTML_TAGS =
-  'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|' +
-  'fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|' +
-  'menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|' +
-  'tr|track|ul';
+/** @internal marked's own block tag list and table delimiter row, kept in block-rules.ts; specs pin them. */
+export { HTML_TAGS, TABLE_DELIMITER };
 /** marked's HTML block opener that ends a paragraph or a setext heading's text (`_htmlInterrupt`). */
 const HTML_INTERRUPT =
   String.raw` {0,3}(?:<\/?(?:${HTML_TAGS})(?:[ \t]+|\n|\/?>)|<(?:(?:script|pre|style|textarea)(?:[\s>]|$)|!--)` +
   String.raw`|<\?|<![A-Za-z]|<!\[CDATA\[)`;
 /** @internal marked's list item start that ends a paragraph: a non-empty item, `1.` or `1)` if ordered. Spec-pinned. */
 export const LIST_INTERRUPT = String.raw` {0,3}(?:[*+-]|0{0,8}1[.)])[ \t]+[^ \t\n]`;
-/** @internal marked's GFM table header line and delimiter row (`gfmTableHeader`), which end a paragraph; a spec pins
- * them. */
+/** @internal marked's GFM table header line (`gfmTableHeader`), which with a delimiter row ends a paragraph; a spec
+ * pins it. */
 export const TABLE_HEADER = String.raw`[^\n ].*`;
-export const TABLE_DELIMITER =
-  String.raw`(?!-[ \t])(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?`;
 /**
  * A GFM table as marked's paragraph sees it: the shape alone, cell counts unchecked, so a table its tokenizer then
  * refuses ends the paragraph too. `.` stops at U+2028 and U+2029, as in marked.
@@ -197,6 +193,8 @@ const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
  *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches (callout-close.ts)
  *    have read.
  *  - `codeSpanRead`: the characters the code-span reader has read (code-spans.ts).
+ *  - `fenceRead`, `fenceSteps`, `fenceWalks`, `fenceMemoHits`, `fenceUndetermined`: the callout line walk's
+ *    (code-fences.ts).
  *  - `contInterruptResets`, `lineInterruptResets`, `tableStopResets`: how often each reset of the `lheadingBlocked`
  *    copy fired (lheading-blocked.ts).
  */
@@ -208,6 +206,7 @@ export const blockStartCounts = () => ({
   mathCloserRead: MATH.read,
   calloutCloserRead: calloutCloserReadChars(),
   codeSpanRead: codeSpanReadChars(),
+  ...codeFenceCounts(),
   ...lheadingResetCounts(),
 });
 
@@ -232,7 +231,7 @@ function closes(c: Closer, src: string, from: number, input: object | undefined)
  * written `\$$x$`) and the rest must be exactly `$$`; a run right after a `$` (the tail of a run that starts before the
  * scan or before `src`) opens nothing. `before` is the character just before `src`, for a run that reaches its start.
  * A `$$` opens only if a closing `$$` starts at least one character after it, and a `:::type` only if it is outside a
- * code span and its tokenizer finds a closer (`closes`, `closeAfter`): `input` keys the memo of no `$$` closer, `spans`
+ * code span and its tokenizer finds a closer (`closes`, `closeAt`): `input` keys the memo of no `$$` closer, `spans`
  * the code-span reader's and the callout closer's (`spanKey`).
  */
 function opens(
@@ -245,9 +244,9 @@ function opens(
   const i = m.index;
   const type = m[1];
   if (type !== undefined) {
-    // an opener in a code span is text, and so is a `:::` there (`closeAfter`)
+    // an opener in a code span is text, and so is a `:::` there (`closeAt`)
     if (outsideCode(spans, src, i) !== i) return undefined;
-    return closeAfter(src, i + 3 + type.length, spans) !== -1 ? { at: i, kind: 'callout' as const } : undefined;
+    return closeAt(spans, src, i, i + 3 + type.length) !== -1 ? { at: i, kind: 'callout' as const } : undefined;
   }
   let slashes = 0;
   while (slashes < i && src.charCodeAt(i - slashes - 1) === BACKSLASH)
