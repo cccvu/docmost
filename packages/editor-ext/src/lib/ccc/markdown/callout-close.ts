@@ -49,11 +49,8 @@ function typeRun(src: string, at: number): { end: number; opener: boolean } {
   return { end, opener: typed && WHITESPACE.test(src[at - 1]) };
 }
 
-/** Whether the `:::` `colonFrom` returned last is shaped like an opener. */
-let shaped = false;
-
 /**
- * The first `:::` at or after `from` in `src` that is not in a code span, or -1, with `shaped` set for it (`typeRun`).
+ * The first `:::` at or after `from` in `src` that is not in a code span, or -1 (`openerAt` tells its shape).
  * A search that starts past what the memo has read reads on from its end when that end lies at or after `start` (past
  * the character there, which `typeRun` reads before), so the memo stays one range: the `start()` scan asks again at
  * openers the setext scan passed (CCC #1750). A colon run is read once: each `:::` in it after the first follows a
@@ -72,10 +69,7 @@ function colonFrom(src: string, from: number, key: object | undefined, start = 0
       if (found[mid] <= n - from) hi = mid;
       else lo = mid + 1;
     }
-    if (lo < found.length) {
-      shaped = memo.opener[lo];
-      return n - found[lo];
-    }
+    if (lo < found.length) return n - found[lo];
     if (memo.to === 0) return -1;
     at = n - memo.to;
   } else {
@@ -109,7 +103,6 @@ function colonFrom(src: string, from: number, key: object | undefined, start = 0
     }
     calloutCloserRead += at - close - 3;
     memo.to = n - at;
-    shaped = close >= from && opener;
     if (close >= from) return close;
     if (from <= last) return from; // `from` is in the colon run
   }
@@ -157,7 +150,7 @@ export function closeAt(key: object | undefined, src: string, open: number, type
  */
 export function closeAfter(src: string, typeEnd: number, key: object | undefined): number {
   const close = colonFrom(src, typeEnd + 2, key);
-  return close === -1 || shaped ? -1 : close;
+  return close === -1 || openerAt(src, close, key) ? -1 : close;
 }
 
 /**

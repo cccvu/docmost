@@ -269,6 +269,9 @@ describe('a callout whose first `:::` is shaped like an opener is text, and that
     ['a `10. ` line the body reads as a list', ':::info\n10. a\n:::warning y\n:::', `<p>:::info<br>10. a</p>\n${WARNING('<p>y</p>\n')}`],
     ['an indented line the body reads as code', ':::info\n    a\n:::warning y\n:::', `<p>:::info<br>a</p>\n${WARNING('<p>y</p>\n')}`],
     ['on the opener\'s line', ':::info x :::warning y :::', `<p>:::info x </p>\n${WARNING('<p>y</p>\n')}`],
+    ['a heading line the body reads as a heading', ':::info\n# h\n:::warning y\n:::', `<p>:::info</p>\n<h1>h</h1>\n${WARNING('<p>y</p>\n')}`],
+    // the `:::a` the first body stopped at is text (`textUntil`), though it would open once `:::info` is text (#1817)
+    ['an opener-shaped `:::` with no closer of its own', ':::info :::a\n:::warning y\n:::', `<p>:::info :::a</p>\n${WARNING('<p>y</p>\n')}`],
     // an opener-shaped line in a fence is code: the callout closes after it
     ['in a fence', ':::info\n```\n:::warning x\n```\n:::', CALLOUT(CODE(':::warning x\n'))],
   ])('%s', (_name, markdown, html) => {

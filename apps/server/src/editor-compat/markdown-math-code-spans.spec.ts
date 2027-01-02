@@ -305,6 +305,29 @@ describe('the code-span reader stays linear, counted', () => {
     expect(large.perLookup).toBeLessThanOrEqual(small.perLookup * 1.25 + 0.05);
   });
 
+  // After each formula on one line marked lexes the rest of the line as a blockquote, a string (and index) of its own:
+  // a lookup near each string's start reads only that far, not to the line's end.
+  const nested = (n: number) => 'a $$x$$>'.repeat(n / 40) + 'y'.repeat(n);
+  it('a blockquote nested after each formula on one line: a constant per character at n and 4n', () => {
+    const small = counted(md, nested(2_000));
+    const large = counted(md, nested(8_000));
+    expect(small.lookups).toBeGreaterThanOrEqual(2_000 / 40); // a lookup at each level (anti-vacuity)
+    expect(large.lookups).toBeGreaterThanOrEqual(8_000 / 40);
+    expect(small.perChar).toBeLessThanOrEqual(4);
+    expect(large.perChar).toBeLessThanOrEqual(4);
+    expect(large.perChar).toBeLessThanOrEqual(small.perChar * 1.25 + 0.05);
+  });
+
+  // The same levels, each a fresh index read to its line's end: the reads grow with the depth.
+  it('control: reading each nested string to its line end reads more per character as n grows', () => {
+    const toLineEnd = (s: string): void => {
+      for (let k = s.indexOf('>'); k !== -1; k = s.indexOf('>', k + 1)) outsideCode({}, s.slice(k + 1), s.length - k - 2);
+    };
+    const small = counted(toLineEnd, nested(2_000));
+    const large = counted(toLineEnd, nested(8_000));
+    expect(large.perChar).toBeGreaterThan(3 * small.perChar);
+  });
+
   // marked.lexer() skips the provideLexer hook, so a blockquote's text has no per-string key: the pass is the key.
   it('with no per-string key, the pass keeps its reads and its place', () => {
     const shape = (n: number) => `> ${'a `$$x$$` b\n'.repeat(n)}`;

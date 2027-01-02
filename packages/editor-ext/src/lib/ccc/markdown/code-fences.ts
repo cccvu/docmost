@@ -149,7 +149,12 @@ export type ColonFinder = (text: string, from: number, start: number) => number;
 /** Whether the `:::` at `at` in `text`, one a `ColonFinder` returned, is shaped like an opener (`:::type `). */
 export type OpenerTest = (text: string, at: number) => boolean;
 
-/** What the walk reads on from at an opener's line: no container is open there, so the rest is scalars. */
+/**
+ * What the walk reads on from at an opener's line: no container is open there (`restore` empties `widths`, `quotes`
+ * and `emptyItem`), so the rest is scalars. The other fields are forward-only caches (`colon*`, `eol*`, `break*`,
+ * `endFrom`/`endAt`) or what the walk found (`openers`, `closers`, `dead`, `textUntil`, `shaped`), which stay. A new
+ * block-state field joins this list.
+ */
 interface OuterState {
   leaf: number;
   fenceChar: number;

@@ -107,8 +107,13 @@ export const codeSpanLookupCounts = () => ({ lookups, probes });
 /** The code spans of one lexed string, read a line at a time as far as a lookup needs. */
 class CodeSpanIndex {
   private readonly runs: BacktickRuns;
-  /** Every line before this index has been read (a line start, or the end of the text). */
+  /**
+   * Everything before this index has been read, and no code span is open at it: a line start, a point in a line past
+   * the last lookup, or the end of the text. So a lookup near a long line's start reads only that far.
+   */
   private parsed = 0;
+  /** The end of the line `parsed` is in, once a backtick run there needed it (-1: not yet). */
+  private lineEnd = -1;
   /** The spans read so far as `[start, end)` pairs, in order. */
   private readonly spans: number[] = [];
   /** The last answer of `seekRegion` (spans are only added, so it stays a valid count). */
@@ -120,7 +125,7 @@ class CodeSpanIndex {
 
   /** The first index at or after `i` (an index in `text`) that is not inside a code span. */
   outside(i: number): number {
-    while (this.parsed <= i && this.parsed < this.text.length) this.readLine();
+    while (this.parsed <= i && this.parsed < this.text.length) this.readLine(i);
     lookups++;
     const s = this.spans;
     const k = this.seekRegion(i); // the last span that starts at or before `i` is `k - 1`
@@ -172,17 +177,19 @@ class CodeSpanIndex {
     return lo;
   }
 
-  private readLine(): void {
+  /** Reads on to the end of the line, or to the first point past `upto` where no span is open. */
+  private readLine(upto: number): void {
     const t = this.text;
     const n = t.length;
     const start = this.parsed;
     const scannedBefore = this.runs.scanned;
-    let lineEnd = -1;
+    let lineEnd = this.lineEnd;
     let j = start;
-    while (j < n) {
+    while (j < n && j <= upto) {
       const c = t.charCodeAt(j);
       if (c === NEWLINE) {
         j++;
+        lineEnd = -1;
         break;
       }
       if (c === BACKSLASH) {
@@ -211,6 +218,7 @@ class CodeSpanIndex {
     }
     read += j - start + this.runs.scanned - scannedBefore;
     this.parsed = j;
+    this.lineEnd = lineEnd;
   }
 }
 
