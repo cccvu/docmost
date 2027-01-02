@@ -1,7 +1,8 @@
-import { Component, type ReactNode, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import { Modal, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { lazyWithReload } from "@/features/layout/lazy-with-reload";
+import { LoadFailed } from "@/features/layout/load-failed-boundary";
 import type { FeedbackEntry } from "./use-feedback-entry";
 
 /**
@@ -13,16 +14,6 @@ import type { FeedbackEntry } from "./use-feedback-entry";
 const FeedbackModalView = lazyWithReload(() =>
   import("./feedback-modal").then((m) => ({ default: m.FeedbackModal })),
 );
-
-class LoadFailed extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-  render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
-  }
-}
 
 function FeedbackUnavailable({ entry }: { entry: FeedbackEntry }) {
   const { t } = useTranslation();
