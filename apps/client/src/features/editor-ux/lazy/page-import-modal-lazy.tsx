@@ -30,7 +30,10 @@ function ImportUnavailable({ open, onClose }: Props) {
   );
 }
 
-/** Commits only with the loaded dialog beside it (one Suspense boundary), so its effect runs once the dialog mounted. */
+/**
+ * Runs `then` once it has committed beside a dialog: beside the loaded one (one Suspense boundary) it runs only once that
+ * dialog mounted; beside the load-failure dialog, once it mounted closed.
+ */
 function OnMounted({ then }: { then: () => void }) {
   useEffect(then, [then]);
   return null;
