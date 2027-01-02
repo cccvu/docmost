@@ -467,8 +467,7 @@ describe('the text escape stays linear (CCC #1588, #1589)', () => {
 
   it('the measurement itself: the stock pair step on unclosed < reads quadratically', () => {
     const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
-    // jest's require (not fromEditorExt's), so its code runs in the realm whose String.prototype is counted.
-    const Turndown = require(fromEditorExt.resolve('@joplin/turndown')) as new () => { turndown(html: string): string };
+    const Turndown = fromEditorExt('@joplin/turndown') as new () => { turndown(html: string): string };
     const stock = new Turndown();
     const costOf = (times: number): number =>
       countingPairStep(() => stock.turndown(`<p>${escapeHtml('a < '.repeat(times))}</p>`)).cost;
@@ -480,7 +479,7 @@ describe('the text escape stays linear (CCC #1588, #1589)', () => {
   // Turndown's own pair step on many unclosed `<` is the quadratic shape these rows are for.
   it('the measurement itself: stock Turndown on unclosed < fails the pair-step bound', () => {
     const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
-    const Turndown = require(fromEditorExt.resolve('@joplin/turndown')) as new () => { turndown(html: string): string };
+    const Turndown = fromEditorExt('@joplin/turndown') as new () => { turndown(html: string): string };
     const stock = new Turndown();
     const m = measure((s) => stock.turndown(`<p>${escapeHtml(s)}</p>`), 'a < '.repeat(4_000), [PAIR_STEP_READS]);
     expect(reading(m, 'pair step').perChar).toBeGreaterThan(100);
