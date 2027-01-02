@@ -17,9 +17,13 @@ import {
   measure,
 } from './markdown-linearity.testkit';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import * as ts from 'typescript';
 import {
   HTML_TAGS,
   PARAGRAPH_FENCE,
+  SCAN_REGEXES,
   blockStartCounts,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 
@@ -39,8 +43,8 @@ const expectCloserReadOnce = (read: number, input: string) => {
 /**
  * Converts `input` once and bounds the scans: together they pass over each character at most twice (lheading, then
  * the shared start()), and the `$$` and callout closer searches read each at most once. The scan regexes' own
- * lookahead work is bounded by their shape (block-starts.ts `blockStartCounts`); the long `~` run row counts the one
- * run a quantifier there could split.
+ * lookahead work is bounded by their shape, pinned below; the long `~` run row counts the one run a quantifier there
+ * could split.
  */
 const scanned = (input: string): string => {
   const before = blockStartCounts();
@@ -170,6 +174,65 @@ describe('block math and callout cuts stay linear', () => {
   it('the measurement itself: without `(?!~)` the fence line could end the run anywhere', () => {
     expect(PARAGRAPH_FENCE).toContain('~{3,}(?!~)');
     expect(fenceSplits(PARAGRAPH_FENCE.replace('~{3,}(?!~)', '~{3,}'), 64)).toBe(62);
+  });
+});
+
+// No counter sees a scan regex's own backtracking, so each one is pinned to a shape reviewed as linear: an edit to
+// any of them fails here until its new shape is reviewed and copied in.
+describe('the scan regexes are the reviewed linear shapes', () => {
+  // Reviewed fragments. Each quantified run ends at a character it cannot take or ends its lookahead, so it never
+  // splits two ways: the `~` fence run is matched whole (`(?!~)`), a backtick fence run passes its lookahead only
+  // whole, and `.*` stops at a line break; HTML_TAGS is fixed words, pinned to marked above.
+  const HTML =
+    String.raw` {0,3}(?:<\/?(?:${HTML_TAGS})(?:[ \t]+|\n|\/?>)|<(?:(?:script|pre|style|textarea)(?:[\s>]|$)|!--)` +
+    String.raw`|<\?|<![A-Za-z]|<!\[CDATA\[)`;
+  const LIST = String.raw` {0,3}(?:[*+-]|0{0,8}1[.)])[ \t]+[^ \t\n]`;
+  const BREAK = String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})`;
+  const FENCE = String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*(?:\n|$))|~{3,}(?!~))[^\n$:]*(?:\n|$)`;
+  const FENCE_START = String.raw` {0,3}(?:${'`'}{3,}(?=[^${'`'}\n]*(?:\n|$))|~{3,})`;
+  const HEADING = String.raw` {0,3}#{1,6}(?:[ \t\n]|$)`;
+  const BLANK = String.raw`[ \t]*\n`;
+  const ATX_OR_QUOTE = String.raw` {0,3}(?:#{1,6}(?:[ \t\n]|$)|>)`;
+  const P_END = [BLANK, String.raw`${BREAK}(?:\n|$)`, ATX_OR_QUOTE, LIST, FENCE, HTML].join('|');
+  const TABLE =
+    String.raw` *[^\n ].*\n {0,3}(?!-[ \t])(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?(?:\n|$)`;
+  const TEXT_ENDS = [BLANK, LIST, FENCE_START, ' {0,3}>', HEADING, String.raw`${BREAK}(?:\n+|$)`, HTML].join('|');
+  const UNDERLINE = String.raw` {0,3}(?:=+|-+)[ \t]*(?:\n|$)`;
+  const CANDIDATE = String.raw`\$\$+|:::(?=([a-zA-Z0-9]+)\s)`;
+  const REVIEWED: Record<string, string> = {
+    // a `$` run, a `:::` whose lookahead reads only the type after it, or a line break whose lookahead reads two lines
+    SCAN: String.raw`${CANDIDATE}|\n(?=(?:${P_END})(?<p>)|${TABLE}(?<t>))`,
+    // SCAN without the table: a line break's lookahead reads one line
+    SCAN_NO_TABLE: String.raw`${CANDIDATE}|\n(?=(?:${P_END})(?<p>))`,
+    // SCAN with more one-line alternatives at a line break, and single characters
+    SETEXT_SCAN:
+      String.raw`${CANDIDATE}|\n(?=${UNDERLINE}(?<u>)|(?:${TEXT_ENDS})(?<x>)|(?:${P_END})(?<p>)|${TABLE}(?<t>))` +
+      String.raw`|[\r\u2028\u2029](?<end>)`,
+    // a line break whose lookahead reads one line, or single characters
+    SETEXT_TAIL: String.raw`\n(?=${UNDERLINE}(?<u>)|${TEXT_ENDS})|[\r\u2028\u2029]`,
+  };
+
+  it('every scan regex matches its reviewed shape and flags exactly', () => {
+    const actual = Object.entries(SCAN_REGEXES).map(([name, re]) => [name, String(re)]);
+    const reviewed = Object.entries(REVIEWED).map(([name, source]) => [name, String(new RegExp(source, 'g'))]);
+    expect(actual).toEqual(reviewed);
+  });
+
+  // The list is complete: block-starts.ts builds no regex but these, and holds no regex literal.
+  it('block-starts.ts makes no other regex', () => {
+    const pkg = dirname(require.resolve('@docmost/editor-ext/package.json'));
+    const path = join(pkg, 'src/lib/ccc/markdown/block-starts.ts');
+    const file = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
+    let built = 0;
+    let literals = 0;
+    const visit = (node: ts.Node): void => {
+      if (ts.isRegularExpressionLiteral(node)) literals++;
+      const call = ts.isNewExpression(node) || ts.isCallExpression(node);
+      if (call && node.expression.getText(file) === 'RegExp') built++;
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    expect({ built, literals }).toEqual({ built: Object.keys(REVIEWED).length, literals: 0 });
   });
 });
 
