@@ -15,12 +15,18 @@ const PageImportModalView = lazyWithReload(() => import("@/features/page/compone
 
 function ImportUnavailable({ open, onClose }: Props) {
   const { t } = useTranslation();
+  const [mounted, setMounted] = useState(false);
+  const markMounted = useCallback(() => setMounted(true), []);
+  // mounts closed, then opens, so focus returns when it closes (as the dialog below)
   return (
-    <Modal opened={open} onClose={onClose} title={t("Import pages")} closeButtonProps={{ "aria-label": t("Close") }}>
-      <Text size="sm" role="alert">
-        {t("The import dialog could not be loaded. Reload the page and try again.")}
-      </Text>
-    </Modal>
+    <>
+      <Modal opened={open && mounted} onClose={onClose} title={t("Import pages")} closeButtonProps={{ "aria-label": t("Close") }}>
+        <Text size="sm" role="alert">
+          {t("The import dialog could not be loaded. Reload the page and try again.")}
+        </Text>
+      </Modal>
+      <OnMounted then={markMounted} />
+    </>
   );
 }
 

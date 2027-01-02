@@ -1,6 +1,6 @@
 // The "Import pages" dialog's code loads on its first open and stays mounted; a failed load says so.
 import { describe, it, expect, vi, afterEach, beforeAll } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -98,27 +98,28 @@ describe("PageImportModal (lazy)", () => {
     await screen.findByRole("button", { name: "inside" });
     await act(() => new Promise((r) => setTimeout(r, 50)));
     rerender(ui(false));
-    await act(() => new Promise((r) => setTimeout(r, 50)));
-    expect(document.activeElement).toBe(opener);
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it("a failed load that cannot reload (one reload a minute) opens a dialog that says so, instead of throwing", async () => {
     window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now())); // the window's reload was already spent
     const PageImportModal = await load(true);
-    const { rerender } = render(
+    const ui = (open: boolean) => (
       <MantineProvider>
-        <PageImportModal spaceId="s1" open onClose={() => {}} />
-      </MantineProvider>,
+        <button>opener</button>
+        <PageImportModal spaceId="s1" open={open} onClose={() => {}} />
+      </MantineProvider>
     );
+    const { rerender } = render(ui(false));
+    const opener = screen.getByRole("button", { name: "opener" });
+    opener.focus();
+    rerender(ui(true));
     const message = "The import dialog could not be loaded. Reload the page and try again.";
     expect(await screen.findByText(message)).toBeTruthy();
-    rerender(
-      <MantineProvider>
-        <PageImportModal spaceId="s1" open={false} onClose={() => {}} />
-      </MantineProvider>,
-    );
-    await act(() => new Promise((r) => setTimeout(r, 400))); // the fallback dialog's close transition
-    expect(screen.queryByText(message)).toBeNull();
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    rerender(ui(false));
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull()); // after the close transition
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it("the space sidebar mounts the lazy wrapper, not the dialog module (seam: space-sidebar.tsx)", () => {
