@@ -6,15 +6,16 @@
  * (`patches/@joplin__turndown@4.0.82.patch`) keeps the trailing-newline count in a variable instead. This pins: the
  * growth is linear (with a quadratic control proving the measurement can fail), the output is stock's (goldens taken
  * from unpatched 4.0.82), and every lib build of the installed Turndown carries the patch, so a version bump that
- * drops it goes red. Its own file, so its large inputs add to no other spec file's heap.
+ * drops it goes red.
  *
- * Not `markdown-linearity.testkit.ts`: its references are stock marked, a Markdown reader; this is the HTML → Markdown
- * writer, so it compares its own time at n and 4n pieces, with interleaved best-of samples in the same style.
+ * Linearity is counted, never timed: the characters `substring` returns, which is how stock's `join` copies the output
+ * on each child. A re-read that copies by other means is not counted.
  */
 import { htmlToMarkdown } from '@docmost/editor-ext';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { growthRatio, MAX_GROWTH } from './string-work.testkit';
 
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
 const TurndownService = fromEditorExt('@joplin/turndown') as new () => { turndown(html: string): string };
@@ -22,58 +23,63 @@ const MARKER = '[ccc #1625]';
 
 const UNIT = 'q<strong>(a)</strong>';
 const paragraph = (pieces: number) => `<p>${UNIT.repeat(pieces)}</p>`;
-const piecesOf = (html: string) => (html.length - 7) / UNIT.length;
+// 60 KB at most: past 64 KiB the HTML parser's own buffer trimming calls `substring` too.
+const SIZES = [750, 1_500, 3_000];
 
-let sink: unknown;
-const time = (fn: () => unknown): number => {
-  const started = performance.now();
-  sink = fn(); // kept live, so V8 cannot drop the measured call
-  return performance.now() - started;
-};
-
-/**
- * Best-of times at `n` and `4n` pieces, sampled in turn so load inflates both sides alike. Linear is ~4x (measured
- * 3.5-4x), quadratic ~16x or more (stock htmlToMarkdown: 23x at 5k → 20k pieces, 13x with V8's optimizing compilers
- * off); the bound sits between.
- */
-const RATIO_BOUND = 8;
-function growth(convert: (html: string) => unknown, n: number, rounds = 3) {
-  const small = paragraph(n);
-  const large = paragraph(4 * n);
-  let smallMs = Infinity;
-  let largeMs = Infinity;
-  for (let i = 0; i < rounds; i++) {
-    smallMs = Math.min(smallMs, time(() => convert(small)));
-    largeMs = Math.min(largeMs, time(() => convert(large)));
+/** Characters `String.prototype.substring` returns while `fn` runs. */
+function substringChars(fn: () => unknown): number {
+  const original = String.prototype.substring;
+  let chars = 0;
+  String.prototype.substring = function (this: string, start: number, end?: number) {
+    const out = original.call(this, start, end);
+    chars += out.length;
+    return out;
+  };
+  try {
+    fn();
+  } finally {
+    String.prototype.substring = original;
   }
-  smallMs = Math.min(smallMs, time(() => convert(small)));
-  return { ratio: largeMs / smallMs, smallMs, largeMs, n };
+  return chars;
 }
 
-/** Stock join's cost shape: read the growing output's tail once per piece (each read flattens it). */
-function stockShapedJoin(pieces: number): string {
-  let out = '';
-  for (let i = 0; i < pieces; i++) {
-    let end = out.length;
-    while (end > 0 && out[end - 1] === '\n') end--;
-    out = out.substring(0, end) + 'q**(a)**<!---->';
-  }
-  return out;
+/** The count at each of `SIZES` pieces; one that saw no work fails. */
+const growth = (convert: (pieces: number) => unknown) =>
+  growthRatio(
+    SIZES.map((n) => {
+      const chars = substringChars(() => convert(n));
+      expect(chars).toBeGreaterThanOrEqual(n);
+      return chars;
+    }),
+  );
+
+/** Stock 4.0.82's `join` and its two trims. */
+const trimLeadingNewlines = (string: string) => string.replace(/^\n*/, '');
+function trimTrailingNewlines(string: string) {
+  let indexEnd = string.length;
+  while (indexEnd > 0 && string[indexEnd - 1] === '\n') indexEnd--;
+  return string.substring(0, indexEnd);
+}
+function stockJoin(output: string, replacement: string) {
+  const s1 = trimTrailingNewlines(output);
+  const s2 = trimLeadingNewlines(replacement);
+  const nls = Math.max(output.length - s1.length, replacement.length - s2.length);
+  return s1 + '\n\n'.substring(0, nls) + s2;
 }
 
 describe('Turndown join stays linear (#1625)', () => {
-  it('the measurement itself: a stock-shaped join fails the bound', () => {
-    // The join alone: its cost is string copying, quadratic on any machine (measured 48-80x). Not added to a
-    // conversion: the conversion is linear and its speed relative to the copy varies by runner, so the sum's ratio
-    // does too (6.0 on a CI runner, 12.8 locally).
-    const m = growth((html) => stockShapedJoin(piecesOf(html)), 5_000, 2);
-    if (!(m.ratio >= RATIO_BOUND)) throw new Error(`want ratio >= ${RATIO_BOUND}, got ${JSON.stringify(m)}`);
-  }, 120_000);
+  it('the measurement itself: stock join fails the bound', () => {
+    const joined = (pieces: number) => {
+      let out = '';
+      for (let i = 0; i < pieces; i++) out = stockJoin(out, 'q**(a)**<!---->');
+      return out;
+    };
+    expect(growth(joined)).toBeGreaterThan(MAX_GROWTH);
+  });
 
   it('one paragraph of many inline pieces grows linearly (htmlToMarkdown, the server and client writer)', () => {
-    const m = growth((html) => htmlToMarkdown(html), 5_000);
-    if (!(m.ratio < RATIO_BOUND)) throw new Error(`want ratio < ${RATIO_BOUND}, got ${JSON.stringify(m)}`);
-  }, 120_000);
+    expect(growth((pieces) => htmlToMarkdown(paragraph(pieces)))).toBeLessThanOrEqual(MAX_GROWTH);
+  });
 });
 
 describe('Turndown output is stock 4.0.82 (#1625)', () => {

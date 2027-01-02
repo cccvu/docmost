@@ -227,6 +227,8 @@ const live = STALL_MEASURABLE ? describe : describe.skip;
 
 /** (b1)'s heap, at module scope so it stays live across the forced collections. */
 const ballast: { heap: unknown[] | null } = { heap: null };
+// enough that a full GC pauses well over (b1)'s 30 ms floor
+const BALLAST_OBJECTS = 2_000_000;
 
 live('wiki-v2 #1743: on the live probe and GC meter', () => {
   let gc!: () => void;
@@ -295,7 +297,7 @@ live('wiki-v2 #1743: on the live probe and GC meter', () => {
   it('(b1) a gap that is only a major GC passes a budget of half its pause (the raw stall fails it)', async () => {
     // a heap that takes tens of ms to mark, held where V8 cannot see it die (a local read no more would be collected)
     const keep: Array<{ i: number; n: unknown; s: string }> = (ballast.heap = []);
-    for (let k = 0; k < 4_000_000; k++) keep.push({ i: k, n: k ? keep[k - 1] : null, s: `x${k % 1000}` });
+    for (let k = 0; k < BALLAST_OBJECTS; k++) keep.push({ i: k, n: k ? keep[k - 1] : null, s: `x${k % 1000}` });
     try {
       const gcOnly = () => around(() => gc(), 2); // a short interval: an idle gap's sleep counts as stall too
       // the budget on the same clock as the raw figures it must fail: a reference GC's own raw stall, run-queue wait out
@@ -310,7 +312,7 @@ live('wiki-v2 #1743: on the live probe and GC meter', () => {
       }, budget);
       expect(Math.max(...raws)).toBeGreaterThanOrEqual(budget); // on the raw stall it fails
       expect(verdict).toBe('within budget');
-      expect(ballast.heap?.length).toBe(4_000_000);
+      expect(ballast.heap?.length).toBe(BALLAST_OBJECTS);
     } finally {
       ballast.heap = null;
       gc();
