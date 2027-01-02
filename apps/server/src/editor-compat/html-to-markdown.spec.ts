@@ -214,6 +214,10 @@ describe('htmlToMarkdownReleasingDom (#699)', () => {
       };
       visit(sf);
     }
-    expect(offenders).toEqual(['editor-compat/html-to-markdown.ts: import']);
+    // The DOM-growth testkit converts its own jsdom DOM and closes that window when it returns.
+    expect(offenders).toEqual([
+      'editor-compat/html-to-markdown.ts: import',
+      'editor-compat/markdown-dom-growth.testkit.ts: import',
+    ]);
   });
 });
