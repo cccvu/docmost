@@ -16,14 +16,12 @@
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
 import {
-  LIST_INTERRUPT,
   SETEXT_FIRST_LINE,
   SETEXT_TEXT_ENDS,
-  TABLE_DELIMITER,
-  TABLE_HEADER,
   blockStartCounts,
   paragraphEndIndex,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { LIST_INTERRUPT, TABLE_DELIMITER, TABLE_HEADER } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-rules';
 import { lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
 
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));

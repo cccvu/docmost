@@ -1,7 +1,7 @@
 /**
  * CCC — where the inline code spans of a lexed string are, for the readers that must not take Markdown syntax
- * inside one: the callout opener (block-starts.ts) and closer (callout-close.ts) and the `==` highlight closer
- * (highlight.marked.ts, `BacktickRuns`). Fork-owned.
+ * inside one: the callout and block-math openers (block-starts.ts, math-block-open.ts), the callout closer
+ * (callout-close.ts) and the `==` highlight closer (highlight.marked.ts, `BacktickRuns`). Fork-owned.
  *
  * A code span is a backtick run closed by the next run of exactly the same length on the same line. Outside a span,
  * `\`` and `\\` are escapes, so an escaped backtick opens nothing; inside one a backslash is literal. Each line is read
@@ -11,7 +11,8 @@
  * formula); this reader does not follow it there (a known limitation).
  *
  * Linear: a string's lines are read once, in order and on demand, and a span's closer is looked up in the exact-length
- * run index `BacktickRuns` (#756), whose scan only moves forward; a lookup is a binary search.
+ * run index `BacktickRuns` (#756), whose scan only moves forward. A lookup gallops from the span the last one found
+ * (`seekRegion`), so the lookups of a scan that moves forward cost O(1) each, amortized, and any other O(log) (#1781).
  */
 
 const NEWLINE = 10;
@@ -98,13 +99,25 @@ let read = 0;
  */
 export const codeSpanReadChars = (): number => read;
 
+let lookups = 0;
+let probes = 0;
+/** @internal Test-only: the lookups (`outsideCode`) since load, and the span starts they compared (`seekRegion`). */
+export const codeSpanLookupCounts = () => ({ lookups, probes });
+
 /** The code spans of one lexed string, read a line at a time as far as a lookup needs. */
 class CodeSpanIndex {
   private readonly runs: BacktickRuns;
-  /** Every line before this index has been read (a line start, or the end of the text). */
+  /**
+   * Everything before this index has been read, and no code span is open at it: a line start, a point in a line past
+   * the last lookup, or the end of the text. So a lookup near a long line's start reads only that far.
+   */
   private parsed = 0;
+  /** The end of the line `parsed` is in, once a backtick run there needed it (-1: not yet). */
+  private lineEnd = -1;
   /** The spans read so far as `[start, end)` pairs, in order. */
   private readonly spans: number[] = [];
+  /** The last answer of `seekRegion` (spans are only added, so it stays a valid count). */
+  private finger = 0;
 
   constructor(readonly text: string) {
     this.runs = new BacktickRuns(text.length);
@@ -112,30 +125,71 @@ class CodeSpanIndex {
 
   /** The first index at or after `i` (an index in `text`) that is not inside a code span. */
   outside(i: number): number {
-    while (this.parsed <= i && this.parsed < this.text.length) this.readLine();
+    while (this.parsed <= i && this.parsed < this.text.length) this.readLine(i);
+    lookups++;
     const s = this.spans;
-    // the last span that starts at or before `i`
-    let lo = 0;
-    let hi = s.length >> 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (s[2 * mid] <= i) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo > 0 && i < s[2 * lo - 1] ? s[2 * lo - 1] : i;
+    const k = this.seekRegion(i); // the last span that starts at or before `i` is `k - 1`
+    return k > 0 && i < s[2 * k - 1] ? s[2 * k - 1] : i;
   }
 
-  private readLine(): void {
+  /**
+   * The number of spans that start at or before `i`, found by galloping from the last answer (`finger`) towards `i`,
+   * then a binary search in the bracket found: O(log d) comparisons for an answer d spans away.
+   */
+  private seekRegion(i: number): number {
+    const s = this.spans;
+    const count = s.length >> 1;
+    const starts = (k: number): boolean => {
+      probes++;
+      return s[2 * k] <= i;
+    };
+    // the answer is in [lo, hi]
+    let lo: number;
+    let hi: number;
+    const f = this.finger;
+    if (f > 0 && !starts(f - 1)) {
+      lo = 0;
+      hi = f - 1;
+      for (let step = 1; hi - step >= 0; step *= 2) {
+        if (starts(hi - step)) {
+          lo = hi - step + 1;
+          break;
+        }
+        hi -= step;
+      }
+    } else {
+      lo = f;
+      hi = count;
+      for (let step = 1; lo + step - 1 < count; step *= 2) {
+        if (!starts(lo + step - 1)) {
+          hi = lo + step - 1;
+          break;
+        }
+        lo += step;
+      }
+    }
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (starts(mid)) lo = mid + 1;
+      else hi = mid;
+    }
+    this.finger = lo;
+    return lo;
+  }
+
+  /** Reads on to the end of the line, or to the first point past `upto` where no span is open. */
+  private readLine(upto: number): void {
     const t = this.text;
     const n = t.length;
     const start = this.parsed;
     const scannedBefore = this.runs.scanned;
-    let lineEnd = -1;
+    let lineEnd = this.lineEnd;
     let j = start;
-    while (j < n) {
+    while (j < n && j <= upto) {
       const c = t.charCodeAt(j);
       if (c === NEWLINE) {
         j++;
+        lineEnd = -1;
         break;
       }
       if (c === BACKSLASH) {
@@ -164,6 +218,7 @@ class CodeSpanIndex {
     }
     read += j - start + this.runs.scanned - scannedBefore;
     this.parsed = j;
+    this.lineEnd = lineEnd;
   }
 }
 

@@ -11,7 +11,9 @@ import {
   htmlToJson,
   jsonToMarkdown,
 } from '../collaboration/collaboration.util';
-import { type Json, doc, md, para, text } from './markdown-fixtures.testkit';
+import { htmlToMarkdownReleasingDom } from './html-to-markdown';
+import { type Json, doc, findAll, md, para, text } from './markdown-fixtures.testkit';
+import { noStrayComment } from './markdown-round-trip.testkit';
 
 const math = (src: string): Json => ({
   type: 'mathBlock',
@@ -271,19 +273,215 @@ describe('a list item with several paragraphs (#1600)', () => {
     roundTrips(doc(list), markdown);
   });
 
-  // Export only: a nested list starting at a number other than 1 cannot interrupt the item's line, so it reads back as text (#1798).
-  it('a nested list between items of its parent keeps both numberings (#1747)', () => {
-    const inner = ordered(7, li(para(text('b'))), li(para(text('c'))));
-    const list = ordered(3, li(para(text('a')), inner), li(para(text('d'))));
-    expect(jsonToMarkdown(doc(list))).toBe('3. a\n   7. b\n   8. c\n4. d');
-  });
-
   it.each<[string, Json, string]>([
     ['a leading break', para(br, text('b')), '- a\n\n  <br>b'],
     ['a middle break', para(text('b'), br, text('c')), '- a\n\n  b  \n  c'],
     ['a trailing break', para(text('b'), br), '- a\n\n  b<br>'],
   ])('a later paragraph keeps %s', (_name, later, markdown) => {
     roundTrips(doc(bullet(li(para(text('a')), later))), markdown);
+  });
+});
+
+describe('a nested list starting at a number other than 1 (#1798)', () => {
+  const item = (t: string, ...rest: Json[]): Json => li(para(text(t)), ...rest);
+  const todo = (t: string, ...rest: Json[]): Json => task(false, para(text(t)), ...rest);
+  const seven = ordered(7, item('b'), item('c'));
+  const only = ordered(7, item('b'));
+  const image: Json = { type: 'image', attrs: { src: '/api/files/a/x.png' } };
+  const video: Json = { type: 'video', attrs: { src: '/api/files/a/x.mp4' } };
+  const heading: Json = { type: 'heading', attrs: { level: 2 }, content: [text('h')] };
+  const rule: Json = { type: 'horizontalRule' };
+  /** The page round-trips, and no comment is left on it. */
+  const keeps = (list: Json, markdown: string): void => {
+    roundTrips(doc(list), markdown);
+    noStrayComment(markdown);
+  };
+
+  it.each<[string, Json, string]>([
+    [
+      'between items of its parent, keeping both numberings (#1747)',
+      ordered(3, item('a', seven), item('d')),
+      '3. a\n   <!---->\n   7. b\n   8. c\n4. d',
+    ],
+    [
+      'in a bullet item',
+      bullet(item('a', seven), item('d')),
+      '- a\n  <!---->\n  7. b\n  8. c\n- d',
+    ],
+    ['from 0', bullet(item('a', ordered(0, item('b')))), '- a\n  <!---->\n  0. b'],
+    [
+      'after a first paragraph ending in a hard break',
+      bullet(li(para(text('a'), br), ordered(7, item('b')))),
+      '- a<br>\n  <!---->\n  7. b',
+    ],
+    [
+      'three levels deep, each from a number other than 1',
+      ordered(3, item('a', ordered(5, item('b', ordered(7, item('c'))), item('d'))), item('e')),
+      '3. a\n   <!---->\n   5. b\n      <!---->\n      7. c\n   6. d\n4. e',
+    ],
+  ])('%s', (_name, list, markdown) => {
+    keeps(list, markdown);
+    // A tight list: the reader wraps no item in a paragraph.
+    expect(md(markdown)).not.toContain('<p>');
+  });
+
+  it.each<[string, Json, string]>([
+    [
+      'in a to-do',
+      tasks(todo('t', seven), todo('u')),
+      '- [ ] t\n  <!---->\n  7. b\n  8. c\n- [ ] u',
+    ],
+    [
+      'in a to-do inside a bullet item',
+      bullet(item('a', tasks(todo('t', seven))), item('d')),
+      '- a\n  - [ ] t\n    <!---->\n    7. b\n    8. c\n- d',
+    ],
+    [
+      'in a to-do inside an ordered item',
+      ordered(3, item('a', tasks(todo('t', seven))), item('d')),
+      '3. a\n   - [ ] t\n     <!---->\n     7. b\n     8. c\n4. d',
+    ],
+    [
+      'after a second paragraph of a to-do',
+      tasks(todo('a', para(text('p')), ordered(7, item('b')))),
+      '- [ ] a\n\n  p\n  <!---->\n  7. b',
+    ],
+    [
+      'in a callout in a to-do',
+      tasks(todo('t', callout(para(text('c')), only))),
+      '- [ ] t\n\n  :::info\n  c\n  <!---->\n  7. b\n  :::',
+    ],
+    [
+      'in a toggle in a to-do',
+      tasks(todo('t', toggle('s', para(text('c')), only))),
+      '- [ ] t\n\n  <details>\n  <summary>s</summary>\n\n  c\n  <!---->\n  7. b\n\n  </details>',
+    ],
+    [
+      'in a callout in a toggle in a to-do',
+      tasks(todo('t', toggle('s', callout(para(text('c')), only)))),
+      '- [ ] t\n\n  <details>\n  <summary>s</summary>\n\n  :::info\n  c\n  <!---->\n  7. b\n  :::\n\n  </details>',
+    ],
+    [
+      'after a list from 1 in a to-do, which stays a list of its own',
+      tasks(todo('a', ordered(1, item('u')), ordered(7, item('b')))),
+      '- [ ] a\n  1. u\n  <!---->\n  7. b',
+    ],
+    [
+      'after an empty first paragraph and a second one in a to-do',
+      tasks(task(false, empty, para(text('p')), ordered(7, item('b')))),
+      '- [ ] <!---->\n\n  p\n  <!---->\n  7. b',
+    ],
+    [
+      'with items of several paragraphs in a to-do',
+      tasks(todo('a', ordered(7, item('b', para(text('p'))), item('c')))),
+      '- [ ] a\n  <!---->\n  7. b\n\n     p\n  8. c',
+    ],
+  ])('%s', (_name, list, markdown) => {
+    keeps(list, markdown);
+  });
+
+  // Media does not read back as written here (a video is a link, an image gains an empty paragraph before it), so the
+  // list is held to reading as it does after the same item without it.
+  it.each<[string, (...blocks: Json[]) => Json, string]>([
+    ['an image', (...b) => bullet(item('a', ...b)), '- a![](/api/files/a/x.png)\n  <!---->\n  7. b'],
+    ['a video', (...b) => bullet(item('a', ...b)), '- a[x.mp4](/api/files/a/x.mp4)\n  <!---->\n  7. b'],
+    [
+      'an image under an empty first paragraph',
+      (...b) => bullet(li(empty, ...b)),
+      '- <span></span>\n\n  ![](/api/files/a/x.png)\n  <!---->\n  7. b',
+    ],
+    ['an image in a to-do', (...b) => tasks(todo('a', ...b)), '- [ ] a\n\n  ![](/api/files/a/x.png)\n  <!---->\n  7. b'],
+  ])('keeps the list after %s', (name, wrap, markdown) => {
+    const media = name.includes('video') ? video : image;
+    expect(jsonToMarkdown(doc(wrap(media, only)))).toBe(markdown);
+    noStrayComment(markdown);
+    const alone = read(jsonToMarkdown(doc(wrap(media))));
+    alone.content![0].content![0].content!.push(shape(only));
+    expect(read(markdown)).toEqual(alone);
+  });
+
+  // After a block that ends itself, a to-do's list needs no comment.
+  it.each<[string, Json, string, Json?]>([
+    ['block math', math('x'), '$$\n  x\n  $$'],
+    ['a code block', code('a'), '```js\n  a\n  ```', code('a\n')],
+    ['a blockquote', quote(para(text('q'))), '> q'],
+    ['a callout', callout(para(text('c'))), ':::info\n  c\n  :::'],
+    ['a heading', heading, '## h'],
+    ['a rule', rule, '---'],
+    ['a bullet list', bullet(item('u')), '- u'],
+    ['a task list', tasks(todo('u')), '- [ ] u'],
+  ])('adds no comment after %s in a to-do', (_name, block, lines, back = block) => {
+    const markdown = jsonToMarkdown(doc(tasks(todo('a', block, only))));
+    expect(markdown).toBe(`- [ ] a\n${/^[-]( |$)/.test(lines) ? '' : '\n'}  ${lines}\n  7. b`);
+    expect(read(markdown)).toEqual(shape(doc(tasks(todo('a', back, only)))));
+  });
+
+  // A list that already reads back is written as before, with no comment line.
+  it.each<[string, Json, string]>([
+    ['from 1', ordered(3, item('a', ordered(1, item('b'))), item('d')), '3. a\n   1. b\n4. d'],
+    ['from 1, in a to-do', tasks(todo('t', ordered(1, item('b')))), '- [ ] t\n  1. b'],
+    [
+      'after a second paragraph of a plain item',
+      bullet(item('a', para(text('p')), ordered(7, item('b')))),
+      '- a\n\n  p\n\n  7. b',
+    ],
+    [
+      'after an empty first paragraph of a plain item',
+      bullet(li(empty, ordered(7, item('b')))),
+      '- <span></span>\n\n  7. b',
+    ],
+    [
+      'after an empty first paragraph of a to-do',
+      tasks(task(false, empty, ordered(7, item('b')))),
+      '- [ ] <!---->\n\n  7. b',
+    ],
+    [
+      'after a toggle in a to-do',
+      tasks(todo('t', toggle('s', para(text('d'))), ordered(7, item('b')))),
+      '- [ ] t\n\n  <details>\n  <summary>s</summary>\n\n  d\n\n  </details>\n\n  7. b',
+    ],
+    [
+      'as the first block of a quote in an item',
+      bullet(item('a', quote(ordered(7, item('b'))))),
+      '- a\n\n  > 7. b',
+    ],
+    [
+      'before a later paragraph of a plain item',
+      bullet(item('a', ordered(7, item('b')), para(text('c')))),
+      '- a\n\n  7. b\n\n  c',
+    ],
+    [
+      'in a callout in a plain item',
+      bullet(item('a', callout(para(text('c')), ordered(7, item('b'))))),
+      '- a\n\n  :::info\n  c\n\n  7. b\n  :::',
+    ],
+  ])('adds no comment %s', (_name, list, markdown) => {
+    keeps(list, markdown);
+  });
+
+  // The empty paragraph is not read back; the blank line that ends the toggle's HTML must stay.
+  it('keeps a toggle closed off from the comment after an empty paragraph in a to-do', () => {
+    const blocks = [toggle('s', para(text('d'))), ordered(7, item('b'))];
+    const markdown = jsonToMarkdown(doc(tasks(todo('t', blocks[0], empty, blocks[1]))));
+    expect(markdown).toContain('</details>\n\n  <!---->\n  7. b');
+    expect(read(markdown)).toEqual(shape(doc(tasks(todo('t', ...blocks)))));
+  });
+
+  it.each<[string, Json]>([
+    ['heading', { type: 'heading', attrs: { level: 2 } }],
+    ['formula', math('')],
+  ])('comments after an empty %s in a to-do, which writes nothing', (_name, block) => {
+    const markdown = jsonToMarkdown(doc(tasks(todo('t', block, only))));
+    expect(markdown).toBe('- [ ] t\n  <!---->\n  7. b');
+    expect(read(markdown)).toEqual(shape(doc(tasks(todo('t', only)))));
+  });
+
+  it('adds no comment in a to-do in an ordered list, where the blank line stays', () => {
+    const html =
+      '<ol><li data-type="taskItem" data-checked="false"><div><p>t</p><ol start="7"><li><p>b</p></li></ol></div></li></ol>';
+    const markdown = htmlToMarkdownReleasingDom(html);
+    expect(markdown).toBe('1. t\n\n   7. b');
+    expect(findAll(read(markdown), 'orderedList').map((l) => l.attrs?.start)).toContain(7);
   });
 });
 

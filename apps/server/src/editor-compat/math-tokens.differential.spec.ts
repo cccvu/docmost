@@ -4,6 +4,7 @@ import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
 import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
 import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { naiveInCode } from './markdown-code-spans.testkit';
 
 /**
  * CCC editor-compat test — NOT upstream Docmost code (#1445, #1601, #1602).
@@ -16,10 +17,12 @@ import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/bloc
  *    the paragraph end; the plain reader searches up to where marked's own paragraph rule ends the paragraph (a cut
  *    past it could change that end: a list marker the cut leaves with nothing after it no longer interrupts, as in
  *    `)\n- $$x$$`). Block math starts at the first `$$` that is not escaped, not part of a run of three
- *    or more `$` (an escaped `$` is text, so `\$$$` opens at its last two), and followed by a closing `$$`;
+ *    or more `$` (an escaped `$` is text, so `\$$$` opens at its last two), not in an inline code span of the pass
+ *    (#1781), and followed by a closing `$$`;
  *  - the `==highlight==` `start()` returns `src.indexOf("==")`.
  * Pinned by seeded sweeps against those plain readers, and controls showing the sweep sees a one-character change, the
- * old `$$` rule and a `$$` cut with no closer, and that the old rule cuts a run of `$` at almost every `$`.
+ * old `$$` rule, a `$$` cut with no closer and one in a code span, and that the old rule cuts a run of `$` at almost
+ * every `$`.
  */
 
 const { Lexer, Marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
@@ -52,8 +55,11 @@ const escapedAt = (src: string, i: number, first: string | undefined) => {
   if (run === i && first === '\\') run++;
   return run % 2 === 1;
 };
-/** A plain block-math reader: `opens` decides whether the `$$` at `i` opens (`first` is the character before `src`). */
-const plainBlockWith = (opens: (src: string, i: number, first: string | undefined) => boolean): Ext => ({
+/**
+ * A plain block-math reader: `opens` decides whether the `$$` at `i` opens (`first` is the character before `src`);
+ * with `code`, not in a code span of the pass (`naiveInCode`).
+ */
+const plainBlockWith = (opens: (src: string, i: number, first: string | undefined) => boolean, code = false): Ext => ({
   ...mathBlockExtension,
   start(this: { lexer: object }, src: string) {
     const whole = seen.get(this.lexer);
@@ -61,8 +67,9 @@ const plainBlockWith = (opens: (src: string, i: number, first: string | undefine
     const first = pass?.[0];
     // Where marked's paragraph ends in the uncut text, as an index into `src`.
     const end = pass === undefined ? src.length : (PARAGRAPH.exec(pass)?.[0].length ?? 1) - 1;
+    const inCode = code ? (pass === undefined ? naiveInCode(src) : naiveInCode(pass).slice(1)) : [];
     for (let i = src.indexOf('$$'); i !== -1 && i < end; i = src.indexOf('$$', i + 1)) {
-      if (opens(src, i, first)) return i;
+      if (opens(src, i, first) && !inCode[i]) return i;
     }
     return -1;
   },
@@ -78,8 +85,8 @@ const exactPair = (src: string, i: number, first: string | undefined) => {
   if (i === 0) return first !== '$';
   return src[i - 1] !== '$' || escapedAt(src, i - 1, first);
 };
-// ...and a closing `$$` at least one character later.
-const plainBlock = plainBlockWith((src, i, first) => exactPair(src, i, first) && src.indexOf('$$', i + 3) !== -1);
+// ...and a closing `$$` at least one character later, outside a code span.
+const plainBlock = plainBlockWith((src, i, first) => exactPair(src, i, first) && src.indexOf('$$', i + 3) !== -1, true);
 // Controls: the rule before #1602 (every `$$` whose first `$` is not escaped), and the exact pair with no closer.
 const oldPlainBlock = plainBlockWith((src, i, first) => !escapedAt(src, i, first));
 const noCloserBlock = plainBlockWith(exactPair);
@@ -141,6 +148,11 @@ describe('math Markdown readers match the plain rules they replace (#1445)', () 
 
   it('control: the sweep sees the old `$$` rule, which cut at a run of three or more `$` and with no closer', () => {
     expect(differences(real, parser(oldPlainBlock, mathInlineExtension)).length).toBeGreaterThan(100);
+  });
+
+  it('control: the sweep sees a `$$` in a code span cut (#1781)', () => {
+    const blind = plainBlockWith((src, i, first) => exactPair(src, i, first) && src.indexOf('$$', i + 3) !== -1);
+    expect(differences(real, parser(blind, mathInlineExtension)).length).toBeGreaterThan(5);
   });
 
   it('control: the sweep sees a `$$` cut with no closer', () => {

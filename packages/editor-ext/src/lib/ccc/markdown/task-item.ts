@@ -32,7 +32,8 @@ import { wroteNothing } from "./paragraph-markdown";
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 const LIST_LINE_RE = /^(?:[-+*]|\d+[.)]) /;
 const HTML_BLOCK_START_RE = /^\s*<\/?[A-Za-z]/;
-const EMPTY_FIRST_PARAGRAPH = "<!---->";
+/** An empty comment line: writes nothing on the page, but is a block of its own to the reader. */
+export const EMPTY_COMMENT = "<!---->";
 const EMPTY_ITEM_PARAGRAPH = "<span></span>";
 
 const TEXT_NODE = 3;
@@ -77,7 +78,8 @@ export function taskItemMarkdown(content: string, item: Element): string {
     } else if (line === "") {
       inHtmlBlock = false;
     } else {
-      if (LIST_LINE_RE.test(line) && !lastNonBlankInHtml) {
+      // CCC #1798: the comment line written before a nested list counts as the list
+      if ((LIST_LINE_RE.test(line) || line === EMPTY_COMMENT) && !lastNonBlankInHtml) {
         while (out.length > 0 && out[out.length - 1] === "") out.pop();
       }
       if (HTML_BLOCK_START_RE.test(line)) inHtmlBlock = true;
@@ -87,5 +89,5 @@ export function taskItemMarkdown(content: string, item: Element): string {
   }
   const text = out.map((line, i) => (i === 0 || line === "" ? line : `  ${line}`)).join("\n");
   if (!startsWithEmptyParagraph(item)) return text;
-  return text ? `${EMPTY_FIRST_PARAGRAPH}\n\n  ${text}` : EMPTY_FIRST_PARAGRAPH;
+  return text ? `${EMPTY_COMMENT}\n\n  ${text}` : EMPTY_COMMENT;
 }

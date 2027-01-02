@@ -6,8 +6,9 @@
  * Pinned:
  *  - the export rows, and the shapes of a code span: exact-length closer, same line, escapes;
  *  - an exhaustive sweep: the reader matches a naive per-line reader at every position, the callout closer matches a
- *    naive emulation of its rule with a `:::` in code read as text, and with no backtick or backslash the tokenizer's
- *    tokens are byte-identical to upstream's rule's but for the two shapes the fork closes otherwise (#1750);
+ *    naive emulation of its rule with a `:::` in a code span or code block read as text, and with no backtick or
+ *    backslash the tokenizer's tokens are byte-identical to upstream's rule's but for the two shapes the fork closes
+ *    otherwise (#1750) and a `:::` in indented code (#1781, markdown-callout-fences.spec.ts);
  *  - a memo kept per lexed string answers as a fresh reader does, and a fresh parser reads as the production one;
  *  - the characters the reader reads stay a constant per input character at n and 4n, with a control that grows;
  *  - the hand-written remainder this reader does not follow marked on (a known limitation).
@@ -20,6 +21,7 @@ import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/hi
 import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/callout.marked';
 import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-block.marked';
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
+import { naiveInCode } from './markdown-code-spans.testkit';
 
 const { Marked, marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
 
@@ -32,41 +34,48 @@ const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}<
 const OLD_RULE = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
 const OPENER = /^:::([a-zA-Z0-9]+)\s/;
 
-/** Which characters of `s` are in a code span: each line read left to right by the plain rule, with no index. */
-function naiveInCode(s: string): boolean[] {
+/** Where the body of the callout opening `s` starts: past the whitespace after its type. */
+const bodyStart = (s: string): number => {
+  let i = 3 + OPENER.exec(s)![1].length;
+  while (i < s.length && /\s/.test(s[i])) i++;
+  return i;
+};
+
+/**
+ * Which characters of a callout body in `s` are code blocks (#1781), for text with no container, tab-indented fence or
+ * tilde: the body is read as a document from `start` (the first non-space character after the type), the rest of the
+ * opener's line as paragraph text; a backtick fence runs to a closer at least as long, and a line indented four
+ * columns where no paragraph is open is indented code.
+ */
+function naiveBlockCode(s: string, start: number): boolean[] {
   const code: boolean[] = new Array(s.length).fill(false);
-  let lineStart = 0;
-  for (const line of s.split('\n')) {
-    let j = 0;
-    while (j < line.length) {
-      if (line[j] === '\\' && (line[j + 1] === '`' || line[j + 1] === '\\')) {
-        j += 2;
-        continue;
-      }
-      if (line[j] !== '`') {
-        j++;
-        continue;
-      }
-      let e = j;
-      while (line[e] === '`') e++;
-      let close = -1;
-      for (let k = e; k < line.length && close === -1; ) {
-        if (line[k] !== '`') {
-          k++;
-          continue;
-        }
-        let r = k;
-        while (line[r] === '`') r++;
-        if (r - k === e - j) close = k;
-        k = r;
-      }
-      if (close === -1) {
-        j = e;
-        continue;
-      }
-      for (let k = j; k < close + e - j; k++) code[lineStart + k] = true;
-      j = close + e - j;
+  let fence = 0;
+  let para = !s.slice(0, start).includes('\n');
+  let lineStart = start;
+  for (const line of s.slice(start).split('\n')) {
+    let cols = 0;
+    let i = 0;
+    for (; line[i] === ' ' || line[i] === '\t'; i++) cols = line[i] === ' ' ? cols + 1 : cols + 4 - (cols % 4);
+    const rest = line.slice(i);
+    const run = /^`*/.exec(rest)![0].length;
+    let hidden = false;
+    if (lineStart === start && para) {
+      // the rest of the opener's line
+    } else if (fence > 0) {
+      hidden = true;
+      if (cols <= 3 && run >= fence && /^`*[ \t]*$/.test(rest)) fence = 0;
+    } else if (rest === '') {
+      para = false;
+    } else if (cols >= 4 && !para) {
+      hidden = true;
+    } else if (cols <= 3 && run >= 3 && !rest.slice(run).includes('`')) {
+      hidden = true;
+      fence = run;
+      para = false;
+    } else {
+      para = true;
     }
+    if (hidden) for (let k = 0; k < line.length; k++) code[lineStart + k] = true;
     lineStart += line.length + 1;
   }
   return code;
@@ -76,16 +85,17 @@ function naiveInCode(s: string): boolean[] {
 const openerShaped = (s: string, p: number): boolean => /\s/.test(s[p - 1]) && OPENER.test(s.slice(p));
 
 /**
- * The fork's closer rule run by hand with a `:::` in code read as text: the index of the closing `:::` for `s` (a whole
- * string, opener at 0), or -1. The first `:::` outside code two or more characters past the type closes, unless it is
- * shaped like an opener.
+ * The fork's closer rule run by hand with a `:::` in a code span (or, with `blocks`, a code block) read as text: the
+ * index of the closing `:::` for `s` (a whole string, opener at 0), or -1. The first `:::` outside code two or more
+ * characters past the type closes, unless it is shaped like an opener.
  */
-function naiveClose(s: string): number {
+function naiveClose(s: string, blocks = true): number {
   const m = OPENER.exec(s);
   if (m === null) return -1;
   const code = naiveInCode(s);
+  const block = blocks ? naiveBlockCode(s, bodyStart(s)) : code.map(() => false);
   for (let p = 3 + m[1].length + 2; p + 3 <= s.length; p++) {
-    if (s.startsWith(':::', p) && !code[p]) return openerShaped(s, p) ? -1 : p;
+    if (s.startsWith(':::', p) && !code[p] && !block[p]) return openerShaped(s, p) ? -1 : p;
   }
   return -1;
 }
@@ -166,6 +176,8 @@ describe('a callout opener or closer in a code span is text', () => {
 const INCODE_MIN = 40_000;
 const CLOSED_MIN = 9_000;
 const SHIFTED_MIN = 300;
+const IN_FENCE_MIN = 12;
+const INDENTED_MIN = 100;
 const MATCHED_MIN = 40_000;
 const DIVERGED_MIN = 3_000;
 const CUT_MIN = 500;
@@ -194,6 +206,7 @@ describe('exhaustive sweep', () => {
     const diffs = new Diffs();
     let closed = 0;
     let shifted = 0;
+    let inFence = 0;
     for (const tail of strings(ALPHABET, 7)) {
       for (const opener of [':::info ', ':::x1\n']) {
         const s = opener + tail;
@@ -203,16 +216,21 @@ describe('exhaustive sweep', () => {
         // a closer upstream's rule took inside a code span (anti-vacuity: the sweep reaches the in-code shape)
         const old = OLD_RULE.exec(s);
         if (old !== null && naiveInCode(s)[old[0].length - 3]) shifted++;
+        // and one in a fenced code block (#1781)
+        if (naiveClose(s, false) !== want) inFence++;
       }
     }
     expect(diffs.rows).toEqual([]);
     expect(closed).toBeGreaterThan(CLOSED_MIN);
     expect(shifted).toBeGreaterThan(SHIFTED_MIN);
+    expect(inFence).toBeGreaterThan(IN_FENCE_MIN);
   });
 
-  it('with no backtick or backslash, the tokens are byte-identical to the upstream rule but for two shapes', () => {
+  // Upstream's rule takes a `:::` in indented code too; the closer reads on past it (#1781).
+  it('with no backtick or backslash, the tokens are byte-identical to the upstream rule but for two shapes and indented code', () => {
     const diffs = new Diffs();
     let matched = 0;
+    let indented = 0;
     const diverged = { opener: 0, run: 0 };
     for (const tail of strings([':', ' ', '\n', 'a', '\t'], 8)) {
       for (const opener of [':::info ', ':::x1\n', ':::a  ']) {
@@ -225,6 +243,13 @@ describe('exhaustive sweep', () => {
           continue;
         }
         const old = OLD_RULE.exec(s);
+        const upstream = old === null ? -1 : old[0].length - 3;
+        diffs.check(['naive', s], naiveClose(s, false), upstream);
+        if (naiveClose(s) !== upstream) {
+          diffs.check(['in indented code', s], naiveBlockCode(s, bodyStart(s))[upstream], true);
+          indented++;
+          continue;
+        }
         const want = old === null ? undefined : { type: 'callout', calloutType: tokenAt(s, 0).calloutType, raw: old[0], text: old[2].trim() };
         diffs.check(['upstream', s], token, want);
         if (old !== null) matched++;
@@ -232,6 +257,7 @@ describe('exhaustive sweep', () => {
     }
     expect(diffs.rows).toEqual([]);
     expect(matched).toBeGreaterThan(MATCHED_MIN);
+    expect(indented).toBeGreaterThan(INDENTED_MIN);
     expect(diverged.opener).toBeGreaterThan(DIVERGED_MIN);
     expect(diverged.run).toBeGreaterThan(DIVERGED_MIN);
   });
@@ -389,11 +415,10 @@ describe('known remainder: where the reader does not follow marked (a known limi
     expect(html).toBe('<p><a href="x%60y">a</a> :::info b <code>c</code> :::</p>\n');
   });
 
-  // The line is read from its start, though marked lexes the text after a block formula on its own. Only a parser with
-  // no per-string key (`marked.lexer()` in a blockquote) reads the line from the pass after the formula.
-  it('a block formula that takes a backtick run\'s partner: the callout still cuts', () => {
+  // Read the same by a parser with no per-string key (`marked.lexer()` in a blockquote), which keys the pass.
+  it('a `$$x$$` in a code span is no block formula (#1781), so the span keeps it and the callout after it cuts', () => {
     const input = '``$$x$$ y`` :::info a `` b :::';
-    expect(callouts(md(input))).toBe(1);
-    expect(marked.lexer(`> ${input}`)[0].tokens.map((t: { type: string }) => t.type)).toEqual(['paragraph', 'mathBlock', 'paragraph']);
+    expect(md(input)).toBe(`<p><code>$$x$$ y</code> </p>\n${CALLOUT('<p>a `` b</p>\n')}`);
+    expect(marked.lexer(`> ${input}`)[0].tokens.map((t: { type: string }) => t.type)).toEqual(['paragraph', 'callout']);
   });
 });

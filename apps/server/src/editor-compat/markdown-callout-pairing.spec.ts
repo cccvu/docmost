@@ -1,7 +1,8 @@
 /**
- * CCC #1750 — which `:::` closes a callout: the first outside a code span two or more characters past the type, unless
- * that one is shaped like an opener (whitespace, `:::`, a type, a whitespace): then the callout has no closer, so no
- * opener pairs with the next one. Fork-owned; it loads only the built editor-ext (`ccc/markdown/callout-close.ts`).
+ * CCC #1750 — which `:::` closes a callout: the first outside a code span two or more characters past the type, on a
+ * line that is not code (#1781), unless that one is shaped like an opener (whitespace, `:::`, a type, a whitespace):
+ * then the callout has no closer, so no opener pairs with the next one. Fork-owned; it loads only the built editor-ext
+ * (`ccc/markdown/callout-close.ts`, `ccc/markdown/code-fences.ts`).
  * Counted, never timed.
  */
 import {
@@ -95,9 +96,9 @@ describe('a callout closes at the first `:::` past its type; an opener-shaped on
     ['an empty callout before a callout (upstream closes at the next opener)', ':::info\n\n:::\n\n:::warning\nx\n:::', 14, 9],
     ['an empty callout before code holding `:::` (upstream closes in the code)', ':::info\n\n:::\n\n```\n:::\n```', 18, 9],
     ['a closer right after two whitespace characters (upstream takes one more `:`)', ':::info  ::::', 10, 9],
-    // known limitation: a fenced code block is not skipped, so its opener-shaped line closes nothing: the callout's
-    // wrapper is lost, its content kept (upstream closes inside the fence, losing both).
-    ['a callout holding a fenced `:::warning` line', ':::info\n```\n:::warning x\n```\n:::', 12, -1],
+    // a fenced code block is skipped (#1781), so its opener-shaped line is code and the callout closes after it
+    // (upstream closes inside the fence)
+    ['a callout holding a fenced `:::warning` line', ':::info\n```\n:::warning x\n```\n:::', 12, 29],
     ['a long URL ending in `:::info`, then a callout', `https://e.x/${'a'.repeat(30)}:::info\n\nx\n\n:::info\nz\n:::`, 54, -1],
   ])('%s', (_name, markdown, upstream, fork) => {
     expect(closers(markdown)).toEqual([upstream, fork]);
@@ -155,10 +156,10 @@ describe('export round trip (#1750)', () => {
     expectCallouts(html, ['info', 'danger']);
   });
 
-  // known limitation: see the fenced row above; the code is kept.
-  it('a callout holding a fenced `:::warning` line: the code reads back, the callout does not', () => {
+  // the fence is skipped (#1781): see the fenced row above
+  it('a callout holding a fenced `:::warning` line: the callout and the code read back', () => {
     const page = read(jsonToMarkdown(htmlToJson(CALLOUT('info', '<pre><code>:::warning x</code></pre>'))));
-    expect(calloutTypes(page)).toEqual([]);
+    expect(calloutTypes(page)).toEqual(['info']);
     expect(codeTexts(page)).toEqual([':::warning x\n']);
   });
 });

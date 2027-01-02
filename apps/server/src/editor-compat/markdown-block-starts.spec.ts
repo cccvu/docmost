@@ -21,11 +21,11 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as ts from 'typescript';
 import {
-  HTML_TAGS,
   PARAGRAPH_FENCE,
   SCAN_REGEXES,
   blockStartCounts,
 } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { HTML_TAGS } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-rules';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
 const BLOCK = (x: string) =>
