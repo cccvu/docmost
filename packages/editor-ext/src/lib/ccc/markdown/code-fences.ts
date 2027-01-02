@@ -114,7 +114,7 @@ export const codeFenceCounts = () => ({
 
 /**
  * @internal Test-only: `false` tests a thematic break at every container of a line, the control of the counted rows
- * that bound `fenceRuleRead`.
+ * that bound `fenceRuleRead`. Only specs call it; it changes every walk in the process.
  */
 export function setThematicBreakGuard(on: boolean): void {
   breakGuard = on;
@@ -418,8 +418,9 @@ class Walk {
           (this.last === K_BLANK || this.last === K_FENCE_CLOSE || this.last === K_HEADING || this.last === K_HR)) ||
         (ind < 4 && this.interrupts(q, le));
       if (!ends) {
-        if (this.leaf !== PARA || (ind < 4 && !this.plain(q, le))) return this.undetermine(ls);
-        // A lazy line: paragraph text, in containers marked's list rule may read otherwise.
+        // a table row continues as a paragraph does (marked's table rows end only at a blank line or a block start)
+        if ((this.leaf !== PARA && this.leaf !== TABLE) || (ind < 4 && !this.plain(q, le))) return this.undetermine(ls);
+        // A lazy line: paragraph or table text, in containers marked's list rule may read otherwise.
         this.mode = LAZY;
         this.blankBefore = false;
         return TEXT;

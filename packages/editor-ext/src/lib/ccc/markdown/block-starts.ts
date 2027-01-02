@@ -18,7 +18,8 @@
  * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
  * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree); a callout
  * also only on a paragraph line outside every container of the lexed string (a list item's or blockquote's body is a
- * string of its own), its closer past fenced and indented code (code-fences.ts, #1781). The `$$` closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts
+ * string of its own), its closer past fenced and indented code (code-fences.ts, #1781). The `$$` closer found is
+ * remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts
  * and code-fences.ts remember the callout closers; so text that several passes reach is not searched again.
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of

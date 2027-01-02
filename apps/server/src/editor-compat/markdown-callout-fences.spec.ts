@@ -205,6 +205,30 @@ describe('a `:::` in a code block in a callout closes nothing (#1781)', () => {
 });
 
 describe('a GFM table in a callout (#1781)', () => {
+  const cell = (type: 'tableHeader' | 'tableCell', t: string): Json => ({ type, content: [para(text(t))] });
+  const table: Json = {
+    type: 'table',
+    content: [
+      { type: 'tableRow', content: [cell('tableHeader', 'h')] },
+      { type: 'tableRow', content: [cell('tableCell', 'x')] },
+    ],
+  };
+  // The writer puts the closer right after the table's last row: marked reads it there as a row would be, not code.
+  it.each<[string, Json, string]>([
+    ['a list item ending in a table', doc(callout(bullet(li(para(text('a')), table)))), ':::info\n- a\n\n  | h   |\n  | --- |\n  | x   |\n:::'],
+    ['a to-do ending in a table', doc(callout(tasks(task(false, para(text('a')), table)))), ':::info\n- [ ] a\n\n  | h   |\n  | --- |\n  | x   |\n:::'],
+    [
+      'a list item ending in a table, then another callout',
+      doc(callout(bullet(li(para(text('a')), table))), para(text('mid')), callout(para(text('second')))),
+      ':::info\n- a\n\n  | h   |\n  | --- |\n  | x   |\n:::\n\nmid\n\n:::info\nsecond\n:::',
+    ],
+  ])('%s round-trips', (_name, page, markdown) => {
+    const back = read(markdown);
+    expect(jsonToMarkdown(page)).toBe(markdown);
+    expect(callouts(md(markdown))).toBe(markdown.split(':::info').length - 1);
+    expect(jsonToMarkdown(back)).toBe(markdown);
+  });
+
   // marked's table rows end at indented code, so a `:::` there closes nothing; stock marked reads each body the same.
   it.each<[string, string, string]>([
     ['a table, then indented code holding `:::`', ':::info\na|b\n-|-\n    c :::\n:::', CALLOUT(`${TABLE()}${CODE('c :::\n')}`)],
@@ -247,6 +271,8 @@ describe('an opener in code or out of place is text (#1781)', () => {
       'p\n10. ``` :::info x :::|b\n-|-\n',
       `<p>p</p>\n<ol start="10">\n<li>${CODE('', ':::info')}</li>\n</ol>\n<p>-|-</p>\n`,
     ],
+    // The same for a line that opens an HTML block no paragraph is ended by: the walk leaves that line's `:::` text.
+    ['on an HTML line a table delimiter row follows', 'p\n<x>\n-|-\n:::info y :::', '<p>p<br><x><br>-|-<br>:::info y :::</p>\n'],
   ])('%s', (_name, markdown, html) => {
     expect(md(markdown)).toBe(html);
   });
