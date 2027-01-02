@@ -15,10 +15,11 @@
  * A block cuts only where its tokenizer then matches, as a refused cut would merge back into the paragraph with a line
  * break: block math at the first `$$` that is not backslash-escaped, not part of a run of three or more `$`, and
  * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
- * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
- * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree). The `$$`
- * closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts remembers the
- * callout closers; so text that several passes reach is not searched again.
+ * at least two characters after the type (#1712) that is not itself an opener (#1750), so a bare `:::` cuts nothing,
+ * where neither sits in an inline code span (code-spans.ts; the tokenizer takes its closer from `calloutClose`,
+ * callout-close.ts, so the two agree). The `$$` closer found is remembered (`closes`), and so, per lexed string, is
+ * finding none; callout-close.ts remembers the callout closers; so text that several passes reach is not searched
+ * again.
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
  * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
