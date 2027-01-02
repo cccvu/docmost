@@ -1,7 +1,7 @@
 /**
  * CCC #1712 — a callout opener (`:::type`) cuts a paragraph only where the callout tokenizer then matches: a closing
- * `:::` starts at least two characters after the type (one whitespace, one character of body). An opener with no
- * closer cuts nothing, so marked merges nothing back with a line break. Fork-owned; it loads only the built editor-ext
+ * `:::` starts at least two characters after the type (one whitespace, one character of body) and is not shaped like
+ * an opener (#1750). An opener with no closer cuts nothing, so marked merges nothing back with a line break. Fork-owned; it loads only the built editor-ext
  * (`ccc/markdown/block-starts.ts`, `ccc/markdown/callout-close.ts`). Counted, never timed.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
@@ -12,7 +12,7 @@ const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}<
 const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info"><p>${x}</p>\n</div>`;
 const EMPTY_CALLOUT = '<div data-type="callout" data-callout-type="info"></div>';
 const callouts = (html: string) => html.match(/data-type="callout"/g)?.length ?? 0;
-/** Upstream's callout closer rule, with no code span involved (`calloutClose` matches it). */
+/** Upstream's callout closer rule, with no code span involved: over the tails below, a closer exists where it matches. */
 const TOKENIZER = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
 
 /**
@@ -112,11 +112,11 @@ describe('callout cuts stay linear, counted (#1712)', () => {
     expect(html).not.toContain('<br>');
   });
 
-  // Each callout reads up to the next opener's `:::`, so openers pair up, and the last one left alone stays text.
-  it.each([N, N + 1])('an opener on every line (%i lines): every cut is a callout the tokenizer reads', (lines) => {
+  // The next opener's `:::` closes no callout (#1750), so no opener pairs with another: all stay text.
+  it.each([N, N + 1])('an opener on every line (%i lines): no cut, no callout', (lines) => {
     const { html, cuts } = counted('a :::info b\n'.repeat(lines));
-    expect(cuts).toBe(Math.floor(lines / 2));
-    expect(callouts(html)).toBe(cuts);
+    expect(cuts).toBe(0);
+    expect(callouts(html)).toBe(0);
   });
 
   it('a long paragraph after an unclosed opener is searched once', () => {

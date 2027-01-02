@@ -6,8 +6,8 @@
  * Pinned:
  *  - the export rows, and the shapes of a code span: exact-length closer, same line, escapes;
  *  - an exhaustive sweep: the reader matches a naive per-line reader at every position, the callout closer matches a
- *    naive emulation of upstream's closer rule with a `:::` in code read as text, and with no backtick or backslash the
- *    tokenizer's tokens are byte-identical to upstream's rule's;
+ *    naive emulation of its rule with a `:::` in code read as text, and with no backtick or backslash the tokenizer's
+ *    tokens are byte-identical to upstream's rule's but for the two shapes the fork closes otherwise (#1750);
  *  - a memo kept per lexed string answers as a fresh reader does, and a fresh parser reads as the production one;
  *  - the characters the reader reads stay a constant per input character at n and 4n, with a control that grows;
  *  - the hand-written remainder this reader does not follow marked on (a known limitation).
@@ -28,7 +28,7 @@ const callouts = (html: string): number => html.match(/data-type="callout"/g)?.l
 const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info">${x}</div>`;
 const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}</div>`;
 
-/** The callout tokenizer's rule before it skipped code spans. */
+/** Upstream's callout tokenizer rule. */
 const OLD_RULE = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
 const OPENER = /^:::([a-zA-Z0-9]+)\s/;
 
@@ -72,21 +72,35 @@ function naiveInCode(s: string): boolean[] {
   return code;
 }
 
+/** Whether the `:::` at `p` in `s` is shaped like an opener: whitespace before it, then a type and a whitespace. */
+const openerShaped = (s: string, p: number): boolean => /\s/.test(s[p - 1]) && OPENER.test(s.slice(p));
+
 /**
- * Upstream's closer rule run by hand (greedy `\s+`, then lazy `[\s\S]+?`, backtracking) with a `:::` in code read as
- * text: the index of the closing `:::` for `s` (a whole string, opener at 0), or -1.
+ * The fork's closer rule run by hand with a `:::` in code read as text: the index of the closing `:::` for `s` (a whole
+ * string, opener at 0), or -1. The first `:::` outside code two or more characters past the type closes, unless it is
+ * shaped like an opener.
  */
 function naiveClose(s: string): number {
   const m = OPENER.exec(s);
   if (m === null) return -1;
   const code = naiveInCode(s);
-  const typeEnd = 3 + m[1].length;
-  let w = 0;
-  while (typeEnd + w < s.length && /\s/.test(s[typeEnd + w])) w++;
-  for (let k = w; k >= 1; k--) {
-    for (let p = typeEnd + k + 1; p + 3 <= s.length; p++) if (s.startsWith(':::', p) && !code[p]) return p;
+  for (let p = 3 + m[1].length + 2; p + 3 <= s.length; p++) {
+    if (s.startsWith(':::', p) && !code[p]) return openerShaped(s, p) ? -1 : p;
   }
   return -1;
+}
+
+/**
+ * Where the fork's closer differs from upstream's rule for `s` (no code span): the first `:::` two or more characters
+ * past the type is shaped like an opener (upstream closes there or later), or ends a whitespace run of two or more
+ * after the type (upstream closes at a later `:::` when there is one: its `\s+` takes the run whole first).
+ */
+function divergence(s: string): 'opener' | 'run' | undefined {
+  const typeEnd = 3 + OPENER.exec(s)![1].length;
+  const first = s.indexOf(':::', typeEnd + 2);
+  if (first === -1) return undefined;
+  if (openerShaped(s, first)) return 'opener';
+  return /^\s{2,}$/.test(s.slice(typeEnd, first)) && s.indexOf(':::', first + 1) !== -1 ? 'run' : undefined;
 }
 
 /** The tokenizer's token for `s` as a fresh reader reads it (no lexer, so no memo). */
@@ -152,7 +166,8 @@ describe('a callout opener or closer in a code span is text', () => {
 const INCODE_MIN = 40_000;
 const CLOSED_MIN = 9_000;
 const SHIFTED_MIN = 300;
-const MATCHED_MIN = 45_000;
+const MATCHED_MIN = 40_000;
+const DIVERGED_MIN = 3_000;
 const CUT_MIN = 500;
 const WITH_CALLOUT_MIN = 250;
 
@@ -175,7 +190,7 @@ describe('exhaustive sweep', () => {
     expect(inCode).toBeGreaterThan(INCODE_MIN); // the sweep reaches code spans (anti-vacuity)
   });
 
-  it('the callout closer matches the upstream closer rule run by hand, a `:::` in code read as text', () => {
+  it('the callout closer matches its rule run by hand, a `:::` in code read as text', () => {
     const diffs = new Diffs();
     let closed = 0;
     let shifted = 0;
@@ -187,7 +202,7 @@ describe('exhaustive sweep', () => {
         if (want !== -1) closed++;
         // a closer upstream's rule took inside a code span (anti-vacuity: the sweep reaches the in-code shape)
         const old = OLD_RULE.exec(s);
-        if (old !== null && old[0].length - 3 !== want) shifted++;
+        if (old !== null && naiveInCode(s)[old[0].length - 3]) shifted++;
       }
     }
     expect(diffs.rows).toEqual([]);
@@ -195,21 +210,30 @@ describe('exhaustive sweep', () => {
     expect(shifted).toBeGreaterThan(SHIFTED_MIN);
   });
 
-  it('with no backtick or backslash, the tokens are byte-identical to the upstream rule', () => {
+  it('with no backtick or backslash, the tokens are byte-identical to the upstream rule but for two shapes', () => {
     const diffs = new Diffs();
     let matched = 0;
+    const diverged = { opener: 0, run: 0 };
     for (const tail of strings([':', ' ', '\n', 'a', '\t'], 8)) {
       for (const opener of [':::info ', ':::x1\n', ':::a  ']) {
         const s = opener + tail;
+        const token = tokenize(s);
+        diffs.check(s, token, tokenAt(s, naiveClose(s)));
+        const shape = divergence(s);
+        if (shape !== undefined) {
+          diverged[shape]++;
+          continue;
+        }
         const old = OLD_RULE.exec(s);
         const want = old === null ? undefined : { type: 'callout', calloutType: tokenAt(s, 0).calloutType, raw: old[0], text: old[2].trim() };
-        diffs.check(s, tokenize(s), want);
-        diffs.check(['naive', s], naiveClose(s), old === null ? -1 : old[0].length - 3);
+        diffs.check(['upstream', s], token, want);
         if (old !== null) matched++;
       }
     }
     expect(diffs.rows).toEqual([]);
     expect(matched).toBeGreaterThan(MATCHED_MIN);
+    expect(diverged.opener).toBeGreaterThan(DIVERGED_MIN);
+    expect(diverged.run).toBeGreaterThan(DIVERGED_MIN);
   });
 
   // Every suffix of an opener after a paragraph: a cut, and so a callout, exactly where the tokenizer then matches.

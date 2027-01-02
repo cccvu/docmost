@@ -43,7 +43,6 @@ const code = [{ type: 'code' }];
 const color = [{ type: 'textStyle', attrs: { color: '#ff0000' } }];
 const link = (href: string, title?: string): Json[] => [{ type: 'link', attrs: { href, ...(title && { title }) } }];
 const image = (src: string, alt: string): Json => ({ type: 'image', attrs: { src, alt } });
-const br: Json = { type: 'hardBreak' };
 
 describe('a third colon in a row is written `\\:` (#1713)', () => {
   it.each<[string, Json, string]>([
@@ -137,8 +136,8 @@ describe('known limitations (#1713)', () => {
   });
 
   // Each text node is escaped alone, so `::` ending one node and `:` starting the next are written `:::`. Escaping every
-  // `:` that starts a node would instead rewrite common text such as `**Note**:` (pinned below). The reader keeps an
-  // opener as text only while no unescaped `:::` follows it: a callout's own fence, or another such split, closes it.
+  // `:` that starts a node would instead rewrite common text such as `**Note**:` (pinned below). The reader keeps such
+  // an opener as text unless the next unescaped `:::` closes it (another such split); a callout's opener does not (#1750).
   describe('`::` and `:info` in two text nodes (a colour boundary) are written `:::info`', () => {
     const split = (before: string, after: string): Json => para(text(before, color), text(after));
     it.each<[string, Json, string, Json]>([
@@ -150,10 +149,10 @@ describe('known limitations (#1713)', () => {
         doc(para(text('a')), callout(para(text('b')), para(text('y')))),
       ],
       [
-        "before a callout: a callout from the opener to that callout's opener, which reads back as text",
+        'before a callout: read back as text, and the callout as it was',
         doc(split('a ::', ':info b'), para(text('y')), callout(para(text('z')))),
         'a :::info b\n\ny\n\n:::info\nz\n:::',
-        doc(para(text('a')), callout(para(text('b')), para(text('y'))), para(text('info'), br, text('z'), br, text(':::'))),
+        doc(para(text('a :::info b')), para(text('y')), callout(para(text('z')))),
       ],
     ])('%s', (_name, page, markdown, want) => {
       const out = jsonToMarkdown(page);
@@ -177,10 +176,10 @@ describe('known limitations (#1713)', () => {
       ],
       ['after an escaped opener', doc(para(text(':::info')), para(text('x')), para(text(`${LONG}:::`))), `::\\:info\n\nx\n\n${LONG}:::`, doc(para(text(':::info')), para(text('x')), para(linked, text(':::')))],
       [
-        "before a callout: a callout from the URL's `:::info` to that callout's opener, which reads back as text",
+        'before a callout: no callout from the URL, the link runs over `:::info`, and the callout reads back as it was',
         doc(para(text(`${LONG}:::info`)), para(text('x')), callout(para(text('z')))),
         `${LONG}:::info\n\nx\n\n:::info\nz\n:::`,
-        doc(para(linked), callout(para(text('x'))), para(text('info'), br, text('z'), br, text(':::'))),
+        doc(para(longLinked), para(text('x')), callout(para(text('z')))),
       ],
       [
         'opener and closer both in such URLs: a callout, their `:::info` and `:::` lost',
