@@ -9,10 +9,8 @@
 import { markdownToHtml } from '@docmost/editor-ext';
 import { expectLinear, measure } from './markdown-linearity.testkit';
 import { createRequire } from 'node:module';
-import {
-  HTML_TAGS,
-  blockStartCounts,
-} from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { HTML_TAGS } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-rules';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
 const BLOCK = (x: string) =>

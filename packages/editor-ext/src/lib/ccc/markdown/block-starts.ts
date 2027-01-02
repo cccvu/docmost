@@ -17,15 +17,15 @@
  * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
  * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
  * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree); a callout
- * also only on a paragraph line outside every container, its closer past fenced and indented code (code-fences.ts,
- * #1781). The `$$` closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts
+ * also only on a paragraph line outside every container of the lexed string (a list item's or blockquote's body is a
+ * string of its own), its closer past fenced and indented code (code-fences.ts, #1781). The `$$` closer found is remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts
  * and code-fences.ts remember the callout closers; so text that several passes reach is not searched again.
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
  * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
  * lexer hook (emphasis-bounds.ts). Overriding `lheading` turns marked's own `lheadingBlocked` off, so its `text` and
- * `lheading` overrides carry a copy (lheading-blocked.ts). The rule copies below are marked 18's; specs pin them to the
- * installed marked.
+ * `lheading` overrides carry a copy (lheading-blocked.ts). The rule copies here and in block-rules.ts are marked 18's;
+ * specs pin them to the installed marked.
  */
 import { Tokenizer } from 'marked';
 import type { MarkedExtension } from 'marked';
@@ -33,7 +33,7 @@ import { emphasisBounds } from './emphasis-bounds';
 import { codeSpanReadChars, outsideCode } from './code-spans';
 import { blockCallSrc, callKeyHooks } from './lexer-calls';
 import { calloutCloserReadChars, closeAt } from './callout-close';
-import { HTML_TAGS, TABLE_DELIMITER } from './block-rules';
+import { HTML_INTERRUPT, LIST_INTERRUPT, TABLE_DELIMITER, TABLE_HEADER } from './block-rules';
 import { codeFenceCounts } from './code-fences';
 import {
   lheadingBlocked,
@@ -50,17 +50,6 @@ const NEWLINE = 10;
 const DOLLAR = 36;
 const BACKTICK = '`';
 
-/** @internal marked's own block tag list and table delimiter row, kept in block-rules.ts; specs pin them. */
-export { HTML_TAGS, TABLE_DELIMITER };
-/** marked's HTML block opener that ends a paragraph or a setext heading's text (`_htmlInterrupt`). */
-const HTML_INTERRUPT =
-  String.raw` {0,3}(?:<\/?(?:${HTML_TAGS})(?:[ \t]+|\n|\/?>)|<(?:(?:script|pre|style|textarea)(?:[\s>]|$)|!--)` +
-  String.raw`|<\?|<![A-Za-z]|<!\[CDATA\[)`;
-/** @internal marked's list item start that ends a paragraph: a non-empty item, `1.` or `1)` if ordered. Spec-pinned. */
-export const LIST_INTERRUPT = String.raw` {0,3}(?:[*+-]|0{0,8}1[.)])[ \t]+[^ \t\n]`;
-/** @internal marked's GFM table header line (`gfmTableHeader`), which with a delimiter row ends a paragraph; a spec
- * pins it. */
-export const TABLE_HEADER = String.raw`[^\n ].*`;
 /**
  * A GFM table as marked's paragraph sees it: the shape alone, cell counts unchecked, so a table its tokenizer then
  * refuses ends the paragraph too. `.` stops at U+2028 and U+2029, as in marked.
@@ -193,8 +182,8 @@ const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
  *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches (callout-close.ts)
  *    have read.
  *  - `codeSpanRead`: the characters the code-span reader has read (code-spans.ts).
- *  - `fenceRead`, `fenceSteps`, `fenceWalks`, `fenceMemoHits`, `fenceUndetermined`: the callout line walk's
- *    (code-fences.ts).
+ *  - `fenceRead`, `fenceSteps`, `fenceWalks`, `fenceMemoHits`, `fenceUndetermined`, `fenceRuleRead`: the callout line
+ *    walk's (code-fences.ts).
  *  - `contInterruptResets`, `lineInterruptResets`, `tableStopResets`: how often each reset of the `lheadingBlocked`
  *    copy fired (lheading-blocked.ts).
  */

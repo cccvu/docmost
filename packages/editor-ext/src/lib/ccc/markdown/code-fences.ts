@@ -10,13 +10,16 @@
  * as paragraph text; its closer is the first `:::` outside a code span on a line that is not code (`closerFrom`,
  * callout-close.ts), and the rest of the closer's line starts a fresh line. An opener counts only where it is asked
  * about (block-starts.ts's scans and the tokenizer ask about every candidate marked reaches, in order, before marked
- * lexes past it), and only on a paragraph line outside every container.
+ * lexes past it), and only on a paragraph line outside every container of the lexed string (marked lexes a list
+ * item's or a blockquote's body as its own string, so a callout there still opens).
  *
  * Fail safe: where marked and this walk could read a line differently (a lazy line in a container, a tab after a quote
- * or list marker, a line after a block that marked's list and quote rules end differently), the walk is undetermined:
- * no line there holds an opener or a closer, until a line at column 0 after a blank line, with no line since that
- * could open a fence or a raw HTML block. A callout with no closer leaves every later opener in its string text
- * (`dead`), so the walk reads a string at most once.
+ * or list marker, a line after a block that marked's list and quote rules end differently, a paragraph line that starts
+ * a list or HTML block once a table's delimiter row after it ends the paragraph), the walk is undetermined:
+ * no `:::` on a line there opens or closes a callout, until a line at column 0 after a blank line, with no line since
+ * that could open a fence or a raw HTML block. A callout whose real closer is on such a line closes at the next `:::`
+ * the walk can place, or stays text if there is none. A callout with no closer leaves every later opener in its string
+ * text (`dead`), so the walk reads a string at most once.
  */
 import {
   FENCE_OPEN,
@@ -34,9 +37,14 @@ import {
 
 const SPACE = 32;
 const TAB = 9;
+const DASH = 45;
+const STAR = 42;
+const UNDERSCORE = 95;
 const GT = 62;
 const LT = 60;
 const PIPE = 124;
+const COLON = 58;
+const NEWLINE = 10;
 /** A container that is a blockquote; an item is its content width in columns. */
 const QUOTE = -1;
 
@@ -86,11 +94,14 @@ let steps = 0;
 let walks = 0;
 let hits = 0;
 let hidden = 0;
+let ruleRead = 0;
+let breakGuard = true;
 /**
  * @internal Test-only: counts since load, reported by block-starts.ts's `blockStartCounts()`. `fenceRead`: the
  * characters of the lines the walks read; `fenceSteps`: their container steps (matched, opened, closed) and block
  * decisions; `fenceWalks`: walks made; `fenceMemoHits`: questions answered from what a walk already read;
- * `fenceUndetermined`: lines read while undetermined.
+ * `fenceUndetermined`: lines read while undetermined; `fenceRuleRead`: what the thematic-break tests may read, each
+ * charged to its line's end, with each line's search for where such a break may start.
  */
 export const codeFenceCounts = () => ({
   fenceRead: read,
@@ -98,7 +109,34 @@ export const codeFenceCounts = () => ({
   fenceWalks: walks,
   fenceMemoHits: hits,
   fenceUndetermined: hidden,
+  fenceRuleRead: ruleRead,
 });
+
+/**
+ * @internal Test-only: `false` tests a thematic break at every container of a line, the control of the counted rows
+ * that bound `fenceRuleRead`.
+ */
+export function setThematicBreakGuard(on: boolean): void {
+  breakGuard = on;
+}
+
+/**
+ * Where a thematic break may start on the line ending at `le`: the start of its trailing run of one of `-`, `_`, `*`
+ * and spaces or tabs, ending in that character (`le`: nowhere). `HR` matches only in such a run to the line end, so
+ * no test before it can match, and a test in it that fails leaves fewer than three of that character, so no more than
+ * that many containers to test at.
+ */
+function breakFrom(t: string, le: number): number {
+  let p = le;
+  while (p > 0 && (t.charCodeAt(p - 1) === SPACE || t.charCodeAt(p - 1) === TAB)) p--;
+  const c = p > 0 ? t.charCodeAt(p - 1) : 0;
+  ruleRead += le - p + 1;
+  if (c !== DASH && c !== STAR && c !== UNDERSCORE) return le;
+  const s = p;
+  while (p > 0 && (t.charCodeAt(p - 1) === c || t.charCodeAt(p - 1) === SPACE || t.charCodeAt(p - 1) === TAB)) p--;
+  ruleRead += s - p;
+  return p;
+}
 
 /** The first `:::` outside a code span at or after `from` in `text`, or -1. */
 export type ColonFinder = (text: string, from: number) => number;
@@ -141,6 +179,9 @@ class Walk {
   private headerFrom = -1;
   private headerTo = -1;
   private tableRefused = false;
+  /** The line end `breakFrom` was last asked about, and its answer. */
+  private breakLe = -1;
+  private breakStart = -1;
 
   constructor(readonly text: string) {
     walks++;
@@ -196,7 +237,8 @@ class Walk {
   /**
    * A callout body whose type ends at `typeEnd`, read as its own document: the index of its closing `:::`, or -1. As
    * upstream's rule `^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::`, the closer is at least one character past the whitespace
-   * run, or right at its end when the run is two or more long (one whitespace and one character of body).
+   * run, or right at its end when the run is two or more long (one whitespace and one character of body) and no `:::`
+   * stood on an undetermined line.
    */
   private body(typeEnd: number, find: ColonFinder): number {
     const t = this.text;
@@ -206,18 +248,24 @@ class Walk {
     const space = run.length;
     const start = typeEnd + space;
     let openerLine = !run.includes('\n');
+    // a `:::` on an undetermined line may be the closer, so the one at `start` is no longer the first
+    let missed = false;
     this.reset();
     for (let ls = start; ; ) {
       const le = this.lineEndOf(ls);
-      if (this.line(ls, le, openerLine) === TEXT) {
+      const kind = this.line(ls, le, openerLine);
+      if (kind === TEXT || (!missed && this.mode === UNDETERMINED)) {
         const c = this.colonAt(Math.max(ls, start + 1), find);
-        if (c !== -1 && c < le) return c;
+        if (c !== -1 && c < le) {
+          if (kind === TEXT) return c;
+          missed = true;
+        }
       }
       openerLine = false;
       if (le >= n) break;
       ls = le + 1;
     }
-    return space >= 2 && t.startsWith(':::', start) ? start : -1;
+    return !missed && space >= 2 && t.startsWith(':::', start) ? start : -1;
   }
 
   /** The end of the line holding `ls`: found once per line, as the rest of a closer's line is read again. */
@@ -307,7 +355,7 @@ class Walk {
       }
       if (this.plain(p, le)) return TEXT;
       // At column 0, a block that ends a paragraph and that no quote marker continues ends every container.
-      if (p !== ls || t.charCodeAt(p) === GT || !this.interrupts(p)) return this.undetermine(ls);
+      if (p !== ls || t.charCodeAt(p) === GT || !this.interrupts(p, le)) return this.undetermine(ls);
       this.reset();
     }
     if (blank) return this.blankLine(0, ls, le);
@@ -368,7 +416,7 @@ class Walk {
         this.last === K_HTML_START ||
         (this.leaf === NONE &&
           (this.last === K_BLANK || this.last === K_FENCE_CLOSE || this.last === K_HEADING || this.last === K_HR)) ||
-        (ind < 4 && this.interrupts(q));
+        (ind < 4 && this.interrupts(q, le));
       if (!ends) {
         if (this.leaf !== PARA || (ind < 4 && !this.plain(q, le))) return this.undetermine(ls);
         // A lazy line: paragraph text, in containers marked's list rule may read otherwise.
@@ -428,7 +476,7 @@ class Walk {
         this.last = K_OTHER;
         return TEXT;
       } else if (this.leaf === TABLE) {
-        if (!this.endsTable(q, ind)) return TEXT;
+        if (!this.endsTable(q, le, ind)) return TEXT;
         // a list marker ends a table row but not a paragraph, and marked may have refused the table
         if (ind < 4 && at(LIST_MARKER, t, q)) return this.undetermine(ls);
         this.leaf = NONE;
@@ -454,9 +502,10 @@ class Walk {
         this.last = K_OTHER;
         return TEXT;
       }
-      if (at(HEADING, t, q) || at(HR, t, q)) {
+      const heading = at(HEADING, t, q);
+      if (heading || this.isBreak(q, le)) {
         this.leaf = NONE;
-        this.last = at(HR, t, q) ? K_HR : K_HEADING;
+        this.last = heading ? K_HEADING : K_HR;
         return TEXT;
       }
       const c = t.charCodeAt(q);
@@ -482,6 +531,8 @@ class Walk {
       }
       LIST_MARKER.lastIndex = q;
       const marker = LIST_MARKER.exec(t);
+      // a line a paragraph holds that would start a block of its own once a table interrupt ends the paragraph
+      let block = marker !== null;
       if (marker !== null && (!para || at(LIST_INTERRUPT_MARKER, t, q))) {
         // marked expands a tab after the marker from the marker's column in the text its container is lexed as
         const width = ind + marker[0].length;
@@ -511,6 +562,7 @@ class Walk {
       }
       if (c === LT) {
         const type = this.htmlOpen(q, para);
+        block ||= para && type === 0 && this.htmlOpen(q, false) !== 0;
         if (type !== 0) {
           this.htmlType = type;
           this.last = type <= 6 ? K_HTML_START : K_OTHER;
@@ -533,8 +585,29 @@ class Walk {
         this.tableRefused ||= !table;
       }
       if (!para) this.tableRefused = false;
+      // marked ends a paragraph before a table's header line, which then starts whatever block it starts
+      else if (block && this.delimiterNext(le)) return this.undetermine(ls);
       return this.paragraph(q, le);
     }
+  }
+
+  /**
+   * Whether the line after the one ending at `le` may be a table delimiter row in any containers: only spaces, tabs,
+   * quote markers, `-`, `:` and `|`, with a `-` and a `:` or `|`.
+   */
+  private delimiterNext(le: number): boolean {
+    const t = this.text;
+    let dash = false;
+    let bar = false;
+    let i = le + 1;
+    for (; i < t.length; i++) {
+      const c = t.charCodeAt(i);
+      if (c === DASH) dash = true;
+      else if (c === PIPE || c === COLON) bar = true;
+      else if (c !== SPACE && c !== TAB && c !== GT) break;
+    }
+    read += i - le;
+    return dash && bar && (i === t.length || t.charCodeAt(i) === NEWLINE);
   }
 
   private paragraph(q: number, le: number): number {
@@ -546,13 +619,24 @@ class Walk {
     return TEXT;
   }
 
+  /** Whether a thematic break starts at `q` on the line ending at `le`: `HR`, tested only where it may match. */
+  private isBreak(q: number, le: number): boolean {
+    if (this.breakLe !== le) {
+      this.breakLe = le;
+      this.breakStart = breakFrom(this.text, le);
+    }
+    if (breakGuard && q < this.breakStart) return false;
+    ruleRead += le - q;
+    return at(HR, this.text, q);
+  }
+
   /** A block that ends a paragraph a lazy line would continue: marked's list and quote rules end it here too. */
-  private interrupts(q: number): boolean {
+  private interrupts(q: number, le: number): boolean {
     const t = this.text;
     return (
       at(FENCE_OPEN, t, q) ||
       at(HEADING, t, q) ||
-      at(HR, t, q) ||
+      this.isBreak(q, le) ||
       at(LIST_MARKER, t, q) ||
       t.charCodeAt(q) === GT ||
       (t.charCodeAt(q) === LT && this.htmlOpen(q, true) !== 0)
@@ -577,11 +661,11 @@ class Walk {
   }
 
   /** marked's table rows end at a thematic break, a heading, a quote, code, a fence, a list item or an HTML block. */
-  private endsTable(q: number, ind: number): boolean {
+  private endsTable(q: number, le: number, ind: number): boolean {
     const t = this.text;
     if (ind >= 4) return true;
     return (
-      at(HR, t, q) ||
+      this.isBreak(q, le) ||
       at(HEADING, t, q) ||
       t.charCodeAt(q) === GT ||
       at(FENCE_OPEN, t, q) ||

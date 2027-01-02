@@ -1,6 +1,7 @@
 /**
- * The keys the import parser's block memos are kept under, shared by block-starts.ts, callout-close.ts and
- * lheading-blocked.ts. Fork-owned; `blockPass` is written by `blockStartBounds`'s own block extension (block-starts.ts).
+ * The keys the import parser's block memos are kept under, shared by block-starts.ts, callout-close.ts,
+ * lheading-blocked.ts and math-block-open.ts. Fork-owned; `blockPass` is written by `blockStartBounds`'s own block
+ * extension (block-starts.ts).
  */
 import type { Token } from 'marked';
 import { noteWalkText } from './code-fences';

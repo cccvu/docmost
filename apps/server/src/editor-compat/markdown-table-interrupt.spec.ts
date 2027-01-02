@@ -14,11 +14,8 @@
  */
 import { createRequire } from 'node:module';
 import { markdownToHtml } from '@docmost/editor-ext';
-import {
-  TABLE_DELIMITER,
-  TABLE_HEADER,
-  blockStartBounds,
-} from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { blockStartBounds } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { TABLE_DELIMITER, TABLE_HEADER } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-rules';
 import { lexWithCallKeys } from '@docmost/editor-ext/dist/lib/ccc/markdown/lexer-calls';
 
 const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));

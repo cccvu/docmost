@@ -6,19 +6,20 @@
  *
  * Pinned:
  *  - round trips of the writer's shapes (code holding `:::` in a callout, in a quote or list item in one, under `10. `);
- *  - read-back rows for hand-written shapes (tilde, longer and unclosed fences, indented code, tabs);
+ *  - read-back rows for hand-written shapes (tilde, longer and unclosed fences, indented code, tabs, GFM tables);
  *  - an opener in a fence or a list item's code is text, a top-level one still opens, and a cut is made only where
  *    the tokenizer then reads a callout;
  *  - differential sweeps against stock marked: no chosen closer and no callout opener is inside a code block;
  *  - earlier content that ends in a resolved state does not change a later callout; the memo answers as a fresh walk;
- *  - counted rows at n and 4n, each with a control that grows;
+ *  - counted rows at n and 4n, each with a control that grows, among them one line of many list markers, whose
+ *    thematic-break tests the walk bounds (`fenceRuleRead`);
  *  - the rule copies (block-rules.ts) against the installed marked, and the known remainder.
  */
 import { createRequire } from 'node:module';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { blockStartBounds, blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import * as rules from '@docmost/editor-ext/dist/lib/ccc/markdown/block-rules';
-import { calloutCloseAt } from '@docmost/editor-ext/dist/lib/ccc/markdown/code-fences';
+import { calloutCloseAt, setThematicBreakGuard } from '@docmost/editor-ext/dist/lib/ccc/markdown/code-fences';
 import { outsideCode } from '@docmost/editor-ext/dist/lib/ccc/markdown/code-spans';
 import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/highlight.marked';
 import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/callout.marked';
@@ -32,6 +33,11 @@ const stock = new Marked();
 const callouts = (html: string): number => html.match(/data-type="callout"/g)?.length ?? 0;
 const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info">${x}</div>`;
 const CODE = (x: string, lang?: string) => `<pre><code${lang ? ` class="language-${lang}"` : ''}>${x}</code></pre>\n`;
+/** A GFM table with header cells `a` and `b`, and the given body rows of two cells. */
+const TABLE = (...rows: [string, string][]) =>
+  '<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n' +
+  (rows.length ? `<tbody>${rows.map(([c, d]) => `<tr>\n<td>${c}</td>\n<td>${d}</td>\n</tr>\n`).join('')}</tbody>` : '') +
+  '</table>\n';
 
 const callout = (...content: Json[]): Json => ({ type: 'callout', attrs: { type: 'info' }, content });
 const code = (src: string): Json => ({ type: 'codeBlock', attrs: { language: 'js' }, content: [text(src)] });
@@ -198,6 +204,33 @@ describe('a `:::` in a code block in a callout closes nothing (#1781)', () => {
   });
 });
 
+describe('a GFM table in a callout (#1781)', () => {
+  // marked's table rows end at indented code, so a `:::` there closes nothing; stock marked reads each body the same.
+  it.each<[string, string, string]>([
+    ['a table, then indented code holding `:::`', ':::info\na|b\n-|-\n    c :::\n:::', CALLOUT(`${TABLE()}${CODE('c :::\n')}`)],
+    ['body rows, then indented code', ':::info\na|b\n-|-\nc|d\ne\n    f :::\n:::', CALLOUT(`${TABLE(['c', 'd'], ['e', ''])}${CODE('f :::\n')}`)],
+    ['a table that ends a paragraph', ':::info\nx\na|b\n-|-\n    c :::\n:::', CALLOUT(`<p>x</p>\n${TABLE()}${CODE('c :::\n')}`)],
+    ['a blank line of spaces ends the table', ':::info\na|b\n-|-\n  \n    c :::\n:::', CALLOUT(`${TABLE()}${CODE('c :::\n')}`)],
+    // Fewer delimiter cells than header cells: marked refuses the table, so the lines stay a paragraph and it closes.
+    ['a header and delimiter row of other cell counts', ':::info\na|b|c\n-|-\n    d :::\n:::', `${CALLOUT('<p>a|b|c<br>-|-<br>d</p>\n')}<p>:::</p>\n`],
+  ])('%s', (_name, markdown, html) => {
+    const { out, undetermined } = counting(() => md(markdown));
+    expect(out).toBe(html);
+    expect(undetermined).toBe(0);
+  });
+
+  // A list marker ends a table row but not a paragraph, and a blank line holding a tab ends no table row: the walk
+  // is undetermined until a line at column 0 after a blank line.
+  it.each<[string, string, string]>([
+    ['a list marker right after a table', ':::info\na|b\n-|-\n- c\n\nd\n:::', CALLOUT(`${TABLE()}<ul>\n<li>c</li>\n</ul>\n<p>d</p>\n`)],
+    ['a blank line holding a tab after a table', ':::info\na|b\n-|-\n \t\n\nd :::\n:::', `${CALLOUT(`${TABLE()}<p>d</p>\n`)}<p>:::</p>\n`],
+  ])('%s: undetermined, then read again after a blank line', (_name, markdown, html) => {
+    const { out, undetermined } = counting(() => md(markdown));
+    expect(out).toBe(html);
+    expect(undetermined).toBeGreaterThan(0);
+  });
+});
+
 describe('an opener in code or out of place is text (#1781)', () => {
   it.each<[string, string, string]>([
     ['on a fence line, past a paragraph', 'a\n``` :::info x :::\n```', `<p>a</p>\n${CODE('', ':::info')}`],
@@ -208,6 +241,12 @@ describe('an opener in code or out of place is text (#1781)', () => {
       CALLOUT(`<ol start="10">\n<li><p>a</p>\n${CODE(':::info x\n:::\n')}</li>\n</ol>\n`),
     ],
     ['in indented code', 'a\n\n    :::info x\n    :::', `<p>a</p>\n${CODE(':::info x\n:::\n')}`],
+    // A table's delimiter row ends the paragraph before its header line, which then starts a list holding a fence.
+    [
+      'in a fence info string, on a line a table interrupt starts',
+      'p\n10. ``` :::info x :::|b\n-|-\n',
+      `<p>p</p>\n<ol start="10">\n<li>${CODE('', ':::info')}</li>\n</ol>\n<p>-|-</p>\n`,
+    ],
   ])('%s', (_name, markdown, html) => {
     expect(md(markdown)).toBe(html);
   });
@@ -229,6 +268,7 @@ describe('an opener in code or out of place is text (#1781)', () => {
     ['> a :::info x\n> ```\n> :::\n> ```\n> :::', 1],
     // A tab after a quote marker: the walk cannot tell the quote's indentation, so nothing there opens (fail safe).
     ['> \t```\n\np :::info x :::', 0],
+    ['p\n10. ``` :::info x :::|b\n-|-', 0],
   ])('%j: cuts agree with the tokenizer', (markdown, want) => {
     const before = blockStartCounts().calloutCuts;
     const html = md(markdown);
@@ -249,6 +289,8 @@ function* randomTexts(seed: number, count: number, pieces: string[], max: number
 }
 const PIECES = ['```', '~~~', '````', ':::', 'a', 'b', ' ', '  ', '    ', '\n', '\n\n', '> ', '- ', '10. ', '1. ', '\t',
   '<div>', '<!-- ', '-->', '|', '# ', '===', '---', '  - ', '   > ', 'x :::', '<pre>', '</pre>', ':-', '* '];
+/** The same with a GFM table's header and delimiter row. */
+const TABLE_PIECES = [...PIECES, 'a|b\n-|-\n'];
 
 /** Whether a stock marked token tree holds `mark` inside a code block. */
 function inCodeBlock(tokens: { type: string; raw: string; tokens?: unknown[]; items?: unknown[] }[], mark: string): boolean {
@@ -271,20 +313,41 @@ const DIFF_HIDDEN_MIN = 1_000;
 const DIFF_IDEAL_SHARE = 0.99;
 const OPENER_CODE_MIN = 2_500;
 const OPENER_OPENS_MIN = 10_000;
+// With tables: a list marker, a lazy line or a blank line holding a tab right after a table leaves the walk
+// undetermined (fail safe), so fewer closers are the ideal one.
+const TABLE_CLOSED_MIN = 4_800;
+const TABLE_HIDDEN_MIN = 1_000;
+const TABLE_IDEAL_SHARE = 0.97;
+const TABLE_CODE_MIN = 2_800;
+const TABLE_OPENS_MIN = 10_000;
 const PREFIX_MIN = 1_500;
 const MEMO_CLOSED_MIN = 240;
 const WARM_CALLOUT_MIN = 360;
 
+/** A sweep's pieces and its reach. */
+interface Sweep {
+  pieces: string[];
+  closed: number;
+  hidden: number;
+  ideal: number;
+  code: number;
+  opens: number;
+}
+const SWEEPS: [string, Sweep][] = [
+  ['block shapes', { pieces: PIECES, closed: DIFF_CLOSED_MIN, hidden: DIFF_HIDDEN_MIN, ideal: DIFF_IDEAL_SHARE, code: OPENER_CODE_MIN, opens: OPENER_OPENS_MIN }],
+  ['block shapes and GFM tables', { pieces: TABLE_PIECES, closed: TABLE_CLOSED_MIN, hidden: TABLE_HIDDEN_MIN, ideal: TABLE_IDEAL_SHARE, code: TABLE_CODE_MIN, opens: TABLE_OPENS_MIN }],
+];
+
 describe('differential sweeps against stock marked (#1781)', () => {
   // The body is read as stock marked reads it from its first character: the chosen closer is never in a code block,
   // and it is the first `:::` out of code (the ideal) but where the walk is undetermined (fail safe, later or none).
-  it('no chosen closer is inside a code block of the body', () => {
+  it.each(SWEEPS)('%s: no chosen closer is inside a code block of the body', (_name, sweep) => {
     const bad: string[] = [];
     let closed = 0;
     let hidden = 0;
     let ideal = 0;
     let total = 0;
-    for (const body of randomTexts(3, 20_000, PIECES, 12)) {
+    for (const body of randomTexts(3, 20_000, sweep.pieces, 12)) {
       if (!body.includes(':::')) continue;
       const s = `:::info\n${body}`;
       total++;
@@ -307,18 +370,18 @@ describe('differential sweeps against stock marked (#1781)', () => {
       else if (close !== -1 && close < best && bad.length < 5) bad.push(`early: ${s}`);
     }
     expect(bad).toEqual([]);
-    expect(closed).toBeGreaterThan(DIFF_CLOSED_MIN);
-    expect(hidden).toBeGreaterThan(DIFF_HIDDEN_MIN);
-    expect(ideal / total).toBeGreaterThan(DIFF_IDEAL_SHARE);
+    expect(closed).toBeGreaterThan(sweep.closed);
+    expect(hidden).toBeGreaterThan(sweep.hidden);
+    expect(ideal / total).toBeGreaterThan(sweep.ideal);
   });
 
   // Before and after one opener and closer: whatever stock marked reads as code never becomes a callout.
-  it('no callout opens where stock marked reads code', () => {
+  it.each(SWEEPS)('%s: no callout opens where stock marked reads code', (_name, sweep) => {
     const bad: string[] = [];
     let code = 0;
     let opens = 0;
     const next = lcg(5);
-    const pieces = PIECES.filter((p) => !p.includes(':::'));
+    const pieces = sweep.pieces.filter((p) => !p.includes(':::'));
     for (const pre of randomTexts(7, 20_000, pieces, 10)) {
       let post = '';
       for (let k = Math.floor(next() * 4); k > 0; k--) post += pieces[Math.floor(next() * pieces.length)];
@@ -330,12 +393,13 @@ describe('differential sweeps against stock marked (#1781)', () => {
       if (inCode && callouts(html) > 0 && bad.length < 5) bad.push(input);
     }
     expect(bad).toEqual([]);
-    expect(code).toBeGreaterThan(OPENER_CODE_MIN);
-    expect(opens).toBeGreaterThan(OPENER_OPENS_MIN);
+    expect(code).toBeGreaterThan(sweep.code);
+    expect(opens).toBeGreaterThan(sweep.opens);
   });
 
   // Earlier content that ends in a resolved state (stock marked reads a paragraph after it at the top level) leaves a
-  // later callout as it reads alone. Tabs are left out: a tab after a quote marker leaves the walk undetermined.
+  // later callout as it reads alone. Tabs and tables are left out: a tab after a quote marker, or a list marker or lazy
+  // line after a table, leaves the walk undetermined.
   it('earlier content does not change a later callout', () => {
     const CALLOUTS = [':::info\n```\n:::\n```\n:::', ':::info\n10. a\n\n    > ```\n    > :::\n    > ```\n:::', ':::info\n- a\nb\n:::'];
     const bad: string[] = [];
@@ -481,7 +545,40 @@ describe('the walk stays linear, counted (#1781)', () => {
     expect(b).toBeGreaterThan(3 * a);
   }, 60_000);
 
+  /** What the thematic-break tests may read per input character, one walk finding the closer of the opener at 0. */
+  const breaksPerChar = (input: string, guard = true): number => {
+    const before = blockStartCounts().fenceRuleRead;
+    setThematicBreakGuard(guard);
+    try {
+      expect(calloutCloseAt(undefined, input, 0, 7, (t, from) => t.indexOf(':::', from))).toBe(input.length - 3);
+    } finally {
+      setThematicBreakGuard(true);
+    }
+    return (blockStartCounts().fenceRuleRead - before) / input.length;
+  };
+  const markerLines: [string, (n: number) => string][] = [
+    ['`* ` markers', (n) => `:::info x\n${'* '.repeat(n)}x\n:::`],
+    ['`- ` markers', (n) => `:::info x\n${'- '.repeat(n)}x\n:::`],
+    ['`- ` then `* ` markers', (n) => `:::info x\n${'- '.repeat(n / 2)}${'* '.repeat(n / 2)}x\n:::`],
+    ['`- ` markers, then a `* * *` break', (n) => `:::info x\n${'- '.repeat(n)}* * *\n:::`],
+  ];
+
+  // One line of list markers is as many containers, each where a thematic break could start.
+  it.each(markerLines)('one line of %s: thematic-break tests a constant per character at n and 4n, and a control that grows', (_name, line) => {
+    const small = breaksPerChar(line(N));
+    const large = breaksPerChar(line(4 * N));
+    expect(small).toBeGreaterThan(0); // the walk ran (anti-vacuity)
+    expect(small).toBeLessThanOrEqual(4);
+    expect(large).toBeLessThanOrEqual(4);
+    expect(large).toBeLessThanOrEqual(small * 1.25 + 0.05);
+    // control: a break tested at every container of the line
+    const a = breaksPerChar(line(N / 10), false);
+    const b = breaksPerChar(line((4 * N) / 10), false);
+    expect(b).toBeGreaterThan(3 * a);
+  }, 60_000);
+
   it('every row above reads back with its closers found (anti-vacuity)', () => {
+    for (const [, line] of markerLines) expect(callouts(md(line(40)))).toBe(1);
     expect(callouts(md(`:::info\n${'```\n:::\n```\n'.repeat(3)}:::`))).toBe(1);
     expect(callouts(md(':::info\n```\n:::\n```\n:::\n\n'.repeat(3)))).toBe(3);
     const d = `:::info\n${`${deep.open}\`\`\`\n${deep.cont}:::\n${deep.cont}\`\`\`\n\n`.repeat(3)}:::`;
@@ -529,6 +626,11 @@ describe('known remainder: the walk is undetermined (a known limitation)', () =>
     ['a lazy line, then a block start', ':::info\n- a\nb\n  - c\n:::'],
     // A fence-like line seen while undetermined: no line after it is read, blank lines or not.
     ['a fence seen while undetermined', ':::info\n> \t```\n\nx\n:::'],
+    // A list marker, or a blank line holding a tab, right after a table, and no blank line before the closer.
+    ['a list marker after a table', ':::info\na|b\n-|-\n- c\n:::'],
+    ['a blank line holding a tab after a table', ':::info\na|b\n-|-\n \t\n    c :::\n:::'],
+    // The `:::` right after the type is no closer once a `:::` stood on an undetermined line.
+    ['a `:::` right after the type, then one on an undetermined line', ':::info\n\n:::\n> \tx :::'],
   ])('%s: the callout stays open, so it stays text', (_name, markdown) => {
     const { out, undetermined } = counting(() => md(markdown));
     expect(undetermined).toBeGreaterThan(0);

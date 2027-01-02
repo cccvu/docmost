@@ -1,8 +1,10 @@
 /**
- * CCC #1551, #1781 — copies of marked 18's block rules that the import parser's bounds read line by line
- * (block-starts.ts, code-fences.ts). Fork-owned. Each is the part of marked's rule after the indentation its reader has
- * already measured, anchored at a line's first non-space character (sticky), with marked's `$` as the end of that line;
- * markdown-callout-fences.spec.ts and markdown-block-starts.spec.ts pin them to the installed marked.
+ * CCC #1551, #1781 — copies of marked 18's block rules that the import parser's bounds read (block-starts.ts,
+ * code-fences.ts). Fork-owned. The sticky rules are the part of marked's rule after the indentation the line walk has
+ * already measured, anchored at a line's first non-space character, with marked's `$` as the end of that line; the
+ * source strings are the paragraph ends block-starts.ts's scans are built from. markdown-callout-fences.spec.ts,
+ * markdown-block-starts.spec.ts, markdown-paragraph-ends.spec.ts and markdown-table-interrupt.spec.ts pin them to the
+ * installed marked.
  */
 
 /** @internal marked's own block tag list for an HTML block that ends a paragraph (its `paragraph` rule). */
@@ -15,6 +17,15 @@ export const HTML_TAGS =
 /** @internal marked's GFM table delimiter row (`gfmTableDelimiter`). */
 export const TABLE_DELIMITER =
   String.raw`(?!-[ \t])(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?`;
+
+/** @internal marked's HTML block opener that ends a paragraph or a setext heading's text (`_htmlInterrupt`). */
+export const HTML_INTERRUPT =
+  String.raw` {0,3}(?:<\/?(?:${HTML_TAGS})(?:[ \t]+|\n|\/?>)|<(?:(?:script|pre|style|textarea)(?:[\s>]|$)|!--)` +
+  String.raw`|<\?|<![A-Za-z]|<!\[CDATA\[)`;
+/** @internal marked's list item start that ends a paragraph: a non-empty item, `1.` or `1)` if ordered. */
+export const LIST_INTERRUPT = String.raw` {0,3}(?:[*+-]|0{0,8}1[.)])[ \t]+[^ \t\n]`;
+/** @internal marked's GFM table header line (`gfmTableHeader`), which with a delimiter row ends a paragraph. */
+export const TABLE_HEADER = String.raw`[^\n ].*`;
 
 /** The end of the line a sticky rule reads. */
 const EOL = String.raw`(?=\n|$)`;
