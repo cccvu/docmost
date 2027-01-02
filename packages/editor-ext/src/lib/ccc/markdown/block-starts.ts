@@ -231,9 +231,9 @@ function closes(c: Closer, src: string, from: number, input: object | undefined)
  * an exact `$$`: after an odd run of backslashes its first `$` is escaped text (a `$` before an inline formula is
  * written `\$$x$`) and the rest must be exactly `$$`; a run right after a `$` (the tail of a run that starts before the
  * scan or before `src`) opens nothing. `before` is the character just before `src`, for a run that reaches its start.
- * A `$$` opens only if a closing `$$` starts at least one character after it, and a `:::type` only if it is outside a
- * code span and its tokenizer finds a closer (`closes`, `closeAfter`): `input` keys the memo of no `$$` closer, `spans`
- * the code-span reader's and the callout closer's (`spanKey`).
+ * A `$$` opens only if it is outside a code span and a closing `$$` starts at least one character after it, and a
+ * `:::type` only if it is outside a code span and its tokenizer finds a closer (`closes`, `closeAfter`): `input` keys
+ * the memo of no `$$` closer, `spans` the code-span reader's and the callout closer's (`spanKey`).
  */
 function opens(
   m: RegExpExecArray,
@@ -256,9 +256,10 @@ function opens(
   const escaped = slashes % 2;
   const prev = i > 0 ? src.charCodeAt(i - 1) : before;
   const at = i + escaped;
-  return prev !== DOLLAR && m[0].length - escaped === 2 && closes(MATH, src, at + 3, input)
-    ? { at, kind: 'math' as const }
-    : undefined;
+  if (prev === DOLLAR || m[0].length - escaped !== 2) return undefined;
+  // CCC #1781: a `$$` in a code span is text, as in the tokenizer (math-block-open.ts)
+  if (outsideCode(spans, src, at) !== at) return undefined;
+  return closes(MATH, src, at + 3, input) ? { at, kind: 'math' as const } : undefined;
 }
 
 /** Where a scan reads, and from what. */

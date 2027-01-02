@@ -20,6 +20,7 @@ import { highlightExtension } from '@docmost/editor-ext/dist/lib/ccc/markdown/hi
 import { calloutExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/callout.marked';
 import { mathBlockExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-block.marked';
 import { mathInlineExtension } from '@docmost/editor-ext/dist/lib/markdown/utils/math-inline.marked';
+import { naiveInCode } from './markdown-code-spans.testkit';
 
 const { Marked, marked } = createRequire(require.resolve('@docmost/editor-ext'))('marked');
 
@@ -31,46 +32,6 @@ const BLOCK = (x: string) => `<div data-type="mathBlock" data-katex="true">${x}<
 /** The callout tokenizer's rule before it skipped code spans. */
 const OLD_RULE = /^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::/;
 const OPENER = /^:::([a-zA-Z0-9]+)\s/;
-
-/** Which characters of `s` are in a code span: each line read left to right by the plain rule, with no index. */
-function naiveInCode(s: string): boolean[] {
-  const code: boolean[] = new Array(s.length).fill(false);
-  let lineStart = 0;
-  for (const line of s.split('\n')) {
-    let j = 0;
-    while (j < line.length) {
-      if (line[j] === '\\' && (line[j + 1] === '`' || line[j + 1] === '\\')) {
-        j += 2;
-        continue;
-      }
-      if (line[j] !== '`') {
-        j++;
-        continue;
-      }
-      let e = j;
-      while (line[e] === '`') e++;
-      let close = -1;
-      for (let k = e; k < line.length && close === -1; ) {
-        if (line[k] !== '`') {
-          k++;
-          continue;
-        }
-        let r = k;
-        while (line[r] === '`') r++;
-        if (r - k === e - j) close = k;
-        k = r;
-      }
-      if (close === -1) {
-        j = e;
-        continue;
-      }
-      for (let k = j; k < close + e - j; k++) code[lineStart + k] = true;
-      j = close + e - j;
-    }
-    lineStart += line.length + 1;
-  }
-  return code;
-}
 
 /**
  * Upstream's closer rule run by hand (greedy `\s+`, then lazy `[\s\S]+?`, backtracking) with a `:::` in code read as
@@ -365,11 +326,10 @@ describe('known remainder: where the reader does not follow marked (a known limi
     expect(html).toBe('<p><a href="x%60y">a</a> :::info b <code>c</code> :::</p>\n');
   });
 
-  // The line is read from its start, though marked lexes the text after a block formula on its own. Only a parser with
-  // no per-string key (`marked.lexer()` in a blockquote) reads the line from the pass after the formula.
-  it('a block formula that takes a backtick run\'s partner: the callout still cuts', () => {
+  // Read the same by a parser with no per-string key (`marked.lexer()` in a blockquote), which keys the pass.
+  it('a `$$x$$` in a code span is no block formula (#1781), so the span keeps it and the callout after it cuts', () => {
     const input = '``$$x$$ y`` :::info a `` b :::';
-    expect(callouts(md(input))).toBe(1);
-    expect(marked.lexer(`> ${input}`)[0].tokens.map((t: { type: string }) => t.type)).toEqual(['paragraph', 'mathBlock', 'paragraph']);
+    expect(md(input)).toBe(`<p><code>$$x$$ y</code> </p>\n${CALLOUT('<p>a `` b</p>\n')}`);
+    expect(marked.lexer(`> ${input}`)[0].tokens.map((t: { type: string }) => t.type)).toEqual(['paragraph', 'callout']);
   });
 });
