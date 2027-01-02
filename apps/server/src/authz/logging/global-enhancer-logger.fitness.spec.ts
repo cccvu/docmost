@@ -7,7 +7,8 @@ import { sourceFiles } from '../route-guard/ast-sink-scan';
  * CCC fitness test: a global guard, interceptor or filter runs on every route, anonymous ones included, so a line it
  * writes through a plain Nest `Logger` inside a request carries that request's fields. Every enhancer registered in
  * any `@Module` under src/ therefore logs through `OutOfRequestLogger` (or not at all), or is listed below with the
- * reason its lines need a signed-in (or service-secret) caller. An entry that no longer applies fails too.
+ * reason its lines need a signed-in (or service-secret) caller. An entry that no longer applies fails too. Only the
+ * enhancer's own file is read: a helper it logs through belongs in `OUT_OF_REQUEST_SINKS` (out-of-request-logger.spec.ts).
  */
 const SRC = join(__dirname, '..', '..');
 

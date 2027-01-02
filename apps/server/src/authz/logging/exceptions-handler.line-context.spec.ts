@@ -118,7 +118,7 @@ describe('ExceptionsHandler line context', () => {
     expect(event.req?.userAgent).toBe(UA_CANARY);
   });
 
-  it('a body parser failure reaches ExceptionsHandler through Fastify, also with no request fields', async () => {
+  const parserFailure = async () => {
     const res = await app.inject({
       method: 'POST',
       url: `/probe/echo/${PATH_CANARY}`,
@@ -126,12 +126,24 @@ describe('ExceptionsHandler line context', () => {
       payload: 'x',
     });
     expect(res.statusCode).toBe(500);
+  };
+
+  it('a body parser failure reaches ExceptionsHandler through Fastify, also with no request fields', async () => {
+    await parserFailure();
     const matched = handlerEvents();
     expect(matched).toHaveLength(1);
     expect((JSON.parse(matched[0]) as Event).msg).toContain('probe body parse failed');
     expect(JSON.parse(matched[0])).not.toHaveProperty('req');
     expect(matched[0]).not.toContain(PATH_CANARY);
     expect(matched[0]).not.toContain(UA_CANARY);
+  });
+
+  it("control: through Nest's default logger the body parser failure line carries the request", async () => {
+    statics.logger = nestDefault;
+    await parserFailure();
+    const matched = handlerEvents();
+    expect(matched).toHaveLength(1);
+    expect((JSON.parse(matched[0]) as Event).req?.url).toContain(PATH_CANARY);
   });
 
   it('a malformed JSON body is answered 400 by Fastify before Nest, so it writes no ExceptionsHandler line', async () => {
