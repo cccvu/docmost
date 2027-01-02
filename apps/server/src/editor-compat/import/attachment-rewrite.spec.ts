@@ -326,19 +326,18 @@ describe('linear cost', () => {
     const map = new Map([['a.png', pixel]]);
     const run = async (n: number) => {
       const before = unwrapScanStats.childrenScanned;
-      const started = performance.now();
       const out = await rewriteImportAttachments(
         request(`<p>${'<img src="a.png" width="1"> '.repeat(n)}</p>`, map),
         new Map(map),
         { maxAttachmentRefs: n },
       );
       expect(out.html.match(/<img /g)).toHaveLength(n);
-      return { scanned: unwrapScanStats.childrenScanned - before, ms: performance.now() - started };
+      return unwrapScanStats.childrenScanned - before;
     };
     const small = await run(2_500);
     const large = await run(10_000);
-    expect(large.scanned).toBeLessThanOrEqual(5 * small.scanned); // linear: 4x the images, about 4x the scans
-    expect(large.ms).toBeLessThan(10_000); // upstream: about 22 s on a laptop
+    expect(small).toBeGreaterThanOrEqual(2_500); // a count of 0 (the scan not run through here) would pass the ratio
+    expect(large).toBeLessThanOrEqual(5 * small); // linear: 4x the images, about 4x the scans
   });
 });
 

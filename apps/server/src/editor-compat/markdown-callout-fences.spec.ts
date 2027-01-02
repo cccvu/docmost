@@ -31,6 +31,12 @@ const { Marked, Lexer } = createRequire(require.resolve('@docmost/editor-ext'))(
 const stock = new Marked();
 
 const callouts = (html: string): number => html.match(/data-type="callout"/g)?.length ?? 0;
+const TYPED = /:::[A-Za-z0-9]+\s/y;
+/** Whether the `:::` at `at` in `t` is shaped like an opener: whitespace before it, then a type and a whitespace. */
+const shaped = (t: string, at: number): boolean => {
+  TYPED.lastIndex = at;
+  return /\s/.test(t[at - 1] ?? '') && TYPED.test(t);
+};
 const CALLOUT = (x: string) => `<div data-type="callout" data-callout-type="info">${x}</div>`;
 const CODE = (x: string, lang?: string) => `<pre><code${lang ? ` class="language-${lang}"` : ''}>${x}</code></pre>\n`;
 /** A GFM table with header cells `a` and `b`, and the given body rows of two cells. */
@@ -255,6 +261,23 @@ describe('a GFM table in a callout (#1781)', () => {
   });
 });
 
+describe('a callout whose first `:::` is shaped like an opener is text, and that `:::` opens (#1750, #1781)', () => {
+  const WARNING = (x: string) => `<div data-type="callout" data-callout-type="warning">${x}</div>`;
+  // The body reads the line after the opener as a document's first line (a list, indented code), the lines around it
+  // as a paragraph: the walk reads on from the opener's line as it stood before the body.
+  it.each<[string, string, string]>([
+    ['a `10. ` line the body reads as a list', ':::info\n10. a\n:::warning y\n:::', `<p>:::info<br>10. a</p>\n${WARNING('<p>y</p>\n')}`],
+    ['an indented line the body reads as code', ':::info\n    a\n:::warning y\n:::', `<p>:::info<br>a</p>\n${WARNING('<p>y</p>\n')}`],
+    ['on the opener\'s line', ':::info x :::warning y :::', `<p>:::info x </p>\n${WARNING('<p>y</p>\n')}`],
+    // an opener-shaped line in a fence is code: the callout closes after it
+    ['in a fence', ':::info\n```\n:::warning x\n```\n:::', CALLOUT(CODE(':::warning x\n'))],
+  ])('%s', (_name, markdown, html) => {
+    const { out, undetermined } = counting(() => md(markdown));
+    expect(out).toBe(html);
+    expect(undetermined).toBe(0);
+  });
+});
+
 describe('an opener in code or out of place is text (#1781)', () => {
   it.each<[string, string, string]>([
     ['on a fence line, past a paragraph', 'a\n``` :::info x :::\n```', `<p>a</p>\n${CODE('', ':::info')}`],
@@ -366,7 +389,8 @@ const SWEEPS: [string, Sweep][] = [
 
 describe('differential sweeps against stock marked (#1781)', () => {
   // The body is read as stock marked reads it from its first character: the chosen closer is never in a code block,
-  // and it is the first `:::` out of code (the ideal) but where the walk is undetermined (fail safe, later or none).
+  // and the ideal is the first `:::` out of code two or more characters past the type, or none when that one is shaped
+  // like an opener (#1750), but where the walk is undetermined (fail safe, later or none).
   it.each(SWEEPS)('%s: no chosen closer is inside a code block of the body', (_name, sweep) => {
     const bad: string[] = [];
     let closed = 0;
@@ -382,18 +406,21 @@ describe('differential sweeps against stock marked (#1781)', () => {
       const token = tokenize(s);
       const close = token === undefined ? -1 : token.raw.length - 3;
       let best = -1;
-      for (let c = s.indexOf(':::', b + 1); c !== -1 && best === -1; c = s.indexOf(':::', c + 1)) {
+      let stop = Infinity;
+      for (let c = s.indexOf(':::', 9); c !== -1 && stop === Infinity; c = s.indexOf(':::', c + 1)) {
         if (outsideCode(undefined, s, c) !== c) continue;
         if (inCodeBlock(stock.lexer(marked3(s, c).slice(b)), 'ZZQ')) hidden++;
-        else best = c;
+        else {
+          stop = c;
+          if (!shaped(s, c)) best = c;
+        }
       }
-      if (best === -1 && b - 7 >= 2 && s.startsWith(':::', b)) best = b;
       if (close !== -1) {
         closed++;
         if (inCodeBlock(stock.lexer(marked3(s, close).slice(b)), 'ZZQ') && bad.length < 5) bad.push(s);
       }
       if (close === best) ideal++;
-      else if (close !== -1 && close < best && bad.length < 5) bad.push(`early: ${s}`);
+      else if (close !== -1 && close < stop && bad.length < 5) bad.push(`early: ${s}`);
     }
     expect(bad).toEqual([]);
     expect(closed).toBeGreaterThan(sweep.closed);
@@ -465,18 +492,18 @@ describe('the memo answers as a fresh walk (#1781)', () => {
     for (const s of randomTexts(13, 1_500, [...PIECES, ':::info ', ':::info\n', ':::info x :::', ':::'], 14)) {
       const key = {};
       const asked = candidates(s);
-      const answers = asked.map(([at, end]) => calloutCloseAt(key, s, at, end, find(key)));
+      const answers = asked.map(([at, end]) => calloutCloseAt(key, s, at, end, find(key), shaped));
       asked.forEach(([at], k) => {
         const replay = {};
         let fresh = -1;
-        for (let j = 0; j <= k; j++) fresh = calloutCloseAt(replay, s, asked[j][0], asked[j][1], find(replay));
+        for (let j = 0; j <= k; j++) fresh = calloutCloseAt(replay, s, asked[j][0], asked[j][1], find(replay), shaped);
         if (fresh !== answers[k] && diffs.length < 5) diffs.push([s, at, answers[k], fresh]);
         if (answers[k] !== -1) closed++;
       });
       for (let k = asked.length - 1; k >= 0; k--) {
         const [at, end] = asked[k];
         const from = Math.max(0, at - 1);
-        const again = calloutCloseAt(key, s.slice(from), at - from, end - from, find(key));
+        const again = calloutCloseAt(key, s.slice(from), at - from, end - from, find(key), shaped);
         if (again !== (answers[k] === -1 ? -1 : answers[k] - from) && diffs.length < 5) diffs.push(['again', s, at]);
       }
     }
@@ -534,19 +561,31 @@ describe('the walk stays linear, counted (#1781)', () => {
     return `:::info\n${'1. '.repeat(40)}a\n${'\n'.repeat(n)}${at}\`\`\`\n${`${at}:::\n`.repeat(n / 10)}${at}\`\`\`\n:::`;
   };
 
+  /**
+   * A paragraph of `n` indented openers, each with an indented fence line after it, then a fence closed at column 0 and
+   * an opener-shaped `:::warning`: each opener's body is that fence, closed there, then the `:::warning`.
+   */
+  const indentedOpeners = (n: number): string => `p\n${'    :::info\n    ~~~\n'.repeat(n)}~~~\n:::warning y\n`;
+  /** Every opener of `s` asked of a fresh walk of the text from it. */
+  const openerSuffixes = (s: string): void => {
+    for (const m of s.matchAll(/:::info(?=\s)/g)) {
+      calloutCloseAt(undefined, s.slice(m.index!), 0, 7, (t, from) => t.indexOf(':::', from), shaped);
+    }
+  };
+
   /** The closer found a fresh walk at a time: one per `:::` of the body, each read from the opener. */
   const closerPerCandidate = (s: string): void => {
     const typeEnd = 7;
     for (let c = s.indexOf(':::', typeEnd); c !== -1; c = s.indexOf(':::', c + 1)) {
       const src = s.slice(0, c + 3);
-      if (calloutCloseAt(undefined, src, 0, typeEnd, (t, from) => t.indexOf(':::', from)) === c) return;
+      if (calloutCloseAt(undefined, src, 0, typeEnd, (t, from) => t.indexOf(':::', from), shaped) === c) return;
     }
   };
   /** Every callout of `s` asked of a fresh walk that replays the ones before it. */
   const replayed = (s: string): void => {
     const asked = [...s.matchAll(/:::info(?=\s)/g)].map((m) => m.index!);
     asked.forEach((_, k) => {
-      for (let j = 0; j <= k; j++) calloutCloseAt(undefined, s, asked[j], asked[j] + 7, (t, from) => t.indexOf(':::', from));
+      for (let j = 0; j <= k; j++) calloutCloseAt(undefined, s, asked[j], asked[j] + 7, (t, from) => t.indexOf(':::', from), shaped);
     });
   };
 
@@ -559,6 +598,9 @@ describe('the walk stays linear, counted (#1781)', () => {
       closerPerCandidate,
     ],
     ['forty containers deep, many blank lines, then a fence', deep40, closerPerCandidate],
+    // Each indented opener's body reads the lines after it as a fence up to the opener-shaped `:::warning`; the
+    // openers in that body are text without a body of their own (`textUntil`).
+    ['many openers in a paragraph, each body reading to one opener-shaped `:::`', indentedOpeners, openerSuffixes],
   ])('%s: a constant per character at n and 4n, and a control that grows', (_name, shape, control) => {
     const small = perChar(md, shape(N));
     const large = perChar(md, shape(4 * N));
@@ -576,7 +618,7 @@ describe('the walk stays linear, counted (#1781)', () => {
     const before = blockStartCounts().fenceRuleRead;
     setThematicBreakGuard(guard);
     try {
-      expect(calloutCloseAt(undefined, input, 0, 7, (t, from) => t.indexOf(':::', from))).toBe(input.length - 3);
+      expect(calloutCloseAt(undefined, input, 0, 7, (t, from) => t.indexOf(':::', from), shaped)).toBe(input.length - 3);
     } finally {
       setThematicBreakGuard(true);
     }
@@ -605,6 +647,10 @@ describe('the walk stays linear, counted (#1781)', () => {
 
   it('every row above reads back with its closers found (anti-vacuity)', () => {
     for (const [, line] of markerLines) expect(callouts(md(line(40)))).toBe(1);
+    // the openers' bodies end at the `:::warning` (no closer, the walk not dead): a later callout still opens
+    const chain = `${indentedOpeners(3)}~~~\n\n:::danger z\n:::`;
+    expect(md(chain)).toContain('<div data-type="callout" data-callout-type="danger"><p>z</p>');
+    expect(callouts(md(chain))).toBe(1);
     expect(callouts(md(`:::info\n${'```\n:::\n```\n'.repeat(3)}:::`))).toBe(1);
     expect(callouts(md(':::info\n```\n:::\n```\n:::\n\n'.repeat(3)))).toBe(3);
     const d = `:::info\n${`${deep.open}\`\`\`\n${deep.cont}:::\n${deep.cont}\`\`\`\n\n`.repeat(3)}:::`;
@@ -655,8 +701,6 @@ describe('known remainder: the walk is undetermined (a known limitation)', () =>
     // A list marker, or a blank line holding a tab, right after a table, and no blank line before the closer.
     ['a list marker after a table', ':::info\na|b\n-|-\n- c\n:::'],
     ['a blank line holding a tab after a table', ':::info\na|b\n-|-\n \t\n    c :::\n:::'],
-    // The `:::` right after the type is no closer once a `:::` stood on an undetermined line.
-    ['a `:::` right after the type, then one on an undetermined line', ':::info\n\n:::\n> \tx :::'],
   ])('%s: the callout stays open, so it stays text', (_name, markdown) => {
     const { out, undetermined } = counting(() => md(markdown));
     expect(undetermined).toBeGreaterThan(0);

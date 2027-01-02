@@ -17,8 +17,8 @@
  *  - a `_` that could open emphasis and Turndown's escape missed (`escapeSkippedUnderscores`, `escapeUnderscoreRuns`):
  *    its pattern skips the next `_` in `__` or `_(_`, and a `_` at the end of a node (#1660).
  *  - a third `:` in a row (`escapeColonRuns`, #1713): the callout reader cuts a paragraph at `:::type` anywhere in it and
- *    closes at the next `:::`. Titles and destinations escape it too (`&#58;` in a destination); a bare URL holding
- *    one is made a link (url-ends.ts).
+ *    closes at the next `:::`, or nowhere when that one is shaped like an opener (callout-close.ts). Titles and
+ *    destinations escape it too (`&#58;` in a destination); a bare URL holding one is made a link (url-ends.ts).
  * Code is never escaped (Turndown skips code text nodes).
  *
  * A bare URL (`bareUrlSpans`) keeps its `==`, `~`, `&` and other characters: marked's GFM autolink takes the URL before

@@ -6,7 +6,6 @@
  * `ccc/markdown/literal-escape.ts`. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built
  * editor-ext.
  */
-import { performance } from 'node:perf_hooks';
 import { Window } from 'happy-dom';
 import { htmlToMarkdown } from '@docmost/editor-ext';
 import {
@@ -17,7 +16,9 @@ import {
 import { MAX_URL, markedUrl, readBackHref } from '@docmost/editor-ext/dist/lib/ccc/markdown/url-ends';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
+import { countedWrite, writeGrowth } from './markdown-dom-growth.testkit';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
+import { MAX_GROWTH } from './string-work.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
 
@@ -383,80 +384,58 @@ describe('the SPA path: a string with a DOMParser is written as the engine write
   });
 });
 
+// Counted, never timed (CCC #1753): the meters are in markdown-dom-growth.testkit.ts.
 describe('the bare-URL pass stays linear (CCC #1620)', () => {
-  /** `html` through the engine path. */
-  const convert = (html: string): unknown => {
-    const dom = new (turndownJsdom())(`<x-turndown id="turndown-root">${html}</x-turndown>`);
-    try {
-      const root = dom.window.document.getElementById('turndown-root')!;
-      root.cloneNode = () => root;
-      return htmlToMarkdown(root as unknown as string);
-    } finally {
-      dom.window.close();
+  const paragraph = (unit: string) => (k: number) => `<p>${unit.repeat(k)}</p>`;
+
+  // [name, unit, written output showing the pass ran]
+  it.each<[string, string, RegExp]>([
+    ['many escaped URLs', 'https://e.x/a_b$c ', /^(?:https:\/\/e\.x\/a_b\$c ){2}/],
+    ['many URLs glued to a mark', 'https://a/<em>b</em>', /^(?:<https:\/\/a\/>\*b\*){2}/],
+  ])('%s: index walks grow linearly, one URL read each', (_name, unit, written) => {
+    const n = 1_000;
+    const m = writeGrowth(paragraph(unit), n);
+    if (!(m.walks <= MAX_GROWTH)) {
+      throw new Error(`want walk growth <= ${MAX_GROWTH}, got ${JSON.stringify({ ...m, markdown: undefined })}`);
     }
-  };
+    expect(m.at.map((w) => w.urlCalls)).toEqual([n, 2 * n, 4 * n]);
+    expect(m.markdown).toMatch(written);
+  });
 
-  /**
-   * Best-of times of `input` and of `reference` (the same elements once the pass has made every URL a link, or the
-   * same text with no URL), sampled in turn for at least 3 rounds and 1 s; linear, the input stays within 4x the
-   * reference.
-   */
-  const ratio = (input: () => unknown, reference: () => unknown) => {
-    const time = (fn: () => unknown): number => {
-      const started = performance.now();
-      fn();
-      return performance.now() - started;
-    };
-    let inputMs = Infinity;
-    let referenceMs = Infinity;
-    const t0 = performance.now();
-    for (let round = 0; round < 3 || (round < 25 && performance.now() - t0 < 1_000); round++) {
-      inputMs = Math.min(inputMs, time(input));
-      referenceMs = Math.min(referenceMs, time(reference));
-    }
-    inputMs = Math.min(inputMs, time(input));
-    return { linear: inputMs < 4 * referenceMs + 20, inputMs, referenceMs };
-  };
-
-  const expectLinear = (m: ReturnType<typeof ratio>, linear = true): void => {
-    if (m.linear !== linear) throw new Error(`want linear ${linear}, got ${JSON.stringify(m)}`);
-  };
-
-  const run = '*_'.repeat(1_000);
-  it.each<[string, string, string, number]>([
-    ['many escaped URLs', 'https://e.x/a_b$c ', `${link('https://e.x/a_b$c')} `, 8_000],
-    ['many URLs glued to a mark', 'https://a/<em>b</em>', `${link('https://a/')}<em>b</em>`, 8_000],
-    ['URLs ending in a long trimmed run', `https://a/${run}&lt;`, `${link('https://a/')}${run}&lt;`, 40],
-    ['one URL over the limit', `https://a/${run.repeat(20)}&lt;`, `httpx/a/${run.repeat(20)}&lt;`, 1],
-  ])('%s', (_name, unit, reference, times) => {
-    expectLinear(
-      ratio(
-        () => convert(`<p>${unit.repeat(times)}</p>`),
-        () => convert(`<p>${reference.repeat(times)}</p>`),
-      ),
+  // marked 18 trims a URL's tail in one pass: each URL is handed to it once, whole.
+  const trimmed = (k: number): string => `https://a/${'*_'.repeat(k)}`;
+  const URLS = 40;
+  const trimmedRuns = (k: number): string => `<p>${`${trimmed(k)}&lt;`.repeat(URLS)}</p>`;
+  it('URLs ending in a long trimmed run: each read once, every character once', () => {
+    const k = 250;
+    const m = writeGrowth(trimmedRuns, k);
+    expect(m.at.map((w) => [w.urlCalls, w.urlChars])).toEqual(
+      [k, 2 * k, 4 * k].map((j) => [URLS, URLS * trimmed(j).length]),
     );
-  }, 60_000);
+    expect(m.urlChars).toBeLessThanOrEqual(MAX_GROWTH);
+    expect(m.markdown).toMatch(/^<https:\/\/a\/>/);
+  });
 
-  // marked's own trim is linear, so the control is a trim that rereads the span once per character it trims.
-  it('the measurement itself: a quadratic trim of one over-limit URL fails the bound', () => {
-    const span = `https://a/${run.repeat(20)}`;
-    const quadraticTrim = (url: string): string => {
-      let kept = url;
-      while (/[*_]$/.test(kept.split('').join(''))) kept = kept.slice(0, -1);
-      return kept;
+  it(`a URL over ${MAX_URL} characters is never handed to marked`, () => {
+    const glued = (url: string) => countedWrite(`<p>${url}&lt;</p>`);
+    const atLimit = `https://a/${'a'.repeat(MAX_URL - 'https://a/'.length)}`;
+    expect(glued(atLimit)).toMatchObject({ urlCalls: 1, urlChars: MAX_URL });
+    expect(glued(`${atLimit}a`)).toMatchObject({ urlCalls: 0 });
+    const over = glued(trimmed(20_000));
+    expect(over).toMatchObject({ urlCalls: 0, urlChars: 0 });
+    expect(over.markdown).toMatch(/^https:\/\/a\/.*<!---->&lt;$/);
+  });
+
+  // The control: a trim that rereads the first URL once per character it trims, quadratic on a long trailing run.
+  it('the measurement itself: a trim that rereads the URL per trimmed character fails the bound', () => {
+    const rereadTrim = (html: string): void => {
+      const first = html.slice('<p>'.length, html.indexOf('&lt;'));
+      const url = markedUrl(first)!.url;
+      for (let span = first; span.length > url.length; span = span.slice(0, -1)) markedUrl(span);
     };
-    expect(quadraticTrim(span)).toBe('https://a/');
-    expectLinear(
-      ratio(
-        () => {
-          quadraticTrim(span);
-          return convert(`<p>${span}&lt;</p>`);
-        },
-        () => convert(`<p>httpx/a/${run.repeat(20)}&lt;</p>`),
-      ),
-      false,
-    );
-  }, 60_000);
+    expect(writeGrowth(trimmedRuns, 250).urlChars).toBeLessThanOrEqual(MAX_GROWTH);
+    expect(writeGrowth(trimmedRuns, 250, rereadTrim).urlChars).toBeGreaterThan(3);
+  });
 });
 
 describe('a bare URL in a table cell or beside a formula reads back as written', () => {

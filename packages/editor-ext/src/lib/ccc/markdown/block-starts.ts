@@ -14,13 +14,15 @@
  *    (after a block formula or callout).
  * A block cuts only where its tokenizer then matches, as a refused cut would merge back into the paragraph with a line
  * break: block math at the first `$$` that is not backslash-escaped, not part of a run of three or more `$`, and
- * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace and a closing `:::`
- * at least two characters after the type (#1712), so a bare `:::` cuts nothing, where neither sits in an inline code
- * span (code-spans.ts; the tokenizer takes its closer from `calloutClose`, callout-close.ts, so the two agree); a callout
- * also only on a paragraph line outside every container of the lexed string (a list item's or blockquote's body is a
- * string of its own), its closer past fenced and indented code (code-fences.ts, #1781). The `$$` closer found is
- * remembered (`closes`), and so, per lexed string, is finding none; callout-close.ts
- * and code-fences.ts remember the callout closers; so text that several passes reach is not searched again.
+ * followed by a closing `$$` (#1445, #1602); a callout at a `:::type` opener followed by whitespace, where the first
+ * `:::` outside a code span at least two characters after the type, on a line that is not code, is its closer
+ * (#1712), unless that `:::` is shaped like an opener: then it has none (#1750). So a bare `:::` cuts nothing, and
+ * neither opener cuts inside an inline code span (code-spans.ts; the tokenizer takes its closer from `calloutClose`,
+ * callout-close.ts, so the two agree). A callout also opens only on a paragraph line outside every container of the
+ * lexed string (a list item's or blockquote's body is a string of its own), and its closer is past fenced and indented
+ * code (code-fences.ts, #1781). The `$$` closer found is remembered (`closes`), and so, per lexed string, is finding
+ * none; callout-close.ts and code-fences.ts remember the callout closers; so text that several passes reach is not
+ * searched again.
  *
  * `blockStartBounds` also carries the import parser's other bounds: the table tokenizer's, which reads the string of
  * its `blockTokens` call; and the emphasis and strikethrough tokenizers', which read the inline call frames of its
@@ -57,6 +59,11 @@ const BACKTICK = '`';
  */
 const TABLE = String.raw` *${TABLE_HEADER}\n {0,3}${TABLE_DELIMITER}(?:\n|$)`;
 /**
+ * @internal A fence line holding no `$` or `:`. `~{3,}(?!~)`: the run is matched whole, as `[^\n$:]*` could also take
+ * its tail and backtrack quadratically; a spec counts the ways it can split a run.
+ */
+export const PARAGRAPH_FENCE = String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*(?:\n|$))|~{3,}(?!~))[^\n$:]*(?:\n|$)`;
+/**
  * Lines that end every marked paragraph: a blank line, a thematic break, an ATX heading, a blockquote, a list item, an
  * HTML block opener, a fence line holding no `$` or `:` (a cut on the fence line itself would clip it into plain
  * text), and (`TABLE`, kept apart for its header line) a GFM table. Each is marked's own paragraph interrupt or, for
@@ -68,8 +75,7 @@ const PARAGRAPH_END = [
   String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n|$)`,
   String.raw` {0,3}(?:#{1,6}(?:[ \t\n]|$)|>)`,
   LIST_INTERRUPT,
-  // `~{3,}(?!~)`: the run is matched whole, as `[^\n$:]*` could also take its tail and backtrack quadratically.
-  String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*(?:\n|$))|~{3,}(?!~))[^\n$:]*(?:\n|$)`,
+  PARAGRAPH_FENCE,
   HTML_INTERRUPT,
 ].join('|');
 const FENCE_START = String.raw` {0,3}(?:${BACKTICK}{3,}(?=[^${BACKTICK}\n]*(?:\n|$))|~{3,})`;
@@ -132,6 +138,8 @@ const SETEXT_TAIL = new RegExp(
   String.raw`\n(?=${UNDERLINE}(?<u>)|${SETEXT_TEXT_ENDS})|[\r\u2028\u2029]`,
   'g',
 );
+/** @internal Test-only: every regex the scans run over the text; a spec pins each to a shape reviewed as linear. */
+export const SCAN_REGEXES = { SCAN, SCAN_NO_TABLE, SETEXT_SCAN, SETEXT_TAIL };
 
 type Kind = 'math' | 'callout';
 interface Candidate {
@@ -178,7 +186,9 @@ const MATH: Closer = { needle: '$$', fromEnd: 0, none: new WeakMap(), read: 0 };
 /**
  * @internal Test-only: a snapshot of the counts since load.
  *  - `scanned`, `setextScanned`: how far the `start()` and setext-heading scans have moved. They count the characters
- *    passed over, not the regex's own lookahead work, so a spec bounds that with timed rows.
+ *    passed over, not the regex's own lookahead work: a lookahead runs only at a line break, where it reads at most the
+ *    next two lines, or after a `:::`, where it reads the type that follows; a run a quantifier could split two ways
+ *    is matched whole (`PARAGRAPH_FENCE`; a spec counts its splits, and pins every scan regex, `SCAN_REGEXES`).
  *  - `mathCuts`, `calloutCuts`: the cuts the `start()`s have returned.
  *  - `mathCloserRead`, `calloutCloserRead`: the characters the `$$` and callout closer searches (callout-close.ts)
  *    have read.

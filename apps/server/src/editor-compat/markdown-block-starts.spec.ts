@@ -3,13 +3,28 @@
  *
  * marked reads the rest of the text again after every cut, so each block `start()` stops at the end of its paragraph
  * (a `$$`'s search for its closer reads on, and is remembered) and marked's setext-heading and table tokenizers are
- * bounded (editor-ext `ccc/markdown/block-starts.ts`). Timed by `markdown-linearity.testkit.ts`; its own file, so its
- * large inputs do not add to another spec file's worker heap.
+ * bounded (editor-ext `ccc/markdown/block-starts.ts`). Counted by `markdown-linearity.testkit.ts`; its own file, so
+ * its large inputs do not add to another spec file's worker heap.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
-import { expectLinear, measure } from './markdown-linearity.testkit';
+import {
+  CALLOUT_CLOSER,
+  CODE_SPANS,
+  MATH_CLOSER,
+  type Meter,
+  READ_METERS,
+  expectLinear,
+  measure,
+} from './markdown-linearity.testkit';
 import { createRequire } from 'node:module';
-import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import * as ts from 'typescript';
+import {
+  PARAGRAPH_FENCE,
+  SCAN_REGEXES,
+  blockStartCounts,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
 import { HTML_TAGS } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-rules';
 
 const md = (markdown: string): string => markdownToHtml(markdown) as string;
@@ -26,9 +41,10 @@ const expectCloserReadOnce = (read: number, input: string) => {
 };
 
 /**
- * Converts `input` once and bounds the scans deterministically: together they pass over each character at most twice
- * (lheading, then the shared start()), and the `$$` and callout closer searches read each at most once. It does not
- * count the regex's own lookahead work: the timing (`expectLinear`) bounds that, and the long-line row below.
+ * Converts `input` once and bounds the scans: together they pass over each character at most twice (lheading, then
+ * the shared start()), and the `$$` and callout closer searches read each at most once. The scan regexes' own
+ * lookahead work is bounded by their shape, pinned below; the long `~` run row counts the one run a quantifier there
+ * could split.
  */
 const scanned = (input: string): string => {
   const before = blockStartCounts();
@@ -45,55 +61,58 @@ const scanned = (input: string): string => {
 const mathBlocks = (html: string) => html.match(/data-type="mathBlock"/g)?.length ?? 0;
 
 describe('block math and callout cuts stay linear', () => {
-  it.each([
+  // Each row is also held to the meters of the closer searches it makes.
+  const CALLOUTS: Meter[] = [CALLOUT_CLOSER, CODE_SPANS];
+  it.each<[string, number, Meter[]]>([
     // A block formula mid-paragraph: every cut re-read the rest of its line (table) and paragraph (setext heading).
-    ['a $$x$$ ', 24_000],
+    ['a $$x$$ ', 24_000, [MATH_CLOSER]],
     // Block formulas at line starts inside one long paragraph.
-    ['b\n$$\nx\n$$\n', 20_000],
+    ['b\n$$\nx\n$$\n', 20_000, []],
     // A bare `:::` cut the paragraph, and marked merged the rest back in.
-    ['a ::: ', 28_000],
+    ['a ::: ', 28_000, []],
     // Callouts mid-paragraph.
-    ['a :::info x::: ', 20_000],
+    ['a :::info x::: ', 20_000, CALLOUTS],
     // Many paragraphs, each with a cut: every `start()` scanned to the end of the text.
-    ['p $ :::info x::: $ q\n\n', 24_000],
+    ['p $ :::info x::: $ q\n\n', 24_000, CALLOUTS],
     // Many paragraphs with no cut.
-    ['p :: $ q\n\n', 40_000],
+    ['p :: $ q\n\n', 40_000, []],
     // Paragraphs ended by a heading or a fence rather than a blank line.
-    ['p\n# h\n', 40_000],
-    ['p\n```\nc\n```\n', 20_000],
+    ['p\n# h\n', 40_000, []],
+    ['p\n```\nc\n```\n', 20_000, []],
     // Paragraphs ended by an HTML block or a thematic break (stock marked is itself quadratic on the second).
-    ['line one\nline two\n<!-- note -->\n', 20_000],
-    ['a\n***\n', 2_000],
+    ['line one\nline two\n<!-- note -->\n', 20_000, []],
+    ['a\n***\n', 2_000, []],
     // Setext headings back to back: the heading's scan stops at its underline.
-    ['p\n===\n', 20_000],
-    ['Section\n-------\nsome body text line\n', 20_000],
+    ['p\n===\n', 20_000, []],
+    ['Section\n-------\nsome body text line\n', 20_000, []],
     // A `$$` in every paragraph: each one's closer search ends at the next, and the two read as a formula.
-    ['costs $$ more\n\n', 20_000],
+    ['costs $$ more\n\n', 20_000, [MATH_CLOSER]],
   ])(
     '%j × %i stays linear',
-    (unit, times) => {
+    (unit, times, meters) => {
       const input = unit.repeat(times);
+      // first: the closer searches remember what they found, so a second conversion reads less
+      expectLinear(measure(md, input, [...READ_METERS, ...meters]));
       scanned(input);
-      expectLinear(measure(md, input));
     },
     60_000,
   );
 
   // `$` the block-math tokenizer would refuse cuts nothing, so marked merges nothing back with a line break (#1602):
   // one long run of `$`, runs of three, and a `$$` with no closer in every blockquote.
-  it.each([
-    ['$', 80_000],
-    ['a $$$ ', 40_000],
-    ['> costs $$ more\n\n', 20_000],
+  it.each<[string, number, Meter[]]>([
+    ['$', 80_000, []],
+    ['a $$$ ', 40_000, []],
+    ['> costs $$ more\n\n', 20_000, [MATH_CLOSER]],
   ])(
     '%j × %i makes no math cut, stays linear and adds no line break',
-    (unit, times) => {
+    (unit, times, meters) => {
       const input = unit.repeat(times);
+      expectLinear(measure(md, input, [...READ_METERS, ...meters]));
       const cuts = blockStartCounts().mathCuts;
       const html = scanned(input);
       expect(blockStartCounts().mathCuts - cuts).toBe(0);
       expect(html).not.toContain('<br>');
-      expectLinear(measure(md, input));
     },
     60_000,
   );
@@ -135,10 +154,101 @@ describe('block math and callout cuts stay linear', () => {
     expect(mathBlocks(scanned(input))).toBe(blocks);
   });
 
-  // One long line: a quantifier that could split a run two ways backtracks with the square of the line's length.
-  it('a long `~` run before a `$` on one line stays linear', () => {
+  // One long line: a quantifier that could split a run two ways backtracks with the square of the line's length, as
+  // each split the fence line's `~{3,}` could end at is tried again when the line then fails (here at the `$`). The
+  // count is of those splits, the regex's own work no counter in the reader sees.
+  const fenceSplits = (fence: string, run: number): number => {
+    expect(fence).toContain('~{3,}');
+    let splits = 0;
+    for (let k = 3; k <= run; k++) {
+      if (new RegExp(`^(?:${fence.replace('~{3,}', `~{${k}}`)})`).test('~'.repeat(run))) splits++;
+    }
+    return splits;
+  };
+
+  it('a long `~` run before a `$` on one line stays linear: the fence line reads the run one way', () => {
     expectLinear(measure(md, `a\n${'~'.repeat(80_000)}$\n`));
+    expect(fenceSplits(PARAGRAPH_FENCE, 64)).toBe(1);
   }, 60_000);
+
+  it('the measurement itself: without `(?!~)` the fence line could end the run anywhere', () => {
+    expect(PARAGRAPH_FENCE).toContain('~{3,}(?!~)');
+    expect(fenceSplits(PARAGRAPH_FENCE.replace('~{3,}(?!~)', '~{3,}'), 64)).toBe(62);
+  });
+});
+
+// No counter sees a scan regex's own backtracking, so each one is pinned to a shape reviewed as linear: an edit to
+// any of them fails here until its new shape is reviewed and copied in.
+describe('the scan regexes are the reviewed linear shapes', () => {
+  // Reviewed fragments. Each quantified run ends at a character it cannot take or ends its lookahead, so it never
+  // splits two ways: the `~` fence run is matched whole (`(?!~)`), a backtick fence run passes its lookahead only
+  // whole, and `.*` stops at a line break; HTML_TAGS is fixed words, pinned to marked above.
+  const HTML =
+    String.raw` {0,3}(?:<\/?(?:${HTML_TAGS})(?:[ \t]+|\n|\/?>)|<(?:(?:script|pre|style|textarea)(?:[\s>]|$)|!--)` +
+    String.raw`|<\?|<![A-Za-z]|<!\[CDATA\[)`;
+  const LIST = String.raw` {0,3}(?:[*+-]|0{0,8}1[.)])[ \t]+[^ \t\n]`;
+  const BREAK = String.raw` {0,3}(?:(?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})`;
+  const FENCE = String.raw` {0,3}(?:\x60{3,}(?=[^\x60\n]*(?:\n|$))|~{3,}(?!~))[^\n$:]*(?:\n|$)`;
+  const FENCE_START = String.raw` {0,3}(?:${'`'}{3,}(?=[^${'`'}\n]*(?:\n|$))|~{3,})`;
+  const HEADING = String.raw` {0,3}#{1,6}(?:[ \t\n]|$)`;
+  const BLANK = String.raw`[ \t]*\n`;
+  const ATX_OR_QUOTE = String.raw` {0,3}(?:#{1,6}(?:[ \t\n]|$)|>)`;
+  const P_END = [BLANK, String.raw`${BREAK}(?:\n|$)`, ATX_OR_QUOTE, LIST, FENCE, HTML].join('|');
+  const TABLE =
+    String.raw` *[^\n ].*\n {0,3}(?!-[ \t])(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?(?:\n|$)`;
+  const TEXT_ENDS = [BLANK, LIST, FENCE_START, ' {0,3}>', HEADING, String.raw`${BREAK}(?:\n+|$)`, HTML].join('|');
+  const UNDERLINE = String.raw` {0,3}(?:=+|-+)[ \t]*(?:\n|$)`;
+  const CANDIDATE = String.raw`\$\$+|:::(?=([a-zA-Z0-9]+)\s)`;
+  const REVIEWED: Record<string, string> = {
+    // a `$` run, a `:::` whose lookahead reads only the type after it, or a line break whose lookahead reads two lines
+    SCAN: String.raw`${CANDIDATE}|\n(?=(?:${P_END})(?<p>)|${TABLE}(?<t>))`,
+    // SCAN without the table: a line break's lookahead reads one line
+    SCAN_NO_TABLE: String.raw`${CANDIDATE}|\n(?=(?:${P_END})(?<p>))`,
+    // SCAN with more one-line alternatives at a line break, and single characters
+    SETEXT_SCAN:
+      String.raw`${CANDIDATE}|\n(?=${UNDERLINE}(?<u>)|(?:${TEXT_ENDS})(?<x>)|(?:${P_END})(?<p>)|${TABLE}(?<t>))` +
+      String.raw`|[\r\u2028\u2029](?<end>)`,
+    // a line break whose lookahead reads one line, or single characters
+    SETEXT_TAIL: String.raw`\n(?=${UNDERLINE}(?<u>)|${TEXT_ENDS})|[\r\u2028\u2029]`,
+  };
+
+  it('every scan regex matches its reviewed shape and flags exactly', () => {
+    const actual = Object.entries(SCAN_REGEXES).map(([name, re]) => [name, String(re)]);
+    const reviewed = Object.entries(REVIEWED).map(([name, source]) => [name, String(new RegExp(source, 'g'))]);
+    expect(actual).toEqual(reviewed);
+  });
+
+  // The list is complete: block-starts.ts builds no regex but these, and holds no regex literal. Only its own source is
+  // read: a regex built in a module it imports is outside this check.
+  const SOURCE = readFileSync(
+    join(dirname(require.resolve('@docmost/editor-ext/package.json')), 'src/lib/ccc/markdown/block-starts.ts'),
+    'utf8',
+  );
+  /** The `RegExp(...)` and `new RegExp(...)` calls and the regex literals in `source`. */
+  const regexesIn = (source: string): { built: number; literals: number } => {
+    const file = ts.createSourceFile('block-starts.ts', source, ts.ScriptTarget.Latest, true);
+    let built = 0;
+    let literals = 0;
+    const visit = (node: ts.Node): void => {
+      if (ts.isRegularExpressionLiteral(node)) literals++;
+      const call = ts.isNewExpression(node) || ts.isCallExpression(node);
+      if (call && node.expression.getText(file) === 'RegExp') built++;
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return { built, literals };
+  };
+
+  it('block-starts.ts makes no other regex', () => {
+    expect(regexesIn(SOURCE)).toEqual({ built: Object.keys(REVIEWED).length, literals: 0 });
+  });
+
+  it('control: the check reports one more regex built or written', () => {
+    const built = Object.keys(REVIEWED).length;
+    expect(regexesIn(`${SOURCE}\nconst extra = new RegExp('a');`)).toEqual({ built: built + 1, literals: 0 });
+    expect(regexesIn(`${SOURCE}\nconst extra = RegExp('a');`)).toEqual({ built: built + 1, literals: 0 });
+    expect(regexesIn(`${SOURCE}\nconst extra = /a/;`)).toEqual({ built, literals: 1 });
+  });
 });
 
 // marked strips a paragraph's leading whitespace (markedjs/marked#4348), so the text after a cut reads without it.

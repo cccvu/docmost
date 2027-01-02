@@ -6,13 +6,14 @@
  * The pre-pass needs a DOM, which the engine passes (`htmlToMarkdownReleasingDom`, used by `jsonToMarkdown`); a string
  * in Node skips it. Its own file, like each markdown-fidelity-*.spec.ts area; it loads only the built editor-ext.
  */
-import { performance } from 'node:perf_hooks';
 import { htmlToMarkdown } from '@docmost/editor-ext';
 import { safeDestination } from '@docmost/editor-ext/dist/lib/ccc/markdown/literal-escape';
 import { endGluedUrls } from '@docmost/editor-ext/dist/lib/ccc/markdown/url-ends';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
+import { writeGrowth } from './markdown-dom-growth.testkit';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
+import { MAX_GROWTH } from './string-work.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
 
@@ -272,72 +273,41 @@ describe('a link destination keeps its backslash', () => {
   });
 });
 
+// Counted, never timed (CCC #1753): the meter is in markdown-dom-growth.testkit.ts.
 describe('the URL-end pass stays linear (CCC #1587, #1591)', () => {
-  /** `html` through the engine path, with `edit` run on its DOM first. */
-  const convert = (html: string, edit?: (root: HTMLElement) => void): unknown => {
-    const dom = new (turndownJsdom())(`<x-turndown id="turndown-root">${html}</x-turndown>`);
+  /** One edit per text node of the paragraph, as a naive pre-pass would make: jsdom walks the siblings for each. */
+  const replaceEachText = (html: string): void => {
+    const dom = new (turndownJsdom())(html);
     try {
-      const root = dom.window.document.getElementById('turndown-root')!;
-      root.cloneNode = () => root;
-      edit?.(root);
-      return htmlToMarkdown(root as unknown as string);
+      const p = dom.window.document.body.firstElementChild!;
+      const texts = Array.from(p.childNodes).filter((n) => n.nodeType === 3);
+      for (const t of texts) {
+        const span = p.ownerDocument.createElement('span');
+        span.textContent = t.nodeValue;
+        p.replaceChild(span, t);
+      }
     } finally {
       dom.window.close();
     }
   };
-  /** One edit per text node, as a naive pre-pass would make: jsdom walks the siblings for each. */
-  const replaceEachText = (root: HTMLElement): void => {
-    const p = root.firstElementChild!;
-    const texts = Array.from(p.childNodes).filter((n) => n.nodeType === 3);
-    for (const t of texts) {
-      const span = p.ownerDocument.createElement('span');
-      span.textContent = t.nodeValue;
-      p.replaceChild(span, t);
-    }
-  };
+  const paragraph = (unit: string) => (k: number) => `<p>${unit.repeat(k)}</p>`;
 
-  /**
-   * Best-of times of `input` and of `reference` (the same elements once the pass has wrapped every URL, with nothing for
-   * it to wrap), sampled in turn for at least 3 rounds and 1 s; linear, the input stays within 4x the reference.
-   */
-  const ratio = (input: () => unknown, reference: () => unknown) => {
-    const time = (fn: () => unknown): number => {
-      const started = performance.now();
-      fn();
-      return performance.now() - started;
-    };
-    let inputMs = Infinity;
-    let referenceMs = Infinity;
-    const t0 = performance.now();
-    for (let round = 0; round < 3 || (round < 25 && performance.now() - t0 < 1_000); round++) {
-      inputMs = Math.min(inputMs, time(input));
-      referenceMs = Math.min(referenceMs, time(reference));
-    }
-    inputMs = Math.min(inputMs, time(input));
-    return { linear: inputMs < 4 * referenceMs + 20, inputMs, referenceMs };
-  };
-
-  const ROWS: Array<[string, string, string, number]> = [
-    ['many URLs glued to <', 'https://e.x&lt;', '<span>a</span>&lt;', 8_000],
-    ['many URLs glued to code', 'https://e.x/<code>c</code>', '<span>a</span><code>c</code>', 8_000],
+  const ROWS: Array<[string, string, RegExp]> = [
+    ['many URLs glued to <', 'https://e.x&lt;', /^(?:<https:\/\/e\.x>&lt;){2}/],
+    ['many URLs glued to code', 'https://e.x/<code>c</code>', /^(?:<https:\/\/e\.x\/>`c`){2}/],
   ];
 
-  it.each(ROWS)('%s', (_name, unit, reference, times) => {
-    expect(convert(`<p>${unit.repeat(2)}</p>`)).toMatch(/^(?:<https:\/\/e\.x>&lt;){2}$|^(?:<https:\/\/e\.x\/>`c`){2}$/);
-    const m = ratio(
-      () => convert(`<p>${unit.repeat(times)}</p>`),
-      () => convert(`<p>${reference.repeat(times)}</p>`),
-    );
-    expect(m).toMatchObject({ linear: true });
-  }, 60_000);
+  it.each(ROWS)('%s: index walks grow linearly', (_name, unit, written) => {
+    const m = writeGrowth(paragraph(unit), 1_000);
+    if (!(m.walks <= MAX_GROWTH)) {
+      throw new Error(`want walk growth <= ${MAX_GROWTH}, got ${JSON.stringify({ ...m, markdown: undefined })}`);
+    }
+    expect(m.markdown).toMatch(written);
+  });
 
   it('the measurement itself: one DOM edit per URL fails the bound', () => {
-    const [, unit, reference] = ROWS[1];
-    const times = 3_000;
-    const m = ratio(
-      () => convert(`<p>${unit.repeat(times)}</p>`, replaceEachText),
-      () => convert(`<p>${reference.repeat(times)}</p>`),
-    );
-    expect(m).toMatchObject({ linear: false });
-  }, 60_000);
+    const [, unit] = ROWS[1];
+    expect(writeGrowth(paragraph(unit), 500).walks).toBeLessThanOrEqual(MAX_GROWTH);
+    expect(writeGrowth(paragraph(unit), 500, replaceEachText).walks).toBeGreaterThan(3);
+  });
 });

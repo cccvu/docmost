@@ -3,23 +3,26 @@
  * follows marked's block structure, so a `:::` in fenced or indented code, at any container depth, closes nothing.
  * Fork-owned; callout-close.ts asks it for block-starts.ts's cuts and for the callout tokenizer, so the two agree.
  *
- * The walk (`Walk`) reads each line once, in order, as far as a question needs: blockquotes and list items (an item's
+ * The walk (`Walk`) reads the lines in order, as far as a question needs: blockquotes and list items (an item's
  * content column relative to its container's, `10. ` is 4; tabs to stops of 4), paragraphs, fenced and indented code,
  * HTML blocks of types 1 to 7, headings, thematic breaks and tables (rules: block-rules.ts). A callout's body is read
  * as the document marked renders: from the first non-space character after the type, the rest of the opener's line
- * as paragraph text; its closer is the first `:::` outside a code span on a line that is not code (`closerFrom`,
- * callout-close.ts), and the rest of the closer's line starts a fresh line. An opener counts only where it is asked
- * about (block-starts.ts's scans and the tokenizer ask about every candidate marked reaches, in order, before marked
- * lexes past it), and only on a paragraph line outside every container of the lexed string (marked lexes a list
- * item's or a blockquote's body as its own string, so a callout there still opens).
+ * as paragraph text. Its closer is the first `:::` outside a code span, at least two characters after the type, on a
+ * line that is not code (`colonFrom`, callout-close.ts), unless that `:::` is shaped like an opener: then it has none,
+ * and that `:::` may open a callout itself (#1750). The rest of the closer's line starts a fresh line. An opener counts
+ * only where it is asked about (block-starts.ts's scans and the tokenizer ask about every candidate marked reaches, in
+ * order, before marked lexes past it), and only on a paragraph line outside every container of the lexed string
+ * (marked lexes a list item's or a blockquote's body as its own string, so a callout there still opens).
  *
  * Fail safe: where marked and this walk could read a line differently (a lazy line in a container, a tab after a quote
  * or list marker, a line after a block that marked's list and quote rules end differently, a paragraph line that starts
  * a list or HTML block once a table's delimiter row after it ends the paragraph), the walk is undetermined:
  * no `:::` on a line there opens or closes a callout, until a line at column 0 after a blank line, with no line since
  * that could open a fence or a raw HTML block. A callout whose real closer is on such a line closes at the next `:::`
- * the walk can place, or stays text if there is none. A callout with no closer leaves every later opener in its string
- * text (`dead`), so the walk reads a string at most once.
+ * the walk can place, or stays text if there is none. A callout with no `:::` to close it leaves every later opener in
+ * its string text (`dead`). One whose first `:::` is shaped like an opener is text, and so is every opener before that
+ * `:::` (`textUntil`): the walk reads on from the opener's line as it was before the body. The bodies it reads never
+ * overlap and the outer lines are read once, so it reads each line of a string a bounded number of times.
  */
 import {
   FENCE_OPEN,
@@ -81,7 +84,7 @@ const TEXT = 1;
  * containers.
  */
 const SUSPICIOUS = /(?:[ \t>]|[*+-][ \t]|\d{1,9}[.)][ \t])*(?:```|~~~|<(?:script|pre|style|textarea)(?:[\s>]|$)|<[!?])/iy;
-/** A callout's whitespace after its type, which upstream's closer rule's `\s+` takes whole before backtracking. */
+/** A callout's whitespace after its type: its body starts past it. */
 const SPACE_RUN = /\s*/y;
 
 const at = (rule: RegExp, text: string, i: number): boolean => {
@@ -138,8 +141,33 @@ function breakFrom(t: string, le: number): number {
   return p;
 }
 
-/** The first `:::` outside a code span at or after `from` in `text`, or -1. */
-export type ColonFinder = (text: string, from: number) => number;
+/**
+ * The first `:::` outside a code span at or after `from` in `text`, or -1, asked about the suffix of `text` that starts
+ * at `start` (a search reads on from what it read before only inside that suffix).
+ */
+export type ColonFinder = (text: string, from: number, start: number) => number;
+/** Whether the `:::` at `at` in `text`, one a `ColonFinder` returned, is shaped like an opener (`:::type `). */
+export type OpenerTest = (text: string, at: number) => boolean;
+
+/** What the walk reads on from at an opener's line: no container is open there, so the rest is scalars. */
+interface OuterState {
+  leaf: number;
+  fenceChar: number;
+  fenceLen: number;
+  htmlType: number;
+  last: number;
+  mode: number;
+  blankBefore: boolean;
+  suspicious: boolean;
+  content: number;
+  next: number;
+  lineStart: number;
+  lineEnd: number;
+  openerFrom: number;
+  headerFrom: number;
+  headerTo: number;
+  tableRefused: boolean;
+}
 
 /** One lexed string's walk: the state after the last line read, and the callouts it found. */
 class Walk {
@@ -167,12 +195,20 @@ class Walk {
   private readonly openers: number[] = [];
   private readonly closers: number[] = [];
   private dead = false;
+  /** Every opener before this index is text: it stands in the body of a callout that has no closer. */
+  private textUntil = -1;
+  /** The opener-shaped `:::` the last body stopped at (-1: none). */
+  private shaped = -1;
   /** The last `:::` the finder returned, searching from `colonFrom` (-2: none asked). */
   private colon = -2;
   private colonFrom = 0;
   private eolFrom = -1;
   private eol = -1;
-  /** Per HTML type 1 to 5: the next end marker at or after `endFrom` (-1: none), searched only forward. */
+  /**
+   * Per HTML type 1 to 5: the next end marker at or after `endFrom` (-1: none). Searched again only behind `endFrom` or
+   * past the marker: the outer lines and the bodies each ask forward, and the outer lines resume behind a body only at
+   * its opener's line.
+   */
   private readonly endFrom = [Infinity, Infinity, Infinity, Infinity, Infinity];
   private readonly endAt = [-1, -1, -1, -1, -1];
   /** The last paragraph line, a possible table header, and whether its paragraph already refused one. */
@@ -188,7 +224,7 @@ class Walk {
   }
 
   /** The closer of an opener at `open` whose type ends at `typeEnd`, or -1. */
-  closeAt(open: number, typeEnd: number, find: ColonFinder): number {
+  closeAt(open: number, typeEnd: number, start: number, find: ColonFinder, opener: OpenerTest): number {
     let lo = 0;
     let hi = this.openers.length;
     while (lo < hi) {
@@ -200,7 +236,7 @@ class Walk {
       hits++;
       return this.closers[lo];
     }
-    if (this.dead || open < this.lineStart) {
+    if (this.dead || open < this.lineStart || open < this.textUntil) {
       hits++;
       return -1;
     }
@@ -209,11 +245,16 @@ class Walk {
       this.readOuterLine();
     }
     if (this.openerFrom === -1 || open < this.openerFrom) return -1;
-    const close = this.body(typeEnd, find);
+    const outer = this.save();
+    const close = this.body(typeEnd, start, find, opener);
     this.openers.push(open);
     this.closers.push(close);
     if (close === -1) {
-      this.dead = true;
+      if (this.shaped === -1) this.dead = true;
+      else {
+        this.restore(outer);
+        this.textUntil = this.shaped;
+      }
       return -1;
     }
     this.reset();
@@ -234,38 +275,50 @@ class Walk {
     this.openerFrom = top ? this.content : -1;
   }
 
+  /** The outer lines' state at an opener's line, where no container is open. */
+  private save(): OuterState {
+    const { leaf, fenceChar, fenceLen, htmlType, last, mode, blankBefore, suspicious, content } = this;
+    const { next, lineStart, lineEnd, openerFrom, headerFrom, headerTo, tableRefused } = this;
+    return { leaf, fenceChar, fenceLen, htmlType, last, mode, blankBefore, suspicious, content, next, lineStart,
+      lineEnd, openerFrom, headerFrom, headerTo, tableRefused };
+  }
+
+  private restore(s: OuterState): void {
+    steps += this.widths.length;
+    this.widths = [];
+    this.quotes = [];
+    this.emptyItem = false;
+    Object.assign(this, s);
+  }
+
   /**
-   * A callout body whose type ends at `typeEnd`, read as its own document: the index of its closing `:::`, or -1. As
-   * upstream's rule `^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::`, the closer is at least one character past the whitespace
-   * run, or right at its end when the run is two or more long (one whitespace and one character of body) and no `:::`
-   * stood on an undetermined line.
+   * A callout body whose type ends at `typeEnd`, read as its own document: the index of its closing `:::`, or -1, with
+   * `shaped` the `:::` it stopped at when that one is shaped like an opener. The first `:::` at least two characters
+   * after the type (one whitespace, one character of body) on a line that is not code decides.
    */
-  private body(typeEnd: number, find: ColonFinder): number {
+  private body(typeEnd: number, start: number, find: ColonFinder, opener: OpenerTest): number {
     const t = this.text;
     const n = t.length;
     SPACE_RUN.lastIndex = typeEnd;
     const run = SPACE_RUN.exec(t)![0];
-    const space = run.length;
-    const start = typeEnd + space;
     let openerLine = !run.includes('\n');
-    // a `:::` on an undetermined line may be the closer, so the one at `start` is no longer the first
-    let missed = false;
+    this.shaped = -1;
     this.reset();
-    for (let ls = start; ; ) {
+    for (let ls = typeEnd + run.length; ; ) {
       const le = this.lineEndOf(ls);
-      const kind = this.line(ls, le, openerLine);
-      if (kind === TEXT || (!missed && this.mode === UNDETERMINED)) {
-        const c = this.colonAt(Math.max(ls, start + 1), find);
+      if (this.line(ls, le, openerLine) === TEXT) {
+        const c = this.colonAt(Math.max(ls, typeEnd + 2), find, start);
         if (c !== -1 && c < le) {
-          if (kind === TEXT) return c;
-          missed = true;
+          if (!opener(t, c)) return c;
+          this.shaped = c;
+          return -1;
         }
       }
       openerLine = false;
       if (le >= n) break;
       ls = le + 1;
     }
-    return !missed && space >= 2 && t.startsWith(':::', start) ? start : -1;
+    return -1;
   }
 
   /** The end of the line holding `ls`: found once per line, as the rest of a closer's line is read again. */
@@ -280,9 +333,9 @@ class Walk {
     return this.eol;
   }
 
-  private colonAt(from: number, find: ColonFinder): number {
+  private colonAt(from: number, find: ColonFinder, start: number): number {
     if (this.colon === -2 || from < this.colonFrom || (this.colon !== -1 && this.colon < from)) {
-      this.colon = find(this.text, from);
+      this.colon = find(this.text, from, start);
       this.colonFrom = from;
     }
     return this.colon;
@@ -741,7 +794,8 @@ export function noteWalkText(key: object, text: string): void {
 /**
  * The index in `src` of the closing `:::` of a callout opener at `open` whose type ends at `typeEnd`, or -1 where no
  * opener may stand or it has no closer. `src` is a suffix of the string lexed under `key`; without a key, `src` is read
- * as a whole string and nothing is kept. `find` searches the whole string for the next `:::` outside a code span.
+ * as a whole string and nothing is kept. `find` searches the whole string for the next `:::` outside a code span, and
+ * `opener` tells whether one it found is shaped like an opener.
  */
 export function calloutCloseAt(
   key: object | undefined,
@@ -749,6 +803,7 @@ export function calloutCloseAt(
   open: number,
   typeEnd: number,
   find: ColonFinder,
+  opener: OpenerTest,
 ): number {
   let entry = key === undefined ? undefined : lexed.get(key);
   if (entry === undefined || entry.text.length < src.length) {
@@ -757,6 +812,6 @@ export function calloutCloseAt(
   }
   const walk = (entry.walk ??= new Walk(entry.text));
   const offset = entry.text.length - src.length;
-  const close = walk.closeAt(offset + open, offset + typeEnd, find);
+  const close = walk.closeAt(offset + open, offset + typeEnd, offset, find, opener);
   return close === -1 ? -1 : close - offset;
 }
