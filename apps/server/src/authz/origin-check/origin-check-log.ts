@@ -11,7 +11,7 @@
  * present (`Sec-Fetch-Site` as one of its four values, else `other` or `absent`; `Origin` and `Referer` as `present`,
  * `null` or `absent`). Never a header value, a host, a path, a user or a cookie.
  */
-import { Logger } from '@nestjs/common';
+import { OutOfRequestLogger } from '../logging/out-of-request-logger';
 import { RateLimitedWarn } from '../collab-ingress/socket-limit-log';
 
 export const FORK_ORIGIN_CHECK_REFUSED_TOKEN = 'FORK_ORIGIN_CHECK_REFUSED';
@@ -27,7 +27,7 @@ const METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export const originCheckLogSink: { warn(line: string): void } = {
   warn: (line) => defaultLogger.warn(line),
 };
-const defaultLogger = new Logger('ForkOriginCheck');
+const defaultLogger = new OutOfRequestLogger('ForkOriginCheck');
 
 let lines = newLines();
 function newLines(): RateLimitedWarn<OriginCheckSurface> {

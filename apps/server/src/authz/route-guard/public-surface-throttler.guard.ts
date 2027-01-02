@@ -1,5 +1,4 @@
-import { AsyncResource } from 'node:async_hooks';
-import { ExecutionContext, Inject, Injectable, Logger } from '@nestjs/common';
+import { ExecutionContext, Inject, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
   InjectThrottlerStorage,
@@ -11,6 +10,7 @@ import {
 import { isPublicRoute } from './route-classification';
 import { CollabClientTrust } from '../collab-ingress/client-trust';
 import { FailureEpisodeLog } from '../redis/failure-episode-log';
+import { OutOfRequestLogger } from '../logging/out-of-request-logger';
 
 /**
  * CCC authorization integration — NOT upstream Docmost code (GitHub #29).
@@ -61,17 +61,6 @@ export const UNKEYABLE_TRACKER = 'unkeyable';
 /** At most one `PUBLIC_RATE_LIMITED` line per window, per process. */
 const RATE_LIMITED_LOG_INTERVAL_MS = 60_000;
 
-/**
- * A logger whose lines are written in the async context it was created in, not the caller's. Created at boot, its lines
- * carry no request: the per-request logger would attach the refused client's own headers to them.
- */
-function outOfRequestLogger(logger: Logger): Pick<Logger, 'warn' | 'log'> {
-  return {
-    warn: AsyncResource.bind((message: string) => logger.warn(message)),
-    log: AsyncResource.bind((message: string) => logger.log(message)),
-  };
-}
-
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : fallback;
@@ -92,8 +81,8 @@ export function isPublicHttpRoute(
 
 @Injectable()
 export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
-  // Field initializers run in the constructor, once at boot, so this logger is bound outside every request.
-  private readonly log = outOfRequestLogger(new Logger(PublicSurfaceThrottlerGuard.name));
+  // Its lines carry no request: the per-request logger would attach the refused client's own headers to them.
+  private readonly log = new OutOfRequestLogger(PublicSurfaceThrottlerGuard.name);
   private readonly failOpen = new FailureEpisodeLog(this.log, {
     // The leading token is a stable contract for log-based alerting; the recovery line must not carry it.
     failing: (detail) =>
@@ -180,7 +169,7 @@ export class PublicSurfaceThrottlerGuard extends ThrottlerGuard {
 
   /**
    * Count a 429 and report the counts at most once per window; `span_s` is the time from the first refusal the line
-   * counts to this one. Never logs the tracker (a client address), and the line carries no request (`outOfRequestLogger`).
+   * counts to this one. Never logs the tracker (a client address), and the line carries no request (`OutOfRequestLogger`).
    */
   private async noteRefusal(context: ExecutionContext): Promise<void> {
     let unkeyable = false;
