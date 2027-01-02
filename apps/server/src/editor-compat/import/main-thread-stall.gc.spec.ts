@@ -227,7 +227,7 @@ const live = STALL_MEASURABLE ? describe : describe.skip;
 
 /** (b1)'s heap, at module scope so it stays live across the forced collections. */
 const ballast: { heap: unknown[] | null } = { heap: null };
-// enough that a full GC pauses well over (b1)'s 30 ms floor
+// half the transient heap of 4M objects (about 150 MB); a full GC of it still pauses well over (b1)'s 30 ms floor
 const BALLAST_OBJECTS = 2_000_000;
 
 live('wiki-v2 #1743: on the live probe and GC meter', () => {
