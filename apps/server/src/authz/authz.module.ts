@@ -17,6 +17,7 @@ import { RequestTimeoutModule } from './request-controls/request-timeout.module'
 import { InflightRequestsModule } from './request-controls/inflight-requests.module';
 import { RealtimeSocketBoundsModule } from './ws-connection/realtime-socket-bounds.module';
 import { OriginCheckModule } from './origin-check/origin-check.module';
+import { OutOfRequestLogModule } from './logging/out-of-request-log.module';
 import { JsonbNumberRepair } from './page-write/jsonb-number-repair';
 
 /**
@@ -45,7 +46,9 @@ import { JsonbNumberRepair } from './page-write/jsonb-number-repair';
  *  - a periodic report of requests that have not settled (InflightRequestsModule);
  *  - the /socket.io connection bounds installed through socket.io's documented hooks (RealtimeSocketBoundsModule,
  *    #830);
- *  - the in-process Fetch-Metadata/Origin CSRF check on every unsafe HTTP request (OriginCheckModule, wiki-v2 #655).
+ *  - the in-process Fetch-Metadata/Origin CSRF check on every unsafe HTTP request (OriginCheckModule, wiki-v2 #655);
+ *  - Nest's ExceptionsHandler log written outside the request's logging context, so it carries no request fields
+ *    (OutOfRequestLogModule).
  */
 @Module({
   imports: [
@@ -66,6 +69,7 @@ import { JsonbNumberRepair } from './page-write/jsonb-number-repair';
     InflightRequestsModule, // HTTP_INFLIGHT_STALE: a periodic count and oldest age of requests that have not settled (report only) — both modes
     RealtimeSocketBoundsModule, // #830: /socket.io upgrade gate (signature-valid ACCESS JWT), one CONNECT per engine connection, engine close on a failed namespace auth — both modes; no-op without WsGateway (collab-main)
     OriginCheckModule, // wiki-v2 #655: a cross-site unsafe request → 403 before any controller guard — both modes
+    OutOfRequestLogModule, // ExceptionsHandler lines carry no request fields — both modes
   ],
   providers: [
     HttpAuthzClient,
