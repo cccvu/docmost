@@ -4,8 +4,13 @@
  * opener pairs with the next one. Fork-owned; it loads only the built editor-ext (`ccc/markdown/callout-close.ts`).
  * Counted, never timed.
  */
-import { calloutClose } from '@docmost/editor-ext/dist/lib/ccc/markdown/callout-close';
+import {
+  calloutClose,
+  calloutCloserReadChars,
+  closeAfter,
+} from '@docmost/editor-ext/dist/lib/ccc/markdown/callout-close';
 import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
+import { noteLexedText } from '@docmost/editor-ext/dist/lib/ccc/markdown/code-spans';
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
 import { expectRoundTrip, read } from './markdown-round-trip.testkit';
@@ -190,5 +195,54 @@ describe('the closer search reads each character at most once, counted (#1750)',
   ])('%s: each search reads only its own callout', (_name, input, count, read) => {
     const got = counted(input);
     expect([callouts(got.html), got.read]).toEqual([count, read]);
+  });
+});
+
+describe('a warm closer memo answers as a fresh search does (#1750)', () => {
+  const PIECES = [':', '::', ':::', '::::::', ':::info ', ':::a\n', ':::Ab1 ', ':::x:::', ' ', '\t', '\n', '`', '``', 'b', '> '];
+  /** A seeded generator of numbers in [0, 1). */
+  const random = (seed: number) => () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x80000000;
+  function* wholes(seed: number, count: number): Generator<string> {
+    const next = random(seed);
+    for (let k = 0; k < count; k++) {
+      let text = '';
+      const len = 1 + Math.floor(next() * 16);
+      for (let j = 0; j < len; j++) text += PIECES[Math.floor(next() * PIECES.length)];
+      yield text;
+    }
+  }
+
+  // Per lexed string, one key asked at random suffixes and type ends, so the memo is asked behind, inside and past what
+  // it read; each answer against a fresh key's search of the same query.
+  it('many queries on one lexed string, in any order, answer as a fresh key does', () => {
+    const rows: unknown[] = [];
+    let closed = 0;
+    const warm = { hits: 0, resumes: 0 };
+    const next = random(99);
+    for (const whole of wholes(17, 3000)) {
+      const key = {};
+      noteLexedText(key, whole);
+      for (let q = 0; q < 30; q++) {
+        const start = Math.floor(next() * (whole.length + 1));
+        const src = whole.slice(start);
+        const typeEnd = Math.floor(next() * (src.length + 1));
+        let before = calloutCloserReadChars();
+        const got = closeAfter(src, typeEnd, key);
+        const warmRead = calloutCloserReadChars() - before;
+        const fresh = {};
+        noteLexedText(fresh, whole);
+        before = calloutCloserReadChars();
+        const want = closeAfter(src, typeEnd, fresh);
+        const freshRead = calloutCloserReadChars() - before;
+        if (got !== want && rows.length < 5) rows.push({ whole, start, typeEnd, got, want });
+        if (want !== -1) closed++;
+        // answered from the memo with no search, or by a search resumed from its end
+        if (warmRead < freshRead) warm[warmRead === 0 ? 'hits' : 'resumes']++;
+      }
+    }
+    expect(rows).toEqual([]);
+    expect(closed).toBeGreaterThan(10_000); // the queries reach closers (anti-vacuity)
+    expect(warm.hits).toBeGreaterThan(10_000); // the memo answers (anti-vacuity)
+    expect(warm.resumes).toBeGreaterThan(500);
   });
 });
