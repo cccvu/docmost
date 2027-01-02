@@ -1,8 +1,9 @@
 /**
- * CCC #1712 — a callout opener (`:::type`) cuts a paragraph only where the callout tokenizer then matches: a closing
- * `:::` starts at least two characters after the type (one whitespace, one character of body) and is not shaped like
- * an opener (#1750). An opener with no closer cuts nothing, so marked merges nothing back with a line break. Fork-owned; it loads only the built editor-ext
- * (`ccc/markdown/block-starts.ts`, `ccc/markdown/callout-close.ts`). Counted, never timed.
+ * CCC #1712 — a callout opener (`:::type`) cuts a paragraph only where the callout tokenizer then matches: the first
+ * `:::` at least two characters after the type (one whitespace, one character of body) closes it, unless that one is
+ * shaped like an opener (#1750): then nothing does. An opener with no closer cuts nothing, so marked merges nothing
+ * back with a line break. Fork-owned; it loads only the built editor-ext (`ccc/markdown/block-starts.ts`,
+ * `ccc/markdown/callout-close.ts`). Counted, never timed.
  */
 import { markdownToHtml } from '@docmost/editor-ext';
 import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';

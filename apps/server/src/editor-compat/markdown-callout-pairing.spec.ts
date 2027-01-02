@@ -1,7 +1,8 @@
 /**
  * CCC #1750 — which `:::` closes a callout: the first outside a code span two or more characters past the type, unless
- * it is shaped like an opener (whitespace, `:::`, a type, a whitespace), which closes nothing, so no opener pairs with
- * the next one. Fork-owned; it loads only the built editor-ext (`ccc/markdown/callout-close.ts`). Counted, never timed.
+ * that one is shaped like an opener (whitespace, `:::`, a type, a whitespace): then the callout has no closer, so no
+ * opener pairs with the next one. Fork-owned; it loads only the built editor-ext (`ccc/markdown/callout-close.ts`).
+ * Counted, never timed.
  */
 import { calloutClose } from '@docmost/editor-ext/dist/lib/ccc/markdown/callout-close';
 import { blockStartCounts } from '@docmost/editor-ext/dist/lib/ccc/markdown/block-starts';
@@ -26,19 +27,19 @@ function closers(s: string): [number, number] {
   return [old === null ? -1 : at + old[0].length - 3, close === -1 ? -1 : at + close];
 }
 
-/** Converts `input` once: the callout cuts, and the characters the callout closer search read per input character. */
-function counted(input: string): { html: string; cuts: number; reads: number } {
+/**
+ * Converts `input` once: the callout cuts, and the characters the callout closer search read (`read`) and read per
+ * input character (`reads`).
+ */
+function counted(input: string): { html: string; cuts: number; read: number; reads: number } {
   const before = blockStartCounts();
   const html = md(input);
   const after = blockStartCounts();
-  return {
-    html,
-    cuts: after.calloutCuts - before.calloutCuts,
-    reads: (after.calloutCloserRead - before.calloutCloserRead) / input.length,
-  };
+  const read = after.calloutCloserRead - before.calloutCloserRead;
+  return { html, cuts: after.calloutCuts - before.calloutCuts, read, reads: read / input.length };
 }
 
-describe('a callout closes at the first `:::` not shaped like an opener (#1750)', () => {
+describe('a callout closes at the first `:::` past its type; an opener-shaped one leaves it unclosed (#1750)', () => {
   it.each<[string, string, string, number]>([
     ['two openers on two lines: both text', 'a :::info b\na :::info b', '<p>a :::info b<br>a :::info b</p>\n', 0],
     [
@@ -61,6 +62,13 @@ describe('a callout closes at the first `:::` not shaped like an opener (#1750)'
       0,
     ],
     ['a closer right after two whitespace characters', ':::info  ::::', `${CALLOUT('info', '')}<p>:</p>\n`, 0],
+    // the second opener's search resumes where the first stopped and finds its closer inside the colon run
+    [
+      'an opener, then a callout closed inside the colon run after its type, over an underline',
+      'a :::info b :::warning :::: c\n===',
+      `<p>a :::info b </p>\n${CALLOUT('warning', '<p>:</p>\n')}<h1>c</h1>\n`,
+      1,
+    ],
   ])('%s', (_name, markdown, html, cuts) => {
     const got = counted(markdown);
     expect([got.html, got.cuts]).toEqual([html, cuts]);
@@ -75,6 +83,10 @@ describe('a callout closes at the first `:::` not shaped like an opener (#1750)'
     ['agree: a closer on its own line', ':::info\nx\n:::', 10, 10],
     ['an opener on the next line (upstream pairs the two)', 'a :::info b\na :::info b', 14, -1],
     ['an opener later on the line', ':::info x :::warning y :::', 10, -1],
+    // a type is letters of either case and digits
+    ['an opener with a capital letter later on the line', ':::info x :::Warning y :::', 10, -1],
+    ['an opener with a digit later on the line', ':::info x :::2 y :::', 10, -1],
+    ['agree: a `:::` before a character no type holds', ':::info x :::- y :::', 10, 10],
     ['an empty callout before a callout (upstream closes at the next opener)', ':::info\n\n:::\n\n:::warning\nx\n:::', 14, 9],
     ['an empty callout before code holding `:::` (upstream closes in the code)', ':::info\n\n:::\n\n```\n:::\n```', 18, 9],
     ['a closer right after two whitespace characters (upstream takes one more `:`)', ':::info  ::::', 10, 9],
@@ -154,13 +166,29 @@ describe('the closer search reads each character at most once, counted (#1750)',
     ['an opener-shaped `:::` with a long type', `a :::info x :::${'a'.repeat(N)} b`, 0],
     ['an empty callout closed by a `:::` with a long run after it', `:::info\n\n:::${'a'.repeat(N)}`, 1],
     ['an opener on every line', 'a :::info b\n'.repeat(N), 0],
-    ['a callout closed by a glued `:::` mid-paragraph, over and over', 'a :::info x::: '.repeat(N), N],
     // the setext and `start()` scans of a blockquote's text share the closer memo (spanKey)
     ['an unclosed opener in a blockquote before a long paragraph', `> q :::info b ${'c '.repeat(N)}`, 0],
+    // the `start()` scan's search walks each colon run once, not once per `:::` in it
+    ['a colon run before an opener after every callout', ':::info ``:::info :::::::::::info \n'.repeat(N), N],
+    // each callout closes inside the colon run after it
+    ['a colon run after every opener', ':::info ::::::::x '.repeat(N), N],
   ])('%s', (_name, input, count) => {
     const { html, reads } = counted(input);
     expect(callouts(html)).toBe(count);
     expect(reads).toBeGreaterThan(0.5); // the search read the input (anti-vacuity)
     expect(reads).toBeLessThanOrEqual(1);
+  });
+
+  // A search reads from two characters past its callout's type through its closer, never the text before: the memo
+  // resumes only from an end inside the text asked about.
+  it.each<[string, string, number, number]>([
+    ['callouts back to back', ':::info a\n:::\n:::warning x\n:::', 2, 8],
+    ['a callout after a cut callout and a paragraph', 'p :::info x::: q\n\n:::warning y\n:::\n', 2, 7],
+    ['a callout after code holding `:::`', ':::info\nA\n:::\n\n```\n:::\n```\n\n:::warning\nB\n:::\n', 2, 8],
+    ['callouts back to back, over and over', ':::info a\n:::\n:::warning x\n:::\n'.repeat(N), 2 * N, 8 * N],
+    ['a callout closed by a glued `:::` mid-paragraph, over and over', 'a :::info x::: '.repeat(N), N, 3 * N],
+  ])('%s: each search reads only its own callout', (_name, input, count, read) => {
+    const got = counted(input);
+    expect([callouts(got.html), got.read]).toEqual([count, read]);
   });
 });
