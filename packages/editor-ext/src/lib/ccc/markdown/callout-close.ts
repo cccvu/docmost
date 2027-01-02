@@ -1,9 +1,11 @@
 /**
- * CCC #1712, #1746 — the callout tokenizer's closer (markdown/utils/callout.marked.ts), which the callout `start()`
- * scan in block-starts.ts also asks before it cuts, so a cut and the tokenizer agree. Fork-owned. A `:::` inside an
- * inline code span (code-spans.ts) is text. Per lexed string, the closers found are remembered (`closerFrom`), so text
- * that several passes reach is not searched again.
+ * CCC #1712, #1746, #1781 — the callout tokenizer's closer (markdown/utils/callout.marked.ts), which the callout
+ * `start()` scan in block-starts.ts also asks before it cuts, so a cut and the tokenizer agree. Fork-owned. A `:::`
+ * inside an inline code span (code-spans.ts) is text, and where an opener may stand and which `:::` closes it, past
+ * fenced and indented code at any container depth, is code-fences.ts's line walk. Per lexed string, the closers found
+ * are remembered (`closerFrom`), so text that several passes reach is not searched again.
  */
+import { calloutCloseAt } from './code-fences';
 import { outsideCode } from './code-spans';
 import { spanKey } from './pass-keys';
 
@@ -64,31 +66,21 @@ function closerFrom(src: string, from: number, key: object | undefined): number 
   }
 }
 
-/** A callout's whitespace after its type, which upstream's closer rule's `\s+` takes whole before backtracking. */
-const SPACE_RUN = /\s*/y;
-
 /**
- * Where the callout whose type ends at `typeEnd` in `src` closes: the index of its closing `:::`, or -1. As
- * upstream's closer rule `^:::([a-zA-Z0-9]+)\s+([\s\S]+?):::` with a `:::` in a code span read as text: its `\s+` takes
- * the whole whitespace run first, so the closer is the first `:::` at least one character past the run, or else one
- * right at its end when the run is two or more long (the rule needs one whitespace and one character of body).
+ * Where the callout opener at `open` in `src`, its type ending at `typeEnd`, closes: the index of its closing `:::`,
+ * or -1 (code-fences.ts's `calloutCloseAt`, searching with `closerFrom` under `key`).
  */
-export function closeAfter(src: string, typeEnd: number, key: object | undefined): number {
-  SPACE_RUN.lastIndex = typeEnd;
-  const space = SPACE_RUN.exec(src)![0].length;
-  const body = typeEnd + space;
-  const close = closerFrom(src, body + 1, key);
-  if (close !== -1) return close;
-  // Only whitespace since the opener, which is outside code, so this `:::` is too.
-  return space >= 2 && src.startsWith(':::', body) ? body : -1;
+export function closeAt(key: object | undefined, src: string, open: number, typeEnd: number): number {
+  return calloutCloseAt(key, src, open, typeEnd, (text, from) => closerFrom(text, from, key));
 }
 
 /**
  * The callout tokenizer's closer (markdown/utils/callout.marked.ts): for `src` starting with `:::type` and a
  * whitespace, `typeEnd` the index after the type, the index of its closing `:::`, or -1 (also for an opener in a code
- * span). Memoized per lexed string with the `start()` scans, so a cut and the tokenizer agree.
+ * span, or where the walk does not read an opener). Memoized per lexed string with the `start()` scans, so a cut and
+ * the tokenizer agree.
  */
 export function calloutClose(lexer: object, src: string, typeEnd: number): number {
   const key = spanKey(lexer, src);
-  return outsideCode(key, src, 0) === 0 ? closeAfter(src, typeEnd, key) : -1;
+  return outsideCode(key, src, 0) === 0 ? closeAt(key, src, 0, typeEnd) : -1;
 }
