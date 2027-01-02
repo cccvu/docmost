@@ -52,6 +52,14 @@ describe('ExceptionsHandler line context', () => {
     }).compile();
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter(), { bufferLogs: false });
     app.useLogger(app.get(PinoLogger));
+    // A body parser that fails with a plain Error: Fastify hands it to its error handler, which Nest routes to
+    // ExceptionsHandler (the path a malformed `application/scim+json` body takes).
+    app
+      .getHttpAdapter()
+      .getInstance()
+      .addContentTypeParser('application/x-probe', { parseAs: 'string' }, (_req, _body, done) =>
+        done(new Error('probe body parse failed'), undefined),
+      );
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
     rebound = statics.logger;
@@ -94,6 +102,7 @@ describe('ExceptionsHandler line context', () => {
     expect(matched).toHaveLength(1);
     const event = JSON.parse(matched[0]) as Event;
     expect(event.msg).toContain('probe handler failed');
+    expect(matched[0]).toContain('ProbeController.throwPlain');
     expect(event).not.toHaveProperty('req');
     expect(matched[0]).not.toContain(PATH_CANARY);
     expect(matched[0]).not.toContain(UA_CANARY);
@@ -107,6 +116,22 @@ describe('ExceptionsHandler line context', () => {
     const event = JSON.parse(matched[0]) as Event;
     expect(event.req?.url).toContain(PATH_CANARY);
     expect(event.req?.userAgent).toBe(UA_CANARY);
+  });
+
+  it('a body parser failure reaches ExceptionsHandler through Fastify, also with no request fields', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/probe/echo/${PATH_CANARY}`,
+      headers: { 'content-type': 'application/x-probe', 'user-agent': UA_CANARY },
+      payload: 'x',
+    });
+    expect(res.statusCode).toBe(500);
+    const matched = handlerEvents();
+    expect(matched).toHaveLength(1);
+    expect((JSON.parse(matched[0]) as Event).msg).toContain('probe body parse failed');
+    expect(JSON.parse(matched[0])).not.toHaveProperty('req');
+    expect(matched[0]).not.toContain(PATH_CANARY);
+    expect(matched[0]).not.toContain(UA_CANARY);
   });
 
   it('a malformed JSON body is answered 400 by Fastify before Nest, so it writes no ExceptionsHandler line', async () => {

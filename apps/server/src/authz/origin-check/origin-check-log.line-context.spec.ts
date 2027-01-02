@@ -25,6 +25,7 @@ const APP_URL = 'https://wiki.example.com';
 const HOST = 'wiki.example.com';
 const PATH_CANARY = 'pathcanary4c1d';
 const UA_CANARY = 'uacanary-9f3e';
+const XFF_CANARY = '203.0.113.77';
 
 @Controller('probe')
 class ProbeController {
@@ -93,7 +94,7 @@ describe('FORK_ORIGIN_CHECK_REFUSED line context', () => {
     const res = await app.inject({
       method: 'POST',
       url: `/probe/open/${PATH_CANARY}`,
-      headers: { host: HOST, 'sec-fetch-site': 'cross-site', 'user-agent': UA_CANARY },
+      headers: { host: HOST, 'sec-fetch-site': 'cross-site', 'user-agent': UA_CANARY, 'x-forwarded-for': XFF_CANARY },
       payload: {},
     });
     expect(res.statusCode).toBe(403);
@@ -113,16 +114,19 @@ describe('FORK_ORIGIN_CHECK_REFUSED line context', () => {
     expect(event).not.toHaveProperty('req');
     expect(raw).not.toContain(PATH_CANARY);
     expect(raw).not.toContain(UA_CANARY);
+    expect(raw).not.toContain(XFF_CANARY);
   });
 
   it('control: the same line through a plain Logger carries the request (so the check above can see a leak)', async () => {
     const plain = new Logger('ForkOriginCheck');
     originCheckLogSink.warn = (line) => plain.warn(line);
     await refusedWrite();
-    const { event } = refusalEvent();
+    const { raw, event } = refusalEvent();
     expect(event.req?.url).toContain(PATH_CANARY);
     expect(event.req?.userAgent).toBe(UA_CANARY);
+    // The logged ip is the socket peer, never the caller's X-Forwarded-For (the Fastify app trusts the proxy header).
     expect(event.req?.ip).toBe('127.0.0.1');
+    expect(raw).not.toContain(XFF_CANARY);
   });
 
   describe('the log_suppressed summary', () => {

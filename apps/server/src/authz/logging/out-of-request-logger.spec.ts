@@ -4,6 +4,7 @@ import { Logger } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { storage, Store } from 'nestjs-pino/storage';
+import { AuthzModule } from '../authz.module';
 import { OutOfRequestLogModule, rebindExceptionsHandlerLogger } from './out-of-request-log.module';
 import { OutOfRequestLogger } from './out-of-request-logger';
 
@@ -54,9 +55,10 @@ describe('OutOfRequestLogger', () => {
     expect(seen[m]).toEqual([undefined]);
   });
 
-  it('passes the message and its parameters through unchanged', () => {
-    new OutOfRequestLogger('Probe').warn('line', { a: 1 }, 'Ctx');
-    expect(Logger.prototype.warn).toHaveBeenCalledWith('line', { a: 1 }, 'Ctx');
+  it.each(METHODS)('%s: passes the message and its parameters through unchanged', (m) => {
+    const stack = new Error('probe').stack;
+    new OutOfRequestLogger('Probe')[m]('line', { a: 1 }, stack, 'Ctx');
+    expect(Logger.prototype[m]).toHaveBeenCalledWith('line', { a: 1 }, stack, 'Ctx');
   });
 });
 
@@ -112,11 +114,11 @@ describe('out-of-request sinks (source pin)', () => {
   it.each(OUT_OF_REQUEST_SINKS)('%s constructs no plain Logger and uses OutOfRequestLogger', (file) => {
     const source = readFileSync(join(SRC, file), 'utf8');
     expect(source).not.toMatch(/\bnew\s+Logger\s*\(/);
+    expect(source).not.toMatch(/\bLogger\.(log|warn|error|debug|verbose|fatal)\s*\(/);
     expect(source).toMatch(/\bnew\s+OutOfRequestLogger\s*\(/);
   });
 
   it('AuthzModule imports OutOfRequestLogModule', () => {
-    const source = readFileSync(join(SRC, 'authz/authz.module.ts'), 'utf8');
-    expect(source).toMatch(/imports:\s*\[[^\]]*\bOutOfRequestLogModule\b/);
+    expect(Reflect.getMetadata('imports', AuthzModule) as unknown[]).toContain(OutOfRequestLogModule);
   });
 });
