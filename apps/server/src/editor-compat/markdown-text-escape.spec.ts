@@ -8,6 +8,9 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { htmlToMarkdown, markdownToHtml } from '@docmost/editor-ext';
 import {
+  CHAR_REF_BODY,
+  URL_AT,
+  URL_START,
   escapeLabel,
   escapeLinkTitle,
   escapeMarkup,
@@ -16,7 +19,17 @@ import {
 import { htmlToJson, jsonToMarkdown } from '../collaboration/collaboration.util';
 import { htmlToMarkdownReleasingDom, turndownJsdom } from './html-to-markdown';
 import { type Json, findAll, md } from './markdown-fixtures.testkit';
-import { expectLinear, measure } from './markdown-linearity.testkit';
+import {
+  type Charge,
+  type Meter,
+  expectLinear,
+  measure,
+  reading,
+  searchSpan,
+  spyMeter,
+  wrap,
+  wrapsMeter,
+} from './markdown-linearity.testkit';
 
 const read = (markdown: string): Json => htmlToJson(md(markdown)) as Json;
 
@@ -367,6 +380,48 @@ function countingPairStep<T>(fn: () => T): { result: T; calls: number; cost: num
   }
 }
 
+/**
+ * Turndown's pair step: its search visits each character of the escaped text once, plus `pairStepCost`. The escaped
+ * text is at most 4 characters per input character (`<` is written `&lt;`).
+ */
+const PAIR_STEP_READS = spyMeter('pair step', 4, String.prototype, 'replace', (self, [pattern], call) => {
+  call();
+  const watched = typeof pattern === 'object' && pattern !== null && (pattern as RegExp).source === PAIR_STEP;
+  return watched ? String(self).length + pairStepCost(String(self)).cost : 0;
+});
+
+const CHAR_REF_SOURCE = `&${CHAR_REF_BODY}`;
+const WORD_RUN = /[#\w]*/y;
+/**
+ * The character reference check after each `&` (literal-escape.ts): a sticky try reads the `&`, the `#` and word run
+ * after it, and the character that ends the run; a search reads on to its match or the end.
+ */
+const CHAR_REF_READS = spyMeter('character reference check', 2, RegExp.prototype, 'test', (self, [s], call) => {
+  const re = self as RegExp;
+  if (re.source !== CHAR_REF_SOURCE) {
+    call();
+    return 0;
+  }
+  const text = String(s);
+  const from = re.lastIndex;
+  const found = call() as boolean;
+  WORD_RUN.lastIndex = from + 1;
+  return searchSpan(re, text, from, found ? re.lastIndex : -1, WORD_RUN.exec(text)![0].length + 2);
+});
+
+/** A `URL_START` search reads to its match or the end; a failed `URL_AT` try reads at most its scheme and one more. */
+const urlCharge = (re: RegExp, reach: number): Charge => (_self, [s], call) => {
+  const text = String(s);
+  const from = re.lastIndex;
+  const m = call() as RegExpExecArray | null;
+  return searchSpan(re, text, from, m === null ? -1 : m.index + m[0].length, reach);
+};
+/** The bare URL search of the text escape (`bareUrlSpans`). */
+const URL_READS = wrapsMeter('bare URL search', 2, (tally) => [
+  wrap(URL_START, 'exec', tally, urlCharge(URL_START, 1)),
+  wrap(URL_AT, 'exec', tally, urlCharge(URL_AT, 9)),
+]);
+
 describe('the pair-step cost measure', () => {
   it.each<[string, string, number, number[]]>([
     ['no <', 'a > b', 0, []],
@@ -412,8 +467,7 @@ describe('the text escape stays linear (CCC #1588, #1589)', () => {
 
   it('the measurement itself: the stock pair step on unclosed < reads quadratically', () => {
     const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
-    // jest's require (not fromEditorExt's), so its code runs in the realm whose String.prototype is counted.
-    const Turndown = require(fromEditorExt.resolve('@joplin/turndown')) as new () => { turndown(html: string): string };
+    const Turndown = fromEditorExt('@joplin/turndown') as new () => { turndown(html: string): string };
     const stock = new Turndown();
     const costOf = (times: number): number =>
       countingPairStep(() => stock.turndown(`<p>${escapeHtml('a < '.repeat(times))}</p>`)).cost;
@@ -423,27 +477,29 @@ describe('the text escape stays linear (CCC #1588, #1589)', () => {
   });
 
   // Turndown's own pair step on many unclosed `<` is the quadratic shape these rows are for.
-  it('the measurement itself: stock Turndown on unclosed < fails the input bound', () => {
-    const Turndown = createRequire(require.resolve('@docmost/editor-ext'))('@joplin/turndown') as new () => {
-      turndown(html: string): string;
-    };
+  it('the measurement itself: stock Turndown on unclosed < fails the pair-step bound', () => {
+    const fromEditorExt = createRequire(require.resolve('@docmost/editor-ext'));
+    const Turndown = fromEditorExt('@joplin/turndown') as new () => { turndown(html: string): string };
     const stock = new Turndown();
-    expect(measure((s) => stock.turndown(`<p>${escapeHtml(s)}</p>`), 'a < '.repeat(40_000), { minRounds: 3 })).toMatchObject({
-      inputLinear: false,
-    });
-  }, 60_000);
+    const m = measure((s) => stock.turndown(`<p>${escapeHtml(s)}</p>`), 'a < '.repeat(4_000), [PAIR_STEP_READS]);
+    expect(reading(m, 'pair step').perChar).toBeGreaterThan(100);
+  });
 
-  it.each<[string, string, number]>([
-    ['a < ', 'a < ', 30_000],
-    ['<', '<', 120_000],
-    ['&a', '&a', 60_000],
-    ['&#1', '&#1', 40_000],
-    ['one long &word with no ;', `&${'a'.repeat(120_000)}`, 1],
-    ['&word runs with no ;', `&${'a'.repeat(60)} `, 2_000],
-    ['< and a URL', 'https://e.x/&a<b ', 8_000],
-  ])('%s stays linear in text and in a link label', (_name, unit, times) => {
+  // Each row is held to the pair step, the URL search on text (a link label has none) and, where a `&` is outside a
+  // URL, the reference check.
+  const TEXT = [PAIR_STEP_READS, URL_READS];
+  const LABEL = [PAIR_STEP_READS];
+  it.each<[string, string, number, Meter[], Meter[]]>([
+    ['a < ', 'a < ', 30_000, TEXT, LABEL],
+    ['<', '<', 120_000, TEXT, LABEL],
+    ['&a', '&a', 60_000, [...TEXT, CHAR_REF_READS], [...LABEL, CHAR_REF_READS]],
+    ['&#1', '&#1', 40_000, [...TEXT, CHAR_REF_READS], [...LABEL, CHAR_REF_READS]],
+    ['one long &word with no ;', `&${'a'.repeat(120_000)}`, 1, [...TEXT, CHAR_REF_READS], [...LABEL, CHAR_REF_READS]],
+    ['&word runs with no ;', `&${'a'.repeat(60)} `, 2_000, [...TEXT, CHAR_REF_READS], [...LABEL, CHAR_REF_READS]],
+    ['< and a URL', 'https://e.x/&a<b ', 8_000, TEXT, [...LABEL, CHAR_REF_READS]],
+  ])('%s stays linear in text and in a link label', (_name, unit, times, text, label) => {
     const input = unit.repeat(times);
-    expectLinear(measure(asText, input));
-    expectLinear(measure(asLabel, input));
+    expectLinear(measure(asText, input, text));
+    expectLinear(measure(asLabel, input, label));
   }, 60_000);
 });
