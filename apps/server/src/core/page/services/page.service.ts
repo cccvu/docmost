@@ -70,7 +70,7 @@ import {
 import { WatcherService } from '../../watcher/watcher.service';
 import { sql } from 'kysely';
 import { TransclusionService } from '../transclusion/transclusion.service';
-import { attachTrashContent } from '../../../authz/page-list/trash-content';
+import { listTrashPage } from '../../../authz/page-list/trash-content';
 // CCC seam #121: in a space with no restriction rows, a parent whose own lineage is not open lists only the children
 // the user may view AND holds a grant on; a listing's expand arrows show only for a non-empty child listing.
 import {
@@ -1204,26 +1204,17 @@ export class PageService {
     userId: string,
     pagination: PaginationOptions,
   ): Promise<CursorPaginationResult<Page>> {
-    let result = await this.pageRepo.getDeletedPagesInSpace(
+    // CCC: pages over the viewable rows only, then reads their content within a byte budget.
+    return listTrashPage(
+      {
+        db: this.db,
+        pageRepo: this.pageRepo,
+        pagePermissionRepo: this.pagePermissionRepo,
+      },
       spaceId,
+      userId,
       pagination,
     );
-    // CCC: content within a byte budget, read before the access filter below.
-    result = await attachTrashContent(this.db, result, spaceId, pagination);
-
-    if (result.items.length > 0) {
-      const pageIds = result.items.map((p) => p.id);
-      const accessibleIds =
-        await this.pagePermissionRepo.filterAccessiblePageIds({
-          pageIds,
-          userId,
-          spaceId,
-        });
-      const accessibleSet = new Set(accessibleIds);
-      result.items = result.items.filter((p) => accessibleSet.has(p.id));
-    }
-
-    return result;
   }
 
   // CCC seam #121 (#616): optional caller `trx` — the walk and the delete join it, and the deleted ids are returned.

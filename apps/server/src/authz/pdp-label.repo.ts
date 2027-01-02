@@ -35,7 +35,8 @@ const DEFAULT_LIMIT = 20;
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 /** Upstream's per-row cursor key (`executeWithCursorPagination({ cursorPerRow })`); stripped before returning.
  *  Exported (with `clampLimit`, `scanBudget` and `LABEL_SCAN`) for the other filter-then-retrieve lists that reuse
- *  this walk — `PdpShareRepo.getShares` (#660) — so the limits are never copied. */
+ *  this walk — `PdpShareRepo.getShares` (#660) and the trash list (`page-list/trash-content`) — so the limits are
+ *  never copied. */
 export const CURSOR_KEY = '$cursor' as const;
 
 export const LABEL_SCAN = {
