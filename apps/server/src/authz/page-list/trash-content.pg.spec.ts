@@ -7,11 +7,13 @@ import { defaultEncodeCursor } from '@docmost/db/pagination/cursor-pagination';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
-import { TRASH_CONTENT_BUDGET_BYTES, applyTrashContent, readTrashContent } from './trash-content';
+import { TRASH_CONTENT_BUDGET_BYTES, applyTrashContent, readTrashContent, trashCursor } from './trash-content';
+import { LABEL_SCAN } from '../pdp-label.repo';
 
 /**
- * The trash list's content budget on real Postgres 18 through the production driver stack: the repo lists no content;
- * the service reads it in one statement in list order, cuts the page at the first row past the budget and points
+ * The trash list on real Postgres 18 through the production driver stack, called through the upstream seam
+ * (`PageService.getDeletedSpacePages`). Rows the access gate denies are never paged, never reach a cursor and count
+ * nothing toward the content budget. The repo lists no content; the service reads it in one statement in list order, cuts the page at the first row past the budget and points
  * `nextCursor` after the last row kept, so walking the cursor returns every trashed page once, in order, each response
  * within the budget (a lone oversized first row carries no content). Sizes are measured on the stored text, so
  * exponent-form numbers count as Postgres writes them. Self-skips without AUTHZ_TEST_PG_URL.
@@ -84,6 +86,7 @@ d('trash content budget on real Postgres', () => {
     return id;
   };
   const ofKiB = (kib: number) => doc('x'.repeat(kib * KiB));
+  const deletedAtOf = async (id: string) => (await pg<{ d: Date }[]>`select deleted_at as d from pages where id = ${id}`)[0].d;
   const storedSize = async (ids: string[]) => {
     const rows = await pg<{ id: string; n: number }[]>`select id, octet_length(content::text) as n from pages where id = any(${ids}::uuid[])`;
     return new Map(rows.map((r) => [r.id, r.n]));
@@ -98,8 +101,32 @@ d('trash content budget on real Postgres', () => {
   const list = (s: ReturnType<typeof service>, pagination: Record<string, unknown>) =>
     PageService.prototype.getDeletedSpacePages.call(s as never, SPACE, USER.id, pagination as never) as Promise<{
       items: Array<{ id: string; content: unknown; contentOmitted: boolean }>;
-      meta: { hasNextPage: boolean; nextCursor: string | null };
+      meta: { limit: number; hasNextPage: boolean; hasPrevPage: boolean; nextCursor: string | null; prevCursor: string | null };
     }>;
+  /** A cursor's sort keys, decoded as the repo's paginator decodes them. */
+  const decodeCursor = (c: string) => {
+    const q = new URLSearchParams(Buffer.from(c, 'base64url').toString('utf8'));
+    return { deletedAt: q.get('deletedAt'), id: q.get('id') };
+  };
+  /** No cursor in `cursors` carries a hidden row's id or deletedAt. */
+  const expectNoHidden = (cursors: string[], hiddenIds: Set<string>, hiddenAt: Set<string>) => {
+    const keys = cursors.map(decodeCursor);
+    expect(keys.filter((k) => hiddenIds.has(k.id!))).toEqual([]);
+    expect(keys.filter((k) => hiddenAt.has(k.deletedAt!))).toEqual([]);
+  };
+  /** `count` small trashed pages, newest first; the 1-based positions in `hidden` are denied by the gate. */
+  const seed = async (count: number, hidden: number[]) => {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) ids.push(await trashed(ofKiB(1)));
+    const hiddenIds = new Set(hidden.map((p) => ids[p - 1]));
+    const rows = await pg<{ id: string; deletedAt: Date }[]>`select id, deleted_at as "deletedAt" from pages where id = any(${[...hiddenIds]}::uuid[])`;
+    return {
+      ids,
+      hiddenIds,
+      hiddenAt: new Set(rows.map((r) => r.deletedAt.toISOString())),
+      viewable: ids.filter((id) => !hiddenIds.has(id)),
+    };
+  };
 
   it('the repo lists trashed pages without content', async () => {
     await trashed(ofKiB(1));
@@ -141,13 +168,117 @@ d('trash content budget on real Postgres', () => {
     expect(content.items[0].content).toEqual(ofKiB(100));
   });
 
-  it('a page the access filter denies is absent, and the rows kept were read before the filter', async () => {
+  it('a page the access gate denies is absent and its content is never counted toward the budget', async () => {
     const a = await trashed(ofKiB(1));
-    const b = await trashed(ofKiB(1));
+    const b = await trashed(ofKiB(5000)); // alone past the budget
     const c = await trashed(ofKiB(1));
     const res = await list(service((id) => id !== b), { limit: 20 });
     expect(res.items.map((r) => r.id)).toEqual([a, c]);
     expect(res.items.every((r) => r.content !== null && !r.contentOmitted)).toBe(true);
+    expect(res.meta).toMatchObject({ hasNextPage: false, nextCursor: null });
+  });
+
+  // Hidden: an edge of the repo's first page (2), its peek at limit 2 (3), a run (6-8), one between (11, 13), the tail (15).
+  const HIDDEN = [2, 3, 6, 7, 8, 11, 13, 15];
+
+  it('forward walk (limit 2): exactly the viewable rows, in order, once; no cursor names a hidden row', async () => {
+    const { ids, hiddenIds, hiddenAt, viewable } = await seed(15, HIDDEN);
+    const s = service((id) => !hiddenIds.has(id));
+    const seen: string[] = [];
+    const cursors: string[] = [];
+    let cursor: string | undefined;
+    for (let guard = 0; guard < 20; guard++) {
+      const res = await list(s, { limit: 2, ...(cursor ? { cursor } : {}) });
+      seen.push(...res.items.map((r) => r.id));
+      const emitted = [res.meta.nextCursor, res.meta.prevCursor].filter((c): c is string => !!c);
+      expectNoHidden(emitted, hiddenIds, hiddenAt);
+      cursors.push(...emitted);
+      if (res.meta.hasNextPage) expect(res.meta.nextCursor).toBe(trashCursor({ id: res.items[res.items.length - 1].id, deletedAt: await deletedAtOf(res.items[res.items.length - 1].id) }));
+      if (!res.meta.hasNextPage) break;
+      cursor = res.meta.nextCursor!;
+    }
+    expect(seen).toEqual(viewable);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(viewable).toEqual([1, 4, 5, 9, 10, 12, 14].map((p) => ids[p - 1]));
+    expect(cursors.length).toBeGreaterThan(0);
+  });
+
+  it('backward walk (beforeCursor only, limit 2): exactly the viewable rows, once; no cursor names a hidden row', async () => {
+    const { hiddenIds, hiddenAt, viewable } = await seed(15, HIDDEN);
+    const s = service((id) => !hiddenIds.has(id));
+    // Older than every row: the first backward page is the two oldest viewable rows.
+    let beforeCursor = defaultEncodeCursor([['deletedAt', new Date(Date.UTC(2025, 0, 1))], ['id', uuid(1)]] as never);
+    const pages: string[][] = [];
+    const cursors: string[] = [];
+    for (let guard = 0; guard < 20; guard++) {
+      const res = await list(s, { limit: 2, beforeCursor });
+      pages.push(res.items.map((r) => r.id));
+      const emitted = [res.meta.nextCursor, res.meta.prevCursor].filter((c): c is string => !!c);
+      expectNoHidden(emitted, hiddenIds, hiddenAt);
+      cursors.push(...emitted);
+      expect(res.meta.hasPrevPage).toBe(false);
+      if (!res.meta.hasNextPage) break;
+      expect(res.meta.nextCursor).not.toBeNull();
+      // Continue from the newest row returned (the repo's own cursor for it).
+      beforeCursor = trashCursor({ id: res.items[0].id, deletedAt: await deletedAtOf(res.items[0].id) });
+    }
+    const seen = pages.reverse().flat();
+    expect(seen).toEqual(viewable);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(cursors.length).toBeGreaterThan(0);
+  });
+
+  it('a hidden run across the repo window edge (rows 2-130 of 140): both walks reach every viewable row through later windows', async () => {
+    const hidden = Array.from({ length: 129 }, (_, i) => i + 2);
+    const { ids, hiddenIds, hiddenAt, viewable } = await seed(140, hidden);
+    expect(hidden.length).toBeGreaterThan(LABEL_SCAN.PAGE_WINDOW);
+    const s = service((id) => !hiddenIds.has(id));
+    // Forward, limit 1: row 1's peek (row 131) and the page after it both sit past the first window.
+    const first = await list(s, { limit: 1 });
+    expect(first.items.map((r) => r.id)).toEqual([ids[0]]);
+    expect(first.meta.hasNextPage).toBe(true);
+    const forward: string[] = [ids[0]];
+    let cursor = first.meta.nextCursor!;
+    for (let guard = 0; guard < 20; guard++) {
+      const res = await list(s, { limit: 1, cursor });
+      forward.push(...res.items.map((r) => r.id));
+      expectNoHidden([res.meta.nextCursor, res.meta.prevCursor].filter((c): c is string => !!c), hiddenIds, hiddenAt);
+      if (!res.meta.hasNextPage) break;
+      cursor = res.meta.nextCursor!;
+    }
+    expect(forward).toEqual(viewable);
+    // Backward, limit 1, from older than every row: row 131's page must still find row 1 beyond the hidden run.
+    let beforeCursor = defaultEncodeCursor([['deletedAt', new Date(Date.UTC(2025, 0, 1))], ['id', uuid(1)]] as never);
+    const backward: string[] = [];
+    for (let guard = 0; guard < 20; guard++) {
+      const res = await list(s, { limit: 1, beforeCursor });
+      backward.unshift(...res.items.map((r) => r.id));
+      expectNoHidden([res.meta.nextCursor, res.meta.prevCursor].filter((c): c is string => !!c), hiddenIds, hiddenAt);
+      if (!res.meta.hasNextPage) break;
+      beforeCursor = trashCursor({ id: res.items[0].id, deletedAt: await deletedAtOf(res.items[0].id) });
+    }
+    expect(backward).toEqual(viewable);
+  });
+
+  it("a fork-built cursor is byte-equal to the repo's cursor for the same row (millisecond deletedAt)", async () => {
+    const a = await trashed(ofKiB(1), { deleted_at: new Date(Date.UTC(2026, 0, 1, 0, 0, 0, 123)) });
+    await trashed(ofKiB(1));
+    const repoPage = await repo.getDeletedPagesInSpace(SPACE, { limit: 1 } as never);
+    expect(repoPage.items.map((r) => r.id)).toEqual([a]);
+    expect(trashCursor(repoPage.items[0] as never)).toBe(repoPage.meta.nextCursor);
+    const res = await list(service(), { limit: 1 });
+    expect(res.meta.nextCursor).toBe(repoPage.meta.nextCursor);
+  });
+
+  it('an empty page after a cursor keeps hasPrevPage true, as the repo answers it', async () => {
+    const a = await trashed(ofKiB(1));
+    const b = await trashed(ofKiB(1));
+    const cursor = trashCursor({ id: a, deletedAt: await deletedAtOf(a) });
+    const res = await list(service((id) => id !== b), { limit: 1, cursor });
+    const upstream = await repo.getDeletedPagesInSpace(SPACE, { limit: 1, cursor: trashCursor({ id: b, deletedAt: await deletedAtOf(b) }) } as never);
+    expect(upstream.items).toEqual([]);
+    expect(res).toEqual({ items: [], meta: upstream.meta });
+    expect(res.meta).toEqual({ limit: 1, hasNextPage: false, hasPrevPage: true, nextCursor: null, prevCursor: null });
   });
 
   it('a backward page (beforeCursor only) is not cut: rows past the budget are flagged', async () => {
