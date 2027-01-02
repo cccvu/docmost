@@ -16,12 +16,11 @@ async function load(fail = false) {
     mounts.loads += 1;
     if (fail) throw new Error("chunk failed to load");
     const { useEffect } = await import("react");
-    return {
-      default: ({ open, spaceId }: { open: boolean; spaceId: string }) => {
-        useEffect(() => void (mounts.count += 1), []);
-        return open ? <div role="dialog">the real dialog for {spaceId}</div> : null;
-      },
-    };
+    function FakeImportModal({ open, spaceId }: { open: boolean; spaceId: string }) {
+      useEffect(() => void (mounts.count += 1), []);
+      return open ? <div role="dialog">the real dialog for {spaceId}</div> : null;
+    }
+    return { default: FakeImportModal };
   });
   return (await import("./page-import-modal-lazy")).PageImportModal;
 }
