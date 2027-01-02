@@ -1,7 +1,8 @@
-import { ArgumentsHost, Catch, Logger } from '@nestjs/common';
+import { ArgumentsHost, Catch } from '@nestjs/common';
 import { BaseExceptionFilter } from '@nestjs/core';
 import { PostgresError } from 'postgres';
 import { InvalidCharactersException } from './storable-text';
+import { OutOfRequestLogger } from '../logging/out-of-request-logger';
 
 /**
  * CCC request control — NOT upstream Docmost code (#781, ADR 0036).
@@ -43,7 +44,7 @@ export function isUnstorableInputError(e: unknown): boolean {
 
 @Catch(PostgresError)
 export class PgInputErrorFilter extends BaseExceptionFilter {
-  private readonly log = new Logger('PgInputError');
+  private readonly log = new OutOfRequestLogger('PgInputError');
 
   catch(exception: PostgresError, host: ArgumentsHost): void {
     if (host.getType() !== 'http') throw exception;

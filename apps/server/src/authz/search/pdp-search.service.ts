@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   Injectable,
-  Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectKysely } from 'nestjs-kysely';
@@ -22,6 +21,7 @@ import { isIsoInstant } from '../../service-bridge/iso-instant';
 import { asEngineBusy, engineBusy } from '../../service-bridge/resource-version';
 import type { AuthzSubject } from '../http-authz.client';
 import { OpSemaphore, OpSemaphoreTimeout } from '../page-write/op-semaphore';
+import { OutOfRequestLogger } from '../logging/out-of-request-logger';
 
 /**
  * wiki-v2 #736: every search deadline and wait is on the MONOTONIC clock (`performance.now()`), never the wall clock:
@@ -247,7 +247,7 @@ type Candidate = { id: string; rank?: number };
 
 @Injectable()
 export class PdpSearchService extends SearchService {
-  private readonly logger = new Logger(PdpSearchService.name);
+  private readonly logger = new OutOfRequestLogger(PdpSearchService.name);
 
   /** Caller `limit` is clamped to this — a huge limit can't force an unbounded candidate scan. */
   private static readonly MAX_LIMIT = 100;

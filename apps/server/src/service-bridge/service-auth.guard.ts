@@ -6,7 +6,6 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
-  Logger,
   ServiceUnavailableException,
   SetMetadata,
   UnauthorizedException,
@@ -14,6 +13,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'crypto';
 import { envInt } from '../authz/env/env-int';
+import { OutOfRequestLogger } from '../authz/logging/out-of-request-logger';
 import { ServiceScope } from './service-scope';
 import { BucketDebit, RATE_WINDOW_MS, TokenBucketRateLimiter } from './service-rate-limit';
 import { PRINCIPAL_ID_PATTERN } from './dto/content-search.dto';
@@ -145,7 +145,7 @@ type RateBucket = 'principal' | 'global' | 'unattributed' | 'anon';
 @Injectable()
 export class ServiceAuthGuard implements CanActivate {
   private readonly credentials: ServiceCredential[];
-  private readonly logger = new Logger(ServiceAuthGuard.name);
+  private readonly logger = new OutOfRequestLogger(ServiceAuthGuard.name);
   private readonly limiter = new TokenBucketRateLimiter();
   /** When each `<scope> <bucket>` last logged a refusal: one warn line per bucket kind per minute, bounded. */
   private readonly lastLogged = new Map<string, number>();

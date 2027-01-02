@@ -11,6 +11,7 @@ import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis'
 import type { Redis, RedisOptions } from 'ioredis';
 import { FailureEpisodeLog } from './failure-episode-log';
 import { REDIS_ERROR_LOG_INTERVAL_MS } from './redis-client-hardening';
+import { OutOfRequestLogger } from '../logging/out-of-request-logger';
 
 /**
  * Spread into the throttler's ioredis options, before `REDIS_CLIENT_HARDENING`. The offline queue is off from
@@ -109,7 +110,7 @@ class BoundedThrottlerStorage extends ThrottlerStorageRedisService implements On
 /** The throttler storage over `client` (built with {@link THROTTLE_REDIS_BOUNDS}), bounded as above. */
 export function throttleStorage(
   client: Redis,
-  logger: StorageLog = new Logger('Throttle'),
+  logger: StorageLog = new OutOfRequestLogger('Throttle'),
   logIntervalMs = REDIS_ERROR_LOG_INTERVAL_MS,
 ): ThrottlerStorage & OnApplicationShutdown {
   return new BoundedThrottlerStorage(client, logger, logIntervalMs);
