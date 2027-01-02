@@ -159,7 +159,8 @@ export async function authorizedTrashPage(
     onTruncated: (info) =>
       logger.warn(
         `trash list hit the candidate scan budget (${info.budget}, spent ${info.spent}) before collecting ` +
-          `${info.need} viewable rows (collected ${info.collected}); the page may be incomplete`,
+          `${info.need} viewable rows (collected ${info.collected}, userId=${userId}, spaceId=${spaceId}); ` +
+          `the page may be incomplete`,
       ),
   });
   // The walk's empty page is canonical (`hasPrevPage: false`); after a `cursor` the repo's paginator answers

@@ -2,10 +2,11 @@
 jest.mock('../../collaboration/collaboration.gateway', () => ({ CollaborationGateway: class {} }));
 
 import { CamelCasePlugin, DatabaseConnection, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely';
-import { HttpException } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { PageService } from '../../core/page/services/page.service';
 import { CursorPaginationResult, defaultDecodeCursor } from '@docmost/db/pagination/cursor-pagination';
 import { authzUnavailable } from '../authz-unavailable';
+import { LABEL_SCAN, scanBudget } from '../pdp-label.repo';
 import { TRASH_CONTENT_BUDGET_BYTES, TrashContentRow, applyTrashContent, trashCursor } from './trash-content';
 
 type Row = { id: string; deletedAt: Date; title: string };
@@ -164,8 +165,9 @@ function fakeDb(calls: string[], respond: (ids: string[]) => TrashContentRow[]) 
 
 describe('PageService.getDeletedSpacePages: the access walk, then content for the viewable rows', () => {
   /** Rows p0..p(n-1); the fake repo pages them like upstream's paginator (limit, a forward `cursor`, its own cursors). */
-  function service(opts: { n?: number; accessible?: string[]; pdpDown?: boolean; sizes?: number[] } = {}) {
+  function service(opts: { n?: number; accessible?: string[]; pdpDown?: boolean; pdpDownOnCall?: number; sizes?: number[] } = {}) {
     const calls: string[] = [];
+    let gateCalls = 0;
     const items = rowsOf(opts.n ?? 3);
     const sizeOf = (id: string) => (opts.sizes ?? [])[Number(id.slice(1))] ?? 1;
     const s = {
@@ -199,7 +201,8 @@ describe('PageService.getDeletedSpacePages: the access walk, then content for th
       pagePermissionRepo: {
         filterAccessiblePageIds: jest.fn(async ({ pageIds }: { pageIds: string[] }) => {
           calls.push('gate');
-          if (opts.pdpDown) throw authzUnavailable();
+          gateCalls += 1;
+          if (opts.pdpDown || gateCalls === opts.pdpDownOnCall) throw authzUnavailable();
           return pageIds.filter((id) => (opts.accessible ?? pageIds).includes(id));
         }),
       },
@@ -275,6 +278,41 @@ describe('PageService.getDeletedSpacePages: the access walk, then content for th
     expect(err).toBeInstanceOf(HttpException);
     expect((err as HttpException).getStatus()).toBe(503);
     expect(calls).toEqual(['list', 'gate']);
+  });
+
+  it('a PDP failure on a later window, after a viewable row was collected, is still the 503 and no content is read', async () => {
+    // limit 20 needs 21 viewable rows; window 1 yields only p0, so the walk asks the gate again and that call fails.
+    const { calls, run } = service({ n: 300, accessible: ['p0'], pdpDownOnCall: 2 });
+    const err = await run({ limit: 20 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(503);
+    expect(calls).toEqual(['list', 'gate', 'list', 'gate']);
+  });
+
+  it('hidden rows past the scan budget end the page: bounded windows, no next page, one warn naming user and space', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      // Only p0 is viewable among more rows than the largest scan budget, so only the budget can end the walk.
+      const n = 2100;
+      const { s, calls, run } = service({ n, accessible: ['p0'] });
+      const out = await run({ limit: 1 });
+      const budget = scanBudget(2);
+      const windows = budget / LABEL_SCAN.PAGE_WINDOW;
+      expect(budget).toBeLessThan(n);
+      expect(out.items.map((r) => r.id)).toEqual(['p0']);
+      expect(out.meta).toMatchObject({ hasNextPage: false, nextCursor: null });
+      expect(s.pageRepo.getDeletedPagesInSpace).toHaveBeenCalledTimes(windows);
+      expect(s.pagePermissionRepo.filterAccessiblePageIds).toHaveBeenCalledTimes(windows);
+      // Each window advanced: the last one gated the rows just before the budget ran out.
+      const lastGated = s.pagePermissionRepo.filterAccessiblePageIds.mock.calls[windows - 1][0].pageIds;
+      expect([lastGated[0], lastGated[lastGated.length - 1]]).toEqual([`p${budget - LABEL_SCAN.PAGE_WINDOW}`, `p${budget - 1}`]);
+      expect(calls[calls.length - 1]).toBe('content');
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toEqual(expect.stringContaining(`scan budget (${budget}, spent ${budget})`));
+      expect(warn.mock.calls[0][0]).toEqual(expect.stringContaining('collected 1, userId=user-1, spaceId=space-1'));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

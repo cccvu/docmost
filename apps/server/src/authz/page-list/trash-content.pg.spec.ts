@@ -8,6 +8,7 @@ import { PageRepo } from '@docmost/db/repos/page/page.repo';
 import { PageService } from '../../core/page/services/page.service';
 import { requirePg, uuid, mkReadModelPg, bootstrapSchema, mkReadModelDb } from '../../service-bridge/read-model-pg.testkit';
 import { TRASH_CONTENT_BUDGET_BYTES, applyTrashContent, readTrashContent, trashCursor } from './trash-content';
+import { LABEL_SCAN } from '../pdp-label.repo';
 
 /**
  * The trash list on real Postgres 18 through the production driver stack, called through the upstream seam
@@ -225,6 +226,38 @@ d('trash content budget on real Postgres', () => {
     expect(seen).toEqual(viewable);
     expect(new Set(seen).size).toBe(seen.length);
     expect(cursors.length).toBeGreaterThan(0);
+  });
+
+  it('a hidden run across the repo window edge (rows 2-130 of 140): both walks reach every viewable row through later windows', async () => {
+    const hidden = Array.from({ length: 129 }, (_, i) => i + 2);
+    const { ids, hiddenIds, hiddenAt, viewable } = await seed(140, hidden);
+    expect(hidden.length).toBeGreaterThan(LABEL_SCAN.PAGE_WINDOW);
+    const s = service((id) => !hiddenIds.has(id));
+    // Forward, limit 1: row 1's peek (row 131) and the page after it both sit past the first window.
+    const first = await list(s, { limit: 1 });
+    expect(first.items.map((r) => r.id)).toEqual([ids[0]]);
+    expect(first.meta.hasNextPage).toBe(true);
+    const forward: string[] = [ids[0]];
+    let cursor = first.meta.nextCursor!;
+    for (let guard = 0; guard < 20; guard++) {
+      const res = await list(s, { limit: 1, cursor });
+      forward.push(...res.items.map((r) => r.id));
+      expectNoHidden([res.meta.nextCursor, res.meta.prevCursor].filter((c): c is string => !!c), hiddenIds, hiddenAt);
+      if (!res.meta.hasNextPage) break;
+      cursor = res.meta.nextCursor!;
+    }
+    expect(forward).toEqual(viewable);
+    // Backward, limit 1, from older than every row: row 131's page must still find row 1 beyond the hidden run.
+    let beforeCursor = defaultEncodeCursor([['deletedAt', new Date(Date.UTC(2025, 0, 1))], ['id', uuid(1)]] as never);
+    const backward: string[] = [];
+    for (let guard = 0; guard < 20; guard++) {
+      const res = await list(s, { limit: 1, beforeCursor });
+      backward.unshift(...res.items.map((r) => r.id));
+      expectNoHidden([res.meta.nextCursor, res.meta.prevCursor].filter((c): c is string => !!c), hiddenIds, hiddenAt);
+      if (!res.meta.hasNextPage) break;
+      beforeCursor = trashCursor({ id: res.items[0].id, deletedAt: await deletedAtOf(res.items[0].id) });
+    }
+    expect(backward).toEqual(viewable);
   });
 
   it("a fork-built cursor is byte-equal to the repo's cursor for the same row (millisecond deletedAt)", async () => {
